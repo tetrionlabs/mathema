@@ -37,6 +37,8 @@ import ast
 import decimal
 from fractions import Fraction
 
+from ._walk import MISMATCH, flatten, leaf_pairs
+
 #: the absolute part of the default allowance
 ABSOLUTE = 1e-9
 #: the relative part of the default allowance, per unit of the result
@@ -159,7 +161,7 @@ def exact_side_at(cj, code_l, code_r, env: dict, side: "int | None",
 def _elements(value) -> list:
     """The numbers in a value (a number, or nested lists of them)."""
     if isinstance(value, (list, tuple)):
-        return [x for v in value for x in _elements(v)]
+        return [x for x in flatten(value) if _magnitude(x) is not None]
     return [value] if _magnitude(value) is not None else []
 
 
@@ -323,17 +325,8 @@ def relation_within(lv, rv, relation: str, declared=None,
         return leaf(lv, rv)
 
     def walk(x, y):
-        xs, ys = isinstance(x, (list, tuple)), isinstance(y, (list, tuple))
-        if xs and ys:
-            if len(x) != len(y):
-                return None
-            parts = [walk(a, b) for a, b in zip(x, y)]
-        elif xs:
-            parts = [walk(a, y) for a in x]
-        elif ys:
-            parts = [walk(x, b) for b in y]
-        else:
-            return leaf(x, y)
+        parts = [None if p is MISMATCH else leaf(*p)
+                 for p in leaf_pairs(x, y)]
         if any(pt is None for pt in parts):
             return None
         return all(parts)
@@ -418,14 +411,13 @@ def float_miss(lv, rv, relation: str, declared=None,
         return True
 
     def walk(x, y) -> bool:
-        xs, ys = isinstance(x, (list, tuple)), isinstance(y, (list, tuple))
-        if xs and ys:
-            return len(x) == len(y) and all(walk(a, b) for a, b in zip(x, y))
-        if xs:
-            return all(walk(a, y) for a in x)
-        if ys:
-            return all(walk(x, b) for b in y)
-        return leaf(x, y)
+        if not isinstance(x, (list, tuple)) \
+                and not isinstance(y, (list, tuple)):
+            return leaf(x, y)
+        for p in leaf_pairs(x, y):
+            if p is MISMATCH or not leaf(*p):
+                return False
+        return True
 
     try:
         complete = walk(lv, rv)
@@ -484,15 +476,19 @@ def precision_miss(lv, rv, relation: str, declared=None,
 def _exactly_equal(lv, rv) -> bool:
     """Whether two values (numbers, or nested lists of them) are equal
     exactly, element by element; different shapes are unequal."""
+    if not isinstance(lv, (list, tuple)) and not isinstance(rv, (list,
+                                                               tuple)):
+        return _leaf_equal(lv, rv)
+    for p in leaf_pairs(lv, rv):
+        if p is MISMATCH or not _leaf_equal(*p):
+            return False
+    return True
+
+
+def _leaf_equal(lv, rv) -> bool:
+    """Whether two values that are not lists or tuples are equal
+    exactly, a NaN equal to nothing."""
     from .probing import holds_nan
-    xs, ys = isinstance(lv, (list, tuple)), isinstance(rv, (list, tuple))
-    if xs and ys:
-        return len(lv) == len(rv) and all(_exactly_equal(a, b)
-                                          for a, b in zip(lv, rv))
-    if xs:
-        return all(_exactly_equal(a, rv) for a in lv)
-    if ys:
-        return all(_exactly_equal(lv, b) for b in rv)
     if holds_nan(lv) or holds_nan(rv):
         return False
     try:
@@ -531,18 +527,8 @@ def largest_miss(lv, rv, side) -> "tuple":
             best = (gap_f, best[1])
 
     def walk(x, y):
-        xs, ys = isinstance(x, (list, tuple)), isinstance(y, (list, tuple))
-        if xs and ys:
-            for a, b in zip(x, y):
-                walk(a, b)
-        elif xs:
-            for a in x:
-                walk(a, y)
-        elif ys:
-            for b in y:
-                walk(x, b)
-        else:
-            gap_of(x, y)
+        for p in leaf_pairs(x, y, strict=False):
+            gap_of(*p)
     result = _array_scale(lv, rv, None)
     try:
         best = (0.0, float(result))

@@ -16,7 +16,10 @@ evaluation.
 from __future__ import annotations
 
 import sys
+from decimal import Decimal
 from fractions import Fraction
+
+from ._walk import CYCLE, STOP, Node, any_node, rebuild
 
 #: what a successful exact evaluation returns per side: an int, a
 #: Fraction, a bool, or a list of them (or an exact sympy number, see
@@ -126,15 +129,44 @@ def to_exact(value):
         # a list stays a list, a tuple a tuple and a set a set, so the
         # function receives the type it was called with (`xs + xs`
         # concatenates); a list of rows of floats is read row by row
-        return type(value)(to_exact(v) for v in value)
+        return rebuild(value, _exact_row_step)
     return value
+
+
+def _exact_row_step(v):
+    """`to_exact`'s step over rows of floats (`_walk.rebuild`)."""
+    if isinstance(v, (list, tuple, set, frozenset)):
+        return Node(v, type(v))
+    return to_exact(v)
 
 
 def _rows_of_floats(value) -> bool:
     """Whether `value` is a non-empty list or tuple whose entries are
-    floats, or are themselves such lists or tuples."""
-    return isinstance(value, (list, tuple)) and bool(value) and all(
-        isinstance(v, float) or _rows_of_floats(v) for v in value)
+    floats, or are themselves such lists or tuples. A list that holds
+    itself is not one."""
+    if not isinstance(value, (list, tuple)) or not value:
+        return False
+    stack: list = [(iter(value), value)]
+    path: "set | None" = None
+    while stack:
+        it, node = stack[-1]
+        for v in it:
+            if isinstance(v, float):
+                continue
+            if not isinstance(v, (list, tuple)) or not v:
+                return False
+            if path is None:
+                path = {id(value)}
+            if id(v) in path:
+                return False
+            path.add(id(v))
+            stack.append((iter(v), v))
+            break
+        else:
+            stack.pop()
+            if path is not None:
+                path.discard(id(node))
+    return True
 
 
 def to_float(value):
@@ -148,8 +180,15 @@ def to_float(value):
     if np is not None and isinstance(value, np.ndarray) and value.dtype == object:
         return value.astype(float)
     if isinstance(value, (list, tuple, set, frozenset)):
-        return type(value)(to_float(v) for v in value)
+        return rebuild(value, _float_step)
     return value
+
+
+def _float_step(v):
+    """`to_float`'s step (`_walk.rebuild`)."""
+    if isinstance(v, (list, tuple, set, frozenset)):
+        return Node(v, type(v))
+    return to_float(v)
 
 
 class _Inexact(Exception):
@@ -163,25 +202,33 @@ def holds_number(value) -> bool:
         tuple, dict or array with one inside. A bool, a string, None or
         any other object is not a number.
     """
-    from decimal import Decimal
-    np = _np()
     if isinstance(value, bool) or value is None or isinstance(value, str):
         return False
     if isinstance(value, (int, float, complex, Fraction, Decimal)):
         return True
+    return any_node(value, _number_or_inside)
+
+
+def _number_or_inside(v):
+    """`holds_number`'s step for one node (`_walk.any_node`)."""
+    if isinstance(v, bool) or v is None or isinstance(v, str):
+        return False
+    if isinstance(v, (int, float, complex, Fraction, Decimal)):
+        return True
+    if isinstance(v, (list, tuple)):
+        return v
+    if isinstance(v, dict):
+        return v.values()
     sympy = sys.modules.get("sympy")
-    if sympy is not None and isinstance(value, sympy.Basic):
-        return bool(value.is_number)
-    if np is not None and isinstance(value, np.generic):
-        return holds_number(value.item())
-    if np is not None and isinstance(value, np.ndarray):
-        if value.dtype.kind in "iufc":
+    if sympy is not None and isinstance(v, sympy.Basic):
+        return bool(v.is_number)
+    np = _np()
+    if np is not None and isinstance(v, np.generic):
+        return holds_number(v.item())
+    if np is not None and isinstance(v, np.ndarray):
+        if v.dtype.kind in "iufc":
             return True
-        return any(holds_number(v) for v in value.ravel().tolist())
-    if isinstance(value, (list, tuple)):
-        return any(holds_number(v) for v in value)
-    if isinstance(value, dict):
-        return any(holds_number(v) for v in value.values())
+        return v.ravel().tolist()
     return False
 
 
@@ -238,8 +285,15 @@ def from_symbolic(value):
 def is_symbolic_side(value) -> bool:
     """Whether an exact side is, or holds, a sympy number."""
     if isinstance(value, (list, tuple)):
-        return any(is_symbolic_side(v) for v in value)
+        return any_node(value, _symbolic_or_inside)
     return symbolic_number(value)
+
+
+def _symbolic_or_inside(v):
+    """`is_symbolic_side`'s step for one node (`_walk.any_node`)."""
+    if isinstance(v, (list, tuple)):
+        return v
+    return symbolic_number(v)
 
 
 def _sympify_exact(value):
@@ -330,6 +384,17 @@ def _exact_value(value, rounded_roots: bool = False):
     once to a float or, beyond float
     range, to 60 significant digits) is read as that rounded value, a
     reading close enough for a computation line's tolerance."""
+    got = rebuild(value, _exact_step_rounded if rounded_roots
+                  else _exact_step, cycle=CYCLE)
+    return None if got is STOP else got
+
+
+def _exact_step(value, rounded_roots: bool = False):
+    """Intent:
+        `_exact_value`'s step for one node (`_walk.rebuild`): a list or
+        tuple (an array as its list) to walk into, a part's exact value,
+        or `STOP` for a part that is not exact.
+    """
     from ._linalg_eval import _Root
     np = _np()
     if np is not None and isinstance(value, np.ndarray):
@@ -337,21 +402,22 @@ def _exact_value(value, rounded_roots: bool = False):
     if np is not None and isinstance(value, np.generic):
         value = value.item()
     if isinstance(value, _Root):
-        return Fraction(value) if rounded_roots else None  # type: ignore[call-overload]
+        return Fraction(value) if rounded_roots else STOP  # type: ignore[call-overload]
     if symbolic_number(value):
         return from_symbolic(value)
     if _is_exact(value):
         return value
-    from decimal import Decimal
     if isinstance(value, Decimal) and value.is_finite():
         # a finite Decimal is the rational its digits say
         return Fraction(value)
     if isinstance(value, (list, tuple)):
-        parts = [_exact_value(v, rounded_roots) for v in value]
-        if any(p is None for p in parts):
-            return None
-        return parts
-    return None
+        return Node(value, list)
+    return STOP
+
+
+def _exact_step_rounded(value):
+    """`_exact_step` reading a rounded root as its rounded value."""
+    return _exact_step(value, True)
 
 
 def _exact_elements(value) -> "list | None":

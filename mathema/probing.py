@@ -43,6 +43,7 @@ from .runtime_types import SEQUENCE_KINDS
 # historically found it.
 from .records import Probe as Probe
 from ._signatures import callable_signature
+from ._walk import MISMATCH, any_node, leaf_pairs
 
 
 # Adaptive trial budget. A flat n for every law spends the same effort on a
@@ -526,29 +527,21 @@ def values_agree(u, v, tolerance: float | None = None,
     abs_tol = tolerance if tolerance is not None else 1e-9
     u, v = plain_value(u), plain_value(v)
 
-    def walk(x, y):
-        xs, ys = isinstance(x, (list, tuple)), isinstance(y, (list, tuple))
-        if xs and ys:
-            if len(x) != len(y):
-                return None
-            parts = [walk(a, b) for a, b in zip(x, y)]
-        elif xs or ys:
-            if not broadcast:
-                return None
-            parts = ([walk(a, y) for a in x] if xs
-                     else [walk(x, b) for b in y])
-        elif _is_number(x) and _is_number(y):
+    def leaf(x, y):
+        if _is_number(x) and _is_number(y):
             return _numbers_agree(x, y, abs_tol, rel_tol)
-        else:
-            try:
-                return bool(x == y)
-            except Exception:
-                return False
-        if any(pt is None for pt in parts):
-            return None
-        return all(parts)
+        try:
+            return bool(x == y)
+        except Exception:
+            return False
 
-    return walk(u, v)
+    if not isinstance(u, (list, tuple)) and not isinstance(v, (list, tuple)):
+        return leaf(u, v)
+    parts = [None if p is MISMATCH else leaf(*p) for p in leaf_pairs(
+        u, v, one_sided="broadcast" if broadcast else "mismatch")]
+    if any(pt is None for pt in parts):
+        return None
+    return all(parts)
 
 
 def _close(u, v, tolerance: float | None = None,
@@ -1031,27 +1024,27 @@ def inputs_missing(args) -> bool:
     """
     from .runtime_types import observed_plain
 
-    def holds(v) -> bool:
+    def step(v):
         if missing_class(v) is not None:
             return True
         if isinstance(v, dict):
-            return any(holds(x) for x in v.values())
+            return v.values()
         if isinstance(v, (list, tuple, set, frozenset)):
-            return any(holds(x) for x in v)
+            return v
         if _is_matrix_value(v) or type(v).__module__.split(".")[0] in ("pandas",
                                                                        "polars"):
             try:
                 seen = observed_plain(v)
             except Exception:
                 return False
-            return seen is not v and holds(seen)
+            return seen is not v and [seen]
         from ._missing_policy import _fields
         fields = _fields(v) if not isinstance(v, (str, bytes, int, float)) else None
         # a record (a pydantic model, a dataclass) holds a missing value
         # where one of its own fields is one; a path reaches further in
         return bool(fields) and any(missing_class(x) is not None for x in fields.values())
 
-    return any(holds(a) for a in args)
+    return any(any_node(a, step) for a in args)
 
 
 def classified(args, outputs, raised: bool = False) -> bool:
@@ -1198,15 +1191,28 @@ def holds_nan(value) -> bool:
     if isinstance(value, complex):
         # no value when either component is a NaN
         return value.real != value.real or value.imag != value.imag
+    return any_node(value, _nan_step)
+
+
+def _nan_step(value):
+    """`holds_nan`'s step for one node (`_walk.any_node`): whether a
+    number or a numeric array is or holds a NaN, or the elements of a
+    list, tuple or object array to look into."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, float):
+        return value != value
+    if isinstance(value, complex):
+        return value.real != value.real or value.imag != value.imag
     if isinstance(value, (list, tuple)):
-        return any(holds_nan(v) for v in value)
+        return value
     if hasattr(value, "dtype") and hasattr(value, "shape"):
         try:
             import numpy
             arr = numpy.asarray(value)
             if arr.dtype.kind == "O":
-                return any(holds_nan(v) for v in arr.ravel().tolist()
-                           if isinstance(v, (float, complex, list, tuple)))
+                return [v for v in arr.ravel().tolist()
+                        if isinstance(v, (float, complex, list, tuple))]
             if arr.dtype.kind != "c":
                 arr = arr.astype(float)
             return bool(numpy.isnan(arr).any())
@@ -1223,26 +1229,48 @@ def holds_inf(value) -> int:
         the imaginary part), numpy arrays, and nested lists and
         tuples; a value that is not numeric holds no infinity.
     """
+    sign = _inf_step(value)
+    if type(sign) is int:
+        return sign
+    stack: list = [iter(sign)]
+    seen: "dict | None" = None
+    while stack:
+        for v in stack[-1]:
+            sign = _inf_step(v)
+            if type(sign) is not int:
+                if seen is None:
+                    seen = {id(value): value}
+                if id(v) not in seen:
+                    seen[id(v)] = v
+                    stack.append(iter(sign))
+                    break
+                continue
+            if sign:
+                return sign
+        else:
+            stack.pop()
+    return 0
+
+
+def _inf_step(value):
+    """`holds_inf` for one node: the sign of the infinity a number or a
+    numeric array is or holds, or the elements of a list, tuple or
+    object array to look into."""
     if isinstance(value, bool):
         return 0
     if isinstance(value, float):
         return (1 if value > 0 else -1) if value in (_INF, -_INF) else 0
     if isinstance(value, complex):
-        return holds_inf(value.real) or holds_inf(value.imag)
+        return _inf_step(value.real) or _inf_step(value.imag)
     if isinstance(value, (list, tuple)):
-        for v in value:
-            sign = holds_inf(v)
-            if sign:
-                return sign
-        return 0
+        return value
     if hasattr(value, "dtype") and hasattr(value, "shape"):
         try:
             import numpy
             arr = numpy.asarray(value)
             if arr.dtype.kind == "O":
-                return holds_inf([v for v in arr.ravel().tolist()
-                                  if isinstance(v, (float, complex, list,
-                                                    tuple))])
+                return [v for v in arr.ravel().tolist()
+                        if isinstance(v, (float, complex, list, tuple))]
             if arr.dtype.kind == "c":
                 arr = numpy.concatenate([arr.real.ravel(), arr.imag.ravel()])
             else:
@@ -1327,27 +1355,19 @@ def relation_holds_elementwise(lv, rv, relation: str, slack: float,
             return relation == "!="
         return agree if relation != "!=" else not agree
 
-    def _walk(x, y):
-        # an ordering, at every element: over sequences of different
-        # length, or leaves that do not order, it is unanswerable
-        xs, ys = isinstance(x, (list, tuple)), isinstance(y, (list, tuple))
-        if xs and ys:
-            if len(x) != len(y):
-                return None
-            parts = [_walk(u, v) for u, v in zip(x, y)]
-        elif xs:
-            parts = [_walk(u, y) for u in x]   # broadcast scalar y
-        elif ys:
-            parts = [_walk(x, v) for v in y]   # broadcast scalar x
-        else:
-            try:
-                return bool(_scalar_relation(x, y, relation, slack,
-                                             exact_inequality, rel_tol))
-            except TypeError:
-                return None
-        return None if any(pt is None for pt in parts) else all(parts)
+    def leaf(x, y):
+        try:
+            return bool(_scalar_relation(x, y, relation, slack,
+                                         exact_inequality, rel_tol))
+        except TypeError:
+            return None
 
-    return _walk(lv, rv)
+    # an ordering, at every element (a scalar against each element of
+    # a sequence): over sequences of different length, or leaves that
+    # do not order, it is unanswerable
+    parts = [None if p is MISMATCH else leaf(*p)
+             for p in leaf_pairs(lv, rv)]
+    return None if any(pt is None for pt in parts) else all(parts)
 
 
 class ComplexResult(ArithmeticError):
@@ -2324,8 +2344,17 @@ def _fmt_coordinate(v) -> str:
         a point read back from the record is the point that was
         checked. Containers recurse; a pandas, polars or numpy argument
     is written as the call received it (`_called_text`); anything else
-    is `_fmt_value`.
+    is `_fmt_value`. A value nested too deep for Python to print is
+    named by its type and its depth instead (`_deep_summary`).
     """
+    try:
+        return _fmt_coordinate_of(v)
+    except RecursionError:
+        return _deep_summary(v)
+
+
+def _fmt_coordinate_of(v) -> str:
+    """`_fmt_coordinate` for a value Python can print."""
     from ._called_text import called_text, received
     from ._float_text import exact_float_text
     called = called_text(received(v))
@@ -2340,9 +2369,9 @@ def _fmt_coordinate(v) -> str:
         sign = "" if im_text.startswith("-") else "+"
         return f"{re_text}{sign}{im_text}j"
     if isinstance(v, list):
-        return "[" + ", ".join(_fmt_coordinate(x) for x in v) + "]"
+        return "[" + ", ".join(_fmt_coordinate_of(x) for x in v) + "]"
     if isinstance(v, tuple):
-        return "(" + ", ".join(_fmt_coordinate(x) for x in v) + ")"
+        return "(" + ", ".join(_fmt_coordinate_of(x) for x in v) + ")"
     return _fmt_value(v)
 
 
