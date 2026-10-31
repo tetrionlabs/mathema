@@ -588,6 +588,8 @@ def _exact_text(value) -> str:
     """An exact value as text: an integer or a ratio (`1/2`), a list
     of them in brackets, a bool as itself."""
     if isinstance(value, (list, tuple)):
+        if not any(isinstance(v, (list, tuple)) for v in value):
+            return "[" + ", ".join(str(v) for v in value) + "]"
         return rebuild(value, _exact_text_step, cycle=_loop_text)
     return str(value)
 
@@ -595,6 +597,8 @@ def _exact_text(value) -> str:
 def _exact_text_step(value):
     """`_exact_text`'s step (`_walk.rebuild`)."""
     if isinstance(value, (list, tuple)):
+        if not any(isinstance(v, (list, tuple)) for v in value):
+            return "[" + ", ".join(str(v) for v in value) + "]"
         return Node(value, _bracketed)
     return str(value)
 

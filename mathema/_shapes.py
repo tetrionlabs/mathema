@@ -145,6 +145,9 @@ def leaves(value):
     values, a matrix's entries row by row, a table's cells column by
     column, a nested list's leaves; a runtime type through its
     adapter. A number is its own one leaf."""
+    if _is_number(value):
+        yield value
+        return
     from .runtime_types import AbstractMat, AbstractTable, AbstractVec, observe
     stack: list = [(iter((value,)), None)]
     path: "dict | None" = None

@@ -738,7 +738,9 @@ def _raw(args):
     if isinstance(a, (list, tuple)):
         def element(v):
             if isinstance(v, (list, tuple)):
-                return Node(v, list)
+                if any(isinstance(x, (list, tuple)) for x in v):
+                    return Node(v, list)
+                return [math.nan if is_missing(x) else x for x in v]
             return math.nan if is_missing(v) else v
         out = np.empty(0, dtype=object)
         rows = [rebuild(v, element) for v in a]

@@ -373,6 +373,15 @@ def _as_computed(value):
         tuple, set, frozenset, dict or object array the same way;
         anything else as it is.
     """
+    if isinstance(value, (list, tuple, set, frozenset, dict)):
+        return rebuild(value, _computed_step)
+    return _computed_step(value)
+
+
+def _computed_step(value):
+    """`_as_computed` for one value (`_walk.rebuild`): a list, tuple,
+    set, frozenset or dict to walk into (a dict's keys and values in
+    turn), anything else as the computation held it."""
     from ._exact_side import ExactInt
     if isinstance(value, bool):
         return value
@@ -380,8 +389,10 @@ def _as_computed(value):
         return int(value)
     if _stands_for_float(value):
         return float(value)
-    if isinstance(value, (list, tuple, set, frozenset, dict)):
-        return rebuild(value, _computed_step)
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return Node(value, type(value))
+    if isinstance(value, dict):
+        return Node([x for kv in value.items() for x in kv], _dict_of_pairs)
     np = sys.modules.get("numpy")
     if np is not None and isinstance(value, np.ndarray) \
             and value.dtype == object:
@@ -390,17 +401,6 @@ def _as_computed(value):
         except (TypeError, ValueError):
             return value
     return value
-
-
-def _computed_step(value):
-    """`_as_computed`'s step (`_walk.rebuild`): a list, tuple, set,
-    frozenset or dict to walk into (a dict's keys and values in turn),
-    anything else as `_as_computed` reads it."""
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return Node(value, type(value))
-    if isinstance(value, dict):
-        return Node([x for kv in value.items() for x in kv], _dict_of_pairs)
-    return _as_computed(value)
 
 
 def _dict_of_pairs(parts: list) -> dict:
@@ -1866,6 +1866,10 @@ def _only_raw(value) -> bool:
     """Whether `value` is a float or complex number, or a list or tuple
     of nothing else (a float array included): a result carrying no
     decision taken on its arguments."""
+    if type(value) is float or type(value) is complex:
+        return True
+    if not isinstance(value, (list, tuple)):
+        return not _not_raw_step(value)
     return not any_node(value, _not_raw_step)
 
 

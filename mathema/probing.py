@@ -43,7 +43,7 @@ from .runtime_types import SEQUENCE_KINDS
 # historically found it.
 from .records import Probe as Probe
 from ._signatures import callable_signature
-from ._walk import MISMATCH, any_node, leaf_pairs
+from ._walk import MISMATCH, SHALLOW, any_node, leaf_pairs
 
 
 # Adaptive trial budget. A flat n for every law spends the same effort on a
@@ -1191,6 +1191,12 @@ def holds_nan(value) -> bool:
     if isinstance(value, complex):
         # no value when either component is a NaN
         return value.real != value.real or value.imag != value.imag
+    if not isinstance(value, (list, tuple)):
+        if not (hasattr(value, "dtype") and hasattr(value, "shape")):
+            return False
+        held = _nan_step(value)
+        if held is True or held is False:
+            return held
     return any_node(value, _nan_step)
 
 
@@ -1229,6 +1235,10 @@ def holds_inf(value) -> int:
         the imaginary part), numpy arrays, and nested lists and
         tuples; a value that is not numeric holds no infinity.
     """
+    if isinstance(value, float):
+        return (1 if value > 0 else -1) if value in (_INF, -_INF) else 0
+    if type(value) is int:
+        return 0
     sign = _inf_step(value)
     if type(sign) is int:
         return sign
@@ -1236,15 +1246,20 @@ def holds_inf(value) -> int:
     seen: "dict | None" = None
     while stack:
         for v in stack[-1]:
+            if isinstance(v, float):
+                if v in (_INF, -_INF):
+                    return 1 if v > 0 else -1
+                continue
             sign = _inf_step(v)
             if type(sign) is not int:
-                if seen is None:
-                    seen = {id(value): value}
-                if id(v) not in seen:
+                if seen is not None and id(v) in seen:
+                    continue
+                if len(stack) > SHALLOW:
+                    if seen is None:
+                        seen = {}
                     seen[id(v)] = v
-                    stack.append(iter(sign))
-                    break
-                continue
+                stack.append(iter(sign))
+                break
             if sign:
                 return sign
         else:

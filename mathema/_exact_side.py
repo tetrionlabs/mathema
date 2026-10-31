@@ -134,10 +134,16 @@ def to_exact(value):
 
 
 def _exact_row_step(v):
-    """`to_exact`'s step over rows of floats (`_walk.rebuild`)."""
-    if isinstance(v, (list, tuple, set, frozenset)):
-        return Node(v, type(v))
-    return to_exact(v)
+    """`to_exact`'s step over rows of floats (`_walk.rebuild`): a float
+    as `to_exact` reads it, a row to walk into."""
+    if isinstance(v, float):
+        if v == 0.0 and str(v).startswith("-"):
+            return v
+        return Fraction(v) if v == v and abs(v) != _INF else v
+    return Node(v, type(v))
+
+
+_INF = float("inf")
 
 
 def _rows_of_floats(value) -> bool:
@@ -186,6 +192,10 @@ def to_float(value):
 
 def _float_step(v):
     """`to_float`'s step (`_walk.rebuild`)."""
+    if type(v) is float or type(v) is int:
+        return v
+    if isinstance(v, Fraction):
+        return float(v)
     if isinstance(v, (list, tuple, set, frozenset)):
         return Node(v, type(v))
     return to_float(v)
@@ -205,6 +215,10 @@ def holds_number(value) -> bool:
     if isinstance(value, bool) or value is None or isinstance(value, str):
         return False
     if isinstance(value, (int, float, complex, Fraction, Decimal)):
+        return True
+    np = _np()
+    if np is not None and isinstance(value, np.ndarray) \
+            and value.dtype.kind in "iufc":
         return True
     return any_node(value, _number_or_inside)
 

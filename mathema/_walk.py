@@ -5,20 +5,26 @@
 A value the code under test builds or returns can nest deeper than
 Python's recursion limit (a parsed JSON document, a tree a parser
 builds), and can hold itself. These walks read any depth: each keeps
-its own stack of iterators rather than recursing, and records the
-containers it has entered (by `id`, holding a reference so no id is
-reused while the walk runs) so a container that holds itself is
-entered once. Nothing is allocated for a value that is not a
-container, and the record of entered containers starts only when the
-walk first enters a nested one.
+its own stack of iterators rather than recursing. Nothing is
+allocated for a value that is not a container.
+
+A walk that collects or rebuilds records the containers on its
+current path (by `id`, holding a reference so no id is reused while
+the walk runs) from the first nested container it enters, so a
+container that holds itself is not entered again inside itself. A
+walk that only asks whether something is there (`any_node`,
+`leaf_pairs`) records nothing for its first `SHALLOW` levels, where a
+container reached twice gives the same answer twice; deeper, it
+records each container it enters and enters none twice, so a value
+that holds itself, which always drives a walk that deep, ends.
 """
 from __future__ import annotations
 
 from itertools import repeat
 from typing import Callable, Iterable, Iterator
 
-__all__ = ["CYCLE", "MISMATCH", "Node", "STOP", "any_node", "flatten",
-           "leaf_pairs", "leaves_of", "rebuild"]
+__all__ = ["CYCLE", "MISMATCH", "Node", "SHALLOW", "STOP", "any_node",
+           "flatten", "leaf_pairs", "leaves_of", "rebuild"]
 
 
 class _Mark:
@@ -32,6 +38,10 @@ class _Mark:
     def __repr__(self) -> str:
         return self.name
 
+
+#: how many levels `any_node` and `leaf_pairs` descend before they
+#: record the containers they enter
+SHALLOW = 32
 
 #: returned by a `rebuild` step to end the whole walk with `STOP`
 STOP = _Mark("STOP")
@@ -58,8 +68,8 @@ def any_node(value, visit: Callable) -> bool:
         Whether some node of `value` is a hit, depth first and in order,
         stopping at the first. `visit(v)` answers for one node: True for
         a hit, an iterable of the values to look into for a container,
-        anything false for a leaf that is no hit. A container is looked
-        into once, however often it is reached.
+        anything false for a leaf that is no hit. Past `SHALLOW` levels
+        a container is looked into once, however often it is reached.
     """
     got = visit(value)
     if got is True:
@@ -74,11 +84,12 @@ def any_node(value, visit: Callable) -> bool:
             if got is True:
                 return True
             if got:
-                if seen is None:
-                    seen = {id(value): value}
-                if id(v) in seen:
+                if seen is not None and id(v) in seen:
                     continue
-                seen[id(v)] = v
+                if len(stack) > SHALLOW:
+                    if seen is None:
+                        seen = {}
+                    seen[id(v)] = v
                 stack.append(iter(got))
                 break
         else:
@@ -205,8 +216,8 @@ def leaf_pairs(x, y, kinds: tuple = (list, tuple), one_sided: str =
         (`"mismatch"`), or itself a pair of leaves (`"leaf"`). With
         `dicts`, two dicts with the same keys are walked in step in the
         first's key order, and two dicts with different keys are
-        `MISMATCH`. A pair of containers already walked is not walked
-        again.
+        `MISMATCH`. Past `SHALLOW` levels a pair of containers already
+        walked is not walked again.
     """
     stack: list = [iter(((x, y),))]
     seen: "set | None" = None
@@ -235,13 +246,12 @@ def leaf_pairs(x, y, kinds: tuple = (list, tuple), one_sided: str =
             else:
                 yield a, b
                 continue
-            if len(stack) > 1:
+            if seen is not None and (id(a), id(b)) in seen:
+                continue
+            if len(stack) > SHALLOW:
                 if seen is None:
                     seen = set()
-                key = (id(a), id(b))
-                if key in seen:
-                    continue
-                seen.add(key)
+                seen.add((id(a), id(b)))
             stack.append(inner)
             break
         else:

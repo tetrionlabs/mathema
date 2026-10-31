@@ -478,7 +478,13 @@ def _exactly_equal(lv, rv) -> bool:
     exactly, element by element; different shapes are unequal."""
     if not isinstance(lv, (list, tuple)) and not isinstance(rv, (list,
                                                                tuple)):
-        return _leaf_equal(lv, rv)
+        from .probing import holds_nan
+        if holds_nan(lv) or holds_nan(rv):
+            return False
+        try:
+            return bool(lv == rv)
+        except Exception:
+            return False
     for p in leaf_pairs(lv, rv):
         if p is MISMATCH or not _leaf_equal(*p):
             return False

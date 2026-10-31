@@ -80,6 +80,7 @@ from .symbolic import (mentions_matrix_ops, try_prove, try_prove_matrix,
 from .runtime_types import SEQUENCE_KINDS
 from ._signatures import callable_signature
 from ._walk import Node, any_node, leaves_of, rebuild
+from itertools import chain
 
 
 def _numeric_literal(node: ast.AST):
@@ -181,7 +182,15 @@ def _yaml_safe_args(args) -> list:
         replay exactly: numbers pass through, a complex value becomes
         its coordinate spelling, sequences recurse.
     """
-    return rebuild(list(args), _yaml_safe_step)
+    out = []
+    for v in args:
+        if isinstance(v, (list, tuple)):
+            out.append(rebuild(v, _yaml_safe_step))
+        elif isinstance(v, complex):
+            out.append(_yaml_safe_step(v))
+        else:
+            out.append(v)
+    return out
 
 
 def _yaml_safe_step(v):
@@ -193,7 +202,10 @@ def _yaml_safe_step(v):
         # number (`"j"`) can never be mistaken for one
         return {"complex": f"{v.real:g}{v.imag:+g}j"}
     if isinstance(v, (list, tuple)):
-        return Node(v, list)
+        if any(isinstance(u, (list, tuple)) for u in v):
+            return Node(v, list)
+        return [_yaml_safe_step(u) if isinstance(u, complex) else u
+                for u in v]
     return v
 
 
@@ -1744,6 +1756,10 @@ def _claim_copy(cj: Conjecture) -> Conjecture:
 def _plain(value) -> bool:
     """Whether `value` is built only of strings, numbers, booleans,
     None, and lists, tuples and dicts of those."""
+    if value is None or isinstance(value, (str, int, float)):
+        return True
+    if not isinstance(value, (list, tuple, dict)):
+        return False
     return not any_node(value, _unplain_step)
 
 
@@ -1756,7 +1772,7 @@ def _unplain_step(value):
     if isinstance(value, (list, tuple)):
         return value
     if isinstance(value, dict):
-        return [x for kv in value.items() for x in kv]
+        return chain.from_iterable(value.items())
     return True
 
 

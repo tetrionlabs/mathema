@@ -1629,6 +1629,8 @@ def _sides_text(sides, exact: bool) -> str:
         return "[" + ", ".join(parts) + "]"
 
     def shown(v):
+        if not isinstance(v, (list, tuple)):
+            return step(v)
         return rebuild(v, step, cycle=lambda _: "[...]")
     return f"{shown(sides[0])} vs {shown(sides[1])}"
 
