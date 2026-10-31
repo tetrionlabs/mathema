@@ -116,19 +116,35 @@ def _nested(seq) -> "tuple | None":
     all numbers (an int, a bool, a float, a complex, a Fraction or a
     Decimal, numpy scalars included); None for any other value. An
     empty list has no entries and shape `(0,)`."""
-    items = [_plain(v) for v in seq]
-    if items and all(isinstance(v, (list, tuple)) for v in items):
-        parts = [_nested(v) for v in items]
-        if any(p is None for p in parts):
-            return None
-        shapes = {p[1] for p in parts}
-        if len(shapes) != 1:
-            return None
-        return ([e for p in parts for e in p[0]],
-                (len(items), *shapes.pop()))
-    if not all(isinstance(v, _NUMBER_TYPES) for v in items):
-        return None
-    return items, (len(items),)
+    # each frame: (its items, the parts read from them so far, the
+    # sequence it reads); a level of numbers is read at once
+    stack: list = [([_plain(v) for v in seq], [], seq)]
+    path = {id(seq)}
+    while True:
+        items, parts, node = stack[-1]
+        if not items or not all(isinstance(v, (list, tuple))
+                                for v in items):
+            if not all(isinstance(v, _NUMBER_TYPES) for v in items):
+                return None
+            got = (items, (len(items),))
+        elif len(parts) < len(items):
+            child = items[len(parts)]
+            if id(child) in path:
+                return None
+            path.add(id(child))
+            stack.append(([_plain(v) for v in child], [], child))
+            continue
+        else:
+            shapes = {p[1] for p in parts}
+            if len(shapes) != 1:
+                return None
+            got = ([e for p in parts for e in p[0]],
+                   (len(items), *shapes.pop()))
+        stack.pop()
+        path.discard(id(node))
+        if not stack:
+            return got
+        stack[-1][1].append(got)
 
 
 def _entries(m) -> "list | None":

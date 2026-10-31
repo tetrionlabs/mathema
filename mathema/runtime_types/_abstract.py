@@ -201,7 +201,8 @@ def abstract_of(value):
     if isinstance(value, dict):
         cols = {}
         for name, col in value.items():
-            vec = abstract_of(col)
+            # a column that is a dict is no vector
+            vec = None if isinstance(col, dict) else abstract_of(col)
             if not isinstance(vec, AbstractVec):
                 return None
             cols[str(name)] = vec

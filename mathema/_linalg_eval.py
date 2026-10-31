@@ -23,6 +23,7 @@ from __future__ import annotations
 import builtins
 import math
 
+from ._walk import Node, rebuild
 from .matrices import _numpy
 
 __all__ = ["FUNCTIONS", "Table", "as_array", "comparable", "from_law",
@@ -169,6 +170,10 @@ def as_array(value):
     if isinstance(value, Table):
         return value
     if isinstance(value, dict):
+        # a column that is itself a dict is no vector, so the dict is
+        # no table
+        if any(isinstance(v, dict) for v in value.values()):
+            return value
         cols = {str(k): (typed if (typed := _typed_column(v)) is not None
                          else as_array(v)) for k, v in value.items()}
         if cols and all(is_array(c) and c.ndim == 1 for c in cols.values()):
@@ -320,17 +325,24 @@ def shown(value):
         lists, numpy numbers as Python numbers, a `Table` as a dict,
         element by element through lists and tuples.
     """
-    np = _numpy()
+    return rebuild(value, _shown_step)
+
+
+def _shown_step(value):
+    """`shown`'s step (`_walk.rebuild`)."""
     if isinstance(value, Table):
-        return {k: shown(v) for k, v in value.items()}
+        keys = list(value)
+        return Node(list(value.values()),
+                    lambda parts: dict(zip(keys, parts)))
     if is_array(value):
-        return shown(value.tolist())
+        value = value.tolist()
+    if isinstance(value, list):
+        return Node(value, list)
+    if isinstance(value, tuple):
+        return Node(value, tuple)
+    np = _numpy()
     if np is not None and isinstance(value, np.generic):
         return value.item()
-    if isinstance(value, list):
-        return [shown(v) for v in value]
-    if isinstance(value, tuple):
-        return tuple(shown(v) for v in value)
     return value
 
 
@@ -726,10 +738,10 @@ def _raw(args):
     if isinstance(a, (list, tuple)):
         def element(v):
             if isinstance(v, (list, tuple)):
-                return [element(x) for x in v]
+                return Node(v, list)
             return math.nan if is_missing(v) else v
         out = np.empty(0, dtype=object)
-        rows = [element(v) for v in a]
+        rows = [rebuild(v, element) for v in a]
         if rows and all(isinstance(r, list) for r in rows):
             out = np.empty((len(rows), len(rows[0])), dtype=object)
             for i, r in enumerate(rows):

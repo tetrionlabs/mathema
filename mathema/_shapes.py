@@ -69,6 +69,47 @@ def observed_shape(value) -> "tuple | None":
         scalar; None for a value with no shape reading (a string, a
         mapping that is not a table, ragged rows).
     """
+    shape = _own_shape(value)
+    if shape is not _COLUMNS:
+        return shape
+    # a dict read by its columns, a column that is a dict read the same
+    # way: (n,) when every column, at every level, is a vector of n
+    stack: list = [(iter(value.values()), set(), value)]
+    path = {id(value)}
+    while stack:
+        it, lengths, node = stack[-1]
+        for col in it:
+            s = _own_shape(col)
+            if s is _COLUMNS:
+                if id(col) in path:
+                    return None
+                path.add(id(col))
+                stack.append((iter(col.values()), set(), col))
+                break
+            if s is None or len(s) != 1:
+                return None
+            lengths.add(s[0])
+        else:
+            stack.pop()
+            path.discard(id(node))
+            if len(lengths) != 1:
+                return None
+            if not stack:
+                return (lengths.pop(),)
+            stack[-1][1].add(lengths.pop())
+    return None
+
+
+#: `_own_shape`'s answer for a dict its runtime type does not read,
+#: whose shape is its columns'
+_COLUMNS = object()
+
+
+def _own_shape(value):
+    """Intent:
+        `observed_shape` for one value, `_COLUMNS` for a dict whose shape
+        is read from its columns.
+    """
     from .domain import is_missing
     from .runtime_types import AbstractMat, AbstractTable, AbstractVec, observe
     if isinstance(value, (str, bytes)):
@@ -95,13 +136,7 @@ def observed_shape(value) -> "tuple | None":
     if isinstance(value, (list, tuple)):
         return _nested_shape(value)
     if isinstance(value, dict):
-        lengths = set()
-        for col in value.values():
-            s = observed_shape(col)
-            if s is None or len(s) != 1:
-                return None
-            lengths.add(s[0])
-        return (lengths.pop(),) if len(lengths) == 1 else None
+        return _COLUMNS
     return None
 
 
@@ -111,33 +146,46 @@ def leaves(value):
     column, a nested list's leaves; a runtime type through its
     adapter. A number is its own one leaf."""
     from .runtime_types import AbstractMat, AbstractTable, AbstractVec, observe
-    if _is_number(value):
-        yield value
-        return
-    seen = observe(value)
-    if isinstance(seen, AbstractVec):
-        yield from seen.values
-        return
-    if isinstance(seen, AbstractMat):
-        for row in seen.rows:
-            yield from row
-        return
-    if isinstance(seen, AbstractTable):
-        for col in seen.columns.values():
-            yield from col.values
-        return
-    if isinstance(value, dict):
-        for col in value.values():
-            yield from leaves(col)
-        return
-    if isinstance(value, (list, tuple)):
-        for v in value:
-            yield from leaves(v)
-        return
-    if hasattr(value, "tolist"):
-        yield from leaves(value.tolist())
-        return
-    yield value
+    stack: list = [(iter((value,)), None)]
+    path: "dict | None" = None
+    while stack:
+        it, node = stack[-1]
+        for v in it:
+            if _is_number(v):
+                yield v
+                continue
+            seen = observe(v)
+            if isinstance(seen, AbstractVec):
+                yield from seen.values
+                continue
+            if isinstance(seen, AbstractMat):
+                for row in seen.rows:
+                    yield from row
+                continue
+            if isinstance(seen, AbstractTable):
+                for col in seen.columns.values():
+                    yield from col.values
+                continue
+            if isinstance(v, dict):
+                inner = iter(v.values())
+            elif isinstance(v, (list, tuple)):
+                inner = iter(v)
+            elif hasattr(v, "tolist"):
+                inner = iter((v.tolist(),))
+            else:
+                yield v
+                continue
+            if path is None:
+                path = {}
+            if id(v) in path:
+                continue
+            path[id(v)] = v
+            stack.append((inner, v))
+            break
+        else:
+            stack.pop()
+            if path is not None and node is not None:
+                path.pop(id(node), None)
 
 
 def fits(shape: tuple, dims: tuple, sizes: "dict | None" = None) -> bool:

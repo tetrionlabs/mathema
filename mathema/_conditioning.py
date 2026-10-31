@@ -40,38 +40,46 @@ import re
 from fractions import Fraction
 
 from ._allowance import RELATIVE, STABILITY_FACTOR, UNIT_ROUNDOFF
+from ._walk import flatten, leaves_of
 
 
 def _numbers(value) -> list:
     """Every finite real number in a value: a number, a list or tuple of
     them (nested), a numpy array."""
     out: list = []
-
-    def collect(v):
-        if isinstance(v, bool):
-            return
-        if isinstance(v, (int, float, Fraction)):
-            try:
-                f = float(v)
-            except OverflowError:
-                return
-            if math.isfinite(f):
-                out.append(f)
-        elif isinstance(v, (list, tuple)):
-            for u in v:
-                collect(u)
-        elif hasattr(v, "ravel"):
-            try:
-                collect(v.ravel().tolist())
-            except Exception:
-                return
-        elif hasattr(v, "tolist"):
-            try:
-                collect(v.tolist())
-            except Exception:
-                return
-    collect(value)
+    for v in leaves_of(value, _held_numbers):
+        if isinstance(v, bool) or not isinstance(v, (int, float, Fraction)):
+            continue
+        try:
+            f = float(v)
+        except OverflowError:
+            continue
+        if math.isfinite(f):
+            out.append(f)
     return out
+
+
+def _held_numbers(v):
+    """Intent:
+        `_numbers`' step (`_walk.leaves_of`): the elements of a list or
+        tuple, or of an array as a flat list; an empty list for an array
+        that cannot be read; None for anything else, a leaf.
+    """
+    if isinstance(v, (bool, int, float, Fraction)):
+        return None
+    if isinstance(v, (list, tuple)):
+        return v
+    if hasattr(v, "ravel"):
+        try:
+            return v.ravel().tolist()
+        except Exception:
+            return []
+    if hasattr(v, "tolist"):
+        try:
+            return v.tolist()
+        except Exception:
+            return []
+    return None
 
 
 def _is_matrix(value) -> bool:
@@ -196,22 +204,51 @@ def _leaves(value, path=()) -> list:
         return []
     if isinstance(value, (int, float, Fraction)):
         return [(path, value)]
+    top = _as_rows(value)
+    if top is None:
+        return []
+    out: list = []
+    stack: list = [(enumerate(top), path, value)]
+    on_path: "dict | None" = None
+    while stack:
+        it, at, node = stack[-1]
+        for k, v in it:
+            if isinstance(v, bool):
+                continue
+            if isinstance(v, (int, float, Fraction)):
+                out.append((at + (k,), v))
+                continue
+            inner = _as_rows(v)
+            if inner is None:
+                continue
+            if on_path is None:
+                on_path = {id(value): value}
+            if id(v) in on_path:
+                continue
+            on_path[id(v)] = v
+            stack.append((enumerate(inner), at + (k,), v))
+            break
+        else:
+            stack.pop()
+            if on_path is not None:
+                on_path.pop(id(node), None)
+    return out
+
+
+def _as_rows(value) -> "list | tuple | None":
+    """A list or tuple as itself, an array as its nested list, None for
+    anything else."""
     if hasattr(value, "tolist") and not isinstance(value, (list, tuple)):
         value = value.tolist()
-    if isinstance(value, (list, tuple)):
-        return [leaf for k, v in enumerate(value)
-                for leaf in _leaves(v, path + (k,))]
-    return []
+    return value if isinstance(value, (list, tuple)) else None
 
 
 def _with_moved(point: dict, moves: dict):
     """`point` with the numbers at the paths in `moves` (param, index
     path) multiplied by `1 + sign * _MOVE`, every number exact."""
-    def rebuild(value, path, param):
-        if hasattr(value, "tolist") and not isinstance(value, (list, tuple)):
+    def number(value, path, param):
+        if hasattr(value, "tolist"):
             value = value.tolist()
-        if isinstance(value, (list, tuple)):
-            return [rebuild(v, path + (k,), param) for k, v in enumerate(value)]
         if isinstance(value, bool) or not isinstance(value, (int, float,
                                                              Fraction)):
             return value
@@ -221,7 +258,37 @@ def _with_moved(point: dict, moves: dict):
             return value
         sign = moves.get((param, path))
         return exact * (1 + sign * _MOVE) if sign and exact else exact
-    return {p: rebuild(v, (), p) for p, v in point.items()}
+
+    def rebuild(value, param):
+        top = _as_rows(value)
+        if top is None:
+            return number(value, (), param)
+        # (elements left, path, the rebuilt list, the container)
+        stack: list = [(enumerate(top), (), [], value)]
+        on_path: "dict | None" = None
+        while True:
+            it, at, done, node = stack[-1]
+            for k, v in it:
+                inner = _as_rows(v)
+                if inner is None:
+                    done.append(number(v, at + (k,), param))
+                    continue
+                if on_path is None:
+                    on_path = {id(value): value}
+                if id(v) in on_path:
+                    done.append(v)
+                    continue
+                on_path[id(v)] = v
+                stack.append((enumerate(inner), at + (k,), [], v))
+                break
+            else:
+                stack.pop()
+                if on_path is not None:
+                    on_path.pop(id(node), None)
+                if not stack:
+                    return done
+                stack[-1][2].append(done)
+    return {p: rebuild(v, p) for p, v in point.items()}
 
 
 def _kappa_mathematics(exact_at, point: dict) -> "float | None":
@@ -286,11 +353,10 @@ def _exact_entries(value) -> "list | None":
         return [Fraction(value)]
     if isinstance(value, (list, tuple)):
         out: list = []
-        for v in value:
-            part = _exact_entries(v)
-            if part is None:
+        for v in flatten(value):
+            if isinstance(v, bool) or not isinstance(v, (int, Fraction)):
                 return None
-            out.extend(part)
+            out.append(Fraction(v))
         return out
     return None
 
@@ -379,20 +445,29 @@ def _computed_entries(value) -> "list | None":
     else (a complex value, a non-finite float)."""
     if hasattr(value, "tolist") and not isinstance(value, (list, tuple)):
         value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        out: list = []
+        for v in leaves_of(value, _as_rows):
+            part = _computed_number(v)
+            if part is None:
+                return None
+            out.append(part)
+        return out
+    part = _computed_number(value)
+    return None if part is None else [part]
+
+
+def _computed_number(value) -> "Fraction | None":
+    """A computed number as the exact Fraction it holds, None for
+    anything else (a complex value, a non-finite float)."""
+    if hasattr(value, "tolist"):
+        value = value.tolist()
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, Fraction)):
-        return [Fraction(value)]
+        return Fraction(value)
     if isinstance(value, float):
-        return [Fraction(value)] if math.isfinite(value) else None
-    if isinstance(value, (list, tuple)):
-        out: list = []
-        for v in value:
-            part = _computed_entries(v)
-            if part is None:
-                return None
-            out.extend(part)
-        return out
+        return Fraction(value) if math.isfinite(value) else None
     return None
 
 

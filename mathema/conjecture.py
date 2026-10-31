@@ -79,6 +79,7 @@ from .symbolic import (mentions_matrix_ops, try_prove, try_prove_matrix,
                        try_prove_raises)
 from .runtime_types import SEQUENCE_KINDS
 from ._signatures import callable_signature
+from ._walk import Node, any_node, leaves_of, rebuild
 
 
 def _numeric_literal(node: ast.AST):
@@ -180,17 +181,20 @@ def _yaml_safe_args(args) -> list:
         replay exactly: numbers pass through, a complex value becomes
         its coordinate spelling, sequences recurse.
     """
-    out = []
-    for v in args:
-        if isinstance(v, complex) and not isinstance(v, (int, float)):
-            # tagged, so a string witness that reads as a complex
-            # number (`"j"`) can never be mistaken for one
-            out.append({"complex": f"{v.real:g}{v.imag:+g}j"})
-        elif isinstance(v, (list, tuple)):
-            out.append(_yaml_safe_args(v))
-        else:
-            out.append(v)
-    return out
+    return rebuild(list(args), _yaml_safe_step)
+
+
+def _yaml_safe_step(v):
+    """`_yaml_safe_args`' step (`_walk.rebuild`): a sequence to walk
+    into, as a list; a complex value as its tagged coordinate spelling;
+    anything else as itself."""
+    if isinstance(v, complex) and not isinstance(v, (int, float)):
+        # tagged, so a string witness that reads as a complex
+        # number (`"j"`) can never be mistaken for one
+        return {"complex": f"{v.real:g}{v.imag:+g}j"}
+    if isinstance(v, (list, tuple)):
+        return Node(v, list)
+    return v
 
 
 _MAX_CORNERS = 64
@@ -1233,6 +1237,7 @@ DEFAULT_TOLERANCE = 1e-9    # this module's own statement dialect (record-schema
                        # `grammar` field), see mathema.data.grammar.GRAMMAR for
                        # the one other grammar in the codebase today.
 
+
 def _declared_rel_tol(cj) -> float:
     """Intent:
         The relative allowance an equality gets on the probe route: none
@@ -1732,13 +1737,20 @@ def _claim_copy(cj: Conjecture) -> Conjecture:
 def _plain(value) -> bool:
     """Whether `value` is built only of strings, numbers, booleans,
     None, and lists, tuples and dicts of those."""
+    return not any_node(value, _unplain_step)
+
+
+def _unplain_step(value):
+    """`_plain`'s step (`_walk.any_node`): True at a value that is not
+    plain data, the elements of a list or tuple or the keys and values
+    of a dict to look into."""
     if value is None or isinstance(value, (str, int, float)):
-        return True
+        return False
     if isinstance(value, (list, tuple)):
-        return all(_plain(v) for v in value)
+        return value
     if isinstance(value, dict):
-        return all(_plain(k) and _plain(v) for k, v in value.items())
-    return False
+        return [x for kv in value.items() for x in kv]
+    return True
 
 
 def _claim_cache_key(*args) -> "str | None":
@@ -7545,23 +7557,18 @@ def _magnitude_corner(args) -> bool:
         underflows although the exact value is finite.
     """
     import math
-    values: list = []
-
-    def collect(v):
-        if isinstance(v, bool):
-            return
-        if isinstance(v, (int, float)):
-            values.append(float(v))
-        elif isinstance(v, (list, tuple, set, frozenset)):
-            for u in v:
-                collect(u)
-        elif hasattr(v, "ravel"):
-            for u in v.ravel().tolist():
-                collect(u)
-        elif hasattr(v, "tolist"):
-            collect(v.tolist())
-    for a in args:
-        collect(a)
+    def opened(v):
+        if isinstance(v, (bool, int, float)):
+            return None
+        if isinstance(v, (list, tuple, set, frozenset)):
+            return v
+        if hasattr(v, "ravel"):
+            return v.ravel().tolist()
+        if hasattr(v, "tolist"):
+            return [v.tolist()]
+        return None
+    values = [float(v) for v in leaves_of(list(args), opened)
+              if isinstance(v, (int, float)) and not isinstance(v, bool)]
     if not values or not all(math.isfinite(v) for v in values):
         return False
     return any(abs(v) >= _CORNER_LARGE or 0 < abs(v) <= _CORNER_SMALL
@@ -8954,14 +8961,17 @@ def _nan_filled(value, fill: float):
     tuple or set (nested), or a float numpy array; anything else as it
     is."""
     import math
-    if isinstance(value, float):
-        return fill if math.isnan(value) else value
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return type(value)(_nan_filled(v, fill) for v in value)
-    if hasattr(value, "dtype") and getattr(value.dtype, "kind", "") == "f":
-        import numpy as np
-        return np.where(np.isnan(value), fill, value)
-    return value
+
+    def step(v):
+        if isinstance(v, float):
+            return fill if math.isnan(v) else v
+        if isinstance(v, (list, tuple, set, frozenset)):
+            return Node(v, type(v))
+        if hasattr(v, "dtype") and getattr(v.dtype, "kind", "") == "f":
+            import numpy as np
+            return np.where(np.isnan(v), fill, v)
+        return v
+    return rebuild(value, step)
 
 
 def _fill_value(bound):
@@ -12625,7 +12635,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         # the claim binds that reached an absence or a hole
         return inputs_missing(point_args) or bool(path_words(point_args))
 
-    def in_a_slot(v) -> bool:
+    def slot_step(v):
         # the argument is missing, or a slot of its vector, matrix or
         # table is; a record's fields are reached by paths instead
         if missing_class(v) is not None:
@@ -12633,11 +12643,14 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         if isinstance(v, dict):
             return False
         if isinstance(v, (list, tuple, set, frozenset)):
-            return any(in_a_slot(x) for x in v)
+            return v
         if hasattr(v, "shape") or type(v).__module__.split(".")[0] in (
                 "pandas", "polars"):
             return inputs_missing([v])
         return False
+
+    def in_a_slot(v) -> bool:
+        return any_node(v, slot_step)
 
     def admitted_hole(point_args) -> bool:
         # a drawn argument holding a hole or absence the claim does not

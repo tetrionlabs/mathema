@@ -47,6 +47,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from ._walk import MISMATCH, leaf_pairs
+
 BEHAVIOURS = ("raises", "drops", "propagates", "converts", "introduces")
 ABSENT, MISSING = "absent", "missing"
 
@@ -466,10 +468,6 @@ def repeats(first: tuple, second: tuple) -> bool:
         return v
 
     def same(x, y) -> bool:
-        if isinstance(x, (list, tuple)) and isinstance(y, (list, tuple)):
-            return len(x) == len(y) and all(same(p, q) for p, q in zip(x, y))
-        if isinstance(x, dict) and isinstance(y, dict):
-            return x.keys() == y.keys() and all(same(x[k], y[k]) for k in x)
         if isinstance(x, float) and isinstance(y, float):
             if math.isnan(x) or math.isnan(y):
                 return math.isnan(x) and math.isnan(y)
@@ -482,7 +480,7 @@ def repeats(first: tuple, second: tuple) -> bool:
             return bool(x == y)
         except Exception:
             return False
-    return same(plain(first[0]), plain(second[0]))
+    return _slot_by_slot(plain(first[0]), plain(second[0]), same)
 
 
 def filled(value, members, fill):
@@ -545,10 +543,6 @@ def _same_output(a, b) -> bool:
         return v
 
     def same(x, y) -> bool:
-        if isinstance(x, (list, tuple)) and isinstance(y, (list, tuple)):
-            return len(x) == len(y) and all(same(p, q) for p, q in zip(x, y))
-        if isinstance(x, dict) and isinstance(y, dict):
-            return x.keys() == y.keys() and all(same(x[k], y[k]) for k in x)
         if isinstance(x, float) and isinstance(y, float) and math.isnan(x) \
                 and math.isnan(y):
             return True
@@ -556,7 +550,22 @@ def _same_output(a, b) -> bool:
             return bool(x == y)
         except Exception:
             return False
-    return same(plain(a), plain(b))
+    return _slot_by_slot(plain(a), plain(b), same)
+
+
+def _slot_by_slot(x, y, same) -> bool:
+    """Intent:
+        Whether two values agree slot by slot: two lists or tuples of
+        one length, or two dicts with the same keys, element by element;
+        any other pair by `same`.
+    """
+    if not isinstance(x, (list, tuple, dict)) \
+            or not isinstance(y, (list, tuple, dict)):
+        return same(x, y)
+    for pair in leaf_pairs(x, y, one_sided="leaf", dicts=True):
+        if pair is MISMATCH or not same(*pair):
+            return False
+    return True
 
 
 def present_value(value):

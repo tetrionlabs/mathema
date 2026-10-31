@@ -186,6 +186,8 @@ import weakref
 from fractions import Fraction
 from typing import NoReturn
 
+from ._walk import STOP, Node, any_node, rebuild
+
 __all__ = ["NotExact", "exact_callee", "exact_twin", "unfaithful"]
 
 #: the names the rewritten body calls for a literal, a division, a
@@ -378,10 +380,8 @@ def _as_computed(value):
         return int(value)
     if _stands_for_float(value):
         return float(value)
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return type(value)(_as_computed(v) for v in value)
-    if isinstance(value, dict):
-        return {_as_computed(k): _as_computed(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset, dict)):
+        return rebuild(value, _computed_step)
     np = sys.modules.get("numpy")
     if np is not None and isinstance(value, np.ndarray) \
             and value.dtype == object:
@@ -390,6 +390,22 @@ def _as_computed(value):
         except (TypeError, ValueError):
             return value
     return value
+
+
+def _computed_step(value):
+    """`_as_computed`'s step (`_walk.rebuild`): a list, tuple, set,
+    frozenset or dict to walk into (a dict's keys and values in turn),
+    anything else as `_as_computed` reads it."""
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return Node(value, type(value))
+    if isinstance(value, dict):
+        return Node([x for kv in value.items() for x in kv], _dict_of_pairs)
+    return _as_computed(value)
+
+
+def _dict_of_pairs(parts: list) -> dict:
+    """A dict from its keys and values in turn."""
+    return dict(zip(parts[0::2], parts[1::2]))
 
 
 def _where(error) -> "tuple | None":
@@ -624,6 +640,16 @@ def _outcome(value):
         module, a builtin function or an enum member by identity; any
         other value as `_Unjudged`, so the runs never agree on it.
     """
+    return rebuild(value, _outcome_step, cycle=_unjudged)
+
+
+def _unjudged(value) -> "_Unjudged":
+    return _Unjudged()
+
+
+def _outcome_step(value):
+    """`_outcome`'s step for one value (`_walk.rebuild`): a tuple, list,
+    array or slice to walk into, or the outcome of anything else."""
     import enum
     np = sys.modules.get("numpy")
     if value is None or isinstance(value, (bool, str, bytes)):
@@ -644,15 +670,17 @@ def _outcome(value):
                     if value.is_Rational else ("x", value))
         return _Unjudged()
     if np is not None and isinstance(value, np.generic):
-        return _outcome(value.item())
+        return _outcome_step(value.item())
     if np is not None and isinstance(value, np.ndarray):
-        return ("a", value.shape,
-                tuple(_outcome(v) for v in value.ravel().tolist()))
+        shape = value.shape
+        return Node(value.ravel().tolist(),
+                    lambda parts: ("a", shape, tuple(parts)))
     if isinstance(value, (tuple, list)):
-        return (type(value).__name__, tuple(_outcome(v) for v in value))
+        name = type(value).__name__
+        return Node(value, lambda parts: (name, tuple(parts)))
     if isinstance(value, slice):
-        return ("slice", _outcome(value.start), _outcome(value.stop),
-                _outcome(value.step))
+        return Node((value.start, value.stop, value.step),
+                    lambda parts: ("slice", *parts))
     if isinstance(value, (type, types.ModuleType, types.BuiltinFunctionType,
                           enum.Enum)):
         return ("id", id(value))
@@ -1741,18 +1769,28 @@ def memo_key(value):
         nan is the same nan), a sympy number by its structure, a tuple
         element by element; None when `value` holds anything else.
     """
+    got = rebuild(value, _memo_step)
+    return None if got is STOP else got
+
+
+def _memo_step(value):
+    """`memo_key`'s step (`_walk.rebuild`): a tuple to walk into, the
+    key of anything else, `STOP` for a value with none."""
     if value is None or isinstance(value, (bool, int, str, Fraction)):
         return (type(value), value)
     if isinstance(value, float):
         return (float, repr(value))
     if isinstance(value, tuple):
-        keys = tuple(memo_key(v) for v in value)
-        return None if any(k is None for k in keys) else (tuple, keys)
+        return Node(value, _tuple_key)
     sympy = sys.modules.get("sympy")
     if sympy is not None and isinstance(value, sympy.Basic) \
             and value.is_number:
         return ("sympy", sympy.srepr(value))
-    return None
+    return STOP
+
+
+def _tuple_key(parts: list) -> tuple:
+    return (tuple, tuple(parts))
 
 
 def _helper(fn):
@@ -1828,14 +1866,21 @@ def _only_raw(value) -> bool:
     """Whether `value` is a float or complex number, or a list or tuple
     of nothing else (a float array included): a result carrying no
     decision taken on its arguments."""
-    np = sys.modules.get("numpy")
+    return not any_node(value, _not_raw_step)
+
+
+def _not_raw_step(value):
+    """`_only_raw`'s step (`_walk.any_node`): True at a value that is
+    not a float or complex number, the elements of a list or tuple to
+    look into."""
     if isinstance(value, (list, tuple)):
-        return all(_only_raw(v) for v in value)
+        return value
+    np = sys.modules.get("numpy")
     if np is not None and isinstance(value, np.ndarray):
-        return value.dtype.kind in "fc"
+        return value.dtype.kind not in "fc"
     if np is not None and isinstance(value, np.generic):
-        return isinstance(value, (np.floating, np.complexfloating))
-    return isinstance(value, (float, complex)) and not isinstance(value, bool)
+        return not isinstance(value, (np.floating, np.complexfloating))
+    return not isinstance(value, (float, complex)) or isinstance(value, bool)
 
 
 #: the comparisons of two operands, by the symbol `decide_symbolic`

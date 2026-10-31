@@ -47,6 +47,8 @@ import textwrap
 import types
 from dataclasses import dataclass, field
 
+from ._walk import any_node
+
 
 @dataclass(frozen=True)
 class Site:
@@ -399,12 +401,20 @@ def _qualified(obj) -> "str | None":
 
 
 def _immutable(value) -> bool:
+    """Whether `value` is an immutable scalar, a range, a frozenset, or
+    a tuple of such values at any depth."""
+    return not any_node(value, _mutable_step)
+
+
+def _mutable_step(value):
+    """`_immutable`'s step (`_walk.any_node`): True at a value that may
+    change, the elements of a tuple to look into."""
     if isinstance(value, (int, float, complex, str, bytes, bool,
                           type(None), range, frozenset)):
-        return True
+        return False
     if isinstance(value, tuple):
-        return all(_immutable(v) for v in value)
-    return False
+        return value
+    return True
 
 
 _CACHE: dict = {}

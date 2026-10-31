@@ -42,6 +42,7 @@ from ._exits import call, exception_name
 from .domain import _as_domain, _set_sentinels, finite_members
 from .probing import ExecutedMissing, LastCall, executed_missing, with_executed
 from .symbolic import ProofResult
+from ._walk import Node, flatten, rebuild
 
 __all__ = ["BRUTE_FORCE_POINT_BUDGET", "brute_force_proof", "ground_proof"]
 
@@ -587,8 +588,24 @@ def _exact_text(value) -> str:
     """An exact value as text: an integer or a ratio (`1/2`), a list
     of them in brackets, a bool as itself."""
     if isinstance(value, (list, tuple)):
-        return "[" + ", ".join(_exact_text(v) for v in value) + "]"
+        return rebuild(value, _exact_text_step, cycle=_loop_text)
     return str(value)
+
+
+def _exact_text_step(value):
+    """`_exact_text`'s step (`_walk.rebuild`)."""
+    if isinstance(value, (list, tuple)):
+        return Node(value, _bracketed)
+    return str(value)
+
+
+def _bracketed(parts: list) -> str:
+    return "[" + ", ".join(parts) + "]"
+
+
+def _loop_text(value) -> str:
+    """A list where it recurs inside itself, as Python prints it."""
+    return "[...]"
 
 
 def _exact_witness_words(at: str, sides, computed) -> dict:
@@ -673,15 +690,7 @@ def _exact_member(value, bound) -> "bool | None":
     from .domain import _as_domain, _sentinel_piece
     dom = _as_domain(bound)
     if dom.dims:
-        leaves: list = []
-
-        def collect(v):
-            if isinstance(v, (list, tuple)):
-                for u in v:
-                    collect(u)
-            else:
-                leaves.append(v)
-        collect(value)
+        leaves = flatten(value)
         element = dataclasses.replace(dom, dims=())
         said = [_exact_member(v, element) for v in leaves]
         return None if any(s is None for s in said) else all(said)

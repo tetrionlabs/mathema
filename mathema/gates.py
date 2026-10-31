@@ -21,6 +21,7 @@ from ._exact_side import F_CALL, f_slot
 from ._math_vocab import MATH_CONSTANTS
 from .records import Probe
 from .runtime_types import SEQUENCE_KINDS
+from ._walk import Node, rebuild
 
 
 def _conjecture_bits():
@@ -1335,13 +1336,22 @@ def _written_exactly(value):
         for idx, v in np.ndenumerate(value):
             out[idx] = _written_exactly(float(v))
         return out
-    if isinstance(value, list):
-        return [_written_exactly(v) for v in value]
-    if isinstance(value, tuple):
-        return tuple(_written_exactly(v) for v in value)
-    if isinstance(value, dict):
-        return {k: _written_exactly(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, dict)):
+        return rebuild(value, _written_step)
     return value
+
+
+def _written_step(value):
+    """`_written_exactly`'s step (`_walk.rebuild`): a list, tuple or
+    dict to walk into, anything else as `_written_exactly` reads it."""
+    if isinstance(value, list):
+        return Node(value, list)
+    if isinstance(value, tuple):
+        return Node(value, tuple)
+    if isinstance(value, dict):
+        keys = list(value)
+        return Node(list(value.values()), lambda parts: dict(zip(keys, parts)))
+    return _written_exactly(value)
 
 
 def _fmt_point(point, names):
@@ -1608,12 +1618,18 @@ def _sides_text(sides, exact: bool) -> str:
     if sides is None:
         return ""
 
-    def shown(v):
+    def step(v):
         if isinstance(v, (list, tuple)):
-            return "[" + ", ".join(shown(u) for u in v) + "]"
+            return Node(v, bracketed)
         if exact and not isinstance(v, float):
             return str(v)
         return _fmt_coordinate(v) if isinstance(v, float) else _fmt_value(v)
+
+    def bracketed(parts):
+        return "[" + ", ".join(parts) + "]"
+
+    def shown(v):
+        return rebuild(v, step, cycle=lambda _: "[...]")
     return f"{shown(sides[0])} vs {shown(sides[1])}"
 
 
