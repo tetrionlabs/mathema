@@ -640,7 +640,18 @@ def _outcome(value):
         module, a builtin function or an enum member by identity; any
         other value as `_Unjudged`, so the runs never agree on it.
     """
+    got = _outcome_step(value)
+    if type(got) is not Node:
+        return got
     return rebuild(value, _outcome_step, cycle=_unjudged)
+
+
+def _tuple_outcome(parts: list) -> tuple:
+    return ("tuple", tuple(parts))
+
+
+def _list_outcome(parts: list) -> tuple:
+    return ("list", tuple(parts))
 
 
 def _unjudged(value) -> "_Unjudged":
@@ -675,6 +686,10 @@ def _outcome_step(value):
         shape = value.shape
         return Node(value.ravel().tolist(),
                     lambda parts: ("a", shape, tuple(parts)))
+    if type(value) is tuple:
+        return Node(value, _tuple_outcome)
+    if type(value) is list:
+        return Node(value, _list_outcome)
     if isinstance(value, (tuple, list)):
         name = type(value).__name__
         return Node(value, lambda parts: (name, tuple(parts)))
@@ -1769,7 +1784,12 @@ def memo_key(value):
         nan is the same nan), a sympy number by its structure, a tuple
         element by element; None when `value` holds anything else.
     """
-    got = rebuild(value, _memo_step)
+    if value is None or isinstance(value, (bool, int, str, Fraction)):
+        return (type(value), value)
+    if isinstance(value, float):
+        return (float, repr(value))
+    got = rebuild(value, _memo_step) if isinstance(value, tuple) \
+        else _memo_step(value)
     return None if got is STOP else got
 
 
