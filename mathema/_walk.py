@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""Walks over a runtime value with an explicit stack.
+
+A value the code under test builds or returns can nest deeper than
+Python's recursion limit (a parsed JSON document, a tree a parser
+builds), and can hold itself. These walks read any depth: each keeps
+its own stack of iterators rather than recursing, and records the
+containers it has entered (by `id`, holding a reference so no id is
+reused while the walk runs) so a container that holds itself is
+entered once. Nothing is allocated for a value that is not a
+container, and the record of entered containers starts only when the
+walk first enters a nested one.
+"""
+from __future__ import annotations
+
+from itertools import repeat
+from typing import Callable, Iterable, Iterator
+
+__all__ = ["CYCLE", "MISMATCH", "Node", "STOP", "any_node", "flatten",
+           "leaf_pairs", "leaves_of", "rebuild"]
+
+
+class _Mark:
+    """A named sentinel."""
+
+    __slots__ = ("name",)
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __repr__(self) -> str:
+        return self.name
+
+
+#: returned by a `rebuild` step to end the whole walk with `STOP`
+STOP = _Mark("STOP")
+#: a `rebuild` cycle policy: the walk ends with `STOP` at a container
+#: that holds itself
+CYCLE = _Mark("CYCLE")
+#: yielded by `leaf_pairs` where the two values' shapes differ
+MISMATCH = _Mark("MISMATCH")
+
+
+class Node:
+    """A container met by `rebuild`: the values to walk into, and how to
+    build the container's result from theirs, in the same order."""
+
+    __slots__ = ("children", "build")
+
+    def __init__(self, children: Iterable, build: Callable) -> None:
+        self.children = children
+        self.build = build
+
+
+def any_node(value, visit: Callable) -> bool:
+    """Intent:
+        Whether some node of `value` is a hit, depth first and in order,
+        stopping at the first. `visit(v)` answers for one node: True for
+        a hit, an iterable of the values to look into for a container,
+        anything false for a leaf that is no hit. A container is looked
+        into once, however often it is reached.
+    """
+    got = visit(value)
+    if got is True:
+        return True
+    if not got:
+        return False
+    stack: list = [iter(got)]
+    seen: "dict | None" = None
+    while stack:
+        for v in stack[-1]:
+            got = visit(v)
+            if got is True:
+                return True
+            if got:
+                if seen is None:
+                    seen = {id(value): value}
+                if id(v) in seen:
+                    continue
+                seen[id(v)] = v
+                stack.append(iter(got))
+                break
+        else:
+            stack.pop()
+    return False
+
+
+def flatten(value, kinds: tuple = (list, tuple)) -> list:
+    """Intent:
+        The leaves of `value` in order, through every container of
+        `kinds`; `[value]` for a value that is not one. A container that
+        holds itself contributes nothing where it recurs inside itself.
+    """
+    if not isinstance(value, kinds):
+        return [value]
+    out: list = []
+    stack: list = [(iter(value), value)]
+    path: "set | None" = None
+    while stack:
+        it, node = stack[-1]
+        for v in it:
+            if isinstance(v, kinds):
+                if path is None:
+                    path = {id(value)}
+                if id(v) in path:
+                    continue
+                path.add(id(v))
+                stack.append((iter(v), v))
+                break
+            out.append(v)
+        else:
+            stack.pop()
+            if path is not None:
+                path.discard(id(node))
+    return out
+
+
+def leaves_of(value, opened: Callable) -> list:
+    """Intent:
+        The leaves of `value` in order: `opened(v)` gives the values a
+        container holds, None for a leaf. A container that holds itself
+        contributes nothing where it recurs inside itself.
+    """
+    top = opened(value)
+    if top is None:
+        return [value]
+    out: list = []
+    stack: list = [(iter(top), value)]
+    path: "dict | None" = None
+    while stack:
+        it, node = stack[-1]
+        for v in it:
+            inner = opened(v)
+            if inner is None:
+                out.append(v)
+                continue
+            if path is None:
+                path = {id(value): value}
+            if id(v) in path:
+                continue
+            path[id(v)] = v
+            stack.append((iter(inner), v))
+            break
+        else:
+            stack.pop()
+            if path is not None:
+                path.pop(id(node), None)
+    return out
+
+
+def rebuild(value, step: Callable, cycle=None):
+    """Intent:
+        `value` rebuilt bottom up, in order: `step(v)` gives a `Node`
+        for a container (its children are rebuilt, then passed as a
+        list to its `build`), `STOP` to end the walk with `STOP`, or the
+        result for a leaf. A container that holds itself is, where it
+        recurs inside itself, kept as it is, or ends the walk with
+        `STOP` when `cycle` is `CYCLE`, or is what `cycle(v)` gives
+        when `cycle` is a function.
+    """
+    got = step(value)
+    if type(got) is not Node:
+        return got
+    stack: list = [(iter(got.children), got.build, [], value)]
+    path: "dict | None" = None
+    while True:
+        it, build, done, node = stack[-1]
+        for v in it:
+            got = step(v)
+            if type(got) is Node:
+                if path is None:
+                    path = {id(value): value}
+                if id(v) in path:
+                    if cycle is CYCLE:
+                        return STOP
+                    done.append(v if cycle is None else cycle(v))
+                    continue
+                path[id(v)] = v
+                stack.append((iter(got.children), got.build, [], v))
+                break
+            if got is STOP:
+                return STOP
+            done.append(got)
+        else:
+            stack.pop()
+            if path is not None:
+                path.pop(id(node), None)
+            built = build(done)
+            if not stack:
+                return built
+            stack[-1][2].append(built)
+
+
+def leaf_pairs(x, y, kinds: tuple = (list, tuple), one_sided: str =
+               "broadcast", strict: bool = True,
+               dicts: bool = False) -> Iterator:
+    """Intent:
+        The pairs of leaves two values hold slot by slot, depth first
+        and in order. Two containers of `kinds` are walked in step:
+        `MISMATCH` stands in for a pair of different lengths when
+        `strict` (otherwise the longer is cut to the shorter). A
+        container against a leaf is, by `one_sided`, walked against
+        that leaf at each element (`"broadcast"`), `MISMATCH`
+        (`"mismatch"`), or itself a pair of leaves (`"leaf"`). With
+        `dicts`, two dicts with the same keys are walked in step in the
+        first's key order, and two dicts with different keys are
+        `MISMATCH`. A pair of containers already walked is not walked
+        again.
+    """
+    stack: list = [iter(((x, y),))]
+    seen: "set | None" = None
+    while stack:
+        for a, b in stack[-1]:
+            ca, cb = isinstance(a, kinds), isinstance(b, kinds)
+            if dicts and not (ca or cb) and isinstance(a, dict) \
+                    and isinstance(b, dict):
+                if a.keys() != b.keys():
+                    yield MISMATCH
+                    continue
+                inner = iter([(a[k], b[k]) for k in a])
+            elif ca and cb:
+                if strict and len(a) != len(b):
+                    yield MISMATCH
+                    continue
+                inner = zip(a, b)
+            elif ca or cb:
+                if one_sided == "leaf":
+                    yield a, b
+                    continue
+                if one_sided == "mismatch":
+                    yield MISMATCH
+                    continue
+                inner = zip(a, repeat(b)) if ca else zip(repeat(a), b)
+            else:
+                yield a, b
+                continue
+            if len(stack) > 1:
+                if seen is None:
+                    seen = set()
+                key = (id(a), id(b))
+                if key in seen:
+                    continue
+                seen.add(key)
+            stack.append(inner)
+            break
+        else:
+            stack.pop()

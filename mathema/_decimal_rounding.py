@@ -33,6 +33,8 @@ import math
 import sys
 from fractions import Fraction
 
+from ._walk import any_node
+
 __all__ = ["REASONS", "ROUNDED", "RoundingWatch", "UNBOUND", "UNSEEN",
            "beyond_rounding", "holds_decimal", "may_touch_decimal",
            "touched_decimal", "watched"]
@@ -361,18 +363,23 @@ def _returned(watch: RoundingWatch, installed: list, frame) -> None:
         return
 
     def unwatched(values) -> bool:
-        for v in values:
-            items = (list(v.values()) if isinstance(v, dict) else list(v)
-                     if isinstance(v, (list, tuple, set, frozenset)) else [v])
-            for item in items:
-                if isinstance(item, functools.partial):
-                    item = [*item.args, *item.keywords.values()]
-                    if unwatched(item):
+        todo = [values]
+        seen: set = set()
+        while todo:
+            for v in todo.pop():
+                items = (list(v.values()) if isinstance(v, dict) else list(v)
+                         if isinstance(v, (list, tuple, set, frozenset))
+                         else [v])
+                for item in items:
+                    if isinstance(item, functools.partial):
+                        if id(item) not in seen:
+                            seen.add(id(item))
+                            todo.append([*item.args,
+                                         *item.keywords.values()])
+                        continue
+                    if isinstance(item, decimal.Context) and not any(
+                            item is c for c in installed):
                         return True
-                    continue
-                if isinstance(item, decimal.Context) and not any(
-                        item is c for c in installed):
-                    return True
         return False
     if unwatched(list(frame.f_locals.values())) or unwatched(
             list(frame.f_globals.values())):
@@ -631,10 +638,19 @@ def holds_decimal(value) -> bool:
     such whatever its type."""
     if isinstance(value, decimal.Decimal):
         return value.is_finite()
-    if isinstance(value, (list, tuple)):
-        return any(holds_decimal(v) for v in value)
-    if isinstance(value, dict):
-        return any(holds_decimal(v) for v in value.values())
+    if not isinstance(value, (list, tuple, dict)):
+        return False
+    return any_node(value, _decimal_or_inside)
+
+
+def _decimal_or_inside(v):
+    """`holds_decimal`'s step for one node (`_walk.any_node`)."""
+    if isinstance(v, decimal.Decimal):
+        return v.is_finite()
+    if isinstance(v, (list, tuple)):
+        return v
+    if isinstance(v, dict):
+        return v.values()
     return False
 
 
