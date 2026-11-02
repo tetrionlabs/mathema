@@ -227,7 +227,11 @@ literal or to one call with literal arguments. Other statements in the
 test, such as `random.seed(0)`, do not keep the assertions after them
 from being read, and neither do autouse fixtures: the claim is decided by
 mathema's own routes, so an assertion that only held because of them
-comes back falsified, as a finding, and is never staged.
+comes back falsified, as a finding, and is never staged. A finding read
+from such a test names the earlier statements in the test
+(`read from: tests/test_auth.py:265, after: auth._write_config({...})`),
+since one of them may be what makes the claim true, and then the function
+is not at fault.
 
 A claim is named after the test and the assertion's place in it:
 `test_<name>_<k>`, `<name>` the test function's name without its `test_`

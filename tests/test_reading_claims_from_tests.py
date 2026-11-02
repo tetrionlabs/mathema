@@ -6,7 +6,7 @@ import textwrap
 
 import pytest
 
-from mathema.claims_from_tests import InferredClaim, Refusal, read_tests
+from mathema.claims_from_tests import InferredClaim, Refusal, earlier_statement_notes, read_tests
 from mathema.conjecture import claim
 
 PRICES = '''
@@ -844,3 +844,72 @@ def test_every_lexicon_row_read_from_a_test_is_what_the_reader_writes(tmp_path):
         demonstrated = {k for fn, keys in lexicon.EXAMPLE_FUNCTIONS.values()
                         if fn.__name__ == fn_name for k in keys}
         assert key in demonstrated, key
+
+
+def test_a_claim_read_after_an_effect_statement_names_every_such_statement_per_source(project):
+    root = project('''\
+        import random
+        import pytest
+        import billing.prices
+        from billing.prices import discounted, safe_sqrt
+
+
+        def test_clean():
+            assert safe_sqrt(9.0) == 3.0
+
+
+        def test_state():
+            np = pytest.importorskip("numpy")
+            assert safe_sqrt(1.0) == 1.0
+            random.seed(0)
+            billing.prices.CONFIG["rate"] = {"tier": [1, 2]}
+            if np:
+                random.shuffle([1, 2])
+            result = discounted(10.0, 0.5)
+            with pytest.raises(ValueError):
+                safe_sqrt(-1.0)
+            assert safe_sqrt(9.0) == 3.0
+            assert result == 5.0
+        ''')
+    assert [(c.law, c.inferred_from, c.after) for c in read(root).claims] == [
+        ("f(9.0) == 3.0",
+         ("tests/test_prices.py::test_clean:8", "tests/test_prices.py::test_state:21"),
+         (("tests/test_prices.py::test_state:21",
+           ("random.seed(0)", "billing.prices.CONFIG['rate'] = {...}", "random.shuffle([...])")),)),
+        ("f(1.0) == 1.0", ("tests/test_prices.py::test_state:13",), ()),
+        ("raises(f(-1.0), ValueError)", ("tests/test_prices.py::test_state:19",),
+         (("tests/test_prices.py::test_state:19",
+           ("random.seed(0)", "billing.prices.CONFIG['rate'] = {...}", "random.shuffle([...])")),)),
+        ("f(10.0, 0.5) == 5.0", ("tests/test_prices.py::test_state:22",),
+         (("tests/test_prices.py::test_state:22",
+           ("random.seed(0)", "billing.prices.CONFIG['rate'] = {...}", "random.shuffle([...])")),)),
+    ]
+
+
+def test_the_notes_for_a_claim_name_the_assertion_and_what_ran_before_it():
+    plain = InferredClaim("m.f", "test_a_1", "f(1) == 1", ("tests/test_m.py::test_a:3",))
+    assert plain.after == ()
+    assert earlier_statement_notes(plain) == ()
+    after = InferredClaim(
+        "m.f", "test_a_1", "f(1) == 1",
+        ("tests/test_m.py::test_a:3", "tests/test_m.py::TestB::test_b:9"),
+        after=(("tests/test_m.py::TestB::test_b:9", ("auth._write_config({...})", "uninstall()")),))
+    assert earlier_statement_notes(after) == (
+        "read from: tests/test_m.py:9, after: auth._write_config({...}); uninstall()",
+        "the test's earlier statement may be what makes the claim true",
+    )
+
+
+def test_a_long_effect_statement_is_cut_to_one_short_line(project):
+    root = project('''\
+        import random
+        from billing.prices import safe_sqrt
+
+
+        def test_long():
+            random.seed("%s")
+            assert safe_sqrt(4.0) == 2.0
+        ''' % ("a" * 200))
+    (_source, (statement,)), = read(root).claims[0].after
+    assert statement == "random.seed('" + "a" * 64 + "..."
+    assert len(statement) == 80

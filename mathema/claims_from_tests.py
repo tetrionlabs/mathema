@@ -30,13 +30,18 @@ class InferredClaim:
     (`test_<testfunc>_<k>`, with `_r<j>` for a parametrize row), `law` the
     claim sentence, and `inferred_from` the assertions it was read from as
     `path::test:line`, in file order. Two assertions that read as the same
-    sentence about the same function give one claim listing both.
+    sentence about the same function give one claim listing both. `after`
+    names, for each of those assertions its test ran effect statements
+    before (a call made for its effect, an attribute or item written),
+    the assertion and those statements in source order. mathema checks the
+    claim without them, so one of them may be what made the assertion true.
     """
 
     key: str
     name: str
     law: str
     inferred_from: tuple[str, ...]
+    after: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -74,6 +79,23 @@ class Staging:
     staged: tuple[InferredClaim, ...]
     findings: tuple[Finding, ...]
     path: str
+
+
+def earlier_statement_notes(claim: InferredClaim) -> tuple[str, ...]:
+    """The lines to print with a claim whose test ran earlier statements.
+
+    Intent:
+        One `read from: <path>:<line>, after: <statements>` line per
+        assertion in `claim.after`, then the line saying what that means;
+        empty for a claim with none.
+    """
+    if not claim.after:
+        return ()
+    lines = []
+    for source, statements in claim.after:
+        place, _, line = source.rpartition(":")
+        lines.append(f"read from: {place.split('::')[0]}:{line}, after: {'; '.join(statements)}")
+    return (*lines, "the test's earlier statement may be what makes the claim true")
 
 
 def read_tests(paths: Iterable[str | os.PathLike[str]], *, root: str = ".") -> Reading:

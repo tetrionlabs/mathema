@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import copy
 import importlib.util
 import os
 import sys
@@ -45,6 +46,7 @@ _RELATIONS = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt:
 _FLIPPED = {"==": "==", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
 _NOT_READ_YET = {ast.Is: "is", ast.IsNot: "is not",
                  ast.In: "in", ast.NotIn: "not in"}
+_STATEMENT_WIDTH = 80
 _APPROX_REL = Decimal("1e-6")
 _APPROX_ABS = Decimal("1e-12")
 
@@ -74,6 +76,7 @@ class _Pending:
     callee: str
     law: str
     exc: str | None = None
+    after: tuple = ()
 
 
 @dataclass
@@ -404,6 +407,60 @@ def _raises_item(stmt: ast.With, imports: dict) -> ast.Call | None:
     return None
 
 
+def _effect_statements(body: list, imports: dict) -> list:
+    """Intent:
+        The statements of a test body, at any depth, that may change the
+        state the code under test reads, as `(line, text)` in source
+        order: a call made for its effect or an attribute or item written.
+        An assertion helper, a `pytest.raises` block, `print` and
+        `pytest.importorskip` are not counted, and neither is a name bound
+        to a call.
+    """
+    found: list = []
+    for stmt in body:
+        if isinstance(stmt, ast.With) and _raises_item(stmt, imports) is not None:
+            continue
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            func = stmt.value.func
+            if (_dotted(func, imports) not in ("pytest.raises", "pytest.importorskip")
+                    and not _callee_leaf(func).startswith("assert")
+                    and _chain_text(func) != "print"):
+                found.append((stmt.lineno, _short_statement(stmt)))
+            continue
+        if isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            if any(isinstance(t, (ast.Attribute, ast.Subscript)) for t in targets):
+                found.append((stmt.lineno, _short_statement(stmt)))
+            continue
+        for part in ("body", "orelse", "finalbody"):
+            found += _effect_statements(getattr(stmt, part, []) or [], imports)
+        for handler in getattr(stmt, "handlers", []) or []:
+            found += _effect_statements(handler.body, imports)
+    return sorted(found, key=lambda item: item[0])
+
+
+class _Abbreviate(ast.NodeTransformer):
+    """Writes a dict, list or set display as `{...}` or `[...]`."""
+
+    def visit_Dict(self, node: ast.Dict) -> ast.AST:
+        return ast.Name(id="{...}")
+
+    def visit_Set(self, node: ast.Set) -> ast.AST:
+        return ast.Name(id="{...}")
+
+    def visit_List(self, node: ast.List) -> ast.AST:
+        return ast.Name(id="[...]") if isinstance(node.ctx, ast.Load) else node
+
+
+def _short_statement(stmt: ast.stmt) -> str:
+    """Intent:
+        A statement on one short line, the values in its containers left
+        out, for naming it beside a claim.
+    """
+    text = ast.unparse(_Abbreviate().visit(copy.deepcopy(stmt)))
+    return text if len(text) <= _STATEMENT_WIDTH else text[:_STATEMENT_WIDTH - 3] + "..."
+
+
 def _test_reason(test, module: _Module, marks: list, row_names: list, imports: dict) -> str | None:
     """Intent:
         The reason none of a test's assertions can be read, or None, in
@@ -439,6 +496,7 @@ def _read_test(test, nodeid: str, module: _Module, marks: list) -> tuple[list, l
     events = list(_events(test.body, imports))
     reason = row_reason or _test_reason(test, module, marks, names, imports)
     testfunc = test.name[len("test_"):] if test.name.startswith("test_") else test.name
+    effects = _effect_statements(test.body, imports)
     bound = _bindings(test, names)
     literals = {name: b for name, b in bound.items()
                 if isinstance(b, tuple) and not isinstance(b[1], ast.Call)}
@@ -468,8 +526,9 @@ def _read_test(test, nodeid: str, module: _Module, marks: list) -> tuple[list, l
             except _NotRead as e:
                 refusals.append(Refusal(nodeid, line, str(e)))
                 break
-            pendings.append(_Pending(nodeid, line, testfunc, k,
-                                     j if many else None, callee, law, exc))
+            pendings.append(_Pending(nodeid, line, testfunc, k, j if many else None,
+                                     callee, law, exc,
+                                     tuple(text for at, text in effects if at < line)))
     return pendings, refusals
 
 
@@ -981,6 +1040,8 @@ def _assemble(pendings: list, refusals: list, root: str) -> Reading:
             got = merged[(key, law)]
             if source not in got[1]:
                 got[1].append(source)
+                if p.after:
+                    got[2].append((source, p.after))
             continue
         name = f"test_{p.test}_{p.k}" + (f"_r{p.row}" if p.row is not None else "")
         base, n = name, 1
@@ -993,9 +1054,10 @@ def _assemble(pendings: list, refusals: list, root: str) -> Reading:
             refusals.append(Refusal(p.nodeid, p.line, f"the sentence `{law}` does not parse: {e}"))
             continue
         taken[key].add(name)
-        merged[(key, law)] = (name, [source])
+        merged[(key, law)] = (name, [source], [(source, p.after)] if p.after else [])
         order.append((key, law))
-    claims = tuple(InferredClaim(key, merged[(key, law)][0], law, tuple(merged[(key, law)][1]))
+    claims = tuple(InferredClaim(key, merged[(key, law)][0], law, tuple(merged[(key, law)][1]),
+                                 tuple(merged[(key, law)][2]))
                    for key, law in order)
     refusals.sort(key=_refusal_order)
     return Reading(claims, tuple(refusals))

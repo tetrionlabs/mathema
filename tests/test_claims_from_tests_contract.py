@@ -12,7 +12,7 @@ def test_the_reading_types_carry_the_fields_other_packages_read():
               for cls in (claims_from_tests.InferredClaim, claims_from_tests.Refusal, claims_from_tests.Reading,
                           claims_from_tests.Finding, claims_from_tests.Staging)}
     assert fields == {
-        "InferredClaim": ["key", "name", "law", "inferred_from"],
+        "InferredClaim": ["key", "name", "law", "inferred_from", "after"],
         "Refusal": ["nodeid", "line", "reason"],
         "Reading": ["claims", "refusals"],
         "Finding": ["claim", "witness", "accept_command"],
