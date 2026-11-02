@@ -2887,6 +2887,8 @@ def cmd_accept(args) -> int:
     if args.intent or args.concepts or args.dismiss_concepts:
         return _accept_context(args, by)
     as_json = getattr(args, "format", "text") == "json"
+    if getattr(args, "witness", None):
+        return _accept_witness_retirement(args, by)
     if getattr(args, "from_key", None):
         return _accept_rename(args, by, as_json)
     if getattr(args, "accept_form_change", False):
@@ -2996,6 +2998,38 @@ def cmd_accept(args) -> int:
             print(f"  - name: {stub['name']}")
             print(f"    statement: \"{stub['statement']}\"")
             print(f"    route: {stub['route']}")
+    return 0
+
+
+def _accept_witness_retirement(args, by) -> int:
+    """Intent:
+        `mathema accept KEY CLAIM --as historical --witness ID`: retire
+        one recorded witness. The write is printed first and nothing
+        happens without a yes.
+    """
+    from .acceptance import (AcceptanceError, apply_witness_retirement,
+                             describe_witness_retirement,
+                             plan_witness_retirement)
+    if args.as_ != "historical":
+        print("cannot accept: --witness only accompanies --as historical")
+        return 2
+    if not args.key or len(args.claims) != 1:
+        print("cannot accept: --witness retires a witness of one claim; name "
+              "the key and one claim")
+        return 2
+    try:
+        plan = plan_witness_retirement(args.root, args.key, args.claims[0],
+                                       args.witness, by=by)
+    except AcceptanceError as e:
+        print(f"cannot accept: {e}")
+        return 2
+    for line in describe_witness_retirement(plan):
+        print(line)
+    if not args.yes and not _confirmed(1):
+        print("nothing written")
+        return 1
+    apply_witness_retirement(plan)
+    print("written.")
     return 0
 
 
@@ -3720,6 +3754,13 @@ def main(argv: list[str] | None = None) -> int:
     pac.add_argument("--accept-form-change", action="store_true",
                      help="with `--from`: rename even though the record's "
                           "form hash differs from the live function's")
+    pac.add_argument("--witness", default=None, metavar="ID",
+                     help="with `--as historical` and one claim: retire that "
+                          "recorded witness instead of the claim. Its id "
+                          "leaves the row and its entry leaves "
+                          ".mathema/witnesses/, so it stops replaying; the "
+                          "row's verdict stays, and git history is the only "
+                          "trace of the entry")
     pac.add_argument("--by", default=None,
                      help="who decided (default: git config user.name)")
     pac.add_argument("--note", default=None, help="free-text rationale")

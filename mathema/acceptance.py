@@ -44,8 +44,9 @@ import subprocess
 from .grammar import split_relation
 from .identity import namespaced_form, same_form
 from .routes import safety_predicates
-from .spec import classify_verdict, write_yaml
-from ._witness import witness_fields
+from .spec import (classify_verdict, load_witnesses, save_witnesses,
+                   write_yaml)
+from ._witness import WITNESSES_FIELD, witness_fields
 
 ACCEPT_AS = ("evidence", "risk", "discovery", "historical", "superseded",
              "trusted", "reconciled")
@@ -690,6 +691,10 @@ def _apply_rename(plan: dict, attestation: "dict | None") -> str:
     write_yaml(plan["new_path"], {new_key: entry},
                header=f"machine record; reconciled {new_key} from {old_key}")
     os.remove(plan["path"])
+    witnesses = load_witnesses(old_key, root)
+    if witnesses:
+        save_witnesses(new_key, witnesses, root)
+        save_witnesses(old_key, {}, root)
     from .locks import _write_locks, load_locks
     locks = load_locks(root)
     if old_key in locks:
@@ -698,6 +703,72 @@ def _apply_rename(plan: dict, attestation: "dict | None") -> str:
     who = ((rec.get("verified_by") or {}).get("key") or plan.get("by")
            or "unpinned")
     return f"reconciled: {old_key} renamed to {new_key} (by {who})"
+
+
+def plan_witness_retirement(root: str, key: str, claim_name: str,
+                            witness: str, by: str | None = None) -> dict:
+    """Intent:
+        What retiring one witness of a claim would write: the id leaves
+        the row, and its entry leaves the witness file unless another row
+        names it. Nothing else about the row changes, its verdict
+        included.
+
+    Raises:
+        UnknownAcceptanceTarget: no such record, claim or witness.
+    """
+    path, doc = _load_record(root, key)
+    entry = doc[key]
+    row = next((c for c in entry.get("claims") or []
+                if c.get("name") == claim_name), None)
+    if row is None:
+        raise UnknownAcceptanceTarget(f"no claim {claim_name!r} in {key!r}")
+    if witness not in ((row.get("meta") or {}).get(WITNESSES_FIELD) or []):
+        raise UnknownAcceptanceTarget(
+            f"{claim_name!r} in {key!r} names no witness {witness!r}")
+    others = any(witness in ((c.get("meta") or {}).get(WITNESSES_FIELD) or [])
+                 for c in entry.get("claims") or [] if c is not row)
+    return {"root": root, "key": key, "claim": claim_name, "witness": witness,
+            "path": path, "doc": doc, "row": row, "by": by,
+            "deletes_entry": not others}
+
+
+def describe_witness_retirement(plan: dict) -> list:
+    """Intent:
+        The lines a person reads before a witness is retired.
+    """
+    filed = load_witnesses(plan["key"], plan["root"]).get(plan["witness"])
+    lines = [f"retire witness {plan['witness']} of {plan['key']} "
+             f"{plan['claim']}" + (f", by {plan['by']}" if plan["by"] else "")]
+    lines.append(f"  entry: {filed}")
+    lines.append("  it stops replaying, and git history is its only trace"
+                 if plan["deletes_entry"] else
+                 "  it stops replaying for this claim; another row still "
+                 "names its entry")
+    return lines
+
+
+def apply_witness_retirement(plan: dict) -> None:
+    """Intent:
+        Retire one witness under the same human gate as an acceptance.
+    """
+    from . import auth
+    attestation = auth.require_human(
+        f"accept --as historical --witness {plan['witness']}")
+    auth.enforce_policy(attestation, plan["root"])
+    meta = plan["row"].get("meta") or {}
+    remaining = [w for w in meta[WITNESSES_FIELD] if w != plan["witness"]]
+    if remaining:
+        meta[WITNESSES_FIELD] = remaining
+    else:
+        del meta[WITNESSES_FIELD]
+    if plan["deletes_entry"]:
+        filed = load_witnesses(plan["key"], plan["root"])
+        filed.pop(plan["witness"], None)
+        save_witnesses(plan["key"], filed, plan["root"])
+    entry = plan["doc"][plan["key"]]
+    _restamp_integrity(entry)
+    write_yaml(plan["path"], plan["doc"],
+               header=f"machine record; retired witness {plan['witness']}")
 
 
 def _is_equivalence(row: "dict | None") -> bool:
