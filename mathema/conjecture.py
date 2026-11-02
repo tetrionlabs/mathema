@@ -1249,13 +1249,6 @@ DEFAULT_TOLERANCE = 1e-9    # this module's own statement dialect (record-schema
                        # `grammar` field), see mathema.data.grammar.GRAMMAR for
                        # the one other grammar in the codebase today.
 
-#: why a claim is undecided where Python's own recursion limit stopped
-#: the engine comparing or reading a value: a limit of mathema, not a
-#: fact about the code
-ENGINE_DEPTH_LIMIT = ("a value here nests deeper than Python's recursion "
-                      "limit lets mathema compare or read it, so the claim "
-                      "is undecided: a limit of the engine, not of the code")
-
 
 def _declared_rel_tol(cj) -> float:
     """Intent:
@@ -6450,14 +6443,6 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                                note=f"{ctx.note}; no evaluable inputs: "
                                     f"{refused}".lstrip("; "),
                                meta={"mathema.probe_gap": "input-synthesis"})
-            except RecursionError:
-                # Python itself could not compare or read a value this
-                # deep (the code's own raises are outcomes of its calls,
-                # never seen here): a limit of the engine, not a fact
-                # about the code
-                probed = Probe(cj.name, ctx.statement, "unknown",
-                               route="probe", note=f"{ctx.note}; "
-                               f"{ENGINE_DEPTH_LIMIT}".lstrip("; "))
             # a miss of derive's reconstruction falsifies, on every route,
             # only where the code run at its point fails the claim exactly
             not_a_witness = (

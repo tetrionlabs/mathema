@@ -3,9 +3,7 @@
 """mathema reads a value at any depth the code can build: every walk it
 makes over an argument, a returned value or a claim side keeps its own
 stack, so a value nested past Python's recursion limit is read to the
-bottom, and a value that holds itself is read once. Where Python itself
-cannot compare two values, the claim is undecided with a reason naming
-the engine's limit, never falsified and never a crash."""
+bottom, and a value that holds itself is read once."""
 from __future__ import annotations
 
 import math
@@ -18,7 +16,7 @@ from mathema import _allowance, _brute_force, _conditioning, _examine
 from mathema import _exact_body, _exact_side, _linalg_eval, _missing_policy
 from mathema import _shapes, gates, matrices, probing
 from mathema import conjecture
-from mathema.conjecture import ENGINE_DEPTH_LIMIT, check_conjectures, claim
+from mathema.conjecture import check_conjectures, claim
 
 #: deeper than any recursion over the value could go
 DEPTH = sys.getrecursionlimit() + 200
@@ -106,8 +104,10 @@ def test_a_value_read_as_the_computation_held_it_keeps_its_depth():
     assert bottom(_exact_body._as_computed(nested(Fraction(1, 4)))) == 0.25
     assert _exact_body._only_raw(nested(0.5)) is True
     assert _exact_body._only_raw(nested(1)) is False
-    key = _exact_body.memo_key(nested(1, kind=tuple))
-    assert key is not None
+    assert _exact_body.memo_key(nested(1, 60, kind=tuple)) is not None
+    # a key nested deeper than `_MEMO_DEPTH` is not kept: Python hashes
+    # a key by recursing
+    assert _exact_body.memo_key(nested(1, kind=tuple)) is None
     assert _exact_body.memo_key(nested([1], kind=tuple)) is None
     def innermost(outcome):
         while isinstance(outcome, tuple) and outcome[0] == "list":
@@ -154,24 +154,6 @@ def test_a_value_that_holds_itself_is_read_once():
     held: dict = {"a": None}
     held["self"] = held
     assert probing.inputs_missing([held]) is True
-
-
-def nest_dicts(n: int) -> dict:
-    value: object = 1.0
-    for _ in range(n):
-        value = {"k": value}
-    return value  # type: ignore[return-value]
-
-
-def test_where_python_cannot_compare_the_claim_is_undecided(monkeypatch):
-    def too_deep(*args, **kwargs):
-        raise RecursionError("maximum recursion depth exceeded in "
-                             "comparison")
-    monkeypatch.setattr(conjecture, "relation_within", too_deep)
-    (row,) = check_conjectures(nest_dicts, [
-        claim("for n in {3}, f(n) == f(n)", route="probe")])
-    assert row.verdict == "unknown", (row.verdict, row.note)
-    assert ENGINE_DEPTH_LIMIT in row.note
 
 
 @pytest.mark.parametrize("relation, verdict", [("==", "proven"),
