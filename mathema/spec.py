@@ -797,6 +797,9 @@ def integrity_checksum(entry: dict) -> str:
                   "domain": c.get("domain"),
                   "superseded_by": c.get("superseded_by"),
                   "accepted": _acceptance_summary(c)}
+        witnesses = (c.get("meta") or {}).get("mathema.witnesses")
+        if witnesses:
+            fields["witnesses"] = witnesses
         return f"{section}|" + json.dumps(fields, sort_keys=True,
                                           default=str)
 
@@ -1087,7 +1090,6 @@ def record(ex, key: str | None = None, root: str = ".",
     # checksum covers) is unchanged from what is already on disk, keep the
     # prior lineage date and commit, so re-adjudicating an unchanged record
     # leaves the file byte-identical and produces no git diff
-    new_integrity = integrity_checksum(spec)
     prior = None
     if os.path.exists(path):
         import yaml
@@ -1095,6 +1097,8 @@ def record(ex, key: str | None = None, root: str = ".",
             prior = (yaml.safe_load(open(path)) or {}).get(key)
         except Exception:
             prior = None
+    file_witnesses(key, spec, prior, root)
+    new_integrity = integrity_checksum(spec)
     prior_lineage = (prior or {}).get("lineage") or {}
     prior_stamp = ((prior or {}).get("identity") or {}).get("integrity")
     if prior is not None and prior_stamp and integrity_matches(
@@ -1111,6 +1115,82 @@ def record(ex, key: str | None = None, root: str = ".",
     out = write_yaml(path, {key: spec},
                      header=f"machine record; binds to form {ex.facts.form}")
     return out
+
+
+def witnesses_dir(root: str = ".") -> str:
+    return os.path.join(root, ".mathema", "witnesses")
+
+
+def witnesses_path(key: str, root: str = ".") -> str:
+    """The file holding `key`'s witnesses."""
+    return os.path.join(witnesses_dir(root), record_file_name(key))
+
+
+def load_witnesses(key: str, root: str = ".") -> dict:
+    """Intent:
+        `key`'s witnesses by id; nothing when it has no file, or a file
+        that does not read as one, which leaves each row naming an id to
+        say that the file does not hold it.
+    """
+    import yaml
+    try:
+        with open(witnesses_path(key, root), encoding="utf-8") as fh:
+            doc = yaml.load(fh.read(), Loader=_SAFE_LOADER)
+        found = doc[key]["witnesses"]
+    except (OSError, yaml.YAMLError, KeyError, TypeError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def save_witnesses(key: str, witnesses: dict, root: str = ".") -> None:
+    """Intent:
+        Write `key`'s witness file, or remove it when none is left.
+    """
+    path = witnesses_path(key, root)
+    if witnesses:
+        write_yaml(path, {key: {"witnesses": witnesses}},
+                   header="recorded witnesses; each id is the hash of its "
+                          "entry")
+    elif os.path.exists(path):
+        os.remove(path)
+
+
+def file_witnesses(key: str, spec: dict, prior: "dict | None",
+                   root: str = ".") -> None:
+    """Intent:
+        Move a fresh record's witnesses to `key`'s witness file. Each row
+        then names, in `mathema.witnesses`, every id its prior row named,
+        the entries of a prior row from before the file, and the witness
+        this run found; entries already on file stay as they are.
+    """
+    from ._witness import ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD, witness_id
+    prior_rows = {c.get("name"): c.get("meta") or {}
+                  for c in (prior or {}).get("claims") or []
+                  if isinstance(c, dict)}
+    filed = load_witnesses(key, root)
+    before = dict(filed)
+    for c in spec.get("claims") or []:
+        if not isinstance(c, dict):
+            continue
+        meta = dict(c.get("meta") or {})
+        was = prior_rows.get(c.get("name"), {})
+        ids = list(was.get(WITNESSES_FIELD) or [])
+        for source in (was, meta):
+            args = source.get(ARGS_FIELD)
+            if not args:
+                continue
+            types = source.get(TYPES_FIELD) or "py/1"
+            wid = witness_id(args, types)
+            filed.setdefault(wid, {"types": types, "args": args})
+            ids.append(wid)
+        for field in (ARGS_FIELD, TYPES_FIELD):
+            meta.pop(field, None)
+        if ids:
+            meta[WITNESSES_FIELD] = list(dict.fromkeys(ids))
+        if ids or c.get("meta"):
+            c["meta"] = meta
+    if filed != before:
+        save_witnesses(key, filed, root)
 
 
 def save_verified_entry(key: str, entry: dict, root: str = ".") -> str:
@@ -1320,6 +1400,7 @@ def _apply_verdict_history(spec: dict, key: str, path: str) -> None:
                       for c in prior_claims if c.get("name")}
     except Exception:
         return
+    from ._witness import UNREADABLE_FIELD
     for c in spec.get("claims") or []:
         # the last-supported pointer survives every rewrite: set when a
         # supported verdict is left behind, carried forward otherwise,
@@ -1333,6 +1414,10 @@ def _apply_verdict_history(spec: dict, key: str, path: str) -> None:
             c["meta"] = meta0
         prev = prior.get(c.get("name"))
         if prev is None or prev == c.get("verdict"):
+            continue
+        if UNREADABLE_FIELD in (c.get("meta") or {}):
+            # a witness this version could not read says nothing about
+            # the claim
             continue
         meta = dict(c.get("meta") or {})
         meta["mathema.previous_verdict"] = prev
@@ -2466,28 +2551,48 @@ def entry_claims(entry: dict, default_grammar: str = "mathema") -> list:
     return claims
 
 
-def attach_recorded_pins(conjectures: list, verified_entry: dict | None) -> None:
+def attach_recorded_pins(conjectures: list, verified_entry: dict | None,
+                         root: str = ".", key: "str | None" = None) -> None:
     """Intent:
-        Wire each declared claim's recorded counterexample (the
-        structured `mathema.counterexample_args` a past falsification
-        stored) into `Conjecture.pins`, so re-adjudication replays the
-        exact point that broke it before any fresh sampling, the bug
-        path's contract: the old counterexample becomes a claim that
-        must now pass.
+        Wire each declared claim's recorded witnesses (the entries its
+        row's `mathema.witnesses` names in `key`'s witness file, and the
+        `mathema.counterexample_args` of a row from before that file)
+        into `Conjecture.pins`, so re-adjudication replays the exact
+        points that broke it before any fresh sampling, the bug path's
+        contract: the old counterexample becomes a claim that must now
+        pass, on every run until a person retires it.
     """
     if not verified_entry:
         return
-    from ._witness import ARGS_FIELD, TYPES_FIELD
-    stored = {}
+    from ._witness import ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD, witness_id
+    filed = load_witnesses(key, root) if key is not None else {}
+    stored: dict = {}
     for c in verified_entry.get("claims") or []:
         meta = c.get("meta") or {}
-        if c.get("name") and meta.get(ARGS_FIELD):
-            stored[c["name"]] = {"args": meta[ARGS_FIELD],
-                                 "types": meta.get(TYPES_FIELD)}
+        name = c.get("name")
+        if not name:
+            continue
+        pins = stored.setdefault(name, [])
+        if meta.get(ARGS_FIELD):
+            pins.append({"args": meta[ARGS_FIELD],
+                         "types": meta.get(TYPES_FIELD)})
+        for wid in meta.get(WITNESSES_FIELD) or []:
+            entry = filed.get(wid)
+            if not isinstance(entry, dict) or "args" not in entry:
+                pins.append({"unreadable": (
+                    f"the row names the witness {wid}, which the witness "
+                    f"file does not hold")})
+            elif witness_id(entry["args"], entry.get("types")) != wid:
+                pins.append({"unreadable": (
+                    f"the witness {wid} no longer matches its id: its entry "
+                    f"was edited")})
+            else:
+                pins.append({"args": entry["args"],
+                             "types": entry.get("types")})
     for cj in conjectures:
-        pin = stored.get(cj.name)
-        if pin:
-            cj.pins = list(cj.pins or []) + [pin]
+        pins = stored.get(cj.name)
+        if pins:
+            cj.pins = list(cj.pins or []) + pins
 
 
 def _chain_text(cj) -> str:

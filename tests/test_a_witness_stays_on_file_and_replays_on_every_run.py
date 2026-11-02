@@ -135,7 +135,7 @@ def test_a_row_from_before_the_file_replays_and_moves_to_it(tmp_path):
 
 def test_a_series_witness_replays_as_the_drawn_type_with_its_index(tmp_path):
     source = ("import pandas as pd\ndef keep(x: pd.Series) -> float:\n"
-              "    if x.size == 1 and float(x.iloc[0]) == 3.141592651 \\\n"
+              "    if x.size == 1 and abs(float(x.iloc[0]) - 3.141592651) < 1e-6 \\\n"
               "            and isinstance(x.index, pd.DatetimeIndex):\n"
               "        return -1.0\n    return 1.0%s\n")
     pytest.importorskip("pandas")

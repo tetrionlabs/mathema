@@ -27,22 +27,34 @@ rebuild the value (same type, same repr), the whole argument is
 `{mathema.encoded: "opaque", type: ..., repr: ...}`, kept and shown and
 never replayed.
 
-`mathema.counterexample_types` names the vocabulary the entries are read
-in: `py/1`, also the reading of a record that names none.
+A record keeps these in `.mathema/witnesses/<key>.yaml`, one entry per
+witness under an id taken from its content, `{types: "py/1", args: [...]}`,
+and a claim's row lists its ids in `mathema.witnesses`. `types` names the
+vocabulary the entries are read in. A row from before that file holds the
+same entries in `mathema.counterexample_args`, and any
+`mathema.counterexample_types` beside them, which reads as `py/1` when it
+is absent.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib
+import json
 
 from ._walk import Node, rebuild
 
 __all__ = ["ARGS_FIELD", "ENCODED", "TAGGED_LEVELS", "TYPES_FIELD",
-           "UnreadableWitness", "VOCABULARY", "complex_from", "is_opaque",
-           "recorded_args", "replayed_argument", "require_known_vocabulary",
-           "witness_fields", "witness_meta"]
+           "UNREADABLE_FIELD", "UnreadableWitness", "VOCABULARY",
+           "WITNESSES_FIELD", "complex_from", "is_opaque", "recorded_args",
+           "replayed_argument", "require_known_vocabulary", "unreplayed_note",
+           "witness_fields", "witness_id", "witness_meta"]
 
 ARGS_FIELD = "mathema.counterexample_args"
 TYPES_FIELD = "mathema.counterexample_types"
+#: a row's list of witness ids
+WITNESSES_FIELD = "mathema.witnesses"
+#: on a row left undecided by a witness it could not read: what that was
+UNREADABLE_FIELD = "mathema.witness_unreadable"
 #: the key marking an argument's entry as encoded
 ENCODED = "mathema.encoded"
 #: the type vocabulary this version writes and reads
@@ -76,10 +88,10 @@ class _NotStated(Exception):
 
 def witness_meta(args) -> dict:
     """Intent:
-        The record fields of a falsifying argument tuple: each argument's
-        entry and the vocabulary they are read in.
+        The `meta` a falsified claim carries until the record files it:
+        each argument's entry.
     """
-    return {ARGS_FIELD: recorded_args(args), TYPES_FIELD: VOCABULARY}
+    return {ARGS_FIELD: recorded_args(args)}
 
 
 def witness_fields(meta: dict) -> dict:
@@ -87,9 +99,35 @@ def witness_fields(meta: dict) -> dict:
         The witness fields a record's `meta` holds, to carry them to
         another row together; nothing when it holds no witness.
     """
-    if not meta.get(ARGS_FIELD):
-        return {}
-    return {k: meta[k] for k in (ARGS_FIELD, TYPES_FIELD) if k in meta}
+    return {k: meta[k] for k in (ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD)
+            if meta.get(k)}
+
+
+def witness_id(args: list, types: "str | None" = None) -> str:
+    """Intent:
+        A witness's id: `w` and the first 16 hex digits of the SHA-256 of
+        its vocabulary and entries as JSON, so the same witness has the
+        same id on every run and an edited entry no longer matches it.
+    """
+    text = json.dumps([types or VOCABULARY, args], ensure_ascii=True,
+                      default=repr)
+    return "w" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def unreplayed_note(pins, args) -> "str | None":
+    """Intent:
+        The sentence a verdict carries when a witness is opaque: each one's
+        type and repr, kept and not replayed. None when none is.
+    """
+    entries = [e for pin in pins or () for e in pin.get("args") or ()
+               if isinstance(pin, dict)]
+    entries += list(args or ())
+    shown = list(dict.fromkeys(f"{e.get('type')}: {e.get('repr')}"
+                               for e in entries if is_opaque(e)))
+    if not shown:
+        return None
+    return ("a recorded witness was not replayed, since no call rebuilds it ("
+            + "; ".join(shown) + ")")
 
 
 def recorded_args(args) -> list:

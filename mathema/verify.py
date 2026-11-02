@@ -242,6 +242,8 @@ def _carry_recorded_verdicts(probes, path: str, key: str) -> None:
                & set(c.get("meta") or {})}
     rows = {c.get("name"): c for c in entry.get("claims") or []}
     for p in probes:
+        if "mathema.witness_unreadable" in (p.meta or {}):
+            continue
         if classify_verdict(stored.get(p.name) or "") == "invalidated":
             p.verdict = stored[p.name]
             p.meta = {**(p.meta or {}), **{
@@ -2168,7 +2170,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
         # declared claims only: verify never adjudicates suggestions
         # (an empty declared set means no claims, not "go conjecture")
         from .spec import attach_recorded_pins
-        attach_recorded_pins(claims, verified_entry or None)
+        attach_recorded_pins(claims, verified_entry or None, root, key)
         premises = stub_premises
         if premise_cycles.get(key):
             premises = {**stub_premises,

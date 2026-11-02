@@ -80,9 +80,11 @@ from .symbolic import (mentions_matrix_ops, try_prove, try_prove_matrix,
 from .runtime_types import SEQUENCE_KINDS
 from ._signatures import callable_signature
 from ._walk import Node, any_node, flatten, leaves_of, rebuild
-from ._witness import (ENCODED, UnreadableWitness, complex_from, is_opaque,
+from ._witness import (ARGS_FIELD, ENCODED, UNREADABLE_FIELD,
+                       UnreadableWitness, complex_from, is_opaque,
                        recorded_args, replayed_argument,
-                       require_known_vocabulary, witness_meta)
+                       require_known_vocabulary, unreplayed_note,
+                       witness_meta)
 from itertools import chain
 
 
@@ -477,6 +479,8 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None) -> list:
     """
     out = []
     for pin in cj.pins or []:
+        if isinstance(pin, dict) and pin.get("unreadable"):
+            raise UnreadableWitness(pin["unreadable"])
         stored = pin.get("args") if isinstance(pin, dict) else None
         if not isinstance(stored, list) or len(stored) != arity:
             continue
@@ -5798,6 +5802,10 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         # structured fields beside it are the same claim for machines.
         from .grammar import domain_bound_to_json
         from .spec import canonical_claim_text
+        unreplayed = unreplayed_note(getattr(cj, "pins", None),
+                                     (probe.meta or {}).get(ARGS_FIELD))
+        if unreplayed and unreplayed not in (probe.note or ""):
+            probe.note = f"{probe.note or ''}; {unreplayed}".lstrip("; ")
         implied, implied_resolution = _implied_bindings(
             cj, fn, {p2: k for p2, k in kinds.items()
                      if p2 not in (cj.domain or {}) and p2 not in domain})
@@ -6495,7 +6503,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             except UnreadableWitness as refused:
                 probed = Probe(cj.name, ctx.statement, "unknown",
                                route="probe",
-                               note=f"{ctx.note}; {refused}".lstrip("; "))
+                               note=f"{ctx.note}; {refused}".lstrip("; "),
+                               meta={UNREADABLE_FIELD: str(refused)})
             # a miss of derive's reconstruction falsifies, on every route,
             # only where the code run at its point fails the claim exactly
             not_a_witness = (
