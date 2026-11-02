@@ -66,16 +66,16 @@ class Node:
 def any_node(value, visit: Callable) -> bool:
     """Intent:
         Whether some node of `value` is a hit, depth first and in order,
-        stopping at the first. `visit(v)` answers for one node: True for
-        a hit, an iterable of the values to look into for a container,
-        anything false for a leaf that is no hit. Past `SHALLOW` levels
-        a container is looked into once, however often it is reached.
+        stopping at the first. `visit(v)` answers for one node: an
+        iterable of the values to look into for a container, otherwise
+        whether the node is a hit, as anything with a truth value (a
+        numpy bool included). Past `SHALLOW` levels a container is
+        looked into once, however often it is reached.
     """
     got = visit(value)
-    if got is True:
-        return True
-    if not got:
-        return False
+    if got is True or got is False or got is None \
+            or not hasattr(got, "__iter__"):
+        return bool(got)
     stack: list = [iter(got)]
     seen: "dict | None" = None
     while stack:
@@ -83,15 +83,20 @@ def any_node(value, visit: Callable) -> bool:
             got = visit(v)
             if got is True:
                 return True
-            if got:
-                if seen is not None and id(v) in seen:
-                    continue
-                if len(stack) > SHALLOW:
-                    if seen is None:
-                        seen = {}
-                    seen[id(v)] = v
-                stack.append(iter(got))
-                break
+            if got is False or got is None:
+                continue
+            if not hasattr(got, "__iter__"):
+                if got:
+                    return True
+                continue
+            if seen is not None and id(v) in seen:
+                continue
+            if len(stack) > SHALLOW:
+                if seen is None:
+                    seen = {}
+                seen[id(v)] = v
+            stack.append(iter(got))
+            break
         else:
             stack.pop()
     return False

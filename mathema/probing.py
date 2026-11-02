@@ -1213,9 +1213,9 @@ def _nan_step(value):
     if isinstance(value, bool):
         return False
     if isinstance(value, float):
-        return value != value
+        return bool(value != value)
     if isinstance(value, complex):
-        return value.real != value.real or value.imag != value.imag
+        return bool(value.real != value.real or value.imag != value.imag)
     if isinstance(value, (list, tuple)):
         return value
     if hasattr(value, "dtype") and hasattr(value, "shape"):
