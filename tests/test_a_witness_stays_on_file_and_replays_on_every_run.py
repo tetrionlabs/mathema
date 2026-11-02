@@ -238,3 +238,80 @@ def test_a_witness_nothing_can_rebuild_says_so_on_the_verdict(tmp_path):
     assert "not replayed" in row["note"] and "Unbuildable()" in row["note"]
     (wid,) = row["meta"]["mathema.witnesses"]
     assert _file(tmp_path)[wid]["args"][0]["type"] == "funcs.Unbuildable"
+
+
+def _accept(root, *args):
+    script = ("import sys; from mathema.cli import main; "
+              f"sys.exit(main({['accept', *args, '--root', str(root), '--yes']!r}))")
+    return subprocess.run([sys.executable, "-c", script], cwd=str(root),
+                          capture_output=True, text=True, env=_env())
+
+
+def _falsified_with_a_witness(root):
+    _project(root, _fixed())
+    _inject(root, [RARE_POINT])
+    _rerun(root, _rare_bug())
+    (wid,) = _row(root)["meta"]["mathema.witnesses"]
+    return wid
+
+
+def test_retiring_a_witness_deletes_it_and_it_replays_no_more(tmp_path):
+    wid = _falsified_with_a_witness(tmp_path)
+    run = _accept(tmp_path, KEY, "c", "--as", "historical", "--witness", wid)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert wid not in _file(tmp_path)
+    row = _row(tmp_path)
+    assert "mathema.witnesses" not in row["meta"]
+    assert row["verdict"] == "falsified"
+    assert "historical" not in _record(tmp_path, KEY)
+    _rerun(tmp_path, _rare_bug(" + 0.0"))
+    assert _row(tmp_path)["verdict"] == "holds"
+
+
+def test_retiring_one_witness_leaves_the_others(tmp_path):
+    wid = _falsified_with_a_witness(tmp_path)
+    entry = _record(tmp_path, KEY)
+    _inject(tmp_path, [4.25])
+    _rerun(tmp_path, _rare_bug(" + 0.0"))
+    ids = _row(tmp_path)["meta"]["mathema.witnesses"]
+    assert wid in ids and len(ids) == 2, (ids, entry)
+    assert _accept(tmp_path, KEY, "c", "--as", "historical",
+                   "--witness", wid).returncode == 0
+    remaining = _row(tmp_path)["meta"]["mathema.witnesses"]
+    assert remaining == [i for i in ids if i != wid]
+    assert list(_file(tmp_path)) == remaining
+
+
+def test_a_witness_another_row_names_stays_on_file(tmp_path):
+    wid = _falsified_with_a_witness(tmp_path)
+    entry = _record(tmp_path, KEY)
+    entry["claims"].append({"name": "other", "statement": "f(x) >= 0",
+                            "verdict": "holds",
+                            "meta": {"mathema.witnesses": [wid]}})
+    save_verified_entry(KEY, entry, root=str(tmp_path))
+    assert _accept(tmp_path, KEY, "c", "--as", "historical",
+                   "--witness", wid).returncode == 0
+    assert wid in _file(tmp_path)
+
+
+@pytest.mark.parametrize("args, says", [
+    (["c", "--as", "historical", "--witness", "wnope"], "wnope"),
+    (["nosuch", "--as", "historical", "--witness", "wnope"], "nosuch"),
+    (["c", "--as", "risk", "--witness", "wnope"], "--as historical"),
+    (["c", "d", "--as", "historical", "--witness", "wnope"], "one claim"),
+], ids=["no such witness", "no such claim", "another kind", "two claims"])
+def test_a_retirement_that_names_nothing_is_refused(tmp_path, args, says):
+    _falsified_with_a_witness(tmp_path)
+    before = _file(tmp_path)
+    run = _accept(tmp_path, KEY, *args)
+    assert run.returncode != 0
+    assert says in run.stdout + run.stderr
+    assert _file(tmp_path) == before
+
+
+def test_the_row_stays_true_to_its_checksum_after_a_retirement(tmp_path):
+    wid = _falsified_with_a_witness(tmp_path)
+    assert _accept(tmp_path, KEY, "c", "--as", "historical",
+                   "--witness", wid).returncode == 0
+    entry = _record(tmp_path, KEY)
+    assert integrity_checksum(entry) == entry["identity"]["integrity"]
