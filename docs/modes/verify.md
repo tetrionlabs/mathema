@@ -415,21 +415,40 @@ verdicts flipped, which claims were added, removed or reconciled), and
 
 ## How a record holds a counterexample
 
-A falsified claim's `meta` stores the arguments that broke it, so a later
-run can replay that exact point before it draws any others. A witness
-replays while it lies in the domain the claim states now, and one outside
-a narrowed claim no longer counts against it.
-
-`mathema.counterexample_args` holds one entry per argument, and
-`mathema.counterexample_types` names the vocabulary those entries are read
-in. An entry takes one of three forms. It is plain yaml where that replays
-the argument exactly:
+A falsified claim's row keeps its readable `counterexample` and lists its
+witnesses by id in `mathema.witnesses`. The points themselves live in
+`.mathema/witnesses/<key>.yaml`, committed beside the record:
 
 ```yaml
-mathema.counterexample_args:
+funcs.settle:
+  witnesses:
+    w3f1c9a07b2d84e16:
+      types: "py/1"
+      args:
+        - -5.0
+```
+
+Every later run replays a row's witnesses before it draws any other point,
+and the row keeps them after the claim holds, so a bug that comes back is
+caught at the point that broke the claim. A witness counts only as a member
+of the domain the claim states now, with the claim's type. To retire one, run
+`mathema accept KEY CLAIM --as historical --witness ID`
+([`mathema accept`](accept.md)).
+
+An id is the first 16 hex digits of the SHA-256 of the entry, so the same
+point has the same id on every run and an entry edited by hand no longer
+matches it. The ids on a row are under its integrity checksum; the file's
+entries answer to their ids, and neither makes a record stale. A row written
+before this file holds its entries in `mathema.counterexample_args`, which
+still replays and moves to the file the next time the row is recorded.
+
+`args` holds one entry per argument, in one of four forms. An entry is plain
+yaml where that replays the argument exactly:
+
+```yaml
+args:
   - - 1.5
     - 2.5
-mathema.counterexample_types: "py/1"
 ```
 
 It is `tagged` where plain yaml would lose something and the value nests at
@@ -439,7 +458,7 @@ that is not a string or that reads as one of these tags. This one is
 `[(1, 2.0), [1+2j], {"b": 1, "a": 2}]`:
 
 ```yaml
-mathema.counterexample_args:
+args:
   - mathema.encoded: "tagged"
     value:
       - tuple:
@@ -448,7 +467,6 @@ mathema.counterexample_args:
       - - complex: "1+2j"
       - b: 1
         a: 2
-mathema.counterexample_types: "py/1"
 ```
 
 It is `nodes` past 16 levels, and at any depth for a value that holds itself
@@ -458,7 +476,7 @@ one, so the last row is the argument and `repeat` stands for that many rows
 alike. This one is a list nested 1,500 levels deep around `1.5`:
 
 ```yaml
-mathema.counterexample_args:
+args:
   - mathema.encoded: "nodes"
     nodes:
       - list:
@@ -467,15 +485,54 @@ mathema.counterexample_args:
         row:
           list:
             - at: -1
-mathema.counterexample_types: "py/1"
 ```
 
-A dict argument that has the key `mathema.encoded` is itself tagged, so that
-key always marks an encoded entry. A claim whose recorded witness is in a
-form or a vocabulary this version does not read comes back `unknown`, with a
-note naming what it could not read.
+A value the vocabulary has no word for, in a tagged entry or a node row, is a
+recorded call: a dotted path and arguments that are entries themselves. Replay
+resolves the path and calls it on that data, and no text is evaluated. A path
+that reaches the system is refused. This one is a `pandas.Series` with its
+index:
 
-The vocabulary is `py/1`, and a record that names none is read as `py/1`:
+```yaml
+args:
+  - mathema.encoded: "tagged"
+    value:
+      construct: "pandas.Series"
+      args:
+        - - 0.0
+      kwargs:
+        index:
+          mathema.encoded: "tagged"
+          value:
+            construct: "pandas.DatetimeIndex"
+            args:
+              - - "2020-01-01T00:00:00"
+            kwargs:
+              freq: "B"
+              name: null
+        dtype: "float64"
+        name: null
+```
+
+mathema rebuilds each call when it records it and compares the type and the
+repr. Where they differ the whole argument is `opaque`, its type and repr kept
+and shown, and it is never replayed. The verdict's note says so:
+
+```yaml
+args:
+  - mathema.encoded: "opaque"
+    type: "funcs.Unbuildable"
+    repr: "Unbuildable()"
+```
+
+A dict argument that has the key `mathema.encoded` or `construct` is itself
+tagged, so those keys always mark an encoded entry. A claim whose recorded
+witness is in a form or a vocabulary this version does not read, or whose entry
+is missing or edited, comes back `unknown` with a note naming what it could not
+read. The entry stays as it was, and the claim does not become `invalidated`.
+
+`types` names the vocabulary the entries are read in. It is `py/1`, and an
+entry or a row that names none is read as `py/1`:
 
 | Type | Meaning |
 |---|---|
@@ -488,8 +545,6 @@ The vocabulary is `py/1`, and a record that names none is read as `py/1`:
 | `list` | sequence |
 | `tuple` | fixed sequence, distinct from `list` |
 | `dict` | keys of any listed type, in order |
-
-A value of any other type is written as its text and replays as that string.
 
 ## `--status`: the fresh/stale report
 

@@ -97,9 +97,8 @@ the three declared claims):
       counterexample: "(-5): -5.0 vs 0"
       route: "probe"
       # ...
-        mathema.counterexample_args:
-          - -5.0
-        mathema.counterexample_types: "py/1"
+        mathema.witnesses:
+          - w3f1c9a07b2d84e16
       # ...
     - name: "symmetric_in_sign"
       statement: "for x in [-5.0, 5.0] : float|missing, f(x) = f(-x)"
@@ -108,16 +107,16 @@ the three declared claims):
       counterexample: "(-5): -5.0 vs 5.0"
       route: "probe"
       # ...
-        mathema.counterexample_args:
-          - -5.0
-        mathema.counterexample_types: "py/1"
+        mathema.witnesses:
+          - w3f1c9a07b2d84e16
 ```
 
 Look at the third one. `negative_exposure_negative` **holds**, and it
 holds for a bad reason: `return x` really is negative for negative `x`.
 A wrong belief and a buggy implementation agreed with each other, which
 is exactly how a bug survives review. The counterexamples are stored
-structurally, not just as display text, which matters in a moment.
+structurally in `.mathema/witnesses/`, not just as display text, which
+matters in a moment.
 
 ## 2. Fix the code
 

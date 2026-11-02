@@ -27,6 +27,7 @@ and `--concepts` accept the function's stated intent and concept tags.
 | `--all` | with `--as reconciled` and no key: reconcile every record whose checksum no longer matches, in one act |
 | `--from OLD_KEY` | with `--as reconciled`: rename `OLD_KEY`'s record to `KEY`, for a function that moved (see [moved functions](#moved-functions-as-reconciled-from)) |
 | `--accept-form-change` | with `--from`: rename even though the record's form hash differs from the live function's |
+| `--witness ID` | with `--as historical` and one claim: retire that recorded witness instead of the claim |
 | `--by` | who decided (default: `git config user.name`) |
 | `--note` | free-text rationale, kept in the record |
 | `--yes` | skip the confirmation prompt (for scripted use by a human; never wire this into agent tooling) |
@@ -223,6 +224,17 @@ and accepted as history: the row leaves the live claims for the
 append-only `historical:` section, carrying the git commit its last
 supported adjudication was stamped with. It stops gating and never
 resurrects.
+
+With `--witness ID` and one claim, it retires that one recorded witness
+instead of the claim:
+
+```
+mathema accept mypkg.mod.fn claim_name --as historical --witness w3f1c9a07b2d84e16
+```
+
+The id leaves the row and the entry leaves `.mathema/witnesses/`, unless another
+row names it, so the point stops replaying. The row's verdict stays, and git
+history is the only trace of the entry.
 
 ## `--as superseded`
 

@@ -315,3 +315,17 @@ def test_the_row_stays_true_to_its_checksum_after_a_retirement(tmp_path):
                    "--witness", wid).returncode == 0
     entry = _record(tmp_path, KEY)
     assert integrity_checksum(entry) == entry["identity"]["integrity"]
+
+
+def test_a_renamed_record_takes_its_witnesses_along(tmp_path):
+    wid = _falsified_with_a_witness(tmp_path)
+    source = (tmp_path / "funcs.py").read_text().replace("def keep",
+                                                         "def kept")
+    (tmp_path / "funcs.py").write_text(source)
+    run = _accept(tmp_path, "funcs.kept", "--as", "reconciled", "--from", KEY,
+                  "--accept-form-change")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _file(tmp_path) == {}
+    moved = yaml.safe_load((tmp_path / ".mathema" / "witnesses"
+                            / "funcs.kept.yaml").read_text())
+    assert wid in moved["funcs.kept"]["witnesses"]
