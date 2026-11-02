@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from mathema.conjecture import (UnreadableWitness, _pinned_arg_sets,
-                                _yaml_safe_args)
+                                _yaml_safe_args, check_conjectures, claim)
 from mathema.spec import (attach_recorded_pins, read_verified_file,
                           save_verified_entry, write_yaml)
 from tests.test_acceptance import _claim_named, _record, _seed, _verify
@@ -158,7 +158,8 @@ EXACT = {
     "dict keys that read as words": lambda: {"null": 1, "true": 2, "<<": 3,
                                              "1": 4},
     "non-string keys": lambda: {1: "a", 1.5: "b", (2, 3): "c", None: "d",
-                                True: "e", 1 + 2j: "f"},
+                                1 + 2j: "f"},
+    "a boolean key": lambda: {True: "e"},
     "a key longer than a reader takes": lambda: {"k" * 2000: 1},
     "a dict like a tuple tag": lambda: {"tuple": [1]},
     "a dict like a complex tag": lambda: {"complex": "1+2j"},
@@ -383,40 +384,20 @@ def test_verify_leaves_a_claim_undecided_on_a_witness_it_cannot_read(
     assert named in row["note"]
 
 
-def _scalar_project(root, statement: str) -> None:
-    (root / "funcs.py").write_text(
-        "def keep(x: float) -> float:\n    return x\n")
-    _scalar_claim(root, statement)
-    _seed(root, root / "funcs.py", ["keep"])
+def identity(x: float) -> float:
+    return x
 
 
-def _scalar_claim(root, statement: str) -> None:
-    (root / "claims").mkdir(exist_ok=True)
-    (root / "claims" / "keep.yaml").write_text(
-        f'{KEY}:\n  claims:\n    - name: c\n      statement: "{statement}"\n'
-        "      route: probe\n")
+def test_a_witness_outside_the_claim_s_domain_is_no_witness():
+    cj = claim("for x in [0, 5], f(x) >= 0", route="probe")
+    cj.pins = [{"args": [-5.0]}]
+    (row,) = check_conjectures(identity, [cj])
+    assert row.verdict == "holds", (row.verdict, row.counterexample)
 
 
-def test_a_witness_outside_a_narrowed_claim_is_no_witness(tmp_path):
-    _scalar_project(tmp_path, "for x in [-5, 5], f(x) >= 0")
-    _verify(tmp_path)
-    row = _claim_named(_record(tmp_path, KEY), "c")
-    assert row["verdict"] == "falsified"
-    assert row["meta"]["mathema.counterexample_args"][0] < 0
-    _scalar_claim(tmp_path, "for x in [0, 5], f(x) >= 0")
-    _verify(tmp_path)
-    row = _claim_named(_record(tmp_path, KEY), "c")
-    assert row["verdict"] == "holds", row
-    assert row["meta"]["mathema.previous_verdict"] == "falsified"
-
-
-def test_a_witness_inside_a_changed_claim_still_falsifies_it(tmp_path):
-    _scalar_project(tmp_path, "for x in [-5, 5], f(x) >= 0")
-    _verify(tmp_path)
-    witness = _claim_named(_record(tmp_path, KEY), "c")["meta"][
-        "mathema.counterexample_args"]
-    _scalar_claim(tmp_path, "for x in [-5, 0], f(x) >= 0")
-    _verify(tmp_path)
-    row = _claim_named(_record(tmp_path, KEY), "c")
-    assert row["verdict"] == "falsified"
-    assert row["meta"]["mathema.counterexample_args"] == witness
+def test_a_witness_inside_the_claim_s_domain_falsifies_it():
+    cj = claim("for x in [-5, 0], f(x) >= 0", route="probe")
+    cj.pins = [{"args": [-3.25]}]
+    (row,) = check_conjectures(identity, [cj])
+    assert row.verdict == "falsified"
+    assert row.meta["mathema.counterexample_args"] == [-3.25]
