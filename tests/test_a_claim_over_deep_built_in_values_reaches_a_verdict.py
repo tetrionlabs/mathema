@@ -171,3 +171,84 @@ def test_a_witness_too_deep_to_print_is_summarised_and_its_record_writes():
     record = {**claim_row(row), "meta": row.meta}
     yaml.safe_dump(record)
     json.dumps(record, default=str)
+
+
+class Boom:
+    """A value whose own `==` raises."""
+
+    def __eq__(self, other):
+        raise ValueError("boom")
+
+    __hash__ = object.__hash__
+
+    def __repr__(self):
+        return "Boom()"
+
+
+def test_tuples_of_different_lengths_compare_their_shared_elements_first():
+    # Python's tuple `==` compares elements up to the shorter length
+    # before it reads the lengths, so an element that raises is reached
+    short, longer = (Boom(),), (Boom(), 2)
+    with pytest.raises(ValueError):
+        short == longer  # noqa: B015
+    with pytest.raises(ValueError):
+        equal(deep(short, 60_000), deep(longer, 60_000))
+    assert equal(deep((1,), 60_000), deep((1, 2), 60_000)) is False
+    assert equal(deep((1,), 60_000), deep((2, 2), 60_000)) is False
+
+
+def test_lists_and_dicts_of_different_lengths_are_unequal_at_once():
+    # a list or dict `==` reads the lengths first
+    assert equal(deep([Boom()], 60_000), deep([Boom(), 2], 60_000)) is False
+    assert equal(deep({"a": Boom()}, 60_000),
+                 deep({"a": Boom(), "b": 2}, 60_000)) is False
+
+
+#: deep enough that Python's own `==` reaches its recursion limit on
+#: every supported version, so the comparison is mathema's own walk
+WALKED = 50_000
+
+
+@pytest.fixture(scope="module")
+def chains():
+    """Two separate chains, WALKED deep, per kind of container, each
+    with its bottom slot open: `(top, set_bottom)`."""
+    built = {}
+    for kind in (list, tuple, dict):
+        pair = []
+        for _ in range(2):
+            if kind is tuple:
+                cell: list = [None]
+                value: object = (cell,)
+                for _ in range(WALKED - 2):
+                    value = (value,)
+                pair.append((value, cell.__setitem__))
+            elif kind is list:
+                cell = [None]
+                value = cell
+                for _ in range(WALKED - 1):
+                    value = [value]
+                pair.append((value, cell.__setitem__))
+            else:
+                slot: dict = {"k": None}
+                value = slot
+                for _ in range(WALKED - 1):
+                    value = {"k": value}
+                pair.append((value, lambda _i, v, s=slot: s.update(k=v)))
+        built[kind] = pair
+    return built
+
+
+@pytest.mark.parametrize("kind", [list, tuple, dict], ids=lambda k: k.__name__)
+def test_each_pinned_pair_compares_as_python_does_when_walked(kind, chains):
+    (top_a, put_a), (top_b, put_b) = chains[kind]
+    for k, a in enumerate(SHALLOW):
+        b = SHALLOW[(k + 1) % len(SHALLOW)]
+        for x, y in ((a, a), (a, b)):
+            put_a(0, x)
+            put_b(0, y)
+            wrapped = (lambda v: [[v]]) if kind is list else (
+                (lambda v: (([v],),)) if kind is tuple else
+                (lambda v: {"k": {"k": v}}))
+            assert mathema_says(top_a, top_b) == python_says(
+                wrapped(x), wrapped(y)), (kind, x, y)
