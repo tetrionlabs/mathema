@@ -13,14 +13,20 @@ it parses.
 
 Supported shapes:
 
-- `assert f(lits) == lit`, either side, as a ground claim;
+- `assert f(lits) == lit` and `!=`, either side, as a ground claim;
 - `assert f(lits) == pytest.approx(lit)` as `abs(f(lits) - lit) <= t`,
   `t` the absolute allowance pytest computes at that expected value;
-- `<`, `<=`, `>`, `>=` against a literal;
+- `<`, `<=`, `>`, `>=` against a literal, and a chain of them running one
+  way (`0 <= f(x) <= 1`);
 - `with pytest.raises(E): f(lits)` and `pytest.raises(E, f, *lits)` as
-  `raises(f(lits), E)`;
+  `raises(f(lits), E)`, with or without `match=`;
+- a name the test binds once to such a call (`r = f(1)`, then
+  `assert r == 2`);
 - each literal `pytest.mark.parametrize` row, its values put in place of
   the argument names.
+
+Sentences are written call-first (`f(x) > 0` for `0 < f(x)`) and chains
+ascending, so an assertion and its mirror are one claim.
 """
 from __future__ import annotations
 
@@ -29,18 +35,16 @@ import builtins
 import importlib.util
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
 from .claims_from_tests import InferredClaim, Reading, Refusal
 
 _SKIPPED_DIRS = frozenset({"__pycache__", "node_modules", "site-packages", "venv"})
-_RELATIONS = {ast.Eq: "==", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
-_NOT_READ_YET = {ast.NotEq: "!=", ast.Is: "is", ast.IsNot: "is not",
+_RELATIONS = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+_FLIPPED = {"==": "==", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
+_NOT_READ_YET = {ast.Is: "is", ast.IsNot: "is not",
                  ast.In: "in", ast.NotIn: "not in"}
-_SETUP_HOOKS = frozenset({"setup_module", "setup_function", "setup_method",
-                          "setup_class", "setUp", "setUpClass", "setup"})
-_HARMLESS_MODULE_CALLS = ("sys.path.", "pytest.importorskip", "pytest.register_assert_rewrite")
 _APPROX_REL = Decimal("1e-6")
 _APPROX_ABS = Decimal("1e-12")
 
@@ -78,8 +82,6 @@ class _Module:
 
     imports: dict = field(default_factory=dict)
     defined: set = field(default_factory=set)
-    state: tuple | None = None
-    autouse: tuple | None = None
     package: str | None = None
 
 
@@ -92,13 +94,11 @@ def read(paths, root: str = ".") -> Reading:
     root = os.path.abspath(root)
     pendings: list = []
     refusals: list = []
-    conftests: dict = {}
     for full in _test_files(paths, root):
         rel = _relative(full, root)
         with open(full, encoding="utf-8") as fh:
             source = fh.read()
-        autouse = _autouse_fixtures(full, root, conftests)
-        got_pending, got_refused = read_source(source, rel, _package_of(full), autouse)
+        got_pending, got_refused = read_source(source, rel, _package_of(full))
         pendings += got_pending
         refusals += got_refused
     return _assemble(pendings, refusals, root)
@@ -143,44 +143,11 @@ def _package_of(full: str) -> str | None:
     return ".".join(parts) or None
 
 
-def _autouse_fixtures(full: str, root: str, cache: dict) -> tuple | None:
-    """Intent:
-        The first autouse fixture a `conftest.py` between `root` and the
-        test file's folder defines, as `(path, line, name)`, or None.
-    """
-    folders: list = []
-    d = os.path.dirname(full)
-    while True:
-        folders.insert(0, d)
-        if os.path.abspath(d) == root or os.path.dirname(d) == d:
-            break
-        d = os.path.dirname(d)
-    for folder in folders:
-        conftest = os.path.join(folder, "conftest.py")
-        if conftest not in cache:
-            cache[conftest] = None
-            if os.path.isfile(conftest):
-                try:
-                    with open(conftest, encoding="utf-8") as fh:
-                        tree = ast.parse(fh.read())
-                except (SyntaxError, ValueError, OSError):
-                    tree = None
-                if tree is not None:
-                    hit = _first_autouse(tree.body, _module_imports(tree.body, None))
-                    if hit is not None:
-                        cache[conftest] = (_relative(conftest, root), *hit)
-        if cache[conftest] is not None:
-            return cache[conftest]
-    return None
-
-
-def read_source(source: str, rel: str, package: str | None,
-                autouse: tuple | None = None) -> tuple[list, list]:
+def read_source(source: str, rel: str, package: str | None) -> tuple[list, list]:
     """Intent:
         The pending claims and refusals one test file's source gives:
-        `rel` is its path as named in node ids, `package` its dotted
-        package for relative imports, and `autouse` an autouse fixture
-        from a `conftest.py` that reaches its tests.
+        `rel` is its path as named in node ids, and `package` its
+        dotted package for relative imports.
     """
     try:
         tree = ast.parse(source)
@@ -190,20 +157,13 @@ def read_source(source: str, rel: str, package: str | None,
     module = _Module(imports=_module_imports(tree.body, package), package=package)
     module.defined = {s.name for s in tree.body
                       if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
-    module.state = _module_state(tree.body, module.imports)
-    own = _first_autouse(tree.body, module.imports)
-    module.autouse = autouse or (None if own is None else (rel, *own))
     marks = _module_marks(tree.body, module.imports)
     pendings: list = []
     refusals: list = []
     for test, nodeid, cls in _tests(tree, rel):
         class_reason = None
         if cls is not None:
-            hook = _first_autouse(cls.body, module.imports)
-            if hook is not None:
-                class_reason = f"an autouse fixture runs before the test ({rel}:{hook[0]} {hook[1]})"
-            else:
-                class_reason = _decorator_reason(cls.decorator_list, module.imports, on_class=True)
+            class_reason = _decorator_reason(cls.decorator_list, module.imports, on_class=True)
         p, r = _read_test(test, nodeid, module, marks + [class_reason])
         pendings += p
         refusals += r
@@ -276,59 +236,6 @@ def _dotted(node: ast.AST, imports: dict) -> str | None:
 def _chain_text(node: ast.AST) -> str:
     """The source spelling of a name or attribute chain."""
     return ast.unparse(node)
-
-
-def _module_state(body: list, imports: dict) -> tuple | None:
-    """Intent:
-        The first top-level statement of a test module that may change
-        the state the code under test reads, when imported: a call made
-        for its effect, or an assignment to an attribute or item; as
-        `(line, text)`, or None. Adjusting `sys.path` and skipping on a
-        missing import are not counted.
-    """
-    for stmt in body:
-        text = None
-        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
-            callee = _dotted(stmt.value.func, imports) or _chain_text(stmt.value.func)
-            if not callee.startswith(_HARMLESS_MODULE_CALLS):
-                text = ast.unparse(stmt)
-        elif isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            if any(isinstance(t, (ast.Attribute, ast.Subscript)) for t in targets):
-                text = ast.unparse(stmt)
-        if text is not None:
-            return stmt.lineno, text
-    return None
-
-
-def _is_fixture_decorator(dec: ast.AST, imports: dict) -> bool | None:
-    """Intent:
-        None when `dec` is not `pytest.fixture`; otherwise whether it is
-        an autouse fixture.
-    """
-    target = dec.func if isinstance(dec, ast.Call) else dec
-    if _dotted(target, imports) not in ("pytest.fixture", "_pytest.fixtures.fixture"):
-        return None
-    if isinstance(dec, ast.Call):
-        for kw in dec.keywords:
-            if kw.arg == "autouse" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
-                return True
-    return False
-
-
-def _first_autouse(body: list, imports: dict) -> tuple | None:
-    """Intent:
-        The first autouse fixture or setup hook defined in `body`, as
-        `(line, name)`, or None.
-    """
-    for stmt in body:
-        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        if stmt.name in _SETUP_HOOKS:
-            return stmt.lineno, stmt.name
-        if any(_is_fixture_decorator(d, imports) for d in stmt.decorator_list):
-            return stmt.lineno, stmt.name
-    return None
 
 
 def _mark_name(dec: ast.AST, imports: dict) -> str | None:
@@ -524,8 +431,7 @@ def _test_reason(test, module: _Module, marks: list, row_names: list, imports: d
     """Intent:
         The reason none of a test's assertions can be read, or None, in
         this order: an async test, its decorators, its class's or
-        module's marks, fixtures it takes, an autouse fixture that
-        reaches it, and module state its module changes when imported.
+        module's marks, and fixtures it takes as arguments.
     """
     if isinstance(test, ast.AsyncFunctionDef):
         return "an async test is not read"
@@ -541,13 +447,6 @@ def _test_reason(test, module: _Module, marks: list, row_names: list, imports: d
     fixtures = [p for p in params if p not in row_names]
     if fixtures:
         return f"the test takes fixtures ({', '.join(fixtures)}); test-backed claims are not read yet"
-    if module.autouse is not None:
-        path, line, name = module.autouse
-        return f"an autouse fixture runs before the test ({path}:{line} {name})"
-    if module.state is not None:
-        line, text = module.state
-        return (f"the test module runs `{text}` (line {line}) when imported, "
-                f"which may change what it returns")
     return None
 
 
@@ -564,7 +463,7 @@ def _read_test(test, nodeid: str, module: _Module, marks: list) -> tuple[list, l
     reason = row_reason or _test_reason(test, module, marks, names, imports)
     changes = _state_changes(test.body, imports)
     testfunc = test.name[len("test_"):] if test.name.startswith("test_") else test.name
-    ctx = _Context(imports, module.defined, local - set(names))
+    ctx = _Context(imports, module.defined, local - set(names), _bindings(test, names))
     pendings: list = []
     refusals: list = []
     for k, (stmt, block) in enumerate(events, start=1):
@@ -587,7 +486,7 @@ def _read_test(test, nodeid: str, module: _Module, marks: list) -> tuple[list, l
                 refusals.append(Refusal(nodeid, line, prefix + row_why))
                 continue
             try:
-                callee, law, exc = _read_event(stmt, ctx, mapping or {})
+                callee, law, exc = _read_event(stmt, replace(ctx, line=line), mapping or {})
             except _RowNotRead as e:
                 refusals.append(Refusal(nodeid, line, prefix + str(e)))
                 continue
@@ -602,11 +501,14 @@ def _read_test(test, nodeid: str, module: _Module, marks: list) -> tuple[list, l
 @dataclass(frozen=True)
 class _Context:
     """The names a test sees: imports, the module's own definitions,
-    and the names its body binds."""
+    the names its body binds, what `_bindings` makes of them, and the
+    line of the assertion being read."""
 
     imports: dict
     defined: set
     local: set
+    bound: dict
+    line: int = 0
 
 
 def _read_event(stmt: ast.stmt, ctx: _Context, row: dict) -> tuple:
@@ -655,14 +557,13 @@ def _read_event(stmt: ast.stmt, ctx: _Context, row: dict) -> tuple:
 def _raises_exception(call: ast.Call, ctx: _Context) -> str:
     """Intent:
         The dotted name of the one exception type a `pytest.raises`
-        call names (a builtin by its bare name).
+        call names (a builtin by its bare name). A `match=` pattern on
+        the message is not part of the claim, which states the type.
 
     Raises:
-        _NotRead: a `match=`, a tuple of types, or a type the test
-            module defines or does not import.
+        _NotRead: a tuple of types, or a type the test module defines
+            or does not import.
     """
-    if any(kw.arg == "match" for kw in call.keywords):
-        raise _NotRead("pytest.raises with match= states the message, which a claim does not state")
     exc = call.args[0] if call.args else next(
         (kw.value for kw in call.keywords if kw.arg == "expected_exception"), None)
     if exc is None:
@@ -684,43 +585,156 @@ def _raises_exception(call: ast.Call, ctx: _Context) -> str:
 def _read_assert(test: ast.expr, ctx: _Context, row: dict) -> tuple:
     """Intent:
         `(callee, law, None)` for an `assert` of a comparison between a
-        call to the function and a literal (or `pytest.approx` of one).
+        call to the function and literals: one relation (or
+        `pytest.approx` of one literal), or a chain running one way. A
+        name the test bound once to a call stands for that call. The
+        sentence is written call-first, and a descending chain
+        ascending, so an assertion and its mirror read as one sentence.
     """
     if not isinstance(test, ast.Compare):
         raise _NotRead("the assertion is not a comparison")
-    if len(test.ops) > 1:
-        raise _NotRead("a chained comparison is not read yet")
-    op = type(test.ops[0])
-    if op in _NOT_READ_YET:
-        raise _NotRead(f"`{_NOT_READ_YET[op]}` is not read yet")
-    relation = _RELATIONS[op]
-    left, right = test.left, test.comparators[0]
-    approx_left, approx_right = _is_approx(left, ctx), _is_approx(right, ctx)
-    if approx_left or approx_right:
-        if relation != "==":
-            raise _NotRead(f"pytest.approx with `{relation}` is not read")
-        call, approx = (right, left) if approx_left else (left, right)
-        if approx_left and approx_right:
-            raise _NotRead("both sides are pytest.approx")
-        _require_call_side(call, ctx)
-        callee, text = _call_text(call, ctx, row)
-        expected, tol = _approx_terms(approx, ctx, row)
-        sub = f"({expected})" if expected.startswith("-") else expected
-        return callee, f"abs({text} - {sub}) <= {tol}", None
-    left_calls, right_calls = _has_call(left), _has_call(right)
-    if left_calls and right_calls:
+    for op in test.ops:
+        if type(op) in _NOT_READ_YET:
+            raise _NotRead(f"`{_NOT_READ_YET[type(op)]}` is not read yet")
+    parts = [test.left, *test.comparators]
+    relations = [_RELATIONS[type(op)] for op in test.ops]
+    if any(_is_approx(p, ctx) for p in parts):
+        return _read_approx(parts, relations, ctx, row)
+    if len(parts) > 2:
+        return _read_chain(parts, relations, ctx, row)
+    sides = [_unbind(p, ctx) for p in parts]
+    calls = [i for i, (node, _name) in enumerate(sides) if _has_call(node)]
+    if len(calls) == 2:
         raise _NotRead("both sides call a function")
-    if not left_calls and not right_calls:
-        for side in (left, right):
-            if isinstance(side, ast.Name) and side.id in ctx.local:
-                raise _NotRead(f"the asserted value is `{side.id}`, a name the test binds")
+    if not calls:
+        for node, _name in sides:
+            if isinstance(node, ast.Name) and node.id in ctx.local:
+                raise _NotRead(f"the asserted value is `{node.id}`, a name the test binds")
         raise _NotRead("neither side calls a function")
-    call, other = (left, right) if left_calls else (right, left)
-    _require_call_side(call, ctx)
-    callee, text = _call_text(call, ctx, row)
-    expected = _literal(other, ctx, row, "the expected value")
-    law = f"{text} {relation} {expected}" if left_calls else f"{expected} {relation} {text}"
+    i = calls[0]
+    callee, text = _bound_call_text(sides[i], ctx, row)
+    expected = _literal(sides[1 - i][0], ctx, row, "the expected value")
+    relation = relations[0] if i == 0 else _FLIPPED[relations[0]]
+    return callee, f"{text} {relation} {expected}", None
+
+
+def _read_approx(parts: list, relations: list, ctx: _Context, row: dict) -> tuple:
+    """Intent:
+        `(callee, law, None)` for `f(lits) == pytest.approx(e, ...)`,
+        either side, written `abs(f(lits) - e) <= t` with `t` pytest's
+        own allowance at `e`.
+    """
+    if len(parts) > 2:
+        raise _NotRead("a chain with pytest.approx is not read")
+    if relations[0] != "==":
+        raise _NotRead(f"pytest.approx with `{relations[0]}` is not read")
+    left, right = parts
+    approx_left, approx_right = _is_approx(left, ctx), _is_approx(right, ctx)
+    if approx_left and approx_right:
+        raise _NotRead("both sides are pytest.approx")
+    call, approx = (right, left) if approx_left else (left, right)
+    callee, text = _bound_call_text(_unbind(call, ctx), ctx, row)
+    expected, tol = _approx_terms(approx, ctx, row)
+    sub = f"({expected})" if expected.startswith("-") else expected
+    return callee, f"abs({text} - {sub}) <= {tol}", None
+
+
+def _read_chain(parts: list, relations: list, ctx: _Context, row: dict) -> tuple:
+    """Intent:
+        `(callee, law, None)` for a chain of orderings with one call and
+        literals elsewhere (`0 <= f(x) <= 1`), written ascending.
+    """
+    if any(r in ("==", "!=") for r in relations):
+        raise _NotRead("a chain with `==` or `!=` is not read")
+    ascending = all(r in ("<", "<=") for r in relations)
+    if not ascending and not all(r in (">", ">=") for r in relations):
+        raise _NotRead("a chain that changes direction is not read")
+    sides = [_unbind(p, ctx) for p in parts]
+    calls = [i for i, (node, _name) in enumerate(sides) if _has_call(node)]
+    if len(calls) > 1:
+        raise _NotRead("a chain with more than one call is not read")
+    if not calls:
+        raise _NotRead("neither side calls a function")
+    callee, text = _bound_call_text(sides[calls[0]], ctx, row)
+    texts = [text if i == calls[0] else _literal(node, ctx, row, "the bound")
+             for i, (node, _name) in enumerate(sides)]
+    if not ascending:
+        texts.reverse()
+        relations = [_FLIPPED[r] for r in reversed(relations)]
+    law = texts[0] + "".join(f" {r} {t}" for r, t in zip(relations, texts[1:]))
     return callee, law, None
+
+
+def _unbind(node: ast.expr, ctx: _Context) -> tuple:
+    """Intent:
+        `(node, name)`: a name the test bound once, at the top of its
+        body and before this assertion, to a call is replaced by that
+        call (`name` says which); anything else is returned as it is.
+
+    Raises:
+        _NotRead: the name is bound more than once, inside a block, or
+            after the assertion.
+    """
+    if not isinstance(node, ast.Name) or node.id not in ctx.bound:
+        return node, None
+    binding = ctx.bound[node.id]
+    if isinstance(binding, str):
+        raise _NotRead(binding)
+    line, call = binding
+    if line >= ctx.line:
+        raise _NotRead(f"`{node.id}` is used before the test binds it")
+    return call, node.id
+
+
+def _bound_call_text(side: tuple, ctx: _Context, row: dict) -> tuple:
+    """Intent:
+        `_call_text` for a call side given as `_unbind` returns it,
+        naming the bound name when the call came from one and cannot be
+        read.
+    """
+    call, name = side
+    try:
+        _require_call_side(call, ctx)
+        assert isinstance(call, ast.Call)
+        return _call_text(call, ctx, row)
+    except _NotRead as e:
+        if name is None:
+            raise
+        raise _NotRead(f"`{name}` is bound to a call that is not read: {e}") from None
+
+
+def _bindings(test, row_names: list) -> dict:
+    """Intent:
+        For each name the test's body binds (not a parametrize name):
+        `(line, call)` when it is bound exactly once, by a plain
+        `name = call(...)` statement at the top of the body; a refusal
+        reason when it is bound more than once or inside a block. Names
+        bound once to anything else are left out.
+    """
+    stores: dict = {}
+    for stmt in test.body:
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                stores.setdefault(node.id, []).append(stmt)
+    bound: dict = {}
+    for name, stmts in stores.items():
+        if name in row_names:
+            continue
+        if len(stmts) > 1:
+            bound[name] = f"`{name}` is bound more than once in the test"
+            continue
+        stmt = stmts[0]
+        plain = (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                 and isinstance(stmt.targets[0], ast.Name))
+        if plain:
+            if isinstance(stmt.value, ast.Call):
+                bound[name] = (stmt.lineno, stmt.value)
+            continue
+        kind = _BLOCK_WORDS.get(type(stmt))
+        if kind is not None:
+            article = "an" if kind[0] in "aeiou" else "a"
+            bound[name] = f"`{name}` is bound inside {article} {kind} block"
+    return bound
 
 
 def _has_call(node: ast.AST) -> bool:
@@ -755,13 +769,14 @@ def _is_approx(node: ast.AST, ctx: _Context) -> bool:
 def _approx_terms(approx: ast.Call, ctx: _Context, row: dict) -> tuple:
     """Intent:
         The expected value's text and pytest's absolute allowance at it
-        for `pytest.approx(expected, rel=, abs=)`: `abs` alone allows
-        `abs`; otherwise the larger of `rel * |expected|` (rel 1e-6 when
-        not given) and 1e-12, pytest's own rule.
+        for `pytest.approx(expected, rel=, abs=)`, pytest's own rule:
+        `abs` alone allows `abs`; otherwise the larger of `rel *
+        |expected|` (rel 1e-6 when not given) and `abs` (1e-12 when not
+        given). At a literal expected value that is one number.
 
     Raises:
-        _NotRead: both `rel` and `abs` given, any other argument, or an
-            expected value that is not one real number.
+        _NotRead: any other argument, or an expected value that is not
+            one real number.
     """
     if len(approx.args) != 1:
         raise _NotRead("pytest.approx with other than one expected value")
@@ -769,25 +784,25 @@ def _approx_terms(approx: ast.Call, ctx: _Context, row: dict) -> tuple:
     if set(kws) - {"rel", "abs"}:
         raise _NotRead(f"pytest.approx with {', '.join(sorted(k for k in kws if k not in ('rel', 'abs')))}= "
                        f"is not read")
-    if "rel" in kws and "abs" in kws:
-        raise _NotRead("pytest.approx with both rel and abs allows the larger of two tolerances, "
-                       "which a claim does not state")
     expected_text = _literal(approx.args[0], ctx, row, "the expected value")
     expected = _real(approx.args[0], row)
     if expected is None:
         raise _NotRead("pytest.approx of a value that is not one real number is not read yet")
+    allowance = _APPROX_ABS
     if "abs" in kws:
-        allowance = _real(kws["abs"], row)
-        if allowance is None or allowance < 0:
+        given = _real(kws["abs"], row)
+        if given is None or given < 0:
             raise _NotRead("pytest.approx with an abs= that is not a non-negative literal")
-        return expected_text, _literal(kws["abs"], ctx, row, "abs=")
+        if "rel" not in kws:
+            return expected_text, _literal(kws["abs"], ctx, row, "abs=")
+        allowance = given
     rel = _APPROX_REL
     if "rel" in kws:
         given = _real(kws["rel"], row)
         if given is None or given < 0:
             raise _NotRead("pytest.approx with a rel= that is not a non-negative literal")
         rel = given
-    return expected_text, _decimal_text(max(rel * abs(expected), _APPROX_ABS))
+    return expected_text, _decimal_text(max(rel * abs(expected), allowance))
 
 
 def _real(node: ast.AST, row: dict) -> Decimal | None:

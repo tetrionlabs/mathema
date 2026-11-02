@@ -127,15 +127,18 @@ def test_an_import_inside_the_test_function_binds_the_name_too(project):
     assert laws(read(root)) == [("billing.prices.mean", "test_local_import_1", "f([1, 2, 3]) == 2")]
 
 
-def test_the_expected_value_on_the_left_keeps_the_sides_as_written(project):
+def test_the_expected_value_on_the_left_is_written_call_first_and_merges_with_its_mirror(project):
     root = project('''\
         from billing.prices import discounted
 
 
         def test_left():
             assert 75.0 == discounted(100.0, 0.25)
+            assert discounted(100.0, 0.25) == 75.0
         ''')
-    assert [c.law for c in read(root).claims] == ["75.0 == f(100.0, 0.25)"]
+    assert [(c.name, c.law, c.inferred_from) for c in read(root).claims] == [
+        ("test_left_1", "f(100.0, 0.25) == 75.0",
+         ("tests/test_prices.py::test_left:5", "tests/test_prices.py::test_left:6"))]
 
 
 def test_keyword_arguments_negative_and_container_literals_are_kept_as_written(project):
@@ -163,9 +166,52 @@ def test_an_ordering_against_a_literal_reads_with_its_relation(project):
             assert discounted(10.0, 0.1) < 10.0
             assert discounted(10.0, 0.1) <= 9.0
             assert 0 < safe_sqrt(2.0)
+            assert 9.0 >= discounted(10.0, 0.2)
         ''')
     assert [c.law for c in read(root).claims] == [
-        "f(4.0) > 0", "f(4.0) >= 2", "f(10.0, 0.1) < 10.0", "f(10.0, 0.1) <= 9.0", "0 < f(2.0)"]
+        "f(4.0) > 0", "f(4.0) >= 2", "f(10.0, 0.1) < 10.0", "f(10.0, 0.1) <= 9.0", "f(2.0) > 0",
+        "f(10.0, 0.2) <= 9.0"]
+
+
+def test_not_equal_reads_call_first_and_merges_with_its_mirror(project):
+    root = project('''\
+        from billing.prices import safe_sqrt
+
+
+        def test_differs():
+            assert safe_sqrt(4.0) != 3.0
+            assert 3.0 != safe_sqrt(4.0)
+        ''')
+    assert [(c.law, c.inferred_from) for c in read(root).claims] == [
+        ("f(4.0) != 3.0", ("tests/test_prices.py::test_differs:5", "tests/test_prices.py::test_differs:6"))]
+
+
+def test_a_chain_against_literals_reads_ascending_and_merges_with_its_descending_mirror(project):
+    root = project('''\
+        from billing.prices import discounted, safe_sqrt
+
+
+        def test_between():
+            assert 0 <= discounted(5.0, 0.5) <= 5.0
+            assert 5.0 >= discounted(5.0, 0.5) >= 0
+            assert 1 < safe_sqrt(4.0) < 3 <= 3
+            assert safe_sqrt(9.0) < 4 < 5
+            assert 0 < safe_sqrt(4.0) > 1
+            assert 0 < safe_sqrt(4.0) == 2.0
+            assert 0 < safe_sqrt(4.0) < safe_sqrt(16.0)
+        ''')
+    reading = read(root)
+    assert [(c.law, c.inferred_from) for c in reading.claims] == [
+        ("0 <= f(5.0, 0.5) <= 5.0",
+         ("tests/test_prices.py::test_between:5", "tests/test_prices.py::test_between:6")),
+        ("1 < f(4.0) < 3 <= 3", ("tests/test_prices.py::test_between:7",)),
+        ("f(9.0) < 4 < 5", ("tests/test_prices.py::test_between:8",)),
+    ]
+    assert reasons(reading) == [
+        ("tests/test_prices.py::test_between", 9, "a chain that changes direction is not read"),
+        ("tests/test_prices.py::test_between", 10, "a chain with `==` or `!=` is not read"),
+        ("tests/test_prices.py::test_between", 11, "a chain with more than one call is not read"),
+    ]
 
 
 def test_approx_reads_as_pytests_own_absolute_allowance_at_the_expected_value(project):
@@ -190,7 +236,7 @@ def test_approx_reads_as_pytests_own_absolute_allowance_at_the_expected_value(pr
         "abs(f(-1.0, 0.5) - (-0.5)) <= 5e-7"]
 
 
-def test_approx_with_both_rel_and_abs_is_refused(project):
+def test_approx_with_both_rel_and_abs_allows_the_larger_at_the_expected_value(project):
     root = project('''\
         from pytest import approx
         from billing.prices import discounted
@@ -198,12 +244,12 @@ def test_approx_with_both_rel_and_abs_is_refused(project):
 
         def test_both():
             assert discounted(1.0, 0.3) == approx(0.7, rel=1e-6, abs=1e-9)
+            assert discounted(2.0, 0.3) == approx(1.4, rel=1e-12, abs=1e-9)
         ''')
     reading = read(root)
-    assert reading.claims == ()
-    assert reasons(reading) == [(
-        "tests/test_prices.py::test_both", 6,
-        "pytest.approx with both rel and abs allows the larger of two tolerances, which a claim does not state")]
+    assert [c.law for c in reading.claims] == [
+        "abs(f(1.0, 0.3) - 0.7) <= 7e-7", "abs(f(2.0, 0.3) - 1.4) <= 1e-9"]
+    assert reading.refusals == ()
 
 
 def test_pytest_raises_around_one_statement_reads_as_a_raises_claim(project):
@@ -252,7 +298,7 @@ def test_an_exception_the_functions_module_does_not_bind_is_named_by_its_dotted_
         ("billing.prices.mean", "raises(f([]), ZeroDivisionError)")]
 
 
-def test_raises_that_a_claim_cannot_state_is_refused_with_its_reason(project):
+def test_raises_with_match_reads_without_the_message_and_other_raises_shapes_are_refused(project):
     root = project('''\
         import pytest
         from billing.prices import safe_sqrt
@@ -270,10 +316,10 @@ def test_raises_that_a_claim_cannot_state_is_refused_with_its_reason(project):
                 safe_sqrt(-1.0)
         ''')
     reading = read(root)
-    assert [c.law for c in reading.claims] == ["raises(f(-1.0), ValueError)"]
+    assert [(c.law, c.inferred_from) for c in reading.claims] == [
+        ("raises(f(-1.0), ValueError)",
+         ("tests/test_prices.py::test_raises:6", "tests/test_prices.py::test_raises:13"))]
     assert reasons(reading) == [
-        ("tests/test_prices.py::test_raises", 6,
-         "pytest.raises with match= states the message, which a claim does not state"),
         ("tests/test_prices.py::test_raises", 8,
          "pytest.raises around more than one statement"),
         ("tests/test_prices.py::test_raises", 11,
@@ -423,13 +469,13 @@ def test_numbering_counts_every_assertion_so_names_survive_a_refusal_being_lifte
 
 
         def test_numbering():
-            assert safe_sqrt(4.0) != 3.0
+            assert safe_sqrt(4.0) in (2.0,)
             assert safe_sqrt(4.0) == 2.0
         ''')
     reading = read(root)
     assert [c.name for c in reading.claims] == ["test_numbering_2"]
     assert reasons(reading) == [
-        ("tests/test_prices.py::test_numbering", 5, "`!=` is not read yet")]
+        ("tests/test_prices.py::test_numbering", 5, "`in` is not read yet")]
 
 
 def test_assertions_a_claim_cannot_state_are_refused_each_with_its_reason(project):
@@ -444,7 +490,7 @@ def test_assertions_a_claim_cannot_state_are_refused_each_with_its_reason(projec
 
         def test_shapes():
             assert safe_sqrt(4.0)
-            assert 0 < safe_sqrt(4.0) < 3
+            assert safe_sqrt(4.0) not in (3.0,)
             assert safe_sqrt(4.0) is not None
             assert len([mean([1.0])]) == 1
             assert abs(safe_sqrt(4.0)) == 2.0
@@ -464,7 +510,7 @@ def test_assertions_a_claim_cannot_state_are_refused_each_with_its_reason(projec
     assert reading.claims == ()
     assert reasons(reading) == [
         ("tests/test_prices.py::test_shapes", 10, "the assertion is not a comparison"),
-        ("tests/test_prices.py::test_shapes", 11, "a chained comparison is not read yet"),
+        ("tests/test_prices.py::test_shapes", 11, "`not in` is not read yet"),
         ("tests/test_prices.py::test_shapes", 12, "`is not` is not read yet"),
         ("tests/test_prices.py::test_shapes", 13, "the asserted value is an expression around the call"),
         ("tests/test_prices.py::test_shapes", 14, "the asserted value is an expression around the call"),
@@ -484,9 +530,44 @@ def test_assertions_a_claim_cannot_state_are_refused_each_with_its_reason(projec
     ]
 
 
-def test_a_value_computed_inside_the_test_is_refused_naming_it(project):
+def test_a_value_bound_once_from_a_literal_call_reads_as_that_call(project):
     root = project('''\
-        from billing.prices import discounted
+        import pytest
+        from billing.prices import discounted, safe_sqrt
+
+
+        def test_bound():
+            result = discounted(100.0, 0.25)
+            assert result == 75.0
+            assert result > 0
+            root = safe_sqrt(4.0)
+            assert 2.0 == root
+
+
+        @pytest.mark.parametrize("price", [10.0, 20.0])
+        def test_bound_rows(price):
+            cut = discounted(price, 0.5)
+            assert cut < price
+        ''')
+    reading = read(root)
+    assert [(c.key, c.name, c.law, c.inferred_from) for c in reading.claims] == [
+        ("billing.prices.discounted", "test_bound_1", "f(100.0, 0.25) == 75.0",
+         ("tests/test_prices.py::test_bound:7",)),
+        ("billing.prices.discounted", "test_bound_2", "f(100.0, 0.25) > 0",
+         ("tests/test_prices.py::test_bound:8",)),
+        ("billing.prices.safe_sqrt", "test_bound_3", "f(4.0) == 2.0",
+         ("tests/test_prices.py::test_bound:10",)),
+        ("billing.prices.discounted", "test_bound_rows_1_r1", "f(10.0, 0.5) < 10.0",
+         ("tests/test_prices.py::test_bound_rows:16",)),
+        ("billing.prices.discounted", "test_bound_rows_1_r2", "f(20.0, 0.5) < 20.0",
+         ("tests/test_prices.py::test_bound_rows:16",)),
+    ]
+    assert reading.refusals == ()
+
+
+def test_a_bound_value_the_reader_cannot_trace_to_one_literal_call_is_refused_naming_it(project):
+    root = project('''\
+        from billing.prices import discounted, safe_sqrt
 
 
         def test_local():
@@ -494,10 +575,29 @@ def test_a_value_computed_inside_the_test_is_refused_naming_it(project):
             result = discounted(price, 0.25)
             assert result == 75.0
             assert discounted(price, 0.25) == 75.0
+            total = discounted(1.0, 0.5)
+            total = discounted(2.0, 0.5)
+            assert total == 1.0
+            if price:
+                late = safe_sqrt(4.0)
+            assert late == 2.0
+            pair = (safe_sqrt(4.0), 1)
+            assert pair == (2.0, 1)
+            assert early == 3.0
+            early = safe_sqrt(9.0)
+            a = safe_sqrt(4.0)
+            b = safe_sqrt(4.0)
+            assert a == b
         ''')
     assert reasons(read(root)) == [
-        ("tests/test_prices.py::test_local", 7, "the asserted value is `result`, a name the test binds"),
+        ("tests/test_prices.py::test_local", 7,
+         "`result` is bound to a call that is not read: argument `price` is a name the test binds"),
         ("tests/test_prices.py::test_local", 8, "argument `price` is a name the test binds"),
+        ("tests/test_prices.py::test_local", 11, "`total` is bound more than once in the test"),
+        ("tests/test_prices.py::test_local", 14, "`late` is bound inside an if block"),
+        ("tests/test_prices.py::test_local", 16, "the asserted value is `pair`, a name the test binds"),
+        ("tests/test_prices.py::test_local", 17, "`early` is used before the test binds it"),
+        ("tests/test_prices.py::test_local", 21, "both sides call a function"),
     ]
 
 
@@ -557,13 +657,35 @@ def test_tests_the_reader_cannot_isolate_are_refused_with_their_reason(project):
     ]
 
 
-def test_an_autouse_fixture_or_module_state_change_refuses_the_tests_it_reaches(project, tmp_path):
+def test_an_autouse_fixture_or_module_state_does_not_keep_a_test_from_being_read(project, tmp_path):
     root = project('''\
+        import billing.prices
+        import pytest
         from billing.prices import safe_sqrt
+
+        billing.prices.RATE = 0.5
+
+
+        @pytest.fixture(autouse=True)
+        def quiet():
+            yield
+
+
+        def setup_module():
+            pass
 
 
         def test_one():
             assert safe_sqrt(4.0) == 2.0
+
+
+        class TestRoots:
+            @pytest.fixture(autouse=True)
+            def seed(self):
+                yield
+
+            def test_nine(self):
+                assert safe_sqrt(9.0) == 3.0
         ''')
     (tmp_path / "tests" / "conftest.py").write_text(textwrap.dedent('''\
         import pytest
@@ -573,28 +695,9 @@ def test_an_autouse_fixture_or_module_state_change_refuses_the_tests_it_reaches(
         def seed():
             yield
         '''))
-    assert reasons(read(root)) == [
-        ("tests/test_prices.py::test_one", 5,
-         "an autouse fixture runs before the test (tests/conftest.py:5 seed)"),
-    ]
-    (tmp_path / "tests" / "conftest.py").write_text("")
-    root = project('''\
-        import sys
-        import billing.prices
-        from billing.prices import safe_sqrt
-
-        sys.path.insert(0, ".")
-        billing.prices.RATE = 0.5
-
-
-        def test_one():
-            assert safe_sqrt(4.0) == 2.0
-        ''', name="test_state.py")
-    assert reasons(read_tests(["tests/test_state.py"], root=root)) == [
-        ("tests/test_state.py::test_one", 10,
-         "the test module runs `billing.prices.RATE = 0.5` (line 6) when imported, "
-         "which may change what it returns"),
-    ]
+    reading = read(root)
+    assert [c.law for c in reading.claims] == ["f(4.0) == 2.0", "f(9.0) == 3.0"]
+    assert reading.refusals == ()
 
 
 def test_reading_never_imports_or_runs_the_test_module(project, tmp_path):
