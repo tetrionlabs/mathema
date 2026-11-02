@@ -27,12 +27,12 @@ demonstrates.
 
 A package extends the lexicon through the `mathema.lexicon`
 entry-point group: the object registered under a name provides
-`LEXICON`, and optionally `SECTIONS`, `TAGS` and `EXAMPLE_FUNCTIONS`,
-in the shapes this module uses. When it is installed, `entries()`,
+`LEXICON`, and optionally `SECTIONS`, `TAGS`, `EXAMPLE_FUNCTIONS` and
+`ORIGINS`, in the shapes this module uses. When it is installed, `entries()`,
 `search()`, `find()`, `get()` and `show()` include its rows, its
 sections read `<name>/<section>`, and `origin(key)` says where a row
-came from. `LEXICON`, `SECTIONS`, `TAGS` and `EXAMPLE_FUNCTIONS` here
-stay mathema's own. `mathema.lexicon_checks` holds every check this
+came from. `LEXICON`, `SECTIONS`, `TAGS`, `EXAMPLE_FUNCTIONS` and
+`ORIGINS` here stay mathema's own. `mathema.lexicon_checks` holds every check this
 lexicon is held to, callable over a package's rows.
 
 This is a first, deliberately small slice (`render_claim_text()`'s own
@@ -46,7 +46,7 @@ import logging
 import math
 import os
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .authoring import claims as claims_decorator, enforce_dimensions, enforce_domain
@@ -1146,6 +1146,37 @@ TAGS: dict[str, tuple[str, ...]] = {
 }
 
 
+# The test source a row was read from, for the rows `mathema claims KEY
+# --from-tests` writes: the assertion as the test spells it (a raises
+# block or a parametrize row on several lines). `show()` prints it as
+# the row's `from:` line and `find()` searches it, so a reader sees
+# which test a sentence stands for.
+ORIGINS: dict[str, str] = {
+    "test_ground": "assert discounted(100.0, 0.25) == 75.0",
+    "test_ground_mirror": "assert 50.0 == discounted(100.0, 0.5)",
+    "test_ground_keywords": "assert discounted(price=80.0, rate=0.25) == 60.0",
+    "test_ground_sequence": "assert average([1, 2, 3]) == 2",
+    "test_ground_text": 'assert slug("Hello World") == "hello-world"',
+    "test_not_equal": "assert safe_sqrt(4.0) != 3.0",
+    "test_ordering": "assert discounted(100.0, 0.1) < 100.0",
+    "test_ordering_mirror": "assert 0 < compound(1.0, 0.01, 30)",
+    "test_chain": "assert 5.0 >= discounted(5.0, 0.5) >= 0",
+    "test_chain_mixed_strictness": "assert 3 <= safe_sqrt(10.0) < 4",
+    "test_approx_default": "assert compound(100.0, 0.05, 2) == pytest.approx(110.25)",
+    "test_approx_abs": "assert compound(1.0, 0.1, 10) == pytest.approx(2.5937, abs=1e-4)",
+    "test_approx_rel_and_abs":
+        "assert compound(2.0, 0.5, 2) == pytest.approx(4.5, rel=1e-12, abs=1e-9)",
+    "test_raises": "with pytest.raises(ValueError):\n    safe_sqrt(-1.0)",
+    "test_raises_match": 'with pytest.raises(ValueError, match="negative"):\n    safe_sqrt(-4.0)',
+    "test_raises_project_error": "with pytest.raises(BillingError):\n    discounted(100.0, 1.5)",
+    "test_bound_value": "root = safe_sqrt(16.0)\nassert 4.0 == root",
+    "test_parametrize_row": (
+        '@pytest.mark.parametrize("price, rate, expected", [(80.0, 0.5, 40.0)])\n'
+        "def test_row(price, rate, expected):\n"
+        "    assert discounted(price, rate) == expected"),
+}
+
+
 LEXICON_GROUP = "mathema.lexicon"
 
 
@@ -1153,21 +1184,23 @@ LEXICON_GROUP = "mathema.lexicon"
 class LexiconSource:
     """One lexicon: mathema's own, or a package's registered under
     `mathema.lexicon`. `name` is `"mathema"` or the entry-point name;
-    `rows`, `sections`, `tags` and `example_functions` have the shapes
-    of this module's `LEXICON`, `SECTIONS`, `TAGS` and
-    `EXAMPLE_FUNCTIONS`."""
+    `rows`, `sections`, `tags`, `example_functions` and `origins` have
+    the shapes of this module's `LEXICON`, `SECTIONS`, `TAGS`,
+    `EXAMPLE_FUNCTIONS` and `ORIGINS`; `origins` is empty for a lexicon
+    with no rows read from tests."""
     name: str
     rows: dict
     sections: dict
     tags: dict
     example_functions: dict
+    origins: dict = field(default_factory=dict)
 
 
 def source_of(name: str, obj: object) -> LexiconSource:
     """Intent:
         The `LexiconSource` an object (a module, a class, an instance)
-        provides: its `LEXICON`, and its `SECTIONS`, `TAGS` and
-        `EXAMPLE_FUNCTIONS` where it has them. With no `SECTIONS`,
+        provides: its `LEXICON`, and its `SECTIONS`, `TAGS`,
+        `EXAMPLE_FUNCTIONS` and `ORIGINS` where it has them. With no `SECTIONS`,
         every row is in one section named after the source.
     Raises:
         TypeError: the object has no `LEXICON` mapping.
@@ -1179,7 +1212,8 @@ def source_of(name: str, obj: object) -> LexiconSource:
         name, dict(rows),
         dict(getattr(obj, "SECTIONS", None) or {name: tuple(rows)}),
         dict(getattr(obj, "TAGS", None) or {}),
-        dict(getattr(obj, "EXAMPLE_FUNCTIONS", None) or {}))
+        dict(getattr(obj, "EXAMPLE_FUNCTIONS", None) or {}),
+        dict(getattr(obj, "ORIGINS", None) or {}))
 
 
 #: `source_of` under the name the extension surface carries
@@ -1187,7 +1221,7 @@ lexicon_source = source_of
 
 
 def _core() -> LexiconSource:
-    return LexiconSource("mathema", LEXICON, SECTIONS, TAGS, _examples())
+    return LexiconSource("mathema", LEXICON, SECTIONS, TAGS, _examples(), ORIGINS)
 
 
 def _entry_points() -> tuple:
@@ -1225,7 +1259,8 @@ def _extensions() -> tuple:
             found.name, rows,
             {s: tuple(k for k in keys if k in rows) for s, keys in found.sections.items()},
             {k: v for k, v in found.tags.items() if k in rows},
-            found.example_functions))
+            found.example_functions,
+            {k: v for k, v in found.origins.items() if k in rows}))
     return tuple(out)
 
 
@@ -1257,6 +1292,13 @@ def _tags(extensions: bool = True) -> dict:
     return out
 
 
+def _origins(extensions: bool = True) -> dict:
+    out: dict = {}
+    for src in sources(extensions=extensions):
+        out.update(src.origins)
+    return out
+
+
 def origin(key: str) -> str:
     """Where a lexicon row came from: `"mathema"` for this module's own,
     else the name its package registered under `mathema.lexicon`.
@@ -1269,11 +1311,12 @@ def origin(key: str) -> str:
 
 def _searchable(key: str) -> str:
     """Everything one entry can be found by, as one lowercased blob:
-    its key, its law text, the section it belongs to, and any `TAGS`
-    synonyms. Underscores become spaces so a key reads as words."""
+    its key, its law text, the section it belongs to, any `TAGS`
+    synonyms, and the test source it was read from (`ORIGINS`).
+    Underscores in the key become spaces so it reads as words."""
     section = next((name for name, keys in _sections().items() if key in keys), "")
     parts = [key.replace("_", " "), _rows().get(key, ""), section,
-             " ".join(_tags().get(key, ()))]
+             " ".join(_tags().get(key, ())), _origins().get(key, "")]
     return " ".join(parts).lower()
 
 
@@ -2372,7 +2415,8 @@ def show(key: str | int, *, include_internal: bool = False) -> None:
     "let_free_var_typed")` in a REPL. `list(mathema.lexicon.LEXICON)`
     already answers "what keys exist" without a separate function.
     `include_internal=True` also prints the parsed `Conjecture`'s own
-    fields, see `render_both`."""
+    fields, see `render_both`. A row read from a test (`ORIGINS`) also
+    prints a `from:` line with the test source it was read from."""
     name = key if isinstance(key, str) else list(_rows())[key]
     result = render_both(key, include_internal=include_internal)
     text, unicode_form, ascii_form = result[:3]
@@ -2380,6 +2424,12 @@ def show(key: str | int, *, include_internal: bool = False) -> None:
     print(f"  input:   {text}")
     print(f"  unicode: {unicode_form}")
     print(f"  ascii:   {ascii_form}")
+    source = _origins().get(name)
+    if source:
+        first, *rest = source.splitlines()
+        print(f"  from:    {first}")
+        for line in rest:
+            print(f"           {line}")
     if include_internal:
         internal = result[3]
         print("  internal:")

@@ -18,7 +18,7 @@ import pytest
 from mathema import lexicon_checks
 from mathema.compendium import _installed_version, _version_in_range
 from mathema.conjecture import claim
-from mathema.lexicon import EXAMPLE_FUNCTIONS, LEXICON, get, render_both, show, sources
+from mathema.lexicon import EXAMPLE_FUNCTIONS, LEXICON, SECTIONS, get, render_both, search, show, sources
 from mathema.spec import render_claim_text
 
 #: mathema's own lexicon, never a registered package's
@@ -497,6 +497,35 @@ def test_every_paired_spelling_survives_the_verified_record():
 
 
 # --- finding an example without knowing its key -----------------------------
+
+def test_a_row_read_from_a_test_shows_the_test_line_it_came_from(capsys):
+    show("test_ground")
+    out = capsys.readouterr().out
+    assert "  from:    assert discounted(100.0, 0.25) == 75.0\n" in out
+    show("test_raises")
+    out = capsys.readouterr().out
+    assert ("  from:    with pytest.raises(ValueError):\n"
+            "               safe_sqrt(-1.0)\n") in out
+    show("relation_eq")
+    assert "from:" not in capsys.readouterr().out
+
+
+def test_a_row_is_found_by_the_test_line_it_was_read_from():
+    assert "test_raises_match" in [k for k, _law in search('match="negative"')]
+    assert "test_bound_value" in [k for k, _law in search("root = safe_sqrt(16.0)")]
+
+
+def test_origins_only_name_real_entries_and_default_to_none():
+    from mathema.lexicon import ORIGINS, source_of
+    assert set(ORIGINS) <= set(LEXICON)
+    assert set(ORIGINS) == set(SECTIONS["from_tests"])
+    assert CORE.origins == ORIGINS
+
+    class Package:
+        LEXICON = {"pkg_row": "f(x) == x"}
+
+    assert source_of("pkg", Package).origins == {}
+
 
 def test_tags_only_name_real_entries():
     """A tag on a key that no longer exists is a silent dead end in the

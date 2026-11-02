@@ -825,37 +825,12 @@ def test_a_call_wrapped_in_a_library_function_or_fed_by_another_call_is_refused(
     ]
 
 
-#: each `from_tests` lexicon row and the test lines it is read from
-_LEXICON_ROWS_FROM_TESTS = {
-    "test_ground": ["assert discounted(100.0, 0.25) == 75.0"],
-    "test_ground_mirror": ["assert 50.0 == discounted(100.0, 0.5)"],
-    "test_ground_keywords": ["assert discounted(price=80.0, rate=0.25) == 60.0"],
-    "test_ground_sequence": ["assert average([1, 2, 3]) == 2"],
-    "test_ground_text": ['assert slug("Hello World") == "hello-world"'],
-    "test_not_equal": ["assert safe_sqrt(4.0) != 3.0"],
-    "test_ordering": ["assert discounted(100.0, 0.1) < 100.0"],
-    "test_ordering_mirror": ["assert 0 < compound(1.0, 0.01, 30)"],
-    "test_chain": ["assert 5.0 >= discounted(5.0, 0.5) >= 0"],
-    "test_chain_mixed_strictness": ["assert 3 <= safe_sqrt(10.0) < 4"],
-    "test_approx_default": ["assert compound(100.0, 0.05, 2) == pytest.approx(110.25)"],
-    "test_approx_abs": ["assert compound(1.0, 0.1, 10) == pytest.approx(2.5937, abs=1e-4)"],
-    "test_approx_rel_and_abs": ["assert compound(2.0, 0.5, 2) == pytest.approx(4.5, rel=1e-12, abs=1e-9)"],
-    "test_raises": ["with pytest.raises(ValueError):", "    safe_sqrt(-1.0)"],
-    "test_raises_match": ['with pytest.raises(ValueError, match="negative"):', "    safe_sqrt(-4.0)"],
-    "test_raises_project_error": ["with pytest.raises(BillingError):", "    discounted(100.0, 1.5)"],
-    "test_bound_value": ["root = safe_sqrt(16.0)", "assert 4.0 == root"],
-    "test_parametrize_row": [
-        '@pytest.mark.parametrize("price, rate, expected", [(80.0, 0.5, 40.0)])',
-        "def test_row(price, rate, expected):",
-        "    assert discounted(price, rate) == expected"],
-}
-
-
 def test_every_lexicon_row_read_from_a_test_is_what_the_reader_writes(tmp_path):
     from mathema import lexicon
 
-    assert set(lexicon.SECTIONS["from_tests"]) == set(_LEXICON_ROWS_FROM_TESTS)
-    for key, lines in _LEXICON_ROWS_FROM_TESTS.items():
+    assert set(lexicon.SECTIONS["from_tests"]) == set(lexicon.ORIGINS)
+    for key, origin in lexicon.ORIGINS.items():
+        lines = origin.splitlines()
         body = "\n".join(lines) if lines[0].startswith("@") else (
             "def test_row():\n" + "\n".join("    " + line for line in lines))
         (tmp_path / f"test_{key}.py").write_text(
