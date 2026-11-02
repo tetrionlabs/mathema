@@ -125,9 +125,10 @@ def test_a_deep_value_is_written_out_in_full():
                      + "[" * DEPTH + "2" + "]" * DEPTH)
 
 
-def test_a_deep_witness_is_kept_for_replay():
-    replay = conjecture._yaml_safe_args([nested(1 + 2j)])
+def test_a_witness_is_kept_for_replay_as_deep_as_a_record_holds():
+    replay = conjecture._yaml_safe_args([nested(1 + 2j, 90)])
     assert bottom(replay) == {"complex": "1+2j"}
+    assert conjecture._yaml_safe_args([nested(1 + 2j)]) is None
     assert conjecture._plain(nested({"a": [1, "b"]})) is True
     assert conjecture._plain(nested(object())) is False
     assert bottom(conjecture._nan_filled(nested(math.nan), 0.0)) == 0.0

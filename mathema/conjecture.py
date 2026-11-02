@@ -79,7 +79,7 @@ from .symbolic import (mentions_matrix_ops, try_prove, try_prove_matrix,
                        try_prove_raises)
 from .runtime_types import SEQUENCE_KINDS
 from ._signatures import callable_signature
-from ._walk import Node, any_node, leaves_of, rebuild
+from ._walk import STOP, Node, any_node, leaves_of, rebuild
 from itertools import chain
 
 
@@ -176,21 +176,30 @@ def _literal_call_args(text: str, sig_params: list,
     return {p: v for p, v in fixed.items() if p not in moving}
 
 
-def _yaml_safe_args(args) -> list:
+def _yaml_safe_args(args) -> "list | None":
     """Intent:
         A falsifying argument tuple as YAML-safe values a later run can
         replay exactly: numbers pass through, a complex value becomes
-        its coordinate spelling, sequences recurse.
+        its coordinate spelling, sequences recurse. None when an
+        argument nests deeper than `_RECORDED_DEPTH` levels, which no
+        record can hold.
     """
     out = []
     for v in args:
         if isinstance(v, (list, tuple)):
-            out.append(rebuild(v, _yaml_safe_step))
+            kept = rebuild(v, _yaml_safe_step, limit=_RECORDED_DEPTH)
+            if kept is STOP:
+                return None
+            out.append(kept)
         elif isinstance(v, complex):
             out.append(_yaml_safe_step(v))
         else:
             out.append(v)
     return out
+
+
+#: the deepest nesting of a witness argument a record keeps for replay
+_RECORDED_DEPTH = 100
 
 
 def _yaml_safe_step(v):
@@ -13919,7 +13928,9 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                                set(premise_draws), runtime_names, nested,
                                lap_floor, {p: c.holes for p, c in containers.items()}),
                           "mathema.confidence": _probe_density(risk, checked),
-                          "mathema.counterexample_args": _yaml_safe_args(args),
+                          **({"mathema.counterexample_args": recorded}
+                             if (recorded := _yaml_safe_args(args))
+                             is not None else {}),
                           **shrunk_meta, **missing_meta})
     if undecided:
         return Probe(cj.name, statement, "unknown", route="probe", n=checked,
