@@ -84,7 +84,8 @@ def read_tests(paths: Iterable[str | os.PathLike[str]], *, root: str = ".") -> R
         claim about the function it calls, and report every other assertion
         as a refusal. Runs no test and imports no test module.
     """
-    raise NotImplementedError
+    from ._test_reader import read
+    return read(paths, root)
 
 
 def stage(reading: Reading, *, root: str = ".") -> Staging:

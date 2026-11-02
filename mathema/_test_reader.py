@@ -1,0 +1,1106 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""Reading pytest assertions as claims, from the test source alone.
+
+A test file is parsed with `ast` and never imported. Each assertion in a
+test function is an event, numbered in source order; an event of a
+supported shape becomes a pending claim (the sentence about `f`, and the
+dotted name the test calls), and every other event a refusal with its
+reason. The pending claims are then resolved: the dotted name to the
+function's key, by importing the code under test (never the test module),
+and the sentence checked by `conjecture.claim`, which is the oracle that
+it parses.
+
+Supported shapes:
+
+- `assert f(lits) == lit`, either side, as a ground claim;
+- `assert f(lits) == pytest.approx(lit)` as `abs(f(lits) - lit) <= t`,
+  `t` the absolute allowance pytest computes at that expected value;
+- `<`, `<=`, `>`, `>=` against a literal;
+- `with pytest.raises(E): f(lits)` and `pytest.raises(E, f, *lits)` as
+  `raises(f(lits), E)`;
+- each literal `pytest.mark.parametrize` row, its values put in place of
+  the argument names.
+"""
+from __future__ import annotations
+
+import ast
+import builtins
+import importlib.util
+import os
+import sys
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+from .claims_from_tests import InferredClaim, Reading, Refusal
+
+_SKIPPED_DIRS = frozenset({"__pycache__", "node_modules", "site-packages", "venv"})
+_RELATIONS = {ast.Eq: "==", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+_NOT_READ_YET = {ast.NotEq: "!=", ast.Is: "is", ast.IsNot: "is not",
+                 ast.In: "in", ast.NotIn: "not in"}
+_SETUP_HOOKS = frozenset({"setup_module", "setup_function", "setup_method",
+                          "setup_class", "setUp", "setUpClass", "setup"})
+_HARMLESS_MODULE_CALLS = ("sys.path.", "pytest.importorskip", "pytest.register_assert_rewrite")
+_APPROX_REL = Decimal("1e-6")
+_APPROX_ABS = Decimal("1e-12")
+
+
+class _NotRead(Exception):
+    """An event that cannot be read; the message is the refusal reason."""
+
+
+class _RowNotRead(Exception):
+    """A parametrize row whose value cannot stand in a claim."""
+
+
+@dataclass(frozen=True)
+class _Pending:
+    """One event read as a sentence, before its function is resolved.
+
+    `law` is the sentence, or for a raises claim the call alone;
+    `callee` is the dotted name the test calls, and `exc` the dotted
+    name of the exception a raises claim names (None for any other).
+    """
+
+    nodeid: str
+    line: int
+    test: str
+    k: int
+    row: int | None
+    callee: str
+    law: str
+    exc: str | None = None
+
+
+@dataclass
+class _Module:
+    """What a test module binds at its top level."""
+
+    imports: dict = field(default_factory=dict)
+    defined: set = field(default_factory=set)
+    state: tuple | None = None
+    autouse: tuple | None = None
+    package: str | None = None
+
+
+def read(paths, root: str = ".") -> Reading:
+    """Intent:
+        Read every test file under `paths` (each a file, or a folder
+        whose `test_*.py` and `*_test.py` files are read) as claims and
+        refusals, files in path order and events in source order.
+    """
+    root = os.path.abspath(root)
+    pendings: list = []
+    refusals: list = []
+    conftests: dict = {}
+    for full in _test_files(paths, root):
+        rel = _relative(full, root)
+        with open(full, encoding="utf-8") as fh:
+            source = fh.read()
+        autouse = _autouse_fixtures(full, root, conftests)
+        got_pending, got_refused = read_source(source, rel, _package_of(full), autouse)
+        pendings += got_pending
+        refusals += got_refused
+    return _assemble(pendings, refusals, root)
+
+
+def _test_files(paths, root: str) -> list:
+    """Intent:
+        The test files named by `paths`, relative paths taken from
+        `root`: a file as given, a folder walked for `test_*.py` and
+        `*_test.py`, skipping hidden and environment folders; sorted by
+        path, once each.
+    """
+    found: set = set()
+    for p in paths:
+        full = os.path.abspath(os.path.join(root, os.fspath(p)))
+        if os.path.isfile(full):
+            found.add(full)
+            continue
+        for here, dirs, files in os.walk(full):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in _SKIPPED_DIRS]
+            for name in files:
+                if name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py")):
+                    found.add(os.path.join(here, name))
+    return sorted(found, key=lambda f: _relative(f, root))
+
+
+def _relative(full: str, root: str) -> str:
+    """The path of `full` from `root`, with forward slashes."""
+    return os.path.relpath(full, root).replace(os.sep, "/")
+
+
+def _package_of(full: str) -> str | None:
+    """Intent:
+        The dotted package a test file sits in (its folders with
+        `__init__.py`), for its relative imports; None outside a package.
+    """
+    parts: list = []
+    d = os.path.dirname(full)
+    while os.path.isfile(os.path.join(d, "__init__.py")):
+        parts.insert(0, os.path.basename(d))
+        d = os.path.dirname(d)
+    return ".".join(parts) or None
+
+
+def _autouse_fixtures(full: str, root: str, cache: dict) -> tuple | None:
+    """Intent:
+        The first autouse fixture a `conftest.py` between `root` and the
+        test file's folder defines, as `(path, line, name)`, or None.
+    """
+    folders: list = []
+    d = os.path.dirname(full)
+    while True:
+        folders.insert(0, d)
+        if os.path.abspath(d) == root or os.path.dirname(d) == d:
+            break
+        d = os.path.dirname(d)
+    for folder in folders:
+        conftest = os.path.join(folder, "conftest.py")
+        if conftest not in cache:
+            cache[conftest] = None
+            if os.path.isfile(conftest):
+                try:
+                    with open(conftest, encoding="utf-8") as fh:
+                        tree = ast.parse(fh.read())
+                except (SyntaxError, ValueError, OSError):
+                    tree = None
+                if tree is not None:
+                    hit = _first_autouse(tree.body, _module_imports(tree.body, None))
+                    if hit is not None:
+                        cache[conftest] = (_relative(conftest, root), *hit)
+        if cache[conftest] is not None:
+            return cache[conftest]
+    return None
+
+
+def read_source(source: str, rel: str, package: str | None,
+                autouse: tuple | None = None) -> tuple[list, list]:
+    """Intent:
+        The pending claims and refusals one test file's source gives:
+        `rel` is its path as named in node ids, `package` its dotted
+        package for relative imports, and `autouse` an autouse fixture
+        from a `conftest.py` that reaches its tests.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as e:
+        return [], [Refusal(rel, e.lineno or 1, f"the file does not parse: {e.msg}")]
+    _attach_sources(tree, source)
+    module = _Module(imports=_module_imports(tree.body, package), package=package)
+    module.defined = {s.name for s in tree.body
+                      if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    module.state = _module_state(tree.body, module.imports)
+    own = _first_autouse(tree.body, module.imports)
+    module.autouse = autouse or (None if own is None else (rel, *own))
+    marks = _module_marks(tree.body, module.imports)
+    pendings: list = []
+    refusals: list = []
+    for test, nodeid, cls in _tests(tree, rel):
+        class_reason = None
+        if cls is not None:
+            hook = _first_autouse(cls.body, module.imports)
+            if hook is not None:
+                class_reason = f"an autouse fixture runs before the test ({rel}:{hook[0]} {hook[1]})"
+            else:
+                class_reason = _decorator_reason(cls.decorator_list, module.imports, on_class=True)
+        p, r = _read_test(test, nodeid, module, marks + [class_reason])
+        pendings += p
+        refusals += r
+    return pendings, refusals
+
+
+def _tests(tree: ast.Module, rel: str):
+    """Intent:
+        Each test function pytest collects by default: a module-level
+        `test*` function, and a `test*` method of a module-level `Test*`
+        class without `__init__`; with its node id and class.
+    """
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name.startswith("test"):
+            yield stmt, f"{rel}::{stmt.name}", None
+        elif isinstance(stmt, ast.ClassDef) and stmt.name.startswith("Test"):
+            if any(isinstance(s, ast.FunctionDef) and s.name == "__init__" for s in stmt.body):
+                continue
+            for sub in stmt.body:
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub.name.startswith("test"):
+                    yield sub, f"{rel}::{stmt.name}::{sub.name}", stmt
+
+
+def _module_imports(body: list, package: str | None) -> dict:
+    """Intent:
+        Each name an import statement in `body` binds, mapped to the
+        dotted name it stands for (`from a.b import c as d` binds `d` to
+        `a.b.c`); relative imports resolved against `package`.
+    """
+    names: dict = {}
+    for stmt in body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.asname:
+                    names[alias.asname] = alias.name
+                else:
+                    top = alias.name.split(".")[0]
+                    names[top] = top
+        elif isinstance(stmt, ast.ImportFrom):
+            base = stmt.module or ""
+            if stmt.level:
+                if package is None:
+                    continue
+                parts = package.split(".")
+                if stmt.level - 1 > len(parts) - 1:
+                    continue
+                parts = parts[:len(parts) - (stmt.level - 1)]
+                base = ".".join(parts + ([base] if base else []))
+            for alias in stmt.names:
+                if alias.name != "*":
+                    names[alias.asname or alias.name] = f"{base}.{alias.name}"
+    return names
+
+
+def _dotted(node: ast.AST, imports: dict) -> str | None:
+    """Intent:
+        The dotted name an attribute chain on an imported name stands
+        for (`np.testing.assert_allclose` with `import numpy as np` is
+        `numpy.testing.assert_allclose`), or None.
+    """
+    parts: list = []
+    while isinstance(node, ast.Attribute):
+        parts.insert(0, node.attr)
+        node = node.value
+    if isinstance(node, ast.Name) and node.id in imports:
+        return ".".join([imports[node.id]] + parts)
+    return None
+
+
+def _chain_text(node: ast.AST) -> str:
+    """The source spelling of a name or attribute chain."""
+    return ast.unparse(node)
+
+
+def _module_state(body: list, imports: dict) -> tuple | None:
+    """Intent:
+        The first top-level statement of a test module that may change
+        the state the code under test reads, when imported: a call made
+        for its effect, or an assignment to an attribute or item; as
+        `(line, text)`, or None. Adjusting `sys.path` and skipping on a
+        missing import are not counted.
+    """
+    for stmt in body:
+        text = None
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            callee = _dotted(stmt.value.func, imports) or _chain_text(stmt.value.func)
+            if not callee.startswith(_HARMLESS_MODULE_CALLS):
+                text = ast.unparse(stmt)
+        elif isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            if any(isinstance(t, (ast.Attribute, ast.Subscript)) for t in targets):
+                text = ast.unparse(stmt)
+        if text is not None:
+            return stmt.lineno, text
+    return None
+
+
+def _is_fixture_decorator(dec: ast.AST, imports: dict) -> bool | None:
+    """Intent:
+        None when `dec` is not `pytest.fixture`; otherwise whether it is
+        an autouse fixture.
+    """
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    if _dotted(target, imports) not in ("pytest.fixture", "_pytest.fixtures.fixture"):
+        return None
+    if isinstance(dec, ast.Call):
+        for kw in dec.keywords:
+            if kw.arg == "autouse" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                return True
+    return False
+
+
+def _first_autouse(body: list, imports: dict) -> tuple | None:
+    """Intent:
+        The first autouse fixture or setup hook defined in `body`, as
+        `(line, name)`, or None.
+    """
+    for stmt in body:
+        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if stmt.name in _SETUP_HOOKS:
+            return stmt.lineno, stmt.name
+        if any(_is_fixture_decorator(d, imports) for d in stmt.decorator_list):
+            return stmt.lineno, stmt.name
+    return None
+
+
+def _mark_name(dec: ast.AST, imports: dict) -> str | None:
+    """The `x` of a `pytest.mark.x` decorator or mark, or None."""
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    dotted = _dotted(target, imports)
+    if dotted and dotted.startswith("pytest.mark."):
+        return dotted[len("pytest.mark."):]
+    return None
+
+
+def _module_marks(body: list, imports: dict) -> list:
+    """Intent:
+        The refusal reason a module-level `pytestmark` gives every test
+        in the module, as a one-element list (None when it gives none).
+    """
+    for stmt in body:
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == "pytestmark"):
+            value = stmt.value
+            marks = value.elts if isinstance(value, (ast.List, ast.Tuple)) else [value]
+            return [_decorator_reason(marks, imports, on_class=True)]
+    return [None]
+
+
+def _decorator_reason(decorators: list, imports: dict, *, on_class: bool = False) -> str | None:
+    """Intent:
+        The reason a test's (or its class's or module's) decorators keep
+        its assertions from being read, or None: hypothesis `@given`, an
+        xfail or skip mark, `usefixtures`, and, on a class or module, a
+        parametrize mark.
+    """
+    for dec in decorators:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if _dotted(target, imports) in ("hypothesis.given",):
+            return "hypothesis @given strategies are not read yet"
+        mark = _mark_name(dec, imports)
+        if mark in ("xfail", "skip", "skipif"):
+            return f"the test is marked {mark}"
+        if mark == "usefixtures":
+            names = ", ".join(a.value for a in getattr(dec, "args", [])
+                              if isinstance(a, ast.Constant) and isinstance(a.value, str))
+            return f"the test uses fixtures ({names}); test-backed claims are not read yet"
+        if mark == "parametrize" and on_class:
+            return "parametrize on a class or module is not read yet"
+    return None
+
+
+def _parametrize(test: ast.FunctionDef, imports: dict) -> tuple:
+    """Intent:
+        The test's literal parametrize rows: `(names, rows, reason)`,
+        `names` the argument names, `rows` a list of
+        `(line, {name: node} | None, row_reason)`, and `reason` the
+        refusal for the whole test, or None. A test without parametrize
+        has one row with no names.
+
+    Notes:
+        A row is any `ast` node; whether its values are literals is
+        decided where a value is used.
+    """
+    decs = [d for d in test.decorator_list if _mark_name(d, imports) == "parametrize"]
+    if not decs:
+        return [], [(test.lineno, {}, None)], None
+    if len(decs) > 1:
+        return [], [], "stacked parametrize decorators are not read yet"
+    dec = decs[0]
+    if not isinstance(dec, ast.Call) or len(dec.args) < 2:
+        return [], [], "the parametrize arguments are not literal"
+    for kw in dec.keywords:
+        if kw.arg == "indirect":
+            return [], [], "parametrize with indirect= passes the rows through fixtures"
+    first, values = dec.args[0], dec.args[1]
+    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+        names = [n.strip() for n in first.value.split(",") if n.strip()]
+    elif isinstance(first, (ast.List, ast.Tuple)) and all(
+            isinstance(e, ast.Constant) and isinstance(e.value, str) for e in first.elts):
+        names = [e.value for e in first.elts]
+    else:
+        return [], [], "the parametrize argument names are not literal"
+    if not isinstance(values, (ast.List, ast.Tuple)):
+        return names, [], "the parametrize rows are not a literal list"
+    whole_row = isinstance(first, ast.Constant) and len(names) == 1
+    rows = []
+    for row in values.elts:
+        reason = None
+        items: list | None = None
+        if isinstance(row, ast.Call) and _dotted(row.func, imports) == "pytest.param":
+            if any(kw.arg == "marks" for kw in row.keywords):
+                reason = "the row carries marks"
+            items = list(row.args)
+        elif whole_row:
+            items = [row]
+        elif isinstance(row, (ast.List, ast.Tuple)):
+            items = list(row.elts)
+        if reason is None and (items is None or len(items) != len(names)):
+            reason = "the row is not a literal tuple of the argument names' values"
+        mapping = dict(zip(names, items)) if reason is None and items is not None else None
+        rows.append((row.lineno, mapping, reason))
+    return names, rows, None
+
+
+def _local_names(test: ast.FunctionDef) -> set:
+    """The names a test binds in its own body (assignments, loops, `as`)."""
+    names = set()
+    for node in ast.walk(test):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+    return names
+
+
+def _events(body: list, imports: dict, block: str | None = None):
+    """Intent:
+        The assertion events in a test body in source order, each as
+        `(stmt, enclosing_block)`: an `assert`, a `with pytest.raises`,
+        a `pytest.raises(...)` call, and a call to an assertion helper
+        (`assert_allclose`, `self.assertEqual`). `enclosing_block` names
+        the outermost compound statement the event sits in, or is None.
+    """
+    for stmt in body:
+        if isinstance(stmt, ast.Assert):
+            yield stmt, block
+        elif isinstance(stmt, ast.With) and _raises_item(stmt, imports) is not None:
+            yield stmt, block
+        elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) and (
+                _dotted(stmt.value.func, imports) == "pytest.raises"
+                or _callee_leaf(stmt.value.func).startswith("assert")):
+            yield stmt, block
+        else:
+            kind = _BLOCK_WORDS.get(type(stmt))
+            if kind is None:
+                continue
+            for part in ("body", "orelse", "finalbody"):
+                yield from _events(getattr(stmt, part, []) or [], imports, block or kind)
+            for handler in getattr(stmt, "handlers", []) or []:
+                yield from _events(handler.body, imports, block or kind)
+
+
+_BLOCK_WORDS = {ast.For: "for", ast.AsyncFor: "for", ast.While: "while", ast.If: "if",
+                ast.With: "with", ast.AsyncWith: "with", ast.Try: "try"}
+
+
+def _callee_leaf(func: ast.AST) -> str:
+    """The last name of a called name or attribute chain, or ''."""
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    if isinstance(func, ast.Name):
+        return func.id
+    return ""
+
+
+def _raises_item(stmt: ast.With, imports: dict) -> ast.Call | None:
+    """The `pytest.raises(...)` call a `with` statement enters, or None."""
+    for item in stmt.items:
+        ctx = item.context_expr
+        if isinstance(ctx, ast.Call) and _dotted(ctx.func, imports) == "pytest.raises":
+            return ctx
+    return None
+
+
+def _state_changes(body: list, imports: dict) -> list:
+    """Intent:
+        The statements of a test body, at any depth, that may change
+        the state the code under test reads, as `(line, text)`: a call
+        made for its effect (not an assertion helper, and not the
+        statement a `pytest.raises` block wraps), or an assignment to an
+        attribute or item.
+    """
+    found = []
+    for stmt in body:
+        if isinstance(stmt, ast.With) and _raises_item(stmt, imports) is not None:
+            continue
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            func = stmt.value.func
+            if _dotted(func, imports) != "pytest.raises" and not _callee_leaf(func).startswith("assert"):
+                found.append((stmt.lineno, ast.unparse(stmt)))
+            continue
+        if isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            if any(isinstance(t, (ast.Attribute, ast.Subscript)) for t in targets):
+                found.append((stmt.lineno, ast.unparse(stmt)))
+            continue
+        if isinstance(stmt, (ast.Global, ast.Nonlocal, ast.Delete)):
+            found.append((stmt.lineno, ast.unparse(stmt)))
+            continue
+        for part in ("body", "orelse", "finalbody"):
+            found += _state_changes(getattr(stmt, part, []) or [], imports)
+        for handler in getattr(stmt, "handlers", []) or []:
+            found += _state_changes(handler.body, imports)
+    return found
+
+
+def _test_reason(test, module: _Module, marks: list, row_names: list, imports: dict) -> str | None:
+    """Intent:
+        The reason none of a test's assertions can be read, or None, in
+        this order: an async test, its decorators, its class's or
+        module's marks, fixtures it takes, an autouse fixture that
+        reaches it, and module state its module changes when imported.
+    """
+    if isinstance(test, ast.AsyncFunctionDef):
+        return "an async test is not read"
+    reason = _decorator_reason(test.decorator_list, imports)
+    if reason is not None:
+        return reason
+    for mark in marks:
+        if mark is not None:
+            return mark
+    params = [a.arg for a in test.args.posonlyargs + test.args.args + test.args.kwonlyargs]
+    if params and params[0] in ("self", "cls"):
+        params = params[1:]
+    fixtures = [p for p in params if p not in row_names]
+    if fixtures:
+        return f"the test takes fixtures ({', '.join(fixtures)}); test-backed claims are not read yet"
+    if module.autouse is not None:
+        path, line, name = module.autouse
+        return f"an autouse fixture runs before the test ({path}:{line} {name})"
+    if module.state is not None:
+        line, text = module.state
+        return (f"the test module runs `{text}` (line {line}) when imported, "
+                f"which may change what it returns")
+    return None
+
+
+def _read_test(test, nodeid: str, module: _Module, marks: list) -> tuple[list, list]:
+    """Intent:
+        The pending claims and refusals of one test function: one per
+        assertion event, or per event and parametrize row.
+    """
+    imports = dict(module.imports)
+    imports.update(_module_imports(list(ast.walk(test)), module.package))
+    local = _local_names(test)
+    names, rows, row_reason = _parametrize(test, imports)
+    events = list(_events(test.body, imports))
+    reason = row_reason or _test_reason(test, module, marks, names, imports)
+    changes = _state_changes(test.body, imports)
+    testfunc = test.name[len("test_"):] if test.name.startswith("test_") else test.name
+    ctx = _Context(imports, module.defined, local - set(names))
+    pendings: list = []
+    refusals: list = []
+    for k, (stmt, block) in enumerate(events, start=1):
+        line = stmt.lineno
+        why = reason
+        if why is None and block is not None:
+            why = f"the assertion is inside a {block} block"
+        if why is None:
+            before = [c for c in changes if c[0] < line]
+            if before:
+                why = (f"the test runs `{before[0][1]}` (line {before[0][0]}) before the "
+                       f"assertion, which may change what it returns")
+        if why is not None:
+            refusals.append(Refusal(nodeid, line, why))
+            continue
+        many = bool(names)
+        for j, (row_line, mapping, row_why) in enumerate(rows, start=1):
+            prefix = f"parametrize row {j} (line {row_line}): " if many else ""
+            if row_why is not None:
+                refusals.append(Refusal(nodeid, line, prefix + row_why))
+                continue
+            try:
+                callee, law, exc = _read_event(stmt, ctx, mapping or {})
+            except _RowNotRead as e:
+                refusals.append(Refusal(nodeid, line, prefix + str(e)))
+                continue
+            except _NotRead as e:
+                refusals.append(Refusal(nodeid, line, str(e)))
+                break
+            pendings.append(_Pending(nodeid, line, testfunc, k,
+                                     j if many else None, callee, law, exc))
+    return pendings, refusals
+
+
+@dataclass(frozen=True)
+class _Context:
+    """The names a test sees: imports, the module's own definitions,
+    and the names its body binds."""
+
+    imports: dict
+    defined: set
+    local: set
+
+
+def _read_event(stmt: ast.stmt, ctx: _Context, row: dict) -> tuple:
+    """Intent:
+        `(callee, law, exc)` for one assertion event with the row's
+        values in place.
+
+    Raises:
+        _NotRead: the event's shape is not read, for every row.
+        _RowNotRead: this row's values cannot stand in the claim.
+    """
+    if isinstance(stmt, ast.Assert):
+        return _read_assert(stmt.test, ctx, row)
+    if isinstance(stmt, ast.With):
+        call = _raises_item(stmt, ctx.imports)
+        assert call is not None
+        exc = _raises_exception(call, ctx)
+        if len(stmt.body) != 1:
+            raise _NotRead("pytest.raises around more than one statement")
+        inner = stmt.body[0]
+        if isinstance(inner, ast.Expr):
+            value = inner.value
+        elif isinstance(inner, ast.Assign):
+            value = inner.value
+        else:
+            raise _NotRead("the statement pytest.raises wraps is not a call")
+        if not isinstance(value, ast.Call):
+            raise _NotRead("the statement pytest.raises wraps is not a call")
+        callee, text = _call_text(value, ctx, row)
+        return callee, text, exc
+    assert isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+    call = stmt.value
+    if _dotted(call.func, ctx.imports) != "pytest.raises":
+        raise _NotRead(f"`{_chain_text(call.func)}` is an assertion helper; "
+                       f"only assert statements are read")
+    exc = _raises_exception(call, ctx)
+    if len(call.args) < 2:
+        raise _NotRead("pytest.raises with no function to call")
+    fake = ast.Call(func=call.args[1], args=call.args[2:],
+                    keywords=[kw for kw in call.keywords if kw.arg != "match"])
+    ast.copy_location(fake, call)
+    callee, text = _call_text(fake, ctx, row)
+    return callee, text, exc
+
+
+def _raises_exception(call: ast.Call, ctx: _Context) -> str:
+    """Intent:
+        The dotted name of the one exception type a `pytest.raises`
+        call names (a builtin by its bare name).
+
+    Raises:
+        _NotRead: a `match=`, a tuple of types, or a type the test
+            module defines or does not import.
+    """
+    if any(kw.arg == "match" for kw in call.keywords):
+        raise _NotRead("pytest.raises with match= states the message, which a claim does not state")
+    exc = call.args[0] if call.args else next(
+        (kw.value for kw in call.keywords if kw.arg == "expected_exception"), None)
+    if exc is None:
+        raise _NotRead("pytest.raises with no exception type")
+    if isinstance(exc, (ast.Tuple, ast.List)):
+        raise _NotRead("pytest.raises with more than one exception type")
+    dotted = _dotted(exc, ctx.imports)
+    if dotted is not None:
+        return dotted
+    if isinstance(exc, ast.Name):
+        if exc.id in ctx.defined:
+            raise _NotRead(f"`{exc.id}` is defined in the test module")
+        found = getattr(builtins, exc.id, None)
+        if isinstance(found, type) and issubclass(found, BaseException):
+            return exc.id
+    raise _NotRead(f"the exception `{_chain_text(exc)}` is not imported by the test module")
+
+
+def _read_assert(test: ast.expr, ctx: _Context, row: dict) -> tuple:
+    """Intent:
+        `(callee, law, None)` for an `assert` of a comparison between a
+        call to the function and a literal (or `pytest.approx` of one).
+    """
+    if not isinstance(test, ast.Compare):
+        raise _NotRead("the assertion is not a comparison")
+    if len(test.ops) > 1:
+        raise _NotRead("a chained comparison is not read yet")
+    op = type(test.ops[0])
+    if op in _NOT_READ_YET:
+        raise _NotRead(f"`{_NOT_READ_YET[op]}` is not read yet")
+    relation = _RELATIONS[op]
+    left, right = test.left, test.comparators[0]
+    approx_left, approx_right = _is_approx(left, ctx), _is_approx(right, ctx)
+    if approx_left or approx_right:
+        if relation != "==":
+            raise _NotRead(f"pytest.approx with `{relation}` is not read")
+        call, approx = (right, left) if approx_left else (left, right)
+        if approx_left and approx_right:
+            raise _NotRead("both sides are pytest.approx")
+        _require_call_side(call, ctx)
+        callee, text = _call_text(call, ctx, row)
+        expected, tol = _approx_terms(approx, ctx, row)
+        sub = f"({expected})" if expected.startswith("-") else expected
+        return callee, f"abs({text} - {sub}) <= {tol}", None
+    left_calls, right_calls = _has_call(left), _has_call(right)
+    if left_calls and right_calls:
+        raise _NotRead("both sides call a function")
+    if not left_calls and not right_calls:
+        for side in (left, right):
+            if isinstance(side, ast.Name) and side.id in ctx.local:
+                raise _NotRead(f"the asserted value is `{side.id}`, a name the test binds")
+        raise _NotRead("neither side calls a function")
+    call, other = (left, right) if left_calls else (right, left)
+    _require_call_side(call, ctx)
+    callee, text = _call_text(call, ctx, row)
+    expected = _literal(other, ctx, row, "the expected value")
+    law = f"{text} {relation} {expected}" if left_calls else f"{expected} {relation} {text}"
+    return callee, law, None
+
+
+def _has_call(node: ast.AST) -> bool:
+    """Whether an expression contains a call."""
+    return any(isinstance(n, ast.Call) for n in ast.walk(node))
+
+
+def _require_call_side(call: ast.expr, ctx: _Context) -> None:
+    """Intent:
+        Refuse a call side that is an expression around the call
+        (`len(f(x))`, `math.floor(f(x))`, `f(x)[0]`, `f(x) + 1`) rather
+        than the call, and a call whose arguments call a function.
+    """
+    if not isinstance(call, ast.Call):
+        raise _NotRead("the asserted value is an expression around the call")
+    inner = [a for a in [*call.args, *(kw.value for kw in call.keywords)] if _has_call(a)]
+    if not inner:
+        return
+    if isinstance(call.func, ast.Name) and call.func.id not in ctx.imports:
+        raise _NotRead("the asserted value is an expression around the call")
+    dotted = _dotted(call.func, ctx.imports)
+    if dotted is not None and dotted.split(".")[0] in sys.stdlib_module_names:
+        raise _NotRead("the asserted value is an expression around the call")
+    raise _NotRead(f"argument `{ast.unparse(inner[0])}` calls a function")
+
+
+def _is_approx(node: ast.AST, ctx: _Context) -> bool:
+    """Whether `node` is a `pytest.approx(...)` call."""
+    return isinstance(node, ast.Call) and _dotted(node.func, ctx.imports) == "pytest.approx"
+
+
+def _approx_terms(approx: ast.Call, ctx: _Context, row: dict) -> tuple:
+    """Intent:
+        The expected value's text and pytest's absolute allowance at it
+        for `pytest.approx(expected, rel=, abs=)`: `abs` alone allows
+        `abs`; otherwise the larger of `rel * |expected|` (rel 1e-6 when
+        not given) and 1e-12, pytest's own rule.
+
+    Raises:
+        _NotRead: both `rel` and `abs` given, any other argument, or an
+            expected value that is not one real number.
+    """
+    if len(approx.args) != 1:
+        raise _NotRead("pytest.approx with other than one expected value")
+    kws = {kw.arg: kw.value for kw in approx.keywords}
+    if set(kws) - {"rel", "abs"}:
+        raise _NotRead(f"pytest.approx with {', '.join(sorted(k for k in kws if k not in ('rel', 'abs')))}= "
+                       f"is not read")
+    if "rel" in kws and "abs" in kws:
+        raise _NotRead("pytest.approx with both rel and abs allows the larger of two tolerances, "
+                       "which a claim does not state")
+    expected_text = _literal(approx.args[0], ctx, row, "the expected value")
+    expected = _real(approx.args[0], row)
+    if expected is None:
+        raise _NotRead("pytest.approx of a value that is not one real number is not read yet")
+    if "abs" in kws:
+        allowance = _real(kws["abs"], row)
+        if allowance is None or allowance < 0:
+            raise _NotRead("pytest.approx with an abs= that is not a non-negative literal")
+        return expected_text, _literal(kws["abs"], ctx, row, "abs=")
+    rel = _APPROX_REL
+    if "rel" in kws:
+        given = _real(kws["rel"], row)
+        if given is None or given < 0:
+            raise _NotRead("pytest.approx with a rel= that is not a non-negative literal")
+        rel = given
+    return expected_text, _decimal_text(max(rel * abs(expected), _APPROX_ABS))
+
+
+def _real(node: ast.AST, row: dict) -> Decimal | None:
+    """Intent:
+        The exact decimal a real-number literal (or the row value a name
+        stands for) is written as, or None.
+    """
+    if isinstance(node, ast.Name) and node.id in row:
+        return _real(row[node.id], {})
+    sign = 1
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        sign = -1 if isinstance(node.op, ast.USub) else 1
+        node = node.operand
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        value = Decimal(repr(node.value)) if isinstance(node.value, float) else Decimal(node.value)
+        if not value.is_finite():
+            return None
+        return sign * value
+    return None
+
+
+def _decimal_text(value: Decimal) -> str:
+    """Intent:
+        A short spelling of a non-negative decimal: scientific
+        (`1.4142135e-6`) below 1e-4, plain otherwise.
+    """
+    value = value.normalize()
+    if value == 0:
+        return "0"
+    if value.adjusted() < -4:
+        digits = "".join(str(d) for d in value.as_tuple().digits)
+        mantissa = digits[0] + ("." + digits[1:] if len(digits) > 1 else "")
+        return f"{mantissa}e{value.adjusted()}"
+    return format(value, "f")
+
+
+def _call_text(call: ast.Call, ctx: _Context, row: dict) -> tuple:
+    """Intent:
+        `(callee, text)`: the dotted name of the function a call names
+        and the call written with `f` and literal arguments.
+
+    Raises:
+        _NotRead: the callee is not an imported function, or an
+            argument is starred or not a literal.
+    """
+    callee = _callee(call.func, ctx)
+    parts = []
+    for arg in call.args:
+        if isinstance(arg, ast.Starred):
+            raise _NotRead("a starred argument is not read")
+        parts.append(_literal(arg, ctx, row, "argument"))
+    for kw in call.keywords:
+        if kw.arg is None:
+            raise _NotRead("a starred argument is not read")
+        parts.append(f"{kw.arg}={_literal(kw.value, ctx, row, 'argument')}")
+    return callee, f"f({', '.join(parts)})"
+
+
+def _callee(func: ast.AST, ctx: _Context) -> str:
+    """Intent:
+        The dotted name a called name or attribute chain stands for.
+
+    Raises:
+        _NotRead: the name is defined in the test module, bound in the
+            test, a builtin, or not imported; or the chain starts from
+            a value the test builds.
+    """
+    dotted = _dotted(func, ctx.imports)
+    if dotted is not None:
+        return dotted
+    base = func
+    while isinstance(base, ast.Attribute):
+        base = base.value
+    text = _chain_text(func)
+    if not isinstance(base, ast.Name):
+        raise _NotRead(f"`{text}` is a method of a value the test builds")
+    if base.id in ctx.defined:
+        raise _NotRead(f"`{base.id}` is defined in the test module")
+    if base.id in ctx.local:
+        raise _NotRead(f"`{text}` is called on `{base.id}`, a name the test binds")
+    if func is base and hasattr(builtins, base.id):
+        raise _NotRead(f"`{base.id}` is a builtin, not a function of the project")
+    raise _NotRead(f"`{base.id}` is not imported by the test module")
+
+
+def _literal(node: ast.AST, ctx: _Context, row: dict, what: str) -> str:
+    """Intent:
+        The text of a literal argument or expected value, the row's
+        values put in place of the parametrize names: the source as
+        written when it is one line and nothing was put in place.
+
+    Raises:
+        _NotRead: a name the row does not bind, or a value that is not
+            a literal.
+        _RowNotRead: a row value that is not a literal.
+    """
+    used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    for name in used:
+        if name in row:
+            try:
+                ast.literal_eval(row[name])
+            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+                raise _RowNotRead(f"`{ast.unparse(row[name])}` is not a literal") from None
+        elif name in ctx.local:
+            raise _NotRead(f"{what} `{name}` is a name the test binds")
+    text = ast.unparse(node)
+    if not used & set(row):
+        try:
+            ast.literal_eval(node)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            raise _NotRead(f"{what} `{text}` is not a literal") from None
+        return _written(node)
+    if isinstance(node, ast.Name):
+        return _written(row[node.id])
+    substituted = _Substitute(row).visit(_copy(node))
+    try:
+        ast.literal_eval(substituted)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        raise _NotRead(f"{what} `{text}` is not a literal") from None
+    return ast.unparse(substituted)
+
+
+def _copy(node: ast.AST) -> ast.AST:
+    """A deep copy of an expression node."""
+    return ast.parse(ast.unparse(node), mode="eval").body
+
+
+class _Substitute(ast.NodeTransformer):
+    """Puts each parametrize row value in place of its name."""
+
+    def __init__(self, row: dict):
+        self.row = row
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        return self.row.get(node.id, node)
+
+
+def _written(node: ast.AST) -> str:
+    """Intent:
+        A literal as its source spells it (`1e-3`, not `0.001`), kept
+        on one line; the unparsed form when the source is not at hand
+        or spans lines.
+    """
+    text = getattr(node, "_mathema_source", None)
+    return ast.unparse(node) if text is None else text
+
+
+def _attach_sources(tree: ast.AST, source: str) -> None:
+    """Intent:
+        Record each one-line expression's own source spelling on it, so
+        a literal is rendered as the test wrote it.
+
+    Notes:
+        `ast` column offsets count UTF-8 bytes, so the slice is taken
+        from the encoded line.
+    """
+    lines = source.encode("utf-8").splitlines()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.expr) or node.lineno != node.end_lineno:
+            continue
+        if node.end_col_offset is None or node.lineno > len(lines):
+            continue
+        raw = lines[node.lineno - 1][node.col_offset:node.end_col_offset]
+        node._mathema_source = raw.decode("utf-8", "replace")  # type: ignore[attr-defined]
+
+
+def _assemble(pendings: list, refusals: list, root: str) -> Reading:
+    """Intent:
+        Resolve each pending claim's function and exception, check its
+        sentence parses, merge assertions that read as the same
+        sentence about the same function, and name the claims; refusals
+        for anything that does not resolve or parse.
+    """
+    from .conjecture import claim
+
+    resolved: dict = {}
+    merged: dict = {}
+    order: list = []
+    taken: dict = {}
+    for p in pendings:
+        try:
+            key, fn = _resolve_callee(p.callee, root, resolved)
+            law = p.law
+            if p.exc is not None:
+                law = f"raises({law}, {_exception_text(p.exc, fn, root)})"
+        except _NotRead as e:
+            refusals.append(Refusal(p.nodeid, p.line, str(e)))
+            continue
+        source = f"{p.nodeid}:{p.line}"
+        if (key, law) in merged:
+            got = merged[(key, law)]
+            if source not in got[1]:
+                got[1].append(source)
+            continue
+        name = f"test_{p.test}_{p.k}" + (f"_r{p.row}" if p.row is not None else "")
+        base, n = name, 1
+        while name in taken.setdefault(key, set()):
+            n += 1
+            name = f"{base}_{n}"
+        try:
+            claim(law, name=name)
+        except Exception as e:
+            refusals.append(Refusal(p.nodeid, p.line, f"the sentence `{law}` does not parse: {e}"))
+            continue
+        taken[key].add(name)
+        merged[(key, law)] = (name, [source])
+        order.append((key, law))
+    claims = tuple(InferredClaim(key, merged[(key, law)][0], law, tuple(merged[(key, law)][1]))
+                   for key, law in order)
+    refusals.sort(key=_refusal_order)
+    return Reading(claims, tuple(refusals))
+
+
+def _refusal_order(r: Refusal) -> tuple:
+    """Refusals in file order, then line."""
+    return r.nodeid.split("::")[0], r.line
+
+
+def _resolve_callee(dotted: str, root: str, cache: dict) -> tuple:
+    """Intent:
+        `(key, fn)` for the function a dotted name stands for: its key
+        is `module.qualname` of the module that defines it, as the
+        stores key it, found through `targets.resolve_function`.
+
+    Raises:
+        _NotRead: nothing resolves, or the function is not under
+            `root` (a library the project calls).
+    """
+    if dotted in cache:
+        hit = cache[dotted]
+        if isinstance(hit, str):
+            raise _NotRead(hit)
+        return hit
+    try:
+        hit = _resolve_uncached(dotted, root)
+    except _NotRead as e:
+        cache[dotted] = str(e)
+        raise
+    cache[dotted] = hit
+    return hit
+
+
+def _resolve_uncached(dotted: str, root: str) -> tuple:
+    """`_resolve_callee` without its cache."""
+    from .targets import TargetError, _inside_root, _root_on_path, resolve_function
+
+    top = dotted.split(".")[0]
+    with _root_on_path(root):
+        try:
+            spec = importlib.util.find_spec(top)
+        except (ImportError, ValueError):
+            spec = None
+    origin = getattr(spec, "origin", None) or next(iter(getattr(spec, "submodule_search_locations", None) or []), None)
+    if spec is None or origin is None or not _under(origin, root):
+        raise _NotRead(f"`{dotted}` is not a function of the project")
+    attempts = [dotted] + [f"{'.'.join(dotted.split('.')[:cut])}:{'.'.join(dotted.split('.')[cut:])}"
+                           for cut in range(dotted.count("."), 0, -1)]
+    last = None
+    for target in attempts:
+        try:
+            key, fn = resolve_function(target, root)
+            break
+        except Exception as e:
+            last = e
+    else:
+        raise _NotRead(f"`{dotted}` does not resolve: {last}")
+    module, qual = getattr(fn, "__module__", None), getattr(fn, "__qualname__", None)
+    if module and qual and "<" not in qual:
+        if not _inside_root(module, root):
+            raise _NotRead(f"`{dotted}` is not a function of the project")
+        canonical = f"{module}.{qual}"
+        if canonical != key:
+            try:
+                again = resolve_function(f"{module}:{qual}", root)[1]
+            except TargetError:
+                again = None
+            if _same_function(again, fn):
+                key = canonical
+    return key, fn
+
+
+def _same_function(a, b) -> bool:
+    """Whether two resolved callables are one function."""
+    return a is b or (getattr(a, "__func__", a) is getattr(b, "__func__", b))
+
+
+def _under(path: str, root: str) -> bool:
+    """Whether a file lies under `root` and outside any installed packages folder."""
+    full = os.path.abspath(path)
+    return full.startswith(root + os.sep) and "site-packages" not in full.split(os.sep)
+
+
+def _exception_text(dotted: str, fn, root: str) -> str:
+    """Intent:
+        How a raises claim names the exception: a builtin, or a name the
+        function's own module (or a parent package) binds to the same
+        class, by its bare name; anything else by the dotted path of the
+        module that defines it.
+
+    Raises:
+        _NotRead: the dotted name does not resolve to an exception class.
+    """
+    from .conjecture import _resolve_exception_type
+    from .targets import _prefix_walk, _root_on_path
+
+    if "." not in dotted:
+        return dotted
+    with _root_on_path(root):
+        walked = _prefix_walk(dotted, root)
+    obj = walked[2] if walked is not None else None
+    if not (isinstance(obj, type) and issubclass(obj, BaseException)):
+        raise _NotRead(f"the exception `{dotted}` does not resolve")
+    bare = obj.__name__
+    if _resolve_exception_type(bare, fn) is obj:
+        return bare
+    return f"{obj.__module__}.{obj.__qualname__}"
