@@ -252,3 +252,24 @@ def test_each_pinned_pair_compares_as_python_does_when_walked(kind, chains):
                 (lambda v: {"k": {"k": v}}))
             assert mathema_says(top_a, top_b) == python_says(
                 wrapped(x), wrapped(y)), (kind, x, y)
+
+
+def holding_itself(build):
+    value: list = []
+    value.extend(build(value))
+    return value
+
+
+@pytest.mark.parametrize("left, right, same", [
+    (lambda v: [v, v], lambda v: [v, v], True),
+    (lambda v: [[v], 1], lambda v: [[v], 1], True),
+    (lambda v: [[v], 1], lambda v: [[v], 2], False),
+    (lambda v: [v], lambda v: [v], True),
+    (lambda v: [[[v]], [v]], lambda v: [[[v]], [v]], True),
+], ids=["two branches", "branch through a chain", "differing leaf",
+        "one element", "branches of different lengths"])
+def test_two_values_holding_themselves_are_compared_to_an_answer(
+        left, right, same):
+    from mathema._timeout import _with_timeout
+    a, b = holding_itself(left), holding_itself(right)
+    assert _with_timeout(lambda: equal(a, b), 5) is same
