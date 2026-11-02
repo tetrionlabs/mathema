@@ -693,6 +693,49 @@ LEXICON: dict[str, str] = {
     # marker form `assuming n >= 2` ("dim_marker_premise")
     "dim_call_premise": ("assuming dim(returns) >= 2, for returns in [-0.1, 0.1]^n, "
                          "f(returns) >= 0"),
+    # claims read from pytest assertions (`mathema claims KEY --from-tests`):
+    # each row is the sentence the reader writes, the test line it is read
+    # from in the comment above it
+    # read from: assert discounted(100.0, 0.25) == 75.0
+    "test_ground": "f(100.0, 0.25) == 75.0",
+    # read from: assert 50.0 == discounted(100.0, 0.5)
+    "test_ground_mirror": "f(100.0, 0.5) == 50.0",
+    # read from: assert discounted(price=80.0, rate=0.25) == 60.0
+    "test_ground_keywords": "f(price=80.0, rate=0.25) == 60.0",
+    # read from: assert average([1, 2, 3]) == 2
+    "test_ground_sequence": "f([1, 2, 3]) == 2",
+    # read from: assert slug("Hello World") == "hello-world"
+    "test_ground_text": 'f("Hello World") == "hello-world"',
+    # read from: assert safe_sqrt(4.0) != 3.0 (and its mirror, 3.0 != safe_sqrt(4.0))
+    "test_not_equal": "f(4.0) != 3.0",
+    # read from: assert discounted(100.0, 0.1) < 100.0
+    "test_ordering": "f(100.0, 0.1) < 100.0",
+    # read from: assert 0 < compound(1.0, 0.01, 30)
+    "test_ordering_mirror": "f(1.0, 0.01, 30) > 0",
+    # read from: assert 5.0 >= discounted(5.0, 0.5) >= 0 (and the ascending spelling)
+    "test_chain": "0 <= f(5.0, 0.5) <= 5.0",
+    # read from: assert 3 <= safe_sqrt(10.0) < 4
+    "test_chain_mixed_strictness": "3 <= f(10.0) < 4",
+    # read from: assert compound(100.0, 0.05, 2) == pytest.approx(110.25)
+    # (pytest's default allowance, 1e-6 of the expected value)
+    "test_approx_default": "abs(f(100.0, 0.05, 2) - 110.25) <= 0.00011025",
+    # read from: assert compound(1.0, 0.1, 10) == pytest.approx(2.5937, abs=1e-4)
+    "test_approx_abs": "abs(f(1.0, 0.1, 10) - 2.5937) <= 1e-4",
+    # read from: assert compound(2.0, 0.5, 2) == pytest.approx(4.5, rel=1e-12, abs=1e-9)
+    # (the larger of the two allowances at 4.5)
+    "test_approx_rel_and_abs": "abs(f(2.0, 0.5, 2) - 4.5) <= 1e-9",
+    # read from: with pytest.raises(ValueError): safe_sqrt(-1.0)
+    "test_raises": "raises(f(-1.0), ValueError)",
+    # read from: with pytest.raises(ValueError, match="negative"): safe_sqrt(-4.0)
+    "test_raises_match": "raises(f(-4.0), ValueError)",
+    # read from: with pytest.raises(BillingError): discounted(100.0, 1.5)
+    "test_raises_project_error": "raises(f(100.0, 1.5), BillingError)",
+    # read from: root = safe_sqrt(16.0), then assert 4.0 == root
+    "test_bound_value": "f(16.0) == 4.0",
+    # read from: the row (80.0, 0.5, 40.0) of
+    # @pytest.mark.parametrize("price, rate, expected", ...) over
+    # assert discounted(price, rate) == expected
+    "test_parametrize_row": "f(80.0, 0.5) == 40.0",
 }
 
 # The grammar's own table of contents: every LEXICON key, grouped by
@@ -852,6 +895,13 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "let_scale_seq_sharpe_premise", "let_scale_seq_sharpe_trap",
         "let_shift_seq_range", "let_shift_seq_mean_moves",
         "assuming_spread_positive", "dim_call_premise"),
+    "from_tests": (
+        "test_ground", "test_ground_mirror", "test_ground_keywords",
+        "test_ground_sequence", "test_ground_text", "test_not_equal",
+        "test_ordering", "test_ordering_mirror", "test_chain",
+        "test_chain_mixed_strictness", "test_approx_default", "test_approx_abs",
+        "test_approx_rel_and_abs", "test_raises", "test_raises_match",
+        "test_raises_project_error", "test_bound_value", "test_parametrize_row"),
 }
 
 
@@ -2009,6 +2059,47 @@ def sample_std(returns: "pandas.Series") -> float:
     return returns.std(ddof=1)
 
 
+class BillingError(ValueError):
+    """The error `discounted` raises for a rate outside [0, 1]
+    ("test_raises_project_error")."""
+
+
+def discounted(price: float, rate: float) -> float:
+    """A price after a discount at `rate`, refusing a rate outside
+    [0, 1] ("test_ground", "test_ground_mirror", "test_ground_keywords",
+    "test_ordering", "test_chain", "test_raises_project_error",
+    "test_parametrize_row")."""
+    if not 0 <= rate <= 1:
+        raise BillingError("rate out of range")
+    return price * (1 - rate)
+
+
+def average(xs: list) -> float:
+    """The arithmetic mean of a list ("test_ground_sequence")."""
+    return sum(xs) / len(xs)
+
+
+def slug(name: str) -> str:
+    """A name lowercased, its words joined by `-` ("test_ground_text")."""
+    return "-".join(name.lower().split())
+
+
+def safe_sqrt(x: float) -> float:
+    """A square root that raises `ValueError` below zero ("test_not_equal",
+    "test_chain_mixed_strictness", "test_raises", "test_raises_match",
+    "test_bound_value")."""
+    if x < 0:
+        raise ValueError("negative")
+    return math.sqrt(x)
+
+
+def compound(principal: float, rate: float, years: int) -> float:
+    """A principal grown at `rate` compounded once a year for `years`
+    ("test_ordering_mirror", "test_approx_default", "test_approx_abs",
+    "test_approx_rel_and_abs")."""
+    return principal * (1 + rate) ** years
+
+
 #: the example functions that carry a runtime guard and a declared
 #: claim: the guard and the claims decorator are applied on the first
 #: read of `EXAMPLE_FUNCTIONS` (see `_examples`), so importing this
@@ -2174,6 +2265,17 @@ _EXAMPLE_ENTRIES: dict[str, tuple[object, list[str]]] = {
     "spread": (spread, ["let_shift_seq_range"]),
     "series_mean_shifted": (series_mean, ["let_shift_seq_mean_moves"]),
     "sample_std": (sample_std, ["dim_call_premise"]),
+    "discounted": (discounted, [
+        "test_ground", "test_ground_mirror", "test_ground_keywords", "test_ordering",
+        "test_chain", "test_raises_project_error", "test_parametrize_row"]),
+    "average": (average, ["test_ground_sequence"]),
+    "slug": (slug, ["test_ground_text"]),
+    "safe_sqrt": (safe_sqrt, [
+        "test_not_equal", "test_chain_mixed_strictness", "test_raises",
+        "test_raises_match", "test_bound_value"]),
+    "compound": (compound, [
+        "test_ordering_mirror", "test_approx_default", "test_approx_abs",
+        "test_approx_rel_and_abs"]),
 }
 
 

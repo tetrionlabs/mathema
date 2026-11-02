@@ -1428,5 +1428,95 @@
   "input": "assuming dim(returns) >= 2, for returns in [-0.1, 0.1]^n, f(returns) >= 0",
   "unicode": "assuming dim(returns) >= 2, ∀ returns ∈ ([-0.1, 0.1] ∪ {∅})ⁿ ⊂ ℝ, f(returns) ≥ 0",
   "ascii": "assuming dim(returns) >= 2, for returns in ([-0.1, 0.1] | {missing})^n : float, f(returns) >= 0"
+ },
+ "test_ground": {
+  "input": "f(100.0, 0.25) == 75.0",
+  "unicode": "f(100.0, 0.25) = 75.0000000000000",
+  "ascii": "f(100.0, 0.25) = 75.0000000000000"
+ },
+ "test_ground_mirror": {
+  "input": "f(100.0, 0.5) == 50.0",
+  "unicode": "f(100.0, 0.5) = 50.0000000000000",
+  "ascii": "f(100.0, 0.5) = 50.0000000000000"
+ },
+ "test_ground_keywords": {
+  "input": "f(price=80.0, rate=0.25) == 60.0",
+  "unicode": "f(price=80.0, rate=0.25) = 60.0000000000000",
+  "ascii": "f(price=80.0, rate=0.25) = 60.0000000000000"
+ },
+ "test_ground_sequence": {
+  "input": "f([1, 2, 3]) == 2",
+  "unicode": "f([1, 2, 3]) = 2",
+  "ascii": "f([1, 2, 3]) = 2"
+ },
+ "test_ground_text": {
+  "input": "f(\"Hello World\") == \"hello-world\"",
+  "unicode": "f(\"Hello World\") = \"hello-world\"",
+  "ascii": "f(\"Hello World\") = \"hello-world\""
+ },
+ "test_not_equal": {
+  "input": "f(4.0) != 3.0",
+  "unicode": "f(4.0) ≠ 3.00000000000000",
+  "ascii": "f(4.0) != 3.00000000000000"
+ },
+ "test_ordering": {
+  "input": "f(100.0, 0.1) < 100.0",
+  "unicode": "f(100.0, 0.1) < 100.000000000000",
+  "ascii": "f(100.0, 0.1) < 100.000000000000"
+ },
+ "test_ordering_mirror": {
+  "input": "f(1.0, 0.01, 30) > 0",
+  "unicode": "f(1.0, 0.01, 30) > 0",
+  "ascii": "f(1.0, 0.01, 30) > 0"
+ },
+ "test_chain": {
+  "input": "0 <= f(5.0, 0.5) <= 5.0",
+  "unicode": "0 ≤ f(5.0, 0.5) ≤ 5.00000000000000",
+  "ascii": "0 <= f(5.0, 0.5) <= 5.00000000000000"
+ },
+ "test_chain_mixed_strictness": {
+  "input": "3 <= f(10.0) < 4",
+  "unicode": "3 ≤ f(10.0) < 4",
+  "ascii": "3 <= f(10.0) < 4"
+ },
+ "test_approx_default": {
+  "input": "abs(f(100.0, 0.05, 2) - 110.25) <= 0.00011025",
+  "unicode": "abs(f(100.0, 0.05, 2) - 110.25) ≤ 0.000110250000000000",
+  "ascii": "abs(f(100.0, 0.05, 2) - 110.25) <= 0.000110250000000000"
+ },
+ "test_approx_abs": {
+  "input": "abs(f(1.0, 0.1, 10) - 2.5937) <= 1e-4",
+  "unicode": "abs(f(1.0, 0.1, 10) - 2.5937) ≤ 0.000100000000000000",
+  "ascii": "abs(f(1.0, 0.1, 10) - 2.5937) <= 0.000100000000000000"
+ },
+ "test_approx_rel_and_abs": {
+  "input": "abs(f(2.0, 0.5, 2) - 4.5) <= 1e-9",
+  "unicode": "abs(f(2.0, 0.5, 2) - 4.5) ≤ 1.00000000000000e-9",
+  "ascii": "abs(f(2.0, 0.5, 2) - 4.5) <= 1.00000000000000e-9"
+ },
+ "test_raises": {
+  "input": "raises(f(-1.0), ValueError)",
+  "unicode": "raises(f(-1.0), ValueError)",
+  "ascii": "raises(f(-1.0), ValueError)"
+ },
+ "test_raises_match": {
+  "input": "raises(f(-4.0), ValueError)",
+  "unicode": "raises(f(-4.0), ValueError)",
+  "ascii": "raises(f(-4.0), ValueError)"
+ },
+ "test_raises_project_error": {
+  "input": "raises(f(100.0, 1.5), BillingError)",
+  "unicode": "raises(f(100.0, 1.5), BillingError)",
+  "ascii": "raises(f(100.0, 1.5), BillingError)"
+ },
+ "test_bound_value": {
+  "input": "f(16.0) == 4.0",
+  "unicode": "f(16.0) = 4.00000000000000",
+  "ascii": "f(16.0) = 4.00000000000000"
+ },
+ "test_parametrize_row": {
+  "input": "f(80.0, 0.5) == 40.0",
+  "unicode": "f(80.0, 0.5) = 40.0000000000000",
+  "ascii": "f(80.0, 0.5) = 40.0000000000000"
  }
 }
