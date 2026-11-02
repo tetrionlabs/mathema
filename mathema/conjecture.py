@@ -79,7 +79,7 @@ from .symbolic import (mentions_matrix_ops, try_prove, try_prove_matrix,
                        try_prove_raises)
 from .runtime_types import SEQUENCE_KINDS
 from ._signatures import callable_signature
-from ._walk import Node, any_node, leaves_of, rebuild
+from ._walk import Node, any_node, flatten, leaves_of, rebuild
 from ._witness import (ENCODED, UnreadableWitness, recorded_args,
                        replayed_argument, require_known_vocabulary,
                        witness_meta)
@@ -501,6 +501,32 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None) -> list:
             restored.append(v)
         out.append(restored)
     return out
+
+
+def _inside_the_claim(point: list, names: list, domain: dict) -> bool:
+    """Intent:
+        Whether a recorded witness lies in the domain the claim states
+        now: each argument a member of its bound, a list or tuple under
+        a bound with no shape element by element. A point outside it
+        says nothing about this claim.
+    """
+    from .domain import domain_contains
+    for name, value in zip(names, point):
+        bound = domain.get(name)
+        if bound is None:
+            continue
+        try:
+            if domain_contains(value, bound):
+                continue
+            if not isinstance(value, (list, tuple)) \
+                    or getattr(bound, "dims", None):
+                return False
+            if not all(domain_contains(v, bound, slot=True)
+                       for v in flatten(value)):
+                return False
+        except Exception:
+            return False
+    return True
 
 
 def _claim_family(cj, fn, facts):
@@ -12424,7 +12450,9 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # whether a draw's computation can reach decimal arithmetic, so its
     # calls are read for the decimal contexts' own methods
     touches_decimal = may_touch_decimal(fn, *bound_funcs.values())
-    pinned = _pinned_arg_sets(cj, len(kinds), kinds=list(kinds.values()))
+    pinned = [point for point in _pinned_arg_sets(
+        cj, len(kinds), kinds=list(kinds.values()))
+        if _inside_the_claim(point, list(kinds), cj_domain)]
     # `^n` holds n = 1: after every other draw, one more takes every free
     # axis that two parameters share, or that spans a matrix, at its
     # least size together (vectors of length 1 side by side, a 1 by 1
