@@ -858,6 +858,10 @@ def check(fn, claims: list | None = None, domain: dict | None = None,
                 if callable(v)}
         if live:
             entry["__live_funcs__"] = live
+        if getattr(cj, "pins", None):
+            # the recorded counterexamples ride the same way, so the
+            # rebuilt claim replays them
+            entry["__pins__"] = cj.pins
         explicit.append(entry)
     # distinct claims that name alike (four domain variants of one law)
     # cannot share the name-keyed merge below

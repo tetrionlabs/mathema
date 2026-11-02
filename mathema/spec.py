@@ -706,6 +706,9 @@ def _declared_conjecture(c: dict, default_grammar: str = "mathema"):
     # serialized dotted refs, which are only their fallback spelling
     for name, target in (c.get("__live_funcs__") or {}).items():
         cj.funcs[name] = target
+    # the recorded counterexamples check() carried beside the row
+    if c.get("__pins__"):
+        cj.pins = list(c["__pins__"])
     return cj
 
 
