@@ -482,7 +482,10 @@ def _exactly_equal(lv, rv) -> bool:
         if holds_nan(lv) or holds_nan(rv):
             return False
         try:
-            return equal(lv, rv)
+            try:
+                return bool(lv == rv)
+            except RecursionError:
+                return equal(lv, rv)
         except Exception:
             return False
     for p in leaf_pairs(lv, rv):
@@ -498,7 +501,10 @@ def _leaf_equal(lv, rv) -> bool:
     if holds_nan(lv) or holds_nan(rv):
         return False
     try:
-        return equal(lv, rv)
+        try:
+            return bool(lv == rv)
+        except RecursionError:
+            return equal(lv, rv)
     except Exception:
         return False
 

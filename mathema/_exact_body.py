@@ -791,7 +791,11 @@ def _event(site, outcome) -> None:
         _not_exact(f"the exact reading takes a decision at line "
                    f"{_line(site)} where the computation takes one at line "
                    f"{_line(expected_site)}")
-    if not equal(expected, outcome):
+    try:
+        differ = expected != outcome
+    except RecursionError:
+        differ = not equal(expected, outcome)
+    if differ:
         _not_exact(f"at line {_line(site)} the exact reading decides "
                    f"{_shown(outcome)} where the computation decides "
                    f"{_shown(expected)} in float64")
@@ -1764,7 +1768,12 @@ def _memoised(run):
             if mode == "exact":
                 reference = _STATE.reference
                 at = reference.at
-                if equal(reference.log[at:at + len(segment)], segment):
+                taken = reference.log[at:at + len(segment)]
+                try:
+                    repeated = taken == segment
+                except RecursionError:
+                    repeated = equal(taken, segment)
+                if repeated:
                     reference.at = at + len(segment)
                     return value
                 return run(*args, **kwargs)

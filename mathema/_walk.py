@@ -270,15 +270,16 @@ _ABSENT = _Mark("ABSENT")
 
 def equal(a, b) -> bool:
     """Intent:
-        `bool(a == b)` as Python answers it, read with an explicit stack
-        through lists, tuples and dicts (by exact type) so it answers at
-        any depth: two lists (or two tuples) of one length element by
-        element, two dicts by the same keys and each key's values, two
-        containers of different types unequal; two elements are equal
-        when they are the same object (as Python's own container
-        comparison reads them) or compare equal. Any other pair (a
-        number, an array, an object of the code's own class) is compared
-        by its own `==`.
+        `bool(a == b)` as Python answers it, at any depth. Python's own
+        `==` answers first; where it reaches the recursion limit inside
+        two lists, tuples or dicts (by exact type), the two are read
+        again with an explicit stack: two lists (or two tuples) of one
+        length element by element, two dicts by the same keys and each
+        key's values, two containers of different types unequal; two
+        elements are equal when they are the same object (as Python's
+        own container comparison reads them) or compare equal. Any other
+        pair (a number, an array, an object of the code's own class) is
+        compared by its own `==`.
 
     Raises:
         Whatever an element's own `==`, or the truth of its result (an
@@ -286,6 +287,10 @@ def equal(a, b) -> bool:
     """
     if type(a) not in _CONTAINERS or type(b) not in _CONTAINERS:
         return bool(a == b)
+    try:
+        return bool(a == b)
+    except RecursionError:
+        pass
     stack: list = [iter(((a, b),))]
     seen: "set | None" = None
     while stack:

@@ -477,7 +477,10 @@ def repeats(first: tuple, second: tuple) -> bool:
         if wx is not None or wy is not None:
             return wx == wy
         try:
-            return equal(x, y)
+            try:
+                return bool(x == y)
+            except RecursionError:
+                return equal(x, y)
         except Exception:
             return False
     return _slot_by_slot(plain(first[0]), plain(second[0]), same)
@@ -547,7 +550,10 @@ def _same_output(a, b) -> bool:
                 and math.isnan(y):
             return True
         try:
-            return equal(x, y)
+            try:
+                return bool(x == y)
+            except RecursionError:
+                return equal(x, y)
         except Exception:
             return False
     return _slot_by_slot(plain(a), plain(b), same)

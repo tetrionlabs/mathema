@@ -531,7 +531,10 @@ def values_agree(u, v, tolerance: float | None = None,
         if _is_number(x) and _is_number(y):
             return _numbers_agree(x, y, abs_tol, rel_tol)
         try:
-            return equal(x, y)
+            try:
+                return bool(x == y)
+            except RecursionError:
+                return equal(x, y)
         except Exception:
             return False
 
@@ -641,7 +644,10 @@ def _scalar_relation(a, b, relation: str, slack: float,
         return _within_epsilon(a, b, slack, rel_tol)
     if relation == "!=":
         if exact_inequality:
-            return not equal(a, b)
+            try:
+                return not (a == b)
+            except RecursionError:
+                return not equal(a, b)
         return not _close(a, b, tolerance=slack, rel_tol=rel_tol)
     a, b, slack = _exact_pair(a, b, slack)
     if relation == "<=":
