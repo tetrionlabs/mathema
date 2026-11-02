@@ -209,6 +209,7 @@ with literal arguments, against literals:
 | `with pytest.raises(ValueError): safe_sqrt(-1.0)` | `raises(f(-1.0), ValueError)` |
 | `pytest.raises(BillingError, discounted, 10.0, -0.1)` | `raises(f(10.0, -0.1), BillingError)` |
 | `result = discounted(100.0, 0.25)`, then `assert result == 75.0` | `f(100.0, 0.25) == 75.0` |
+| `price = 100.0`, then `assert discounted(price, 0.25) == 75.0` | `f(100.0, 0.25) == 75.0` |
 | row `(80.0, 0.5, 40.0)` of `@pytest.mark.parametrize("price, rate, expected", ...)` over `assert discounted(price, rate) == expected` | `f(80.0, 0.5) == 40.0` |
 
 A sentence is written with the call first and a chain running upwards, so
@@ -220,9 +221,13 @@ sentence as a number: `abs=` alone allows `abs`, and otherwise it is the
 larger of `rel` times the expected value (`rel` is 1e-6 unless given) and
 `abs` (1e-12 unless given). `pytest.raises` with `match=` reads as the
 exception type alone, since the claim states the type and not the
-message. A name stands for a call only when the test binds it once, at
-the top of its body and before the assertion, to one call with literal
-arguments.
+message. A name the test binds stands for its value only when it is
+bound once, at the top of the test's body and before the assertion, to a
+literal or to one call with literal arguments. Other statements in the
+test, such as `random.seed(0)`, do not keep the assertions after them
+from being read, and neither do autouse fixtures: the claim is decided by
+mathema's own routes, so an assertion that only held because of them
+comes back falsified, as a finding, and is never staged.
 
 A claim is named after the test and the assertion's place in it:
 `test_<name>_<k>`, `<name>` the test function's name without its `test_`
@@ -246,7 +251,6 @@ Everything else is listed as `not read:` with one of these reasons:
 | parametrize row 2 (line 8): `math.pi` is not a literal | a row holding a computed value |
 | an async test is not read | `async def test_fetch():` |
 | the assertion is inside a for block (or if, while, with, try) | an assertion in a loop |
-| the test runs `random.seed(0)` (line 4) before the assertion, which may change what it returns | a call made for its effect, or an attribute or item written, earlier in the test |
 | the assertion is not a comparison | `assert is_valid(x)` |
 | `in` is not read yet (also `not in`, `is`, `is not`) | `assert slug("a b") in names` |
 | a chain with `==` or `!=` is not read | `assert 0 < f(x) == 2` |
@@ -257,13 +261,13 @@ Everything else is listed as `not read:` with one of these reasons:
 | pytest.raises with more than one exception type | `pytest.raises((ValueError, TypeError))` |
 | both sides call a function | `assert f(1) == g(1)` |
 | neither side calls a function | `assert 1 + 1 == 2` |
-| the asserted value is `result`, a name the test binds | a name bound to something other than one call |
-| `total` is bound more than once in the test | `total = f(1)`, later `total = f(2)` |
-| `late` is bound inside an if block | the binding sits in a block |
+| the asserted value is `pair`, a name the test binds | a name bound to something other than a literal or one call |
+| `total` is bound more than once in the test | `total = f(1)`, later `total = f(2)` (a `del` counts too) |
+| `late` is bound inside an if block | the binding sits in a block, a `for` target or a `pytest.raises` block |
 | `early` is used before the test binds it | the assertion comes first |
 | `result` is bound to a call that is not read: ... | the bound call itself is not readable, with its reason |
 | the asserted value is an expression around the call | `assert len(slug("a b")) == 3`, `assert math.floor(f(x)) == 3` |
-| argument `price` is a name the test binds | `price = 100.0`, then `f(price, 0.25)` |
+| argument `x` is a name the test binds | `x, y = 1.0, 2.0`, then `f(x, 0.25)` |
 | argument `mean([1.0, 3.0])` calls a function | a call inside the call's arguments |
 | the expected value `100.0 * 0.75` is not a literal | a computed expected value |
 | a starred argument is not read | `f(*args)` |

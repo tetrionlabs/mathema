@@ -20,8 +20,8 @@ Supported shapes:
   way (`0 <= f(x) <= 1`);
 - `with pytest.raises(E): f(lits)` and `pytest.raises(E, f, *lits)` as
   `raises(f(lits), E)`, with or without `match=`;
-- a name the test binds once to such a call (`r = f(1)`, then
-  `assert r == 2`);
+- a name the test binds once, at the top of its body, to such a call
+  or to a literal (`p = 1.0; r = f(p)`, then `assert r == 2`);
 - each literal `pytest.mark.parametrize` row, its values put in place of
   the argument names.
 
@@ -337,6 +337,15 @@ def _parametrize(test: ast.FunctionDef, imports: dict) -> tuple:
     return names, rows, None
 
 
+def _is_literal(node: ast.AST) -> bool:
+    """Whether an expression is a Python literal."""
+    try:
+        ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return False
+    return True
+
+
 def _local_names(test: ast.FunctionDef) -> set:
     """The names a test binds in its own body (assignments, loops, `as`)."""
     names = set()
@@ -395,38 +404,6 @@ def _raises_item(stmt: ast.With, imports: dict) -> ast.Call | None:
     return None
 
 
-def _state_changes(body: list, imports: dict) -> list:
-    """Intent:
-        The statements of a test body, at any depth, that may change
-        the state the code under test reads, as `(line, text)`: a call
-        made for its effect (not an assertion helper, and not the
-        statement a `pytest.raises` block wraps), or an assignment to an
-        attribute or item.
-    """
-    found = []
-    for stmt in body:
-        if isinstance(stmt, ast.With) and _raises_item(stmt, imports) is not None:
-            continue
-        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
-            func = stmt.value.func
-            if _dotted(func, imports) != "pytest.raises" and not _callee_leaf(func).startswith("assert"):
-                found.append((stmt.lineno, ast.unparse(stmt)))
-            continue
-        if isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            if any(isinstance(t, (ast.Attribute, ast.Subscript)) for t in targets):
-                found.append((stmt.lineno, ast.unparse(stmt)))
-            continue
-        if isinstance(stmt, (ast.Global, ast.Nonlocal, ast.Delete)):
-            found.append((stmt.lineno, ast.unparse(stmt)))
-            continue
-        for part in ("body", "orelse", "finalbody"):
-            found += _state_changes(getattr(stmt, part, []) or [], imports)
-        for handler in getattr(stmt, "handlers", []) or []:
-            found += _state_changes(handler.body, imports)
-    return found
-
-
 def _test_reason(test, module: _Module, marks: list, row_names: list, imports: dict) -> str | None:
     """Intent:
         The reason none of a test's assertions can be read, or None, in
@@ -461,9 +438,11 @@ def _read_test(test, nodeid: str, module: _Module, marks: list) -> tuple[list, l
     names, rows, row_reason = _parametrize(test, imports)
     events = list(_events(test.body, imports))
     reason = row_reason or _test_reason(test, module, marks, names, imports)
-    changes = _state_changes(test.body, imports)
     testfunc = test.name[len("test_"):] if test.name.startswith("test_") else test.name
-    ctx = _Context(imports, module.defined, local - set(names), _bindings(test, names))
+    bound = _bindings(test, names)
+    literals = {name: b for name, b in bound.items()
+                if isinstance(b, tuple) and not isinstance(b[1], ast.Call)}
+    ctx = _Context(imports, module.defined, local - set(names), bound)
     pendings: list = []
     refusals: list = []
     for k, (stmt, block) in enumerate(events, start=1):
@@ -471,22 +450,18 @@ def _read_test(test, nodeid: str, module: _Module, marks: list) -> tuple[list, l
         why = reason
         if why is None and block is not None:
             why = f"the assertion is inside a {block} block"
-        if why is None:
-            before = [c for c in changes if c[0] < line]
-            if before:
-                why = (f"the test runs `{before[0][1]}` (line {before[0][0]}) before the "
-                       f"assertion, which may change what it returns")
         if why is not None:
             refusals.append(Refusal(nodeid, line, why))
             continue
         many = bool(names)
+        earlier = {name: value for name, (at, value) in literals.items() if at < line}
         for j, (row_line, mapping, row_why) in enumerate(rows, start=1):
             prefix = f"parametrize row {j} (line {row_line}): " if many else ""
             if row_why is not None:
                 refusals.append(Refusal(nodeid, line, prefix + row_why))
                 continue
             try:
-                callee, law, exc = _read_event(stmt, replace(ctx, line=line), mapping or {})
+                callee, law, exc = _read_event(stmt, replace(ctx, line=line), {**earlier, **(mapping or {})})
             except _RowNotRead as e:
                 refusals.append(Refusal(nodeid, line, prefix + str(e)))
                 continue
@@ -680,10 +655,12 @@ def _unbind(node: ast.expr, ctx: _Context) -> tuple:
     binding = ctx.bound[node.id]
     if isinstance(binding, str):
         raise _NotRead(binding)
-    line, call = binding
+    line, value = binding
     if line >= ctx.line:
         raise _NotRead(f"`{node.id}` is used before the test binds it")
-    return call, node.id
+    if not isinstance(value, ast.Call):
+        return node, None
+    return value, node.id
 
 
 def _bound_call_text(side: tuple, ctx: _Context, row: dict) -> tuple:
@@ -706,10 +683,10 @@ def _bound_call_text(side: tuple, ctx: _Context, row: dict) -> tuple:
 def _bindings(test, row_names: list) -> dict:
     """Intent:
         For each name the test's body binds (not a parametrize name):
-        `(line, call)` when it is bound exactly once, by a plain
-        `name = call(...)` statement at the top of the body; a refusal
-        reason when it is bound more than once or inside a block. Names
-        bound once to anything else are left out.
+        `(line, value)` when it is bound exactly once, by a plain
+        `name = call(...)` or `name = literal` statement at the top of
+        the body; a refusal reason when it is bound more than once or
+        inside a block. Names bound once to anything else are left out.
     """
     stores: dict = {}
     for stmt in test.body:
@@ -727,7 +704,7 @@ def _bindings(test, row_names: list) -> dict:
         plain = (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
                  and isinstance(stmt.targets[0], ast.Name))
         if plain:
-            if isinstance(stmt.value, ast.Call):
+            if isinstance(stmt.value, ast.Call) or _is_literal(stmt.value):
                 bound[name] = (stmt.lineno, stmt.value)
             continue
         kind = _BLOCK_WORDS.get(type(stmt))
@@ -890,9 +867,11 @@ def _callee(func: ast.AST, ctx: _Context) -> str:
 
 def _literal(node: ast.AST, ctx: _Context, row: dict, what: str) -> str:
     """Intent:
-        The text of a literal argument or expected value, the row's
-        values put in place of the parametrize names: the source as
-        written when it is one line and nothing was put in place.
+        The text of a literal argument or expected value, `row`'s values
+        put in place of its names (a parametrize row's names, and the
+        names the test bound once to a literal before the assertion):
+        the source as written when it is one line and nothing was put in
+        place.
 
     Raises:
         _NotRead: a name the row does not bind, or a value that is not
@@ -906,7 +885,13 @@ def _literal(node: ast.AST, ctx: _Context, row: dict, what: str) -> str:
                 ast.literal_eval(row[name])
             except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
                 raise _RowNotRead(f"`{ast.unparse(row[name])}` is not a literal") from None
-        elif name in ctx.local:
+            continue
+        binding = ctx.bound.get(name)
+        if isinstance(binding, str):
+            raise _NotRead(binding)
+        if binding is not None and binding[0] >= ctx.line:
+            raise _NotRead(f"`{name}` is used before the test binds it")
+        if name in ctx.local:
             raise _NotRead(f"{what} `{name}` is a name the test binds")
     text = ast.unparse(node)
     if not used & set(row):

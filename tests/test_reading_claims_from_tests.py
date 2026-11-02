@@ -590,9 +590,6 @@ def test_a_bound_value_the_reader_cannot_trace_to_one_literal_call_is_refused_na
             assert a == b
         ''')
     assert reasons(read(root)) == [
-        ("tests/test_prices.py::test_local", 7,
-         "`result` is bound to a call that is not read: argument `price` is a name the test binds"),
-        ("tests/test_prices.py::test_local", 8, "argument `price` is a name the test binds"),
         ("tests/test_prices.py::test_local", 11, "`total` is bound more than once in the test"),
         ("tests/test_prices.py::test_local", 14, "`late` is bound inside an if block"),
         ("tests/test_prices.py::test_local", 16, "the asserted value is `pair`, a name the test binds"),
@@ -636,10 +633,6 @@ def test_tests_the_reader_cannot_isolate_are_refused_with_their_reason(project):
             assert safe_sqrt(4.0) == 2.0
 
 
-        def test_state():
-            import random
-            random.seed(0)
-            assert safe_sqrt(4.0) == 2.0
         ''')
     reading = read(root)
     assert reading.claims == ()
@@ -652,9 +645,60 @@ def test_tests_the_reader_cannot_isolate_are_refused_with_their_reason(project):
         ("tests/test_prices.py::test_skip", 22, "the test is marked skip"),
         ("tests/test_prices.py::test_given", 27, "hypothesis @given strategies are not read yet"),
         ("tests/test_prices.py::test_async", 31, "an async test is not read"),
-        ("tests/test_prices.py::test_state", 37,
-         "the test runs `random.seed(0)` (line 36) before the assertion, which may change what it returns"),
     ]
+
+
+def test_a_value_bound_once_to_a_literal_reads_in_its_place(project):
+    root = project('''\
+        import pytest
+        from billing.prices import discounted
+
+
+        def test_literals():
+            price = 100.0
+            expected = 75.0
+            result = discounted(price, 0.25)
+            assert result == expected
+            assert discounted(price, 0.25) == pytest.approx(expected)
+            assert discounted(price, 0.25) == 75.0
+            assert discounted(later, 0.5) == 1.0
+            later = 2.0
+            twice = 1.0
+            twice = 2.0
+            assert discounted(twice, 0.5) == 1.0
+            for rate in [0.5]:
+                pass
+            assert discounted(10.0, rate) == 5.0
+        ''')
+    reading = read(root)
+    assert [(c.name, c.law, c.inferred_from) for c in reading.claims] == [
+        ("test_literals_1", "f(100.0, 0.25) == 75.0",
+         ("tests/test_prices.py::test_literals:9", "tests/test_prices.py::test_literals:11")),
+        ("test_literals_2", "abs(f(100.0, 0.25) - 75.0) <= 7.5e-5",
+         ("tests/test_prices.py::test_literals:10",)),
+    ]
+    assert reasons(reading) == [
+        ("tests/test_prices.py::test_literals", 12, "`later` is used before the test binds it"),
+        ("tests/test_prices.py::test_literals", 16, "`twice` is bound more than once in the test"),
+        ("tests/test_prices.py::test_literals", 19, "`rate` is bound inside a for block"),
+    ]
+
+
+def test_a_call_made_for_its_effect_earlier_in_the_test_does_not_refuse_what_follows(project):
+    root = project('''\
+        import random
+        import billing.prices
+        from billing.prices import safe_sqrt
+
+
+        def test_state():
+            random.seed(0)
+            billing.prices.RATE = 0.5
+            assert safe_sqrt(4.0) == 2.0
+        ''')
+    reading = read(root)
+    assert [c.law for c in reading.claims] == ["f(4.0) == 2.0"]
+    assert reading.refusals == ()
 
 
 def test_an_autouse_fixture_or_module_state_does_not_keep_a_test_from_being_read(project, tmp_path):
