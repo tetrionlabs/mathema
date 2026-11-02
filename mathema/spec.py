@@ -480,6 +480,10 @@ def _dump(value, indent: int = 0) -> str:
                 body = _dump(item, indent + 1)
                 first, _, rest = body.partition("\n")
                 out += f"{pad}- {first.lstrip(' ')}\n" + (rest if rest.strip() else "")
+            elif isinstance(item, list):
+                out += f"{pad}- []\n"
+            elif isinstance(item, dict):
+                out += f"{pad}- {{}}\n"
             else:
                 out += f"{pad}- {_scalar(item)}\n"
         return out
