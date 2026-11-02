@@ -188,6 +188,94 @@ shares a question does so as alternatives (affine implies both convex
 and concave, so those three are alternatives, not rivals), not as a
 contradiction.
 
+### What is read from a test, and why the rest is not
+
+The reader parses each test file and never imports it, so a test is read
+from its source alone, and the function it calls is found through the
+test's own imports and keyed by the module that defines it (a function
+re-exported from a package `__init__` is keyed where it is written). An
+assertion becomes a claim when it compares one call of a project function,
+with literal arguments, against literals:
+
+| the test asserts | the claim reads |
+|---|---|
+| `assert discounted(100.0, 0.25) == 75.0` | `f(100.0, 0.25) == 75.0` |
+| `assert 75.0 == discounted(100.0, 0.25)` | `f(100.0, 0.25) == 75.0`, the same claim |
+| `assert safe_sqrt(4.0) != 3.0` | `f(4.0) != 3.0` |
+| `assert 0 < compound(1.0, 0.01, 30)` | `f(1.0, 0.01, 30) > 0` |
+| `assert 5.0 >= discounted(5.0, 0.5) >= 0` | `0 <= f(5.0, 0.5) <= 5.0` |
+| `assert compound(100.0, 0.05, 2) == pytest.approx(110.25)` | `abs(f(100.0, 0.05, 2) - 110.25) <= 0.00011025` |
+| `assert compound(1.0, 0.1, 10) == approx(2.5937, abs=1e-4)` | `abs(f(1.0, 0.1, 10) - 2.5937) <= 1e-4` |
+| `with pytest.raises(ValueError): safe_sqrt(-1.0)` | `raises(f(-1.0), ValueError)` |
+| `pytest.raises(BillingError, discounted, 10.0, -0.1)` | `raises(f(10.0, -0.1), BillingError)` |
+| `result = discounted(100.0, 0.25)`, then `assert result == 75.0` | `f(100.0, 0.25) == 75.0` |
+| row `(80.0, 0.5, 40.0)` of `@pytest.mark.parametrize("price, rate, expected", ...)` over `assert discounted(price, rate) == expected` | `f(80.0, 0.5) == 40.0` |
+
+A sentence is written with the call first and a chain running upwards, so
+an assertion and its mirror image are one claim, and two assertions
+anywhere in the tests that read as the same sentence about the same
+function give one claim listing both. `pytest.approx` becomes the
+tolerance pytest itself computes at the expected value, written into the
+sentence as a number: `abs=` alone allows `abs`, and otherwise it is the
+larger of `rel` times the expected value (`rel` is 1e-6 unless given) and
+`abs` (1e-12 unless given). `pytest.raises` with `match=` reads as the
+exception type alone, since the claim states the type and not the
+message. A name stands for a call only when the test binds it once, at
+the top of its body and before the assertion, to one call with literal
+arguments.
+
+A claim is named after the test and the assertion's place in it:
+`test_<name>_<k>`, `<name>` the test function's name without its `test_`
+prefix and `<k>` the assertion's position among the test's assertions,
+counting those not read, so a name does not move when the reader learns a
+new shape. A parametrize row adds `_r<j>`, and a name another sentence on
+the same function already holds gets `_2`.
+
+Everything else is listed as `not read:` with one of these reasons:
+
+| reason | for example |
+|---|---|
+| the test takes fixtures (`tmp_path`); test-backed claims are not read yet | `def test_export(tmp_path):` |
+| the test uses fixtures (`db`); test-backed claims are not read yet | `@pytest.mark.usefixtures("db")` |
+| hypothesis @given strategies are not read yet | `@given(st.floats(0, 1))` |
+| the test is marked xfail (or skip, skipif) | `@pytest.mark.xfail` |
+| parametrize on a class or module is not read yet | `pytestmark = pytest.mark.parametrize(...)` |
+| stacked parametrize decorators are not read yet | two `@pytest.mark.parametrize` on one test |
+| parametrize with indirect= passes the rows through fixtures | `indirect=True` |
+| parametrize row 3 (line 9): the row carries marks | `pytest.param(..., marks=pytest.mark.xfail)` |
+| parametrize row 2 (line 8): `math.pi` is not a literal | a row holding a computed value |
+| an async test is not read | `async def test_fetch():` |
+| the assertion is inside a for block (or if, while, with, try) | an assertion in a loop |
+| the test runs `random.seed(0)` (line 4) before the assertion, which may change what it returns | a call made for its effect, or an attribute or item written, earlier in the test |
+| the assertion is not a comparison | `assert is_valid(x)` |
+| `in` is not read yet (also `not in`, `is`, `is not`) | `assert slug("a b") in names` |
+| a chain with `==` or `!=` is not read | `assert 0 < f(x) == 2` |
+| a chain that changes direction is not read | `assert 0 < f(x) > -1` |
+| a chain with more than one call is not read | `assert 0 < f(1) < f(2)` |
+| pytest.approx with `<` is not read | `assert f(x) < approx(1.0)` |
+| pytest.raises around more than one statement | two calls inside one `with pytest.raises` |
+| pytest.raises with more than one exception type | `pytest.raises((ValueError, TypeError))` |
+| both sides call a function | `assert f(1) == g(1)` |
+| neither side calls a function | `assert 1 + 1 == 2` |
+| the asserted value is `result`, a name the test binds | a name bound to something other than one call |
+| `total` is bound more than once in the test | `total = f(1)`, later `total = f(2)` |
+| `late` is bound inside an if block | the binding sits in a block |
+| `early` is used before the test binds it | the assertion comes first |
+| `result` is bound to a call that is not read: ... | the bound call itself is not readable, with its reason |
+| the asserted value is an expression around the call | `assert len(slug("a b")) == 3`, `assert math.floor(f(x)) == 3` |
+| argument `price` is a name the test binds | `price = 100.0`, then `f(price, 0.25)` |
+| argument `mean([1.0, 3.0])` calls a function | a call inside the call's arguments |
+| the expected value `100.0 * 0.75` is not a literal | a computed expected value |
+| a starred argument is not read | `f(*args)` |
+| `helper` is defined in the test module | a function written in the test file |
+| `unknown` is not imported by the test module | a name the reader cannot trace |
+| `len` is a builtin, not a function of the project | `assert len([1]) == 1` |
+| `numpy.sqrt` is not a function of the project | a library function, which belongs in a [compendium](compendium.md) |
+| `Account(5).withdraw` is a method of a value the test builds | a method of an object made in the test |
+| `numpy.testing.assert_allclose` is an assertion helper; only assert statements are read | `assert_allclose`, `self.assertEqual` |
+| the sentence `...` does not parse: ... | the claim grammar has no spelling for a literal (bytes, say) |
+| the file does not parse: invalid syntax | a test file with a syntax error |
+
 ## Relation to `enforce_domain`
 
 The [`enforce_domain` decorator](../authoring.md) works from the same
