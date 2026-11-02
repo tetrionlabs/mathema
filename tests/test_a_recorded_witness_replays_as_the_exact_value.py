@@ -311,7 +311,7 @@ def _project(root, body: str) -> None:
     (root / "claims").mkdir(exist_ok=True)
     (root / "claims" / "keep.yaml").write_text(
         f"{KEY}:\n  claims:\n    - name: shallow\n"
-        "      statement: \"for x in R^n, f(x) <= 3\"\n"
+        "      statement: \"for x in R, f(x) <= 3\"\n"
         "      route: probe\n")
 
 
@@ -381,3 +381,42 @@ def test_verify_leaves_a_claim_undecided_on_a_witness_it_cannot_read(
     row = _claim_named(_record(tmp_path, KEY), "shallow")
     assert row["verdict"] == "unknown", (row, run.stdout, run.stderr)
     assert named in row["note"]
+
+
+def _scalar_project(root, statement: str) -> None:
+    (root / "funcs.py").write_text(
+        "def keep(x: float) -> float:\n    return x\n")
+    _scalar_claim(root, statement)
+    _seed(root, root / "funcs.py", ["keep"])
+
+
+def _scalar_claim(root, statement: str) -> None:
+    (root / "claims").mkdir(exist_ok=True)
+    (root / "claims" / "keep.yaml").write_text(
+        f'{KEY}:\n  claims:\n    - name: c\n      statement: "{statement}"\n'
+        "      route: probe\n")
+
+
+def test_a_witness_outside_a_narrowed_claim_is_no_witness(tmp_path):
+    _scalar_project(tmp_path, "for x in [-5, 5], f(x) >= 0")
+    _verify(tmp_path)
+    row = _claim_named(_record(tmp_path, KEY), "c")
+    assert row["verdict"] == "falsified"
+    assert row["meta"]["mathema.counterexample_args"][0] < 0
+    _scalar_claim(tmp_path, "for x in [0, 5], f(x) >= 0")
+    _verify(tmp_path)
+    row = _claim_named(_record(tmp_path, KEY), "c")
+    assert row["verdict"] == "holds", row
+    assert row["meta"]["mathema.previous_verdict"] == "falsified"
+
+
+def test_a_witness_inside_a_changed_claim_still_falsifies_it(tmp_path):
+    _scalar_project(tmp_path, "for x in [-5, 5], f(x) >= 0")
+    _verify(tmp_path)
+    witness = _claim_named(_record(tmp_path, KEY), "c")["meta"][
+        "mathema.counterexample_args"]
+    _scalar_claim(tmp_path, "for x in [-5, 0], f(x) >= 0")
+    _verify(tmp_path)
+    row = _claim_named(_record(tmp_path, KEY), "c")
+    assert row["verdict"] == "falsified"
+    assert row["meta"]["mathema.counterexample_args"] == witness
