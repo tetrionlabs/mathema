@@ -640,6 +640,29 @@ def _outcome(value):
         module, a builtin function or an enum member by identity; any
         other value as `_Unjudged`, so the runs never agree on it.
     """
+    got = _shallow_outcome(value, _SHALLOW_OUTCOME)
+    if got is not _DEEPER:
+        return got
+    return rebuild(value, _outcome_step, cycle=_unjudged)
+
+
+#: how many levels of tuples and lists `_shallow_outcome` reads before
+#: `_outcome` walks the value with its own stack
+_SHALLOW_OUTCOME = 8
+#: `_shallow_outcome`'s answer for a value it does not read
+_DEEPER = object()
+
+
+def _shallow_outcome(value, levels: int):
+    """Intent:
+        `_outcome` of a value whose tuples and lists nest at most
+        `levels` deep and hold no array, slice or subclass of one,
+        `_DEEPER` for any other value.
+
+    Notes:
+        It calls itself at most `levels` deep, so it never nears the
+        recursion limit.
+    """
     if value is None or isinstance(value, (bool, str, bytes)):
         return value
     if isinstance(value, int):
@@ -651,26 +674,17 @@ def _outcome(value):
         return ("n", value)
     kind = type(value)
     if kind is tuple or kind is list:
-        # a tuple or list of plain scalars is read in one pass
+        if levels == 0:
+            return _DEEPER
         parts = []
         for v in value:
-            if v is None or isinstance(v, (bool, str, bytes)):
-                parts.append(v)
-            elif isinstance(v, int):
-                parts.append(("n", Fraction(v)))
-            elif isinstance(v, float):
-                parts.append(("n", Fraction(v)) if math.isfinite(v)
-                             else ("f", repr(v)))
-            elif isinstance(v, Fraction):
-                parts.append(("n", v))
-            else:
-                break
-        else:
-            return ("tuple" if kind is tuple else "list", tuple(parts))
+            part = _shallow_outcome(v, levels - 1)
+            if part is _DEEPER:
+                return _DEEPER
+            parts.append(part)
+        return ("tuple" if kind is tuple else "list", tuple(parts))
     got = _outcome_step(value)
-    if type(got) is not Node:
-        return got
-    return rebuild(value, _outcome_step, cycle=_unjudged)
+    return _DEEPER if type(got) is Node else got
 
 
 def _flat_outcomes(value) -> "list | None":
