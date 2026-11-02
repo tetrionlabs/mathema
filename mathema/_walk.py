@@ -20,7 +20,7 @@ that holds itself, which always drives a walk that deep, ends.
 """
 from __future__ import annotations
 
-from itertools import repeat
+from itertools import chain, repeat
 from typing import Callable, Iterable, Iterator
 
 __all__ = ["CYCLE", "MISMATCH", "Node", "SHALLOW", "STOP", "any_node",
@@ -295,33 +295,82 @@ def equal(a, b) -> bool:
     try:
         return bool(a == b)
     except RecursionError:
-        pass
+        return _walked_equal(a, b)
+
+
+def _walked_equal(a, b) -> bool:
+    """Intent:
+        `equal` read with an explicit stack, for two values Python's own
+        `==` could not read to the bottom. Two lists or two dicts of
+        different lengths are unequal at once; two tuples of different
+        lengths compare their shared elements first, as Python's own
+        tuple comparison does, and are unequal only once those agree.
+
+    Notes:
+        Every 64th container past the first `SHALLOW` records the pair
+        it enters, so a pair of values that hold themselves is entered
+        again at most 64 times around before the walk passes it.
+    """
     stack: list = [iter(((a, b),))]
+    push, pop = stack.append, stack.pop
+    containers = _CONTAINERS
     seen: "set | None" = None
-    while stack:
+    depth = 1
+    steps = 0
+    while depth:
         for x, y in stack[-1]:
-            if y is _ABSENT:
-                return False
-            if x is y:
-                continue
-            tx, ty = type(x), type(y)
-            if tx not in _CONTAINERS or ty not in _CONTAINERS:
-                if not (x == y):
+            pushed = False
+            # a container of one element is followed into without a
+            # frame of its own: nothing is left to come back to
+            while True:
+                if y is _ABSENT:
                     return False
-                continue
-            if tx is not ty or len(x) != len(y):
-                return False
-            if seen is not None and (id(x), id(y)) in seen:
-                continue
-            if len(stack) > SHALLOW:
-                if seen is None:
-                    seen = set()
-                seen.add((id(x), id(y)))
-            stack.append(_dict_pairs(x, y) if tx is dict else zip(x, y))
-            break
+                if x is y:
+                    break
+                tx = type(x)
+                ty = type(y)
+                if tx not in containers or ty not in containers:
+                    if not (x == y):
+                        return False
+                    break
+                if tx is not ty:
+                    return False
+                n = len(x)
+                steps += 1
+                if steps > SHALLOW and not steps & 63:
+                    key = (id(x), id(y))
+                    if seen is None:
+                        seen = set()
+                    elif key in seen:
+                        break
+                    seen.add(key)
+                if n != len(y):
+                    if tx is not tuple:
+                        return False
+                    push(chain(zip(x, y), _SHORTER))
+                elif n == 1:
+                    if tx is dict:
+                        (k, x), = x.items()
+                        y = y.get(k, _ABSENT)
+                    else:
+                        x, y = x[0], y[0]
+                    continue
+                else:
+                    push(_dict_pairs(x, y) if tx is dict else zip(x, y))
+                pushed = True
+                break
+            if pushed:
+                depth += 1
+                break
         else:
-            stack.pop()
+            pop()
+            depth -= 1
     return True
+
+
+#: the pair a tuple's shared elements end with when the other tuple is
+#: longer or shorter: unequal once they all agree
+_SHORTER = ((None, _ABSENT),)
 
 
 def _dict_pairs(x: dict, y: dict) -> Iterator:
