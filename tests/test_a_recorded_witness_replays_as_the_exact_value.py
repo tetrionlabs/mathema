@@ -17,8 +17,8 @@ import yaml
 
 from mathema.conjecture import (UnreadableWitness, _pinned_arg_sets,
                                 _yaml_safe_args, check_conjectures, claim)
-from mathema.spec import (attach_recorded_pins, read_verified_file,
-                          save_verified_entry, write_yaml)
+from mathema.spec import (attach_recorded_pins, load_witnesses,
+                          read_verified_file, save_verified_entry, write_yaml)
 from tests.test_acceptance import _claim_named, _record, _seed, _verify
 
 KEY = "funcs.keep"
@@ -353,9 +353,10 @@ def test_a_deep_witness_survives_the_record_and_verify_replays_it(tmp_path):
         row = _claim_named(_record(tmp_path, KEY), "shallow")
         assert row["verdict"] == "falsified", (row, run.stdout, run.stderr)
         assert "levels deep" in row["counterexample"]
-        meta = row["meta"]
-        assert meta["mathema.counterexample_types"] == "py/1"
-        (entry,) = meta["mathema.counterexample_args"]
+        (wid,) = row["meta"]["mathema.witnesses"]
+        filed = load_witnesses(KEY, str(tmp_path))[wid]
+        assert filed["types"] == "py/1"
+        (entry,) = filed["args"]
         assert entry["mathema.encoded"] == "nodes"
         ((back,),) = _pinned_arg_sets(SimpleNamespace(pins=[
             {"args": [entry]}]), 1)
@@ -389,6 +390,12 @@ def identity(x: float) -> float:
 
 
 def test_a_witness_outside_the_claim_s_domain_is_no_witness():
+    # a list the probe's own draw check does not read: only the claim's
+    # domain keeps this list out
+    cj = claim("for x in [0, 1]^n, f(x) <= 1", route="probe")
+    cj.pins = [{"args": [[2.5]]}]
+    (row,) = check_conjectures(largest, [cj])
+    assert row.verdict == "holds", (row.verdict, row.counterexample)
     cj = claim("for x in [0, 5], f(x) >= 0", route="probe")
     cj.pins = [{"args": [-5.0]}]
     (row,) = check_conjectures(identity, [cj])
@@ -415,11 +422,8 @@ def nesting(x: list) -> float:
     return float(depth)
 
 
-@pytest.mark.parametrize("fn, witness", [
-    (largest, [2.5]), (nesting, [[1.5]]),
-], ids=["an element outside", "a shape outside"])
-def test_a_container_outside_the_claim_s_domain_is_no_witness(fn, witness):
+def test_a_shape_outside_the_claim_s_domain_is_no_witness():
     cj = claim("for x in [0, 1]^n, f(x) <= 1", route="probe")
-    cj.pins = [{"args": [witness]}]
-    (row,) = check_conjectures(fn, [cj])
+    cj.pins = [{"args": [[[1.5]]]}]
+    (row,) = check_conjectures(nesting, [cj])
     assert row.verdict == "holds", (row.verdict, row.counterexample)

@@ -19,6 +19,7 @@ from mathema.acceptance import (
     AcceptanceError, apply_acceptance, carry_acceptance, invert_conjecture,
     plan_acceptance,
 )
+from mathema.spec import load_witnesses
 
 
 def _repo_root():
@@ -327,7 +328,8 @@ def test_counterexample_replays_until_the_fix_proves(tmp_path):
         "      route: probe\n"))
     claim = _claim_named(_record(tmp_path, "funcs.keep"), "nonneg")
     assert claim["verdict"] == "falsified"
-    witness = claim["meta"]["mathema.counterexample_args"]
+    (wid,) = claim["meta"]["mathema.witnesses"]
+    witness = load_witnesses("funcs.keep", str(tmp_path))[wid]["args"]
     assert len(witness) == 1 and witness[0] < 0
     funcs.write_text("def keep(x: float) -> float:\n    return abs(x)\n")
     _verify(tmp_path)
