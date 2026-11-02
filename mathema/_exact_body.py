@@ -646,6 +646,17 @@ def _outcome(value):
     return rebuild(value, _outcome_step, cycle=_unjudged)
 
 
+def _flat_outcomes(value) -> "list | None":
+    """The outcomes of a tuple's or list's elements when none of them
+    is a tuple, list, slice or array, None otherwise."""
+    np = sys.modules.get("numpy")
+    for v in value:
+        if isinstance(v, (tuple, list, slice)) \
+                or (np is not None and isinstance(v, np.ndarray)):
+            return None
+    return [_outcome_step(v) for v in value]
+
+
 def _tuple_outcome(parts: list) -> tuple:
     return ("tuple", tuple(parts))
 
@@ -686,10 +697,10 @@ def _outcome_step(value):
         shape = value.shape
         return Node(value.ravel().tolist(),
                     lambda parts: ("a", shape, tuple(parts)))
-    if type(value) is tuple:
-        return Node(value, _tuple_outcome)
-    if type(value) is list:
-        return Node(value, _list_outcome)
+    if type(value) is tuple or type(value) is list:
+        build = _tuple_outcome if type(value) is tuple else _list_outcome
+        parts = _flat_outcomes(value)
+        return Node(value, build) if parts is None else build(parts)
     if isinstance(value, (tuple, list)):
         name = type(value).__name__
         return Node(value, lambda parts: (name, tuple(parts)))
@@ -1788,8 +1799,15 @@ def memo_key(value):
         return (type(value), value)
     if isinstance(value, float):
         return (float, repr(value))
-    got = rebuild(value, _memo_step) if isinstance(value, tuple) \
-        else _memo_step(value)
+    if not isinstance(value, tuple):
+        sympy = sys.modules.get("sympy")
+        if sympy is not None and isinstance(value, sympy.Basic) \
+                and value.is_number:
+            return ("sympy", sympy.srepr(value))
+        return None
+    got = _memo_step(value)
+    if type(got) is Node:
+        got = rebuild(value, _memo_step)
     return None if got is STOP else got
 
 
@@ -1801,7 +1819,16 @@ def _memo_step(value):
     if isinstance(value, float):
         return (float, repr(value))
     if isinstance(value, tuple):
-        return Node(value, _tuple_key)
+        keys = []
+        for v in value:
+            # a tuple of scalars is read in one pass
+            if v is None or isinstance(v, (bool, int, str, Fraction)):
+                keys.append((type(v), v))
+            elif isinstance(v, float):
+                keys.append((float, repr(v)))
+            else:
+                return Node(value, _tuple_key)
+        return (tuple, tuple(keys))
     sympy = sys.modules.get("sympy")
     if sympy is not None and isinstance(value, sympy.Basic) \
             and value.is_number:
