@@ -22,6 +22,7 @@ from ._math_vocab import MATH_CONSTANTS
 from .records import Probe
 from .runtime_types import SEQUENCE_KINDS
 from ._walk import Node, rebuild
+from ._walk import equal as same_value
 
 
 def _conjecture_bits():
@@ -621,7 +622,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                 return _within(sides[0], sides[1], point=point)
         if cj.relation in ("==", "~=", "!="):
             try:
-                equal = bool(lv == rv)
+                equal = same_value(lv, rv)
             except Exception:
                 return None
             from ._exact_side import holds_number

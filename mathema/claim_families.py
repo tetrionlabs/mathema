@@ -2836,7 +2836,8 @@ def _enum_spelling_probe(fn, facts, cj, domain: dict, rng: random.Random,
     state = {"i": 0}
 
     def agrees(a, b) -> bool:
-        if a == b:
+        from ._walk import equal
+        if equal(a, b):
             return True
         if isinstance(a, (int, float)) and isinstance(b, (int, float)):
             from ._tolerance import bare
@@ -2947,7 +2948,8 @@ def _representation_probe(fn, facts, cj, domain: dict, rng: random.Random,
             if _is_array_like(a) or _is_array_like(b):
                 # an array or Series result compares element by element
                 return bool(values_agree(a, b, tol, 0.0))
-            if a == b:
+            from ._walk import equal
+            if equal(a, b):
                 return True
             if not (isinstance(a, (int, float)) and isinstance(b, (int, float))):
                 return False

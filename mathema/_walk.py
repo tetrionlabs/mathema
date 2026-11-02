@@ -24,7 +24,7 @@ from itertools import repeat
 from typing import Callable, Iterable, Iterator
 
 __all__ = ["CYCLE", "MISMATCH", "Node", "SHALLOW", "STOP", "any_node",
-           "flatten", "leaf_pairs", "leaves_of", "rebuild"]
+           "equal", "flatten", "leaf_pairs", "leaves_of", "rebuild"]
 
 
 class _Mark:
@@ -160,7 +160,8 @@ def leaves_of(value, opened: Callable) -> list:
     return out
 
 
-def rebuild(value, step: Callable, cycle=None):
+def rebuild(value, step: Callable, cycle=None,
+            limit: "int | None" = None):
     """Intent:
         `value` rebuilt bottom up, in order: `step(v)` gives a `Node`
         for a container (its children are rebuilt, then passed as a
@@ -168,7 +169,8 @@ def rebuild(value, step: Callable, cycle=None):
         result for a leaf. A container that holds itself is, where it
         recurs inside itself, kept as it is, or ends the walk with
         `STOP` when `cycle` is `CYCLE`, or is what `cycle(v)` gives
-        when `cycle` is a function.
+        when `cycle` is a function. With `limit`, a value nested
+        deeper than `limit` levels ends the walk with `STOP`.
     """
     got = step(value)
     if type(got) is not Node:
@@ -188,6 +190,8 @@ def rebuild(value, step: Callable, cycle=None):
                     done.append(v if cycle is None else cycle(v))
                     continue
                 path[id(v)] = v
+                if limit is not None and len(stack) >= limit:
+                    return STOP
                 stack.append((iter(got.children), got.build, [], v))
                 break
             if got is STOP:
@@ -256,3 +260,62 @@ def leaf_pairs(x, y, kinds: tuple = (list, tuple), one_sided: str =
             break
         else:
             stack.pop()
+
+
+#: the containers `equal` reads itself, by exact type
+_CONTAINERS = (list, tuple, dict)
+#: a key one dict holds and the other does not
+_ABSENT = _Mark("ABSENT")
+
+
+def equal(a, b) -> bool:
+    """Intent:
+        `bool(a == b)` as Python answers it, read with an explicit stack
+        through lists, tuples and dicts (by exact type) so it answers at
+        any depth: two lists (or two tuples) of one length element by
+        element, two dicts by the same keys and each key's values, two
+        containers of different types unequal; two elements are equal
+        when they are the same object (as Python's own container
+        comparison reads them) or compare equal. Any other pair (a
+        number, an array, an object of the code's own class) is compared
+        by its own `==`.
+
+    Raises:
+        Whatever an element's own `==`, or the truth of its result (an
+        array's), raises, at the element Python would reach first.
+    """
+    if type(a) not in _CONTAINERS or type(b) not in _CONTAINERS:
+        return bool(a == b)
+    stack: list = [iter(((a, b),))]
+    seen: "set | None" = None
+    while stack:
+        for x, y in stack[-1]:
+            if y is _ABSENT:
+                return False
+            if x is y:
+                continue
+            tx, ty = type(x), type(y)
+            if tx not in _CONTAINERS or ty not in _CONTAINERS:
+                if not (x == y):
+                    return False
+                continue
+            if tx is not ty or len(x) != len(y):
+                return False
+            if seen is not None and (id(x), id(y)) in seen:
+                continue
+            if len(stack) > SHALLOW:
+                if seen is None:
+                    seen = set()
+                seen.add((id(x), id(y)))
+            stack.append(_dict_pairs(x, y) if tx is dict else zip(x, y))
+            break
+        else:
+            stack.pop()
+    return True
+
+
+def _dict_pairs(x: dict, y: dict) -> Iterator:
+    """Each value of `x` with the value `y` holds at the same key,
+    `_ABSENT` where `y` holds none, in `x`'s key order."""
+    for k, v in x.items():
+        yield v, y.get(k, _ABSENT)

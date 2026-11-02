@@ -471,8 +471,9 @@ def _same_entry(a, b) -> bool:
     from .domain import is_missing, member_of
     if is_missing(a) or is_missing(b):
         return is_missing(a) and is_missing(b) and member_of(a) == member_of(b)
+    from ._walk import equal
     try:
-        return bool(a == b)
+        return equal(a, b)
     except (TypeError, ValueError):
         return False
 

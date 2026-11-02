@@ -186,7 +186,7 @@ import weakref
 from fractions import Fraction
 from typing import NoReturn
 
-from ._walk import STOP, Node, any_node, rebuild
+from ._walk import STOP, Node, any_node, equal, rebuild
 
 __all__ = ["NotExact", "exact_callee", "exact_twin", "unfaithful"]
 
@@ -791,7 +791,7 @@ def _event(site, outcome) -> None:
         _not_exact(f"the exact reading takes a decision at line "
                    f"{_line(site)} where the computation takes one at line "
                    f"{_line(expected_site)}")
-    if expected != outcome:
+    if not equal(expected, outcome):
         _not_exact(f"at line {_line(site)} the exact reading decides "
                    f"{_shown(outcome)} where the computation decides "
                    f"{_shown(expected)} in float64")
@@ -1764,7 +1764,7 @@ def _memoised(run):
             if mode == "exact":
                 reference = _STATE.reference
                 at = reference.at
-                if reference.log[at:at + len(segment)] == segment:
+                if equal(reference.log[at:at + len(segment)], segment):
                     reference.at = at + len(segment)
                     return value
                 return run(*args, **kwargs)
@@ -1834,7 +1834,9 @@ def memo_key(value):
         it: None, a bool, an int, a str and a Fraction as themselves with
         their type, a float by its text (so -0.0 and 0.0 differ, and a
         nan is the same nan), a sympy number by its structure, a tuple
-        element by element; None when `value` holds anything else.
+        element by element; None when `value` holds anything else, or
+        nests tuples deeper than `_MEMO_DEPTH` levels (a key Python
+        hashes by recursing).
     """
     if value is None or isinstance(value, (bool, int, str, Fraction)):
         return (type(value), value)
@@ -1857,8 +1859,12 @@ def memo_key(value):
             break
     else:
         return (tuple, tuple(keys))
-    got = rebuild(value, _memo_step)
+    got = rebuild(value, _memo_step, limit=_MEMO_DEPTH)
     return None if got is STOP else got
+
+
+#: the deepest tuple nesting `memo_key` gives a key for
+_MEMO_DEPTH = 64
 
 
 def _memo_step(value):

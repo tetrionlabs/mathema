@@ -37,7 +37,7 @@ import ast
 import decimal
 from fractions import Fraction
 
-from ._walk import MISMATCH, flatten, leaf_pairs
+from ._walk import MISMATCH, equal, flatten, leaf_pairs
 
 #: the absolute part of the default allowance
 ABSOLUTE = 1e-9
@@ -201,9 +201,9 @@ def _scalar(u, v, relation: str, declared, input_scaled, side,
         # equal only by its own equality, and does not order
         try:
             if relation in ("==", "~="):
-                return bool(u == v)
+                return equal(u, v)
             if relation == "!=":
-                return not (u == v)
+                return not equal(u, v)
         except (TypeError, ValueError):
             return None
         return None
@@ -482,7 +482,7 @@ def _exactly_equal(lv, rv) -> bool:
         if holds_nan(lv) or holds_nan(rv):
             return False
         try:
-            return bool(lv == rv)
+            return equal(lv, rv)
         except Exception:
             return False
     for p in leaf_pairs(lv, rv):
@@ -498,7 +498,7 @@ def _leaf_equal(lv, rv) -> bool:
     if holds_nan(lv) or holds_nan(rv):
         return False
     try:
-        return bool(lv == rv)
+        return equal(lv, rv)
     except Exception:
         return False
 

@@ -43,7 +43,7 @@ from .runtime_types import SEQUENCE_KINDS
 # historically found it.
 from .records import Probe as Probe
 from ._signatures import callable_signature
-from ._walk import MISMATCH, SHALLOW, any_node, leaf_pairs
+from ._walk import MISMATCH, SHALLOW, any_node, equal, leaf_pairs
 
 
 # Adaptive trial budget. A flat n for every law spends the same effort on a
@@ -531,7 +531,7 @@ def values_agree(u, v, tolerance: float | None = None,
         if _is_number(x) and _is_number(y):
             return _numbers_agree(x, y, abs_tol, rel_tol)
         try:
-            return bool(x == y)
+            return equal(x, y)
         except Exception:
             return False
 
@@ -641,7 +641,7 @@ def _scalar_relation(a, b, relation: str, slack: float,
         return _within_epsilon(a, b, slack, rel_tol)
     if relation == "!=":
         if exact_inequality:
-            return not (a == b)
+            return not equal(a, b)
         return not _close(a, b, tolerance=slack, rel_tol=rel_tol)
     a, b, slack = _exact_pair(a, b, slack)
     if relation == "<=":

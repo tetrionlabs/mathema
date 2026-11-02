@@ -113,3 +113,29 @@ def test_an_array_inside_a_list_answers_as_python_does():
     assert mathema_says([one], [two]) == python_says([one], [two])
     assert equal([one], [one]) is True
     assert equal(np.array([3.0]), np.array([3.0])) is True
+
+
+class EndlessEquality:
+    """A value whose own `==` asks itself again, without end."""
+
+    def __eq__(self, other):
+        return self == other
+
+    __hash__ = object.__hash__
+
+
+def returns_endless_equality(n: int) -> list:
+    return [EndlessEquality()]
+
+
+def test_a_recursion_in_the_codes_own_equality_is_the_codes_raise():
+    # the comparison reaches the code's own `__eq__`, whose RecursionError
+    # leaves the check as the code raised it: the innermost frame is the
+    # code's, not mathema's
+    with pytest.raises(RecursionError) as raised:
+        check_conjectures(returns_endless_equality, [
+            claim("for n in {1}, f(n) == f(n)")])
+    innermost = raised.traceback[-1]
+    assert innermost.name == "__eq__"
+    assert innermost.path.name == (
+        "test_a_claim_over_deep_built_in_values_reaches_a_verdict.py")
