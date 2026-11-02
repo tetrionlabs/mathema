@@ -640,6 +640,33 @@ def _outcome(value):
         module, a builtin function or an enum member by identity; any
         other value as `_Unjudged`, so the runs never agree on it.
     """
+    if value is None or isinstance(value, (bool, str, bytes)):
+        return value
+    if isinstance(value, int):
+        return ("n", Fraction(value))
+    if isinstance(value, float):
+        return ("n", Fraction(value)) if math.isfinite(value) \
+            else ("f", repr(value))
+    if isinstance(value, Fraction):
+        return ("n", value)
+    kind = type(value)
+    if kind is tuple or kind is list:
+        # a tuple or list of plain scalars is read in one pass
+        parts = []
+        for v in value:
+            if v is None or isinstance(v, (bool, str, bytes)):
+                parts.append(v)
+            elif isinstance(v, int):
+                parts.append(("n", Fraction(v)))
+            elif isinstance(v, float):
+                parts.append(("n", Fraction(v)) if math.isfinite(v)
+                             else ("f", repr(v)))
+            elif isinstance(v, Fraction):
+                parts.append(("n", v))
+            else:
+                break
+        else:
+            return ("tuple" if kind is tuple else "list", tuple(parts))
     got = _outcome_step(value)
     if type(got) is not Node:
         return got
@@ -1805,9 +1832,18 @@ def memo_key(value):
                 and value.is_number:
             return ("sympy", sympy.srepr(value))
         return None
-    got = _memo_step(value)
-    if type(got) is Node:
-        got = rebuild(value, _memo_step)
+    keys = []
+    for v in value:
+        # a tuple of plain scalars is read in one pass
+        if v is None or isinstance(v, (bool, int, str, Fraction)):
+            keys.append((type(v), v))
+        elif isinstance(v, float):
+            keys.append((float, repr(v)))
+        else:
+            break
+    else:
+        return (tuple, tuple(keys))
+    got = rebuild(value, _memo_step)
     return None if got is STOP else got
 
 
