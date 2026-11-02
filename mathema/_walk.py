@@ -311,9 +311,11 @@ def _walked_equal(a, b) -> bool:
         tuple comparison does, and are unequal only once those agree.
 
     Notes:
-        Every 64th container past the first `SHALLOW` records the pair
-        it enters, so a pair of values that hold themselves is entered
-        again at most 64 times around before the walk passes it.
+        Past the first `SHALLOW` containers, every pair that takes a
+        frame is recorded and is entered once. A pair of one-element
+        containers takes no frame and only every 64th is recorded: a
+        run of them that returns to itself comes round to a recorded
+        pair, and the walk passes it.
     """
     stack: list = [iter(((a, b),))]
     push, pop = stack.append, stack.pop
@@ -341,7 +343,8 @@ def _walked_equal(a, b) -> bool:
                     return False
                 n = len(x)
                 steps += 1
-                if steps > SHALLOW and not steps & 63:
+                if steps > SHALLOW and (
+                        n != 1 or len(y) != 1 or not steps & 63):
                     key = (id(x), id(y))
                     if seen is None:
                         seen = set()
