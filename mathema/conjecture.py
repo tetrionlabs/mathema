@@ -181,8 +181,8 @@ def _yaml_safe_args(args) -> "list | None":
         A falsifying argument tuple as YAML-safe values a later run can
         replay exactly: numbers pass through, a complex value becomes
         its coordinate spelling, sequences recurse. None when an
-        argument nests deeper than `_RECORDED_DEPTH` levels, which no
-        record can hold.
+        argument nests deeper than `_RECORDED_DEPTH` levels, the deepest
+        a record keeps for replay.
     """
     out = []
     for v in args:
@@ -203,9 +203,12 @@ _RECORDED_DEPTH = 100
 
 
 def _yaml_safe_step(v):
-    """`_yaml_safe_args`' step (`_walk.rebuild`): a sequence to walk
-    into, as a list; a complex value as its tagged coordinate spelling;
-    anything else as itself."""
+    """Intent:
+        `_yaml_safe_args`' step (`_walk.rebuild`): a sequence to walk
+        into, as a list (a row of no sequences at once); a complex
+        value as its tagged coordinate spelling; anything else as
+        itself.
+    """
     if isinstance(v, complex) and not isinstance(v, (int, float)):
         # tagged, so a string witness that reads as a complex
         # number (`"j"`) can never be mistaken for one
@@ -1766,9 +1769,11 @@ def _plain(value) -> bool:
 
 
 def _unplain_step(value):
-    """`_plain`'s step (`_walk.any_node`): True at a value that is not
-    plain data, the elements of a list or tuple or the keys and values
-    of a dict to look into."""
+    """Intent:
+        `_plain`'s step (`_walk.any_node`): True at a value that is not
+        plain data, False at one that is, the elements of a list or
+        tuple or the keys and values of a dict to look into.
+    """
     if value is None or isinstance(value, (str, int, float)):
         return False
     if isinstance(value, (list, tuple)):

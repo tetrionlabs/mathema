@@ -2375,7 +2375,13 @@ def _fmt_coordinate(v) -> str:
 
 
 def _fmt_coordinate_of(v) -> str:
-    """`_fmt_coordinate` for a value Python can print."""
+    """Intent:
+        `_fmt_coordinate` for a value Python can print without reaching
+        its recursion limit.
+
+    Raises:
+        RecursionError: the value nests too deep to print.
+    """
     from ._called_text import called_text, received
     from ._float_text import exact_float_text
     called = called_text(received(v))

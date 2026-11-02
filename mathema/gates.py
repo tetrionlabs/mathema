@@ -1343,8 +1343,10 @@ def _written_exactly(value):
 
 
 def _written_step(value):
-    """`_written_exactly`'s step (`_walk.rebuild`): a list, tuple or
-    dict to walk into, anything else as `_written_exactly` reads it."""
+    """Intent:
+        `_written_exactly`'s step (`_walk.rebuild`): a list, tuple or
+        dict to walk into, anything else as `_written_exactly` reads it.
+    """
     if isinstance(value, list):
         return Node(value, list)
     if isinstance(value, tuple):

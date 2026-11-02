@@ -28,7 +28,9 @@ __all__ = ["CYCLE", "MISMATCH", "Node", "SHALLOW", "STOP", "any_node",
 
 
 class _Mark:
-    """A named sentinel."""
+    """Intent:
+        A sentinel a walk returns or yields, shown by its name.
+    """
 
     __slots__ = ("name",)
 
@@ -53,8 +55,10 @@ MISMATCH = _Mark("MISMATCH")
 
 
 class Node:
-    """A container met by `rebuild`: the values to walk into, and how to
-    build the container's result from theirs, in the same order."""
+    """Intent:
+        A container met by `rebuild`: the values to walk into, and how
+        to build the container's result from theirs, in the same order.
+    """
 
     __slots__ = ("children", "build")
 
@@ -374,7 +378,9 @@ _SHORTER = ((None, _ABSENT),)
 
 
 def _dict_pairs(x: dict, y: dict) -> Iterator:
-    """Each value of `x` with the value `y` holds at the same key,
-    `_ABSENT` where `y` holds none, in `x`'s key order."""
+    """Intent:
+        Each value of `x` with the value `y` holds at the same key,
+        `_ABSENT` where `y` holds none, in `x`'s key order.
+    """
     for k, v in x.items():
         yield v, y.get(k, _ABSENT)
