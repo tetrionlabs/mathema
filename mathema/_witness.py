@@ -19,17 +19,27 @@ three forms:
   last row is the argument, and `{repeat: k, row: ...}` stands for `k`
   rows alike.
 
+A value py/1 has no word for stands in either form as a call,
+`{construct: "decimal.Decimal", args: ["1.5"], kwargs: {...}}`: a dotted
+path and arguments that are themselves entries. Replay resolves the path
+and calls it on that data; no text is evaluated. Where the call does not
+rebuild the value (same type, same repr), the whole argument is
+`{mathema.encoded: "opaque", type: ..., repr: ...}`, kept and shown and
+never replayed.
+
 `mathema.counterexample_types` names the vocabulary the entries are read
 in: `py/1`, also the reading of a record that names none.
 """
 from __future__ import annotations
 
+import importlib
+
 from ._walk import Node, rebuild
 
 __all__ = ["ARGS_FIELD", "ENCODED", "TAGGED_LEVELS", "TYPES_FIELD",
-           "UnreadableWitness", "VOCABULARY", "recorded_args",
-           "replayed_argument", "require_known_vocabulary", "witness_fields",
-           "witness_meta"]
+           "UnreadableWitness", "VOCABULARY", "complex_from", "is_opaque",
+           "recorded_args", "replayed_argument", "require_known_vocabulary",
+           "witness_fields", "witness_meta"]
 
 ARGS_FIELD = "mathema.counterexample_args"
 TYPES_FIELD = "mathema.counterexample_types"
@@ -41,11 +51,27 @@ VOCABULARY = "py/1"
 TAGGED_LEVELS = 16
 #: the single keys a tagged mapping is read by
 _TAGS = frozenset({"tuple", "complex", "dict"})
+#: the key marking a mapping as a recorded call, and the fields it holds
+_CONSTRUCT = "construct"
+_CALL_FIELDS = frozenset({_CONSTRUCT, "args", "kwargs"})
+#: the most recorded calls nested inside one another
+_CALL_LEVELS = 16
+#: the longest repr an opaque entry keeps
+_REPR_LIMIT = 2000
+#: the most rows a node table stands for
+ROW_LIMIT = 1_000_000
+#: the containers and leaves py/1 states itself, by exact type
+_CONTAINERS = (list, tuple, dict)
+_LEAVES = (type(None), bool, int, float, str, complex)
 
 
 class UnreadableWitness(ValueError):
     """A recorded witness in a form or vocabulary this version cannot
     read."""
+
+
+class _NotStated(Exception):
+    """A value no recorded call rebuilds."""
 
 
 def witness_meta(args) -> dict:
@@ -73,13 +99,256 @@ def recorded_args(args) -> list:
     return [_recorded(v) for v in args]
 
 
-def _recorded(value):
+def _recorded(value, calls: int = 0):
+    """Intent:
+        An argument's entry. A value no recorded call rebuilds makes the
+        whole argument opaque.
+    """
+    try:
+        return _stated(value, calls)
+    except _NotStated:
+        if calls:
+            raise
+        return _opaque(value)
+
+
+def _stated(value, calls: int):
     form = _form_of(value)
     if form == "plain":
         return _copied(value)
     if form == "tagged":
-        return {ENCODED: "tagged", "value": _tagged(value)}
-    return {ENCODED: "nodes", "nodes": _node_rows(value)}
+        return {ENCODED: "tagged", "value": _tagged(value, calls)}
+    return {ENCODED: "nodes", "nodes": _node_rows(value, calls)}
+
+
+def _type_name(value) -> str:
+    kind = type(value)
+    return f"{kind.__module__}.{kind.__qualname__}"
+
+
+def _opaque(value) -> dict:
+    """Intent:
+        An argument's entry when it cannot be replayed: its type and its
+        repr, in text the record writer can hold.
+    """
+    try:
+        shown = repr(value)
+    except Exception:
+        shown = f"<{_type_name(value)}>"
+    shown = shown.encode("utf-8", "backslashreplace").decode("utf-8")
+    return {ENCODED: "opaque", "type": _type_name(value),
+            "repr": shown[:_REPR_LIMIT]}
+
+
+def is_opaque(entry) -> bool:
+    return isinstance(entry, dict) and entry.get(ENCODED) == "opaque"
+
+
+def _dotted_path(target) -> str:
+    """Intent:
+        The path a callable resolves back from.
+
+    Raises:
+        _NotStated: it does not resolve to that same object.
+    """
+    path = f"{getattr(target, '__module__', None)}." \
+           f"{getattr(target, '__qualname__', None)}"
+    try:
+        if _resolved(path) is target:
+            return path
+    except UnreadableWitness:
+        pass
+    raise _NotStated(path)
+
+
+def _resolved(path):
+    """Intent:
+        The object a dotted path names: the longest importable module,
+        then attributes.
+
+    Raises:
+        UnreadableWitness: it names nothing, or reaches the system.
+    """
+    from ._claim_reach import object_refusal
+    if not isinstance(path, str) or "." not in path:
+        raise UnreadableWitness(
+            f"a recorded witness calls {path!r}, which is no dotted path")
+    parts = path.split(".")
+    found = None
+    for end in range(len(parts) - 1, 0, -1):
+        try:
+            found = importlib.import_module(".".join(parts[:end]))
+        except ImportError:
+            continue
+        rest = parts[end:]
+        break
+    if found is None:
+        raise UnreadableWitness(
+            f"a recorded witness calls {path!r}, and no module of it imports")
+    for name in rest:
+        try:
+            found = getattr(found, name)
+        except AttributeError:
+            raise UnreadableWitness(
+                f"a recorded witness calls {path!r}, which names "
+                f"nothing") from None
+    # a builtin class only builds a value; every other builtin is a
+    # function a claim may not name
+    builtin_class = isinstance(found, type) and parts[0] == "builtins"
+    refused = None if builtin_class else object_refusal(found, path)
+    if refused:
+        raise UnreadableWitness(
+            f"a recorded witness calls {path!r}, and is refused: "
+            f"{refused}")
+    return found
+
+
+def _recipe(value) -> tuple:
+    """Intent:
+        `(callable, args, kwargs)` that should rebuild a value py/1 cannot
+        state: what numpy, pandas and polars values are built from, and
+        for anything else what the value's own pickling says, a set's
+        elements in the order of their reprs.
+
+    Raises:
+        _NotStated: the value offers no such call.
+    """
+    kind = type(value)
+    root = kind.__module__.split(".", 1)[0]
+    if isinstance(value, (bytes, bytearray)):
+        return kind, [list(value)], {}
+    if isinstance(value, (set, frozenset)):
+        return kind, [sorted(value, key=repr)], {}
+    if root == "numpy":
+        if hasattr(value, "tolist") and getattr(value, "ndim", 0):
+            return _resolved("numpy.array"), [value.tolist()], {
+                "dtype": str(value.dtype)}
+        if hasattr(value, "item"):
+            return kind, [value.item()], {}
+    if root == "pandas":
+        recipe = _pandas_recipe(value)
+        if recipe is not None:
+            return recipe
+    if root == "polars":
+        if kind.__name__ == "Series":
+            return kind, [value.name, value.to_list()], {}
+        if kind.__name__ == "DataFrame":
+            return kind, [value.to_dict(as_series=False)], {}
+    try:
+        reduced = value.__reduce_ex__(2)
+    except Exception as exc:
+        raise _NotStated(str(exc)) from None
+    if not isinstance(reduced, tuple) or len(reduced) < 2:
+        raise _NotStated(repr(reduced))
+    target, args = reduced[0], list(reduced[1])
+    state = reduced[2] if len(reduced) > 2 else None
+    items = list(reduced[3]) if len(reduced) > 3 and reduced[3] is not None \
+        else None
+    pairs = list(reduced[4]) if len(reduced) > 4 and reduced[4] is not None \
+        else None
+    if getattr(target, "__name__", "") == "__newobj__" and args:
+        target, args = args[0], args[1:]
+    if state is not None and not isinstance(state, dict):
+        raise _NotStated(repr(state))
+    if items is not None:
+        args = args + [items]
+    if pairs is not None:
+        args = args + [[list(pair) for pair in pairs]]
+    return target, args, dict(state or {})
+
+
+def _pandas_recipe(value) -> "tuple | None":
+    """Intent:
+        The call that builds a pandas Series, DataFrame or index with its
+        index, None for any other pandas value.
+    """
+    kind = type(value).__name__
+    if kind == "RangeIndex":
+        return type(value), [value.start, value.stop, value.step], {
+            "name": value.name}
+    if kind == "DatetimeIndex":
+        return type(value), [[stamp.isoformat() for stamp in value]], {
+            "freq": value.freqstr, "name": value.name}
+    if kind == "Index":
+        return type(value), [value.tolist()], {"dtype": str(value.dtype),
+                                               "name": value.name}
+    if kind == "Series":
+        return type(value), [value.tolist()], {
+            "index": value.index, "dtype": str(value.dtype),
+            "name": value.name}
+    if kind == "DataFrame":
+        return type(value), [{c: value[c].tolist() for c in value.columns}], {
+            "index": value.index}
+    return None
+
+
+def _call_of(value, calls: int) -> dict:
+    """Intent:
+        The recorded call of a value py/1 cannot state, its arguments
+        entries in turn.
+
+    Raises:
+        _NotStated: no call rebuilds it: the same type and the same repr.
+    """
+    if calls >= _CALL_LEVELS:
+        raise _NotStated("nested too deep")
+    target, args, kwargs = _recipe(value)
+    entry: dict = {_CONSTRUCT: _dotted_path(target)}
+    if args:
+        entry["args"] = [_recorded(a, calls + 1) for a in args]
+    if kwargs:
+        entry["kwargs"] = {k: _recorded(v, calls + 1)
+                           for k, v in kwargs.items()}
+    try:
+        rebuilt = _called(entry)
+        same = type(rebuilt) is type(value) and repr(rebuilt) == repr(value)
+    except Exception as exc:
+        raise _NotStated(str(exc)) from None
+    if not same:
+        raise _NotStated(repr(value))
+    return entry
+
+
+def _called(entry: dict):
+    """Intent:
+        The value a recorded call builds: its path resolved, its
+        arguments read, the callable called on them.
+
+    Raises:
+        UnreadableWitness: the path, the arguments or the call does not
+            read; the message names the path.
+    """
+    path = entry.get(_CONSTRUCT)
+    target = _resolved(path)
+    args = entry.get("args", [])
+    kwargs = entry.get("kwargs", {})
+    if not isinstance(args, list):
+        raise UnreadableWitness(
+            f"a recorded witness calls {path!r} with args {args!r}, which "
+            f"are no list")
+    if not isinstance(kwargs, dict):
+        raise UnreadableWitness(
+            f"a recorded witness calls {path!r} with kwargs {kwargs!r}, "
+            f"which are no mapping")
+    if not callable(target):
+        raise UnreadableWitness(
+            f"a recorded witness calls {path!r}, which cannot be called")
+    try:
+        return target(*[_entry_value(a) for a in args],
+                      **{k: _entry_value(v) for k, v in kwargs.items()})
+    except UnreadableWitness:
+        raise
+    except Exception as exc:
+        raise UnreadableWitness(
+            f"a recorded witness calls {path!r}, which raises "
+            f"{type(exc).__name__}: {exc}") from None
+
+
+def _entry_value(entry):
+    """The value one entry of a recorded call stands for."""
+    if isinstance(entry, dict) and ENCODED in entry:
+        return replayed_argument(entry)
+    return entry
 
 
 def _complex_text(value) -> str:
@@ -103,7 +372,8 @@ def _plain_keys(value: dict) -> bool:
         as keys, not one tag alone, not the encoded mark.
     """
     from .spec import _key
-    if ENCODED in value or (len(value) == 1 and next(iter(value)) in _TAGS):
+    if ENCODED in value or _CONSTRUCT in value or (
+            len(value) == 1 and next(iter(value)) in _TAGS):
         return False
     for k in value:
         if type(k) is not str:
@@ -124,25 +394,30 @@ def _form_of(value) -> str:
         a container reached twice. A leaf of any other type is written as
         the writer writes it.
     """
-    if isinstance(value, str):
+    if isinstance(value, str) and type(value) is str:
         # a reader takes a whole argument that reads as complex for one
-        return "tagged" if _is_complex_text(value) else "plain"
+        if _is_complex_text(value):
+            return "tagged"
     form = "plain"
     seen: set = set()
     stack = [(value, 1)]
     while stack:
         v, level = stack.pop()
-        if isinstance(v, (list, tuple)):
+        kind = type(v)
+        if kind is str:
+            _require_writable(v)
+            continue
+        if kind in (list, tuple):
             children = v
-        elif isinstance(v, dict):
+        elif kind is dict:
             children = [*v, *v.values()]
             if not _plain_keys(v):
                 form = "tagged"
         else:
-            if isinstance(v, complex):
+            if kind not in _LEAVES or kind is complex:
                 form = "tagged"
             continue
-        if isinstance(v, tuple):
+        if kind is tuple:
             form = "tagged"
             if not v:
                 continue
@@ -153,36 +428,48 @@ def _form_of(value) -> str:
     return form
 
 
+def _require_writable(text: str) -> None:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _NotStated(text.encode("utf-8", "backslashreplace").decode(
+            "utf-8")) from None
+
+
 def _copied(value):
     """A plain argument, its lists and dicts copied. Bounded by
     `TAGGED_LEVELS`."""
-    if isinstance(value, list):
+    if type(value) is list:
         return [_copied(v) for v in value]
-    if isinstance(value, dict):
+    if type(value) is dict:
         return {k: _copied(v) for k, v in value.items()}
     return value
 
 
-def _tagged(value):
+def _tagged(value, calls: int):
     """An argument's tagged spelling. Bounded by `TAGGED_LEVELS`."""
-    if isinstance(value, list):
-        return [_tagged(v) for v in value]
-    if isinstance(value, tuple):
-        return {"tuple": [_tagged(v) for v in value]}
-    if isinstance(value, complex):
+    kind = type(value)
+    if kind is list:
+        return [_tagged(v, calls) for v in value]
+    if kind is tuple:
+        return {"tuple": [_tagged(v, calls) for v in value]}
+    if kind is complex:
         return {"complex": _complex_text(value)}
-    if isinstance(value, dict):
+    if kind is dict:
         if _plain_keys(value):
-            return {k: _tagged(v) for k, v in value.items()}
-        return {"dict": [[_tagged(k), _tagged(v)] for k, v in value.items()]}
-    return value
+            return {k: _tagged(v, calls) for k, v in value.items()}
+        return {"dict": [[_tagged(k, calls), _tagged(v, calls)]
+                         for k, v in value.items()]}
+    if kind in _LEAVES:
+        return value
+    return _call_of(value, calls)
 
 
 def _children(value) -> list:
-    return [*value, *value.values()] if isinstance(value, dict) else list(value)
+    return [*value, *value.values()] if type(value) is dict else list(value)
 
 
-def _node_rows(value) -> list:
+def _node_rows(value, calls: int = 0) -> list:
     """Intent:
         The node table of a container, each container before the ones
         holding it unless it holds them too, and the argument last.
@@ -194,25 +481,28 @@ def _node_rows(value) -> list:
         v, done = stack.pop()
         if done:
             order.append(v)
-        elif isinstance(v, (list, tuple, dict)) and id(v) not in seen:
+        elif type(v) in _CONTAINERS and id(v) not in seen:
             seen.add(id(v))
             stack.append((v, True))
             stack.extend((c, False) for c in reversed(_children(v)))
     index = {id(v): at for at, v in enumerate(order)}
 
     def cell(child, at: int):
-        if isinstance(child, (list, tuple, dict)):
+        kind = type(child)
+        if kind in _CONTAINERS:
             return {"at": index[id(child)] - at}
-        if isinstance(child, complex):
+        if kind is complex:
             return {"complex": _complex_text(child)}
-        return child
+        if kind in _LEAVES:
+            return child
+        return _call_of(child, calls)
 
     rows: list = []
     last_chain = None
     for at, v in enumerate(order):
-        if isinstance(v, dict):
+        if type(v) is dict:
             row = {"dict": [[cell(k, at), cell(c, at)] for k, c in v.items()]}
-        elif isinstance(v, tuple):
+        elif type(v) is tuple:
             row = {"tuple": [cell(c, at) for c in v]}
         else:
             row = {"list": [cell(c, at) for c in v]}
@@ -237,16 +527,15 @@ def _chain_of(value, at: int, index: dict):
     """
     if len(value) != 1:
         return None
-    if isinstance(value, dict):
+    if type(value) is dict:
         ((key, child),) = value.items()
         if type(key) is not str:
             return None
         kind = ("dict", key)
     else:
         (child,) = value
-        kind = ("tuple",) if isinstance(value, tuple) else ("list",)
-    if not isinstance(child, (list, tuple, dict)) \
-            or index[id(child)] != at - 1:
+        kind = ("tuple",) if type(value) is tuple else ("list",)
+    if type(child) not in _CONTAINERS or index[id(child)] != at - 1:
         return None
     return kind
 
@@ -281,15 +570,27 @@ def replayed_argument(entry):
         return _untagged(entry["value"])
     if kind == "nodes":
         return _from_rows(entry.get("nodes"))
+    if kind == "opaque":
+        raise UnreadableWitness(
+            f"a recorded witness of the type {entry.get('type')!r} is opaque "
+            f"and has no value to read")
     raise UnreadableWitness(
         f"a recorded witness is of the kind {kind!r}, and this version of "
-        f"mathema reads 'tagged' and 'nodes'")
+        f"mathema reads 'plain', 'tagged', 'nodes' and 'opaque'")
 
 
-def _complex_from(text):
+def complex_from(text):
+    """Intent:
+        The complex number a recorded text says.
+
+    Raises:
+        UnreadableWitness: it is no text, or reads as no complex number.
+    """
     try:
+        if not isinstance(text, str):
+            raise ValueError(text)
         return complex(text)
-    except (TypeError, ValueError):
+    except ValueError:
         raise UnreadableWitness(
             f"a recorded witness holds the complex number {text!r}, which "
             f"does not read as one") from None
@@ -304,20 +605,45 @@ def _dict_from(pairs) -> dict:
             f"which do not read as keys and values") from None
 
 
+def _flat_pairs(body: list) -> list:
+    """Intent:
+        A dict tag's or row's keys and values in turn.
+
+    Raises:
+        UnreadableWitness: an entry is not one key and one value.
+    """
+    for pair in body:
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise UnreadableWitness(
+                f"a recorded witness holds the dict entry {pair!r}, which is "
+                f"not a key and a value")
+    return [x for pair in body for x in pair]
+
+
 def _untagged(value):
     def step(v):
         if isinstance(v, list):
             return Node(v, list)
         if not isinstance(v, dict):
             return v
+        if _CONSTRUCT in v and set(v) <= _CALL_FIELDS:
+            return _called(v)
         if len(v) == 1:
             ((tag, body),) = v.items()
             if tag == "complex":
-                return _complex_from(body)
-            if tag == "tuple" and isinstance(body, list):
+                return complex_from(body)
+            if tag == "tuple":
+                if not isinstance(body, list):
+                    raise UnreadableWitness(
+                        f"a recorded witness holds the tuple {body!r}, which "
+                        f"is no list")
                 return Node(body, tuple)
-            if tag == "dict" and isinstance(body, list):
-                return Node([x for pair in body for x in pair],
+            if tag == "dict":
+                if not isinstance(body, list):
+                    raise UnreadableWitness(
+                        f"a recorded witness holds the dict {body!r}, which "
+                        f"is no list of entries")
+                return Node(_flat_pairs(body),
                             lambda parts: _dict_from(
                                 zip(parts[0::2], parts[1::2])))
         keys = list(v)
@@ -338,6 +664,7 @@ def _rows_of(table) -> list:
             f"a recorded witness of kind 'nodes' holds the table {table!r}, "
             f"which has no nodes")
     rows: list = []
+    total = 0
     for held in table:
         count = 1
         if isinstance(held, dict) and "repeat" in held:
@@ -352,6 +679,12 @@ def _rows_of(table) -> list:
             raise UnreadableWitness(
                 f"a recorded witness holds the row {held!r}, and this version "
                 f"of mathema reads list, tuple and dict rows")
+        total += count
+        if total > ROW_LIMIT:
+            raise UnreadableWitness(
+                f"a recorded witness stands for more than {ROW_LIMIT} rows")
+        if kind == "dict":
+            _flat_pairs(held[kind])
         rows.extend([(kind, held[kind])] * count)
     return rows
 
@@ -390,7 +723,9 @@ def _from_rows(table):
             return built[where]
         if isinstance(cell, dict):
             if set(cell) == {"complex"}:
-                return _complex_from(cell["complex"])
+                return complex_from(cell["complex"])
+            if _CONSTRUCT in cell and set(cell) <= _CALL_FIELDS:
+                return _called(cell)
             raise UnreadableWitness(
                 f"a recorded witness holds the cell {cell!r}, and this "
                 f"version of mathema reads a reference or a complex number")

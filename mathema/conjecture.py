@@ -80,9 +80,9 @@ from .symbolic import (mentions_matrix_ops, try_prove, try_prove_matrix,
 from .runtime_types import SEQUENCE_KINDS
 from ._signatures import callable_signature
 from ._walk import Node, any_node, flatten, leaves_of, rebuild
-from ._witness import (ENCODED, UnreadableWitness, recorded_args,
-                       replayed_argument, require_known_vocabulary,
-                       witness_meta)
+from ._witness import (ENCODED, UnreadableWitness, complex_from, is_opaque,
+                       recorded_args, replayed_argument,
+                       require_known_vocabulary, witness_meta)
 from itertools import chain
 
 
@@ -481,6 +481,8 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None) -> list:
         if not isinstance(stored, list) or len(stored) != arity:
             continue
         require_known_vocabulary(pin.get("types"))
+        if any(is_opaque(v) for v in stored):
+            continue
         restored = []
         for i, v in enumerate(stored):
             kind = kinds[i] if kinds is not None and i < len(kinds) else None
@@ -488,38 +490,62 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None) -> list:
                 restored.append(replayed_argument(v))
                 continue
             if isinstance(v, dict) and set(v) == {"complex"}:
-                restored.append(complex(v["complex"]))
+                restored.append(complex_from(v["complex"]))
                 continue
-            if (isinstance(v, str) and ("j" in v or "J" in v)
-                    and kind not in ("string", "dict", "bool", "table")
-                    and kind not in SEQUENCE_KINDS):
+            if isinstance(v, str) and ("j" in v or "J" in v) \
+                    and kind not in ("string", "dict", "bool", "table") \
+                    and kind not in SEQUENCE_KINDS:
                 try:
                     restored.append(complex(v))
                     continue
                 except ValueError:
                     pass
+            if isinstance(v, str) and kind is not None \
+                    and kind not in _KINDS_HOLDING_TEXT:
+                # an older record's text in place of a value
+                restored = None
+                break
             restored.append(v)
-        out.append(restored)
+        if restored is not None:
+            out.append(restored)
     return out
 
 
-def _inside_the_claim(point: list, names: list, domain: dict) -> bool:
+#: the parameter kinds a recorded string is a value of
+_KINDS_HOLDING_TEXT = frozenset({"string", "unknown", "dict", "table"})
+
+
+def _inside_the_claim(point: list, kinds: dict, domain: dict) -> bool:
     """Intent:
         Whether a recorded witness lies in the domain the claim states
-        now: each argument a member of its bound, a list or tuple under
-        a bound with no shape element by element. A point outside it
-        says nothing about this claim.
+        now, with the claim's type: a list or tuple only for a parameter
+        that holds one, a number never for a sequence parameter, a
+        float never for an int parameter or a finite set of ints, and
+        each argument a member of its bound, a list or tuple under a
+        bound with no shape element by element. A point outside it says
+        nothing about this claim.
     """
-    from .domain import domain_contains
-    for name, value in zip(names, point):
+    from .domain import _as_domain, domain_contains, is_missing
+    for (name, kind), value in zip(kinds.items(), point):
+        container = isinstance(value, (list, tuple))
+        if container and kind in ("scalar", "int", "bool", "complex", "string"):
+            return False
+        number = isinstance(value, (int, float)) \
+            and not isinstance(value, bool) and not is_missing(value)
+        if number and kind in SEQUENCE_KINDS:
+            return False
+        if kind == "int" and isinstance(value, float) and not is_missing(value):
+            return False
         bound = domain.get(name)
         if bound is None:
             continue
         try:
+            if kind == "unknown" and isinstance(value, float) \
+                    and not is_missing(value) and _only_ints(_as_domain(bound)):
+                return False
             if domain_contains(value, bound):
                 continue
-            if not isinstance(value, (list, tuple)) \
-                    or getattr(bound, "dims", None):
+            if not container or getattr(bound, "dims", None):
                 return False
             if not all(domain_contains(v, bound, slot=True)
                        for v in flatten(value)):
@@ -527,6 +553,14 @@ def _inside_the_claim(point: list, names: list, domain: dict) -> bool:
         except Exception:
             return False
     return True
+
+
+def _only_ints(dom) -> bool:
+    """Whether a domain's pieces are finite sets of nothing but ints."""
+    pieces = [p for p in dom.pieces if isinstance(p, frozenset)]
+    return bool(pieces) and len(pieces) == len(dom.pieces) and all(
+        isinstance(m, int) and not isinstance(m, bool)
+        for p in pieces for m in p)
 
 
 def _claim_family(cj, fn, facts):
@@ -12452,7 +12486,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     touches_decimal = may_touch_decimal(fn, *bound_funcs.values())
     pinned = [point for point in _pinned_arg_sets(
         cj, len(kinds), kinds=list(kinds.values()))
-        if _inside_the_claim(point, list(kinds), cj_domain)]
+        if _inside_the_claim(point, kinds, cj_domain)]
     # `^n` holds n = 1: after every other draw, one more takes every free
     # axis that two parameters share, or that spans a matrix, at its
     # least size together (vectors of length 1 side by side, a 1 by 1
