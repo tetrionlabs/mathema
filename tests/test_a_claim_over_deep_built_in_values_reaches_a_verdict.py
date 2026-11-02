@@ -68,6 +68,9 @@ class Always:
 
     __hash__ = object.__hash__
 
+    def __repr__(self):
+        return "Always()"
+
 
 SHALLOW = [
     0, 1, 1.0, True, -0.0, NAN, float("nan"), None, "a", (1 + 0j),
