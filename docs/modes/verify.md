@@ -413,6 +413,84 @@ is the history. `mathema review [<ref>]` reads it by claim (which
 verdicts flipped, which claims were added, removed or reconciled), and
 `git log .mathema/verified` lists every commit that changed a record.
 
+## How a record holds a counterexample
+
+A falsified claim's `meta` stores the arguments that broke it, so a later
+run can replay that exact point before it draws any others. A witness
+replays while it lies in the domain the claim states now, and one outside
+a narrowed claim no longer counts against it.
+
+`mathema.counterexample_args` holds one entry per argument, and
+`mathema.counterexample_types` names the vocabulary those entries are read
+in. An entry takes one of three forms. It is plain yaml where that replays
+the argument exactly:
+
+```yaml
+mathema.counterexample_args:
+  - - 1.5
+    - 2.5
+mathema.counterexample_types: "py/1"
+```
+
+It is `tagged` where plain yaml would lose something and the value nests at
+most 16 levels. A tagged entry keeps the value's own nesting and marks only
+what plain yaml cannot say: a tuple, a complex number, or a dict with a key
+that is not a string or that reads as one of these tags. This one is
+`[(1, 2.0), [1+2j], {"b": 1, "a": 2}]`:
+
+```yaml
+mathema.counterexample_args:
+  - mathema.encoded: "tagged"
+    value:
+      - tuple:
+          - 1
+          - 2.0
+      - - complex: "1+2j"
+      - b: 1
+        a: 2
+mathema.counterexample_types: "py/1"
+```
+
+It is `nodes` past 16 levels, and at any depth for a value that holds itself
+or holds one container in two places. Each row is one container, a leaf
+stands in its place, and `at` refers to the row that many rows on from this
+one, so the last row is the argument and `repeat` stands for that many rows
+alike. This one is a list nested 1,500 levels deep around `1.5`:
+
+```yaml
+mathema.counterexample_args:
+  - mathema.encoded: "nodes"
+    nodes:
+      - list:
+          - 1.5
+      - repeat: 1499
+        row:
+          list:
+            - at: -1
+mathema.counterexample_types: "py/1"
+```
+
+A dict argument that has the key `mathema.encoded` is itself tagged, so that
+key always marks an encoded entry. A claim whose recorded witness is in a
+form or a vocabulary this version does not read comes back `unknown`, with a
+note naming what it could not read.
+
+The vocabulary is `py/1`, and a record that names none is read as `py/1`:
+
+| Type | Meaning |
+|---|---|
+| `float` | IEEE 754 binary64, with `.nan`, `.inf` and `-.inf` for the values that are not finite |
+| `int` | unbounded integer |
+| `complex` | two binary64 parts |
+| `bool` | true or false, distinct from `int` |
+| `str` | a sequence of Unicode characters |
+| `null` | no value |
+| `list` | sequence |
+| `tuple` | fixed sequence, distinct from `list` |
+| `dict` | keys of any listed type, in order |
+
+A value of any other type is written as its text and replays as that string.
+
 ## `--status`: the fresh/stale report
 
 `mathema verify --status` is the report-only face: one fresh/stale line per `@mathema.track_claims`-tagged

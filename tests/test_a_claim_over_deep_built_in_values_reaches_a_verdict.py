@@ -158,18 +158,20 @@ def test_a_witness_too_deep_to_print_is_summarised_and_its_record_writes():
     import yaml
 
     from mathema.records import claim_row
+    from mathema.spec import dump_yaml
     witness: list = [1.5]
     for _ in range(1_500):
         witness = [witness]
-    cj = claim("for xs in R^n, f(xs) <= 3", route="probe")
+    cj = claim("for xs in R, f(xs) <= 3", route="probe")
     cj.pins = [{"args": [witness]}]
     (row,) = check_conjectures(depth_of, [cj])
     assert row.verdict == "falsified", (row.verdict, row.note)
     assert "<list nested 1501 levels deep>" in str(row.counterexample)
-    # the witness is too deep to replay from a record, so none is kept
-    assert "mathema.counterexample_args" not in (row.meta or {})
+    (entry,) = row.meta["mathema.counterexample_args"]
+    assert entry["mathema.encoded"] == "nodes"
     record = {**claim_row(row), "meta": row.meta}
-    yaml.safe_dump(record)
+    assert yaml.safe_load(dump_yaml(record))["meta"][
+        "mathema.counterexample_args"] == [entry]
     json.dumps(record, default=str)
 
 

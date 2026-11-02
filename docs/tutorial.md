@@ -99,6 +99,7 @@ the three declared claims):
       # ...
         mathema.counterexample_args:
           - -5.0
+        mathema.counterexample_types: "py/1"
       # ...
     - name: "symmetric_in_sign"
       statement: "for x in [-5.0, 5.0] : float|missing, f(x) = f(-x)"
@@ -109,6 +110,7 @@ the three declared claims):
       # ...
         mathema.counterexample_args:
           - -5.0
+        mathema.counterexample_types: "py/1"
 ```
 
 Look at the third one. `negative_exposure_negative` **holds**, and it
