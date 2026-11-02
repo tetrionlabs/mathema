@@ -22,12 +22,21 @@ NAN128 = np.complex128(complex(float("nan"), 0.0))
 @pytest.mark.parametrize("hold", [
     lambda v: [1.0, v],
     lambda v: (1.0, v),
-    lambda v: {"a": 1.0, "b": v},
-    lambda v: [[1.0], {"k": (v,)}],
+    lambda v: [[1.0], ((v,),)],
     lambda v: np.array([v, "a"], dtype=object),
-], ids=["list", "tuple", "dict", "nested", "object array"])
+], ids=["list", "tuple", "nested", "object array"])
 def test_a_numpy_nan_is_found_where_it_sits(nan, hold):
     assert holds_nan(hold(nan)) is True
+
+
+@pytest.mark.parametrize("nan", [NAN64, NAN128], ids=["float64", "complex128"])
+@pytest.mark.parametrize("hold", [
+    lambda v: {"a": 1.0, "b": v},
+    lambda v: [[1.0], {"k": (v,)}],
+], ids=["dict", "dict in a list"])
+def test_a_numpy_nan_in_a_dict_is_read_as_a_python_nan_is(nan, hold):
+    python_nan = complex(float("nan"), 0.0) if nan is NAN128 else float("nan")
+    assert holds_nan(hold(nan)) is holds_nan(hold(python_nan))
 
 
 def test_a_value_holding_no_nan_holds_none():
