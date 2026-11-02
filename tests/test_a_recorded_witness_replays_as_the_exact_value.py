@@ -401,3 +401,25 @@ def test_a_witness_inside_the_claim_s_domain_falsifies_it():
     (row,) = check_conjectures(identity, [cj])
     assert row.verdict == "falsified"
     assert row.meta["mathema.counterexample_args"] == [-3.25]
+
+
+def largest(x: list) -> float:
+    return float(max(x))
+
+
+def nesting(x: list) -> float:
+    depth = 0
+    while isinstance(x, list) and x:
+        x = x[0]
+        depth += 1
+    return float(depth)
+
+
+@pytest.mark.parametrize("fn, witness", [
+    (largest, [2.5]), (nesting, [[1.5]]),
+], ids=["an element outside", "a shape outside"])
+def test_a_container_outside_the_claim_s_domain_is_no_witness(fn, witness):
+    cj = claim("for x in [0, 1]^n, f(x) <= 1", route="probe")
+    cj.pins = [{"args": [witness]}]
+    (row,) = check_conjectures(fn, [cj])
+    assert row.verdict == "holds", (row.verdict, row.counterexample)
