@@ -240,18 +240,28 @@ def chains():
 
 
 @pytest.mark.parametrize("kind", [list, tuple, dict], ids=lambda k: k.__name__)
-def test_each_pinned_pair_compares_as_python_does_when_walked(kind, chains):
+def test_each_pinned_pair_compares_as_python_does_when_walked(
+        kind, chains, monkeypatch):
+    from mathema import _walk
+    walked = []
+    real = _walk._walked_equal
+
+    def counted(x, y):
+        walked.append(1)
+        return real(x, y)
+    monkeypatch.setattr(_walk, "_walked_equal", counted)
     (top_a, put_a), (top_b, put_b) = chains[kind]
-    for k, a in enumerate(SHALLOW):
-        b = SHALLOW[(k + 1) % len(SHALLOW)]
-        for x, y in ((a, a), (a, b)):
-            put_a(0, x)
-            put_b(0, y)
-            wrapped = (lambda v: [[v]]) if kind is list else (
-                (lambda v: (([v],),)) if kind is tuple else
-                (lambda v: {"k": {"k": v}}))
-            assert mathema_says(top_a, top_b) == python_says(
-                wrapped(x), wrapped(y)), (kind, x, y)
+    wrapped = (lambda v: [[v]]) if kind is list else (
+        (lambda v: (([v],),)) if kind is tuple else
+        (lambda v: {"k": {"k": v}}))
+    pairs = [(x, y) for x in SHALLOW for y in SHALLOW]
+    for x, y in pairs:
+        put_a(0, x)
+        put_b(0, y)
+        assert mathema_says(top_a, top_b) == python_says(
+            wrapped(x), wrapped(y)), (kind, x, y)
+    # Python's own `==` gave way on every pair, so the walk answered
+    assert len(walked) == len(pairs)
 
 
 def holding_itself(build):
