@@ -321,7 +321,9 @@ DEPTH_OF = ("    d = 0\n    while isinstance(x, list) and x:\n"
 
 def _inject(root, encoded: list, types=None) -> None:
     entry = _record(root, KEY)
-    meta = _claim_named(entry, "shallow").setdefault("meta", {})
+    row = _claim_named(entry, "shallow")
+    row["verdict"] = "falsified"
+    meta = row.setdefault("meta", {})
     meta["mathema.counterexample_args"] = encoded
     if types is not None:
         meta["mathema.counterexample_types"] = types
@@ -338,8 +340,8 @@ def test_a_deep_witness_survives_the_record_and_verify_replays_it(tmp_path):
     _seed(tmp_path, tmp_path / "funcs.py", ["keep"])
     _verify(tmp_path)
     witness = nest(1.5, 1500)
-    assert _claim_named(_record(tmp_path, KEY), "shallow")["verdict"] != \
-        "falsified"
+    assert _claim_named(_record(tmp_path, KEY), "shallow")["verdict"] == \
+        "holds"
     _inject(tmp_path, _yaml_safe_args([witness]))
 
     for step in (2, 3):

@@ -2477,15 +2477,17 @@ def attach_recorded_pins(conjectures: list, verified_entry: dict | None) -> None
     """
     if not verified_entry:
         return
+    from ._witness import ARGS_FIELD, TYPES_FIELD
     stored = {}
     for c in verified_entry.get("claims") or []:
-        args = (c.get("meta") or {}).get("mathema.counterexample_args")
-        if c.get("name") and args:
-            stored[c["name"]] = args
+        meta = c.get("meta") or {}
+        if c.get("name") and meta.get(ARGS_FIELD):
+            stored[c["name"]] = {"args": meta[ARGS_FIELD],
+                                 "types": meta.get(TYPES_FIELD)}
     for cj in conjectures:
-        args = stored.get(cj.name)
-        if args:
-            cj.pins = list(cj.pins or []) + [{"args": args}]
+        pin = stored.get(cj.name)
+        if pin:
+            cj.pins = list(cj.pins or []) + [pin]
 
 
 def _chain_text(cj) -> str:

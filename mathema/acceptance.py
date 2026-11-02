@@ -45,6 +45,7 @@ from .grammar import split_relation
 from .identity import namespaced_form, same_form
 from .routes import safety_predicates
 from .spec import classify_verdict, write_yaml
+from ._witness import witness_fields
 
 ACCEPT_AS = ("evidence", "risk", "discovery", "historical", "superseded",
              "trusted", "reconciled")
@@ -1316,10 +1317,7 @@ def _apply_attested(plan: dict, attestation) -> str:
                 # the acceptance IS the declaration, so the accepting
                 # identity is the claim's author
                 meta["mathema.authored"] = {"by": accepted_by}
-            witness_args = (target.get("meta") or {}).get(
-                "mathema.counterexample_args")
-            if witness_args:
-                meta["mathema.counterexample_args"] = witness_args
+            meta.update(witness_fields(target.get("meta") or {}))
             new_claim = {
                 "name": plan["corrected_name"],
                 "statement": plan["corrected_statement"],

@@ -79,7 +79,10 @@ from .symbolic import (mentions_matrix_ops, try_prove, try_prove_matrix,
                        try_prove_raises)
 from .runtime_types import SEQUENCE_KINDS
 from ._signatures import callable_signature
-from ._walk import STOP, Node, any_node, leaves_of, rebuild
+from ._walk import Node, any_node, leaves_of, rebuild
+from ._witness import (ENCODED, UnreadableWitness, recorded_args,
+                       replayed_argument, require_known_vocabulary,
+                       witness_meta)
 from itertools import chain
 
 
@@ -176,49 +179,12 @@ def _literal_call_args(text: str, sig_params: list,
     return {p: v for p, v in fixed.items() if p not in moving}
 
 
-def _yaml_safe_args(args) -> "list | None":
+def _yaml_safe_args(args) -> list:
     """Intent:
-        A falsifying argument tuple as YAML-safe values a later run can
-        replay exactly: numbers pass through, a complex value becomes
-        its coordinate spelling, sequences recurse. None when an
-        argument nests deeper than `_RECORDED_DEPTH` levels, the deepest
-        a record keeps for replay.
+        A falsifying argument tuple as the record entries a later run
+        replays exactly (`_witness`).
     """
-    out = []
-    for v in args:
-        if isinstance(v, (list, tuple)):
-            kept = rebuild(v, _yaml_safe_step, limit=_RECORDED_DEPTH)
-            if kept is STOP:
-                return None
-            out.append(kept)
-        elif isinstance(v, complex):
-            out.append(_yaml_safe_step(v))
-        else:
-            out.append(v)
-    return out
-
-
-#: the deepest nesting of a witness argument a record keeps for replay
-_RECORDED_DEPTH = 100
-
-
-def _yaml_safe_step(v):
-    """Intent:
-        `_yaml_safe_args`' step (`_walk.rebuild`): a sequence to walk
-        into, as a list (a row of no sequences at once); a complex
-        value as its tagged coordinate spelling; anything else as
-        itself.
-    """
-    if isinstance(v, complex) and not isinstance(v, (int, float)):
-        # tagged, so a string witness that reads as a complex
-        # number (`"j"`) can never be mistaken for one
-        return {"complex": f"{v.real:g}{v.imag:+g}j"}
-    if isinstance(v, (list, tuple)):
-        if any(isinstance(u, (list, tuple)) for u in v):
-            return Node(v, list)
-        return [_yaml_safe_step(u) if isinstance(u, complex) else u
-                for u in v]
-    return v
+    return recorded_args(args)
 
 
 _MAX_CORNERS = 64
@@ -498,20 +464,29 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None) -> list:
         spellings; entries with the wrong arity are skipped rather
         than misapplied.
 
+    Raises:
+        UnreadableWitness: a pin is in a vocabulary or an encoded form
+            this version does not read.
+
     Notes:
-        A complex witness is stored tagged, `{"complex": "1+2j"}`. An
-        older record stored it as a bare string, which is read as a
-        complex number only where the parameter's kind can hold one:
-        a string parameter's `"j"` stays the string it was.
+        An encoded entry is read by `_witness`. An older record stored a
+        complex witness as `{"complex": "1+2j"}` or as a bare string,
+        which is read as a complex number only where the parameter's
+        kind can hold one: a string parameter's `"j"` stays the string
+        it was.
     """
     out = []
     for pin in cj.pins or []:
         stored = pin.get("args") if isinstance(pin, dict) else None
         if not isinstance(stored, list) or len(stored) != arity:
             continue
+        require_known_vocabulary(pin.get("types"))
         restored = []
         for i, v in enumerate(stored):
             kind = kinds[i] if kinds is not None and i < len(kinds) else None
+            if isinstance(v, dict) and ENCODED in v:
+                restored.append(replayed_argument(v))
+                continue
             if isinstance(v, dict) and set(v) == {"complex"}:
                 restored.append(complex(v["complex"]))
                 continue
@@ -6457,6 +6432,10 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                                note=f"{ctx.note}; no evaluable inputs: "
                                     f"{refused}".lstrip("; "),
                                meta={"mathema.probe_gap": "input-synthesis"})
+            except UnreadableWitness as refused:
+                probed = Probe(cj.name, ctx.statement, "unknown",
+                               route="probe",
+                               note=f"{ctx.note}; {refused}".lstrip("; "))
             # a miss of derive's reconstruction falsifies, on every route,
             # only where the code run at its point fails the claim exactly
             not_a_witness = (
@@ -13933,9 +13912,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                                set(premise_draws), runtime_names, nested,
                                lap_floor, {p: c.holes for p, c in containers.items()}),
                           "mathema.confidence": _probe_density(risk, checked),
-                          **({"mathema.counterexample_args": recorded}
-                             if (recorded := _yaml_safe_args(args))
-                             is not None else {}),
+                          **witness_meta(args),
                           **shrunk_meta, **missing_meta})
     if undecided:
         return Probe(cj.name, statement, "unknown", route="probe", n=checked,
