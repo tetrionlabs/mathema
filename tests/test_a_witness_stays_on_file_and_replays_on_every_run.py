@@ -320,12 +320,12 @@ def test_the_row_stays_true_to_its_checksum_after_a_retirement(tmp_path):
 def test_a_renamed_record_takes_its_witnesses_along(tmp_path):
     wid = _falsified_with_a_witness(tmp_path)
     source = (tmp_path / "funcs.py").read_text().replace("def keep",
-                                                         "def kept")
+                                                         "def moved_here")
     (tmp_path / "funcs.py").write_text(source)
-    run = _accept(tmp_path, "funcs.kept", "--as", "reconciled", "--from", KEY,
+    run = _accept(tmp_path, "funcs.moved_here", "--as", "reconciled", "--from", KEY,
                   "--accept-form-change")
     assert run.returncode == 0, run.stdout + run.stderr
     assert _file(tmp_path) == {}
     moved = yaml.safe_load((tmp_path / ".mathema" / "witnesses"
-                            / "funcs.kept.yaml").read_text())
-    assert wid in moved["funcs.kept"]["witnesses"]
+                            / "funcs.moved_here.yaml").read_text())
+    assert wid in moved["funcs.moved_here"]["witnesses"]
