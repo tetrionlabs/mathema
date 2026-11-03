@@ -41,6 +41,7 @@ import hashlib
 import importlib
 import json
 import re
+from pathlib import PurePath
 
 from ._walk import Node, rebuild
 
@@ -206,9 +207,15 @@ def _dotted_path(target) -> str:
 
 #: the classes that only build a value from data, named by a recorded call
 #: although their module is one a claim may not name
-_VALUE_BUILDERS = frozenset(f"builtins.{name}" for name in (
-    "bool", "int", "float", "complex", "str", "bytes", "bytearray", "list",
-    "tuple", "dict", "set", "frozenset", "range", "slice"))
+_VALUE_BUILDERS = frozenset(
+    [f"builtins.{name}" for name in (
+        "bool", "int", "float", "complex", "str", "bytes", "bytearray",
+        "list", "tuple", "dict", "set", "frozenset", "range", "slice")]
+    + [f"pathlib{inner}.{name}" for inner in ("", "._local")
+       for name in ("PurePath", "PurePosixPath", "PureWindowsPath", "Path",
+                    "PosixPath", "WindowsPath")])
+#: the deepest a rebuilt value's state is compared
+_STATE_LEVELS = 16
 #: a dotted path: names joined by dots
 _DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+")
 
@@ -306,7 +313,11 @@ def _recipe(value) -> tuple:
     if isinstance(value, (bytes, bytearray)):
         return kind, [list(value)], {}
     if isinstance(value, (set, frozenset)):
-        return kind, [sorted(value, key=repr)], {}
+        return kind, [sorted(value, key=_canonical_text)], {}
+    if isinstance(value, PurePath):
+        return kind, [str(value)], {}
+    if isinstance(value, re.Pattern):
+        return _resolved("re.compile"), [value.pattern, value.flags], {}
     if root == "numpy":
         if hasattr(value, "tolist") and getattr(value, "ndim", 0):
             return _resolved("numpy.array"), [value.tolist()], {
@@ -389,12 +400,60 @@ def _call_of(value, calls: int) -> dict:
                            for k, v in kwargs.items()}
     try:
         rebuilt = _called(entry)
-        same = type(rebuilt) is type(value) and repr(rebuilt) == repr(value)
+        same = _same_value(rebuilt, value)
     except Exception as exc:
         raise _NotStated(str(exc)) from None
     if not same:
         raise _NotStated(repr(value))
     return entry
+
+
+def _canonical_text(value) -> str:
+    """Intent:
+        A text that is the same for equal elements of a set however the
+        set was built: a set's or frozenset's elements in order of their
+        own texts, anything else its repr.
+    """
+    if isinstance(value, (set, frozenset)):
+        return f"{type(value).__name__}(" + ", ".join(
+            sorted(_canonical_text(v) for v in value)) + ")"
+    return repr(value)
+
+
+def _own_repr(value) -> bool:
+    """Whether a value's class, or a class it derives from other than
+    `object`, defines its repr."""
+    return type(value).__repr__ is not object.__repr__
+
+
+def _same_value(rebuilt, value, level: int = 0) -> bool:
+    """Intent:
+        Whether a rebuilt value is the value it was built from: the same
+        type, and then a set's same elements, a list's, tuple's or
+        dict's same items in turn, the same repr where the class defines
+        one, and otherwise the same state from what pickling gives
+        (`__reduce_ex__`), compared the same way.
+    """
+    if type(rebuilt) is not type(value) or level > _STATE_LEVELS:
+        return False
+    if isinstance(value, (set, frozenset)):
+        return _canonical_text(rebuilt) == _canonical_text(value)
+    if type(value) in (list, tuple):
+        return len(rebuilt) == len(value) and all(
+            _same_value(a, b, level + 1) for a, b in zip(rebuilt, value))
+    if type(value) is dict:
+        return list(rebuilt) == list(value) and all(
+            _same_value(rebuilt[k], value[k], level + 1) for k in value)
+    if _own_repr(value):
+        return repr(rebuilt) == repr(value)
+    try:
+        mine = value.__reduce_ex__(2)
+        theirs = rebuilt.__reduce_ex__(2)
+    except Exception:
+        return False
+    if not (isinstance(mine, tuple) and isinstance(theirs, tuple)):
+        return False
+    return _same_value(list(theirs[1:]), list(mine[1:]), level + 1)
 
 
 def _called(entry: dict):

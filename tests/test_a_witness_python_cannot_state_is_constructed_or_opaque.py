@@ -103,6 +103,12 @@ def _replayed(value):
 
 def _exactly(want, got):
     assert type(got) is type(want)
+    if isinstance(want, (set, frozenset)):
+        # a set's repr follows the order its elements went in, which the
+        # hash seed sets; its elements are what it holds
+        assert sorted(map(repr, got)) == sorted(map(repr, want))
+        assert got == want
+        return
     assert repr(got) == repr(want)
 
 
