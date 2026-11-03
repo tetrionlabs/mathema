@@ -329,6 +329,119 @@ def test_an_outside_value_s_note_names_the_depends_on_clause(tmp_path):
     assert "state outside its arguments" in said and "depends on" in said
 
 
+def _witnessed(fn):
+    cj = claim("f(x) >= 0", route="probe")
+    return next(r for r in check_conjectures(fn, [cj]) if r.name == cj.name)
+
+
+def series_body(x: pd.Series) -> float:
+    return -1.0
+
+
+def frame_body(x: pd.DataFrame) -> float:
+    return -1.0
+
+
+def array_body(x: np.ndarray) -> float:
+    return -1.0
+
+
+def polars_body(x: pl.Series) -> float:
+    return -1.0
+
+
+def polars_frame_body(x: pl.DataFrame) -> float:
+    return -1.0
+
+
+@pytest.mark.parametrize("fn, key, made", [
+    (series_body, "pandas.Series", pd.Series),
+    (frame_body, "pandas.DataFrame", pd.DataFrame),
+    (array_body, "numpy.ndarray", np.ndarray),
+    (polars_body, "polars.Series", pl.Series),
+    (polars_frame_body, "polars.DataFrame", pl.DataFrame),
+], ids=lambda v: v if isinstance(v, str) else "")
+def test_a_draw_an_adapter_built_is_filed_with_its_key_and_replays(
+        fn, key, made):
+    row = _witnessed(fn)
+    (entry,) = row.meta["mathema.counterexample_args"]
+    assert entry[ENCODED] == "adaptor" and entry["adaptor"] == key, entry
+    assert isinstance(entry["value"], (list, dict))
+    cj = claim("f(x) >= 0", route="probe")
+    cj.pins = [{"args": [entry]}]
+    again = next(r for r in check_conjectures(fn, [cj])
+                 if r.name == cj.name)
+    assert again.verdict == "falsified"
+    assert again.meta["mathema.counterexample_args"] == [entry], again.meta
+
+
+def test_a_hole_no_yaml_spells_keeps_its_word():
+    value = [1.0, pd.NA]
+    (entry,) = recorded_args([value], origins=[("adapter", "pandas.Series")])
+    assert entry["adaptor"] == "pandas.Series"
+    assert entry["holes"] == [[[1], "NA"]]
+    assert entry["value"] == [1.0, None]
+    got = replayed_argument(entry)
+    assert isinstance(got, pd.Series) and got.iloc[1] is pd.NA
+    draw = _replayed_entry_as_draw(entry, "pandas.Series")
+    assert draw[0] == 1.0 and draw[1] is pd.NA
+
+
+def _replayed_entry_as_draw(entry, adapter):
+    ((got,),) = _pinned_arg_sets(SimpleNamespace(pins=[{"args": [entry]}]), 1,
+                                 adapters=[adapter])
+    return got
+
+
+def test_an_entry_of_the_parameter_s_own_adapter_replays_as_its_draw():
+    entry = {ENCODED: "adaptor", "adaptor": "pandas.Series",
+             "value": [1.0, 2.0]}
+    assert _replayed_entry_as_draw(entry, "pandas.Series") == [1.0, 2.0]
+    other = _replayed_entry_as_draw(entry, "numpy.ndarray")
+    assert isinstance(other, pd.Series)
+
+
+def test_a_scalar_draw_under_an_adapter_is_plain():
+    assert recorded_args([1.5], origins=[("adapter", "pandas.Series")]) == [1.5]
+
+
+def test_a_receiver_drawn_by_the_probe_replays_through_its_class():
+    (row, *_) = check_conjectures(order_body,
+                                  [claim("f(x) >= 0", route="probe")])
+    (entry,) = row.meta["mathema.counterexample_args"]
+    assert entry["adaptor"] == "receiver", entry
+    cj = claim("f(x) >= 0", route="probe")
+    cj.pins = [{"args": [entry]}]
+    (again, *_) = check_conjectures(order_body, [cj])
+    assert again.verdict == "falsified"
+    assert "not replayable" not in (again.note or ""), again.note
+    assert again.meta["mathema.counterexample_args"] == [entry]
+
+
+def order_body(x: Order) -> float:
+    return -1.0
+
+
+def test_a_language_member_drawn_by_the_probe_replays_through_its_language():
+    from mathema import languages
+    languages.register_language(Members.name, Members())
+    law = f"for x in L[{Members.name}], f(x) >= 0"
+    (row, *_) = check_conjectures(member_body, [claim(law, route="probe")])
+    assert row.verdict == "falsified", (row.verdict, row.note)
+    (entry,) = row.meta["mathema.counterexample_args"]
+    assert entry["adaptor"] == f"language:{Members.name}", entry
+    cj = claim(law, route="probe")
+    cj.pins = [{"args": [entry]}]
+    (again, *_) = check_conjectures(member_body, [cj])
+    assert again.verdict == "falsified"
+    assert "not replayable" not in (again.note or ""), again.note
+    assert again.meta["mathema.counterexample_args"] == [entry]
+
+
+def member_body(x) -> float:
+    return -1.0
+
+
 def test_a_dict_like_an_entry_is_itself_tagged():
     value = {"adaptor": "os.system", "value": ["true"]}
     _exactly(value, _replayed(value))

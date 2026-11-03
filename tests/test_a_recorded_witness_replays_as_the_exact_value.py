@@ -291,7 +291,7 @@ def test_a_vocabulary_nobody_knows_is_refused():
     ({"mathema.encoded": "tagged"}, "value"),
     ({"mathema.encoded": "nodes"}, "nodes"),
     ({"mathema.encoded": "nodes", "nodes": []}, "nodes"),
-    ({"mathema.encoded": "nodes", "nodes": [{"set": [1]}]}, "set"),
+    ({"mathema.encoded": "nodes", "nodes": [{"bag": [1]}]}, "bag"),
     ({"mathema.encoded": "nodes", "nodes": [{"list": [{"at": 5}]}]}, "5"),
     ({"mathema.encoded": "nodes", "nodes": [{"list": [{"at": -5}]}]}, "-5"),
     ({"mathema.encoded": "nodes", "nodes": [{"tuple": [{"at": 0}]}]}, "tuple"),

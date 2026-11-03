@@ -38,7 +38,8 @@ def test_a_falsified_claim_stays_falsified_until_a_person_retires_it(
     row = _row(tmp_path)
     assert row["verdict"] == "falsified", row
     assert row["counterexample"] == shown
-    assert "no.such.thing" in row["note"] and "not found" in row["note"]
+    assert "no.such.thing" in row["note"]
+    assert "not replayable" in row["note"]
     assert "mathema.witness_unreadable" not in row["meta"]
     (wid,) = [w for w in row["meta"]["mathema.witnesses"]
               if _file(tmp_path)[w]["args"] == NO_SUCH]
@@ -66,7 +67,7 @@ def test_a_claim_that_held_and_fails_again_is_falsified(tmp_path):
     assert row["verdict"] == "falsified", row
     assert "mathema.regressed_to" not in row["meta"]
     assert row["meta"]["mathema.previous_verdict"] == "holds"
-    assert "not found" in row["note"]
+    assert "not replayable" in row["note"]
 
 
 def test_proven_after_a_code_change_stands(tmp_path):

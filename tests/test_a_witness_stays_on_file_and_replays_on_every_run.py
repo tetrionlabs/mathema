@@ -199,7 +199,7 @@ def test_a_row_naming_a_witness_the_file_does_not_hold_keeps_its_verdict(
     _rerun(tmp_path, _fixed())
     row = _row(tmp_path)
     assert row["verdict"] == "falsified", row
-    assert wid in row["note"]
+    assert wid in row["note"] and "not found" in row["note"]
     assert row["meta"]["mathema.witnesses"] == [wid]
 
 
