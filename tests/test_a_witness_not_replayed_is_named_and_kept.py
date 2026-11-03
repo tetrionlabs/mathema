@@ -21,8 +21,8 @@ from tests.test_a_witness_stays_on_file_and_replays_on_every_run import (
     KEY, RARE_POINT, _accept, _falsified_with_a_witness, _file, _fixed,
     _inject, _project, _rare_bug, _rerun, _row)
 
-NO_SUCH = [{"mathema.encoded": "tagged",
-            "value": {"construct": "no.such.thing"}}]
+NO_SUCH = [{"mathema.encoded": "adaptor", "adaptor": "no.such.thing",
+            "value": 1.5}]
 
 
 def _witness_path(root):
