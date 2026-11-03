@@ -459,14 +459,13 @@ of the domain the claim states now, with the claim's type. To retire one, run
 ([`mathema accept`](accept.md)).
 
 An id is the first 16 hex digits of the SHA-256 of the entry's `types` and
-`args`, so the same
-point has the same id on every run and an entry edited by hand no longer
-matches it. The ids on a row are under its integrity checksum; the file's
+`args`, an adaptor key included, so the same point has the same id on every
+run and an entry edited by hand no longer matches it. The ids on a row are under its integrity checksum; the file's
 entries answer to their ids, and neither makes a record stale. A row written
 before this file holds its entries in `mathema.counterexample_args`, which
 still replays and moves to the file the next time the row is recorded.
 
-`args` holds one entry per argument, in one of four forms. An entry is plain
+`args` holds one entry per argument, in one of five forms. An entry is plain
 yaml where that replays the argument exactly:
 
 ```yaml
@@ -511,47 +510,44 @@ args:
             - at: -1
 ```
 
-A value the vocabulary has no word for, in a tagged entry or a node row, is a
-recorded call: a dotted path and arguments that are entries themselves. Replay
-resolves the path and calls it on that data, and no text is evaluated. A path
-that reaches the system is refused. This one is a `pandas.Series` with its
-index:
+A value an adaptor of mathema's built from a plain draw is that draw plus
+`adaptor`, the key of what built it. A key resolves only through mathema's own
+registries: a runtime type adapter's registered name (`numpy.ndarray`,
+`pandas.Series`, `pandas.DataFrame`, `polars.Series`, `polars.DataFrame`, or
+the name an installed package registers under `mathema.runtime_types`),
+`language:<name>` for a member of that language, rebuilt by the language's own
+`from_plain`, and `receiver` for an instance the claim's own class builds from
+the drawn fields. Replay runs the same adaptor over the same data, as the probe
+did. Nothing in the file is a path: a key no registry holds is not replayable,
+named in the note, and nothing it names is imported or run. This one is a
+`pandas.Series` of two values, which the adapter puts on its business-day index:
 
 ```yaml
 args:
-  - mathema.encoded: "tagged"
+  - mathema.encoded: "adaptor"
+    adaptor: "pandas.Series"
     value:
-      construct: "pandas.Series"
-      args:
-        - - 0.0
-      kwargs:
-        index:
-          mathema.encoded: "tagged"
-          value:
-            construct: "pandas.DatetimeIndex"
-            args:
-              - - "2020-01-01T00:00:00"
-            kwargs:
-              freq: "B"
-              name: null
-        dtype: "float64"
-        name: null
+      - 0.0
+      - 1.5
 ```
 
-mathema rebuilds each call when it records it and compares the type and the
-repr. Where they differ the whole argument is not replayable: its type and repr
-are kept and shown, under the encoded kind `opaque`, and it is never replayed.
-The verdict's note says so:
+A value no draw produces (a `Decimal`, a `Fraction`, `bytes`, a date, a path,
+a compiled pattern, an instance no adaptor knows) is not replayable: its type
+and repr are kept and shown, under the encoded kind `opaque`, and it is never
+replayed. A value from outside the claim's arguments (a default's object,
+module state) is kept the same way, and its `note` says that the claim reads
+state outside its arguments, which a `depends on` clause names. The verdict's
+note says so:
 
 ```yaml
 args:
   - mathema.encoded: "opaque"
-    type: "funcs.Unbuildable"
-    repr: "Unbuildable()"
+    type: "decimal.Decimal"
+    repr: "Decimal('1.5')"
 ```
 
-A dict argument that has the key `mathema.encoded` or `construct` is itself
-tagged, so those keys always mark an encoded entry. A recorded witness that
+A dict argument that has the key `mathema.encoded` is itself tagged, so that
+key always marks an encoded entry. A recorded witness that
 does not replay (one in a form or a vocabulary this version does not read, one
 whose entry is missing or edited, one in a witness file that does not read, or
 one that is not replayable) is named in the verdict's note, and the claim is
@@ -578,6 +574,8 @@ entry or a row that names none is read as `py/1`:
 | `null` | no value |
 | `list` | sequence |
 | `tuple` | fixed sequence, distinct from `list` |
+| `set` | unordered, no element twice; written in one order |
+| `frozenset` | a `set` that cannot change |
 | `dict` | keys of any listed type, in order |
 
 ## `--status`: the fresh/stale report
