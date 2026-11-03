@@ -60,3 +60,11 @@ def test_verify_and_check_share_one_summary():
     report = gate([Probe("a", "s", "proven"), Probe("b", "s", "falsified")],
                   strict=False)
     assert summary_counts(report) == "1 proven, 0 holds, 1 falsified"
+
+
+def test_a_falsified_claim_that_held_before_says_so():
+    report = gate([Probe("c", "f(x) >= 0", "falsified",
+                         meta={"mathema.previous_verdict": "holds"}),
+                   Probe("d", "f(x) <= 1", "falsified")], strict=False)
+    assert report.falsified == 2 and report.invalidated == 0
+    assert report.problems == ["2 falsified claim(s), 1 held before"]

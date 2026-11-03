@@ -67,9 +67,34 @@ def test_supported_to_unsupported_regression_is_invalidated(tmp_path):
     assert c["counterexample"] == "x=-1: -1 vs 0"
 
 
+def test_held_then_falsified_is_falsified_with_its_history(tmp_path):
+    key = "vocab.held"
+    _write(tmp_path, key, [Probe("nonneg", "f(x) >= 0", "holds", n=64,
+                                 route="probe")])
+    _write(tmp_path, key, [Probe("nonneg", "f(x) >= 0", "falsified",
+                                 route="probe",
+                                 counterexample="x=-1: -1 vs 0")])
+    c = _read(tmp_path, key)["nonneg"]
+    assert c["verdict"] == "falsified"
+    assert c["meta"]["mathema.previous_verdict"] == "holds"
+    assert "mathema.regressed_to" not in c["meta"]
+    assert c["counterexample"] == "x=-1: -1 vs 0"
+
+
+def test_held_then_unknown_is_unknown_with_its_history(tmp_path):
+    key = "vocab.held_unknown"
+    _write(tmp_path, key, [Probe("nonneg", "f(x) >= 0", "holds", n=64,
+                                 route="probe")])
+    _write(tmp_path, key, [Probe("nonneg", "f(x) >= 0", "unknown",
+                                 route="derive")])
+    c = _read(tmp_path, key)["nonneg"]
+    assert c["verdict"] == "unknown"
+    assert c["meta"]["mathema.previous_verdict"] == "holds"
+
+
 def test_invalidation_persists_until_genuinely_resupported(tmp_path):
     key = "vocab.persistence"
-    _write(tmp_path, key, [Probe("nonneg", "f(x) >= 0", "holds", n=64, route="probe")])
+    _write(tmp_path, key, [Probe("nonneg", "f(x) >= 0", "proven", route="derive")])
     _write(tmp_path, key, [Probe("nonneg", "f(x) >= 0", "unknown", route="derive")])
     assert _read(tmp_path, key)["nonneg"]["verdict"] == "invalidated"
 
