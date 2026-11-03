@@ -80,11 +80,10 @@ from .symbolic import (mentions_matrix_ops, try_prove, try_prove_matrix,
 from .runtime_types import SEQUENCE_KINDS
 from ._signatures import callable_signature
 from ._walk import Node, any_node, flatten, leaves_of, rebuild
-from ._witness import (ARGS_FIELD, ENCODED, UNREADABLE_FIELD,
-                       UnreadableWitness, complex_from, is_opaque,
-                       recorded_args, replayed_argument,
-                       require_known_vocabulary, unreplayed_note,
-                       witness_meta)
+from ._witness import (ARGS_FIELD, ENCODED, UnreadableWitness,
+                       complex_from, is_opaque, recorded_args,
+                       replayed_argument, require_known_vocabulary,
+                       unread_note, unreplayed_note, witness_meta)
 from itertools import chain
 
 
@@ -513,6 +512,48 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None) -> list:
         if restored is not None:
             out.append(restored)
     return out
+
+
+def _read_pins(cj, arity: int, kinds: "list | None" = None) -> tuple:
+    """Intent:
+        The claim's recorded counterexamples that read, as argument
+        tuples (`_pinned_arg_sets`), and what each one that does not read
+        was.
+    """
+    from types import SimpleNamespace
+    points: list = []
+    unread: list = []
+    for pin in cj.pins or []:
+        try:
+            points += _pinned_arg_sets(SimpleNamespace(pins=[pin]), arity,
+                                       kinds=kinds)
+        except UnreadableWitness as exc:
+            unread.append(str(exc))
+    return points, unread
+
+
+def _keep_verdict_past_unread(probe, cj, unread: list) -> None:
+    """Intent:
+        A row whose recorded witnesses did not all read says so, and
+        those witnesses change its verdict neither way: a claim its row
+        held falsified or invalidated stays so, with its counterexample
+        and route, unless this run falsified it again; any other verdict
+        is this run's own, reached without them.
+    """
+    said = unread_note(unread)
+    if said is None:
+        return
+    if said not in (probe.note or ""):
+        probe.note = f"{probe.note or ''}; {said}".lstrip("; ")
+    row = next((pin.get("row") for pin in cj.pins or []
+                if isinstance(pin, dict) and pin.get("row")), None) or {}
+    held = row.get("verdict")
+    if held in ("falsified", "invalidated") \
+            and probe.verdict not in ("falsified", "invalidated"):
+        probe.verdict = held
+        probe.counterexample = row.get("counterexample",
+                                       probe.counterexample)
+        probe.route = row.get("route", probe.route)
 
 
 #: the parameter kinds a recorded string is a value of
@@ -5990,6 +6031,9 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             if said not in (probe.note or ""):
                 probe.note = f"{probe.note or ''}; {said}".lstrip("; ")
         _stamp_examine_route(probe, cj, fn, facts)
+        if probe.name == cj.name and cj.pins:
+            _keep_verdict_past_unread(probe, cj, _read_pins(
+                cj, len(kinds), kinds=list(kinds.values()))[1])
         warnings = _third_party_warnings(cj, fn)
         if warnings:
             probe.meta = {**(probe.meta or {}),
@@ -6500,11 +6544,6 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                                note=f"{ctx.note}; no evaluable inputs: "
                                     f"{refused}".lstrip("; "),
                                meta={"mathema.probe_gap": "input-synthesis"})
-            except UnreadableWitness as refused:
-                probed = Probe(cj.name, ctx.statement, "unknown",
-                               route="probe",
-                               note=f"{ctx.note}; {refused}".lstrip("; "),
-                               meta={UNREADABLE_FIELD: str(refused)})
             # a miss of derive's reconstruction falsifies, on every route,
             # only where the code run at its point fails the claim exactly
             not_a_witness = (
@@ -12493,8 +12532,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # whether a draw's computation can reach decimal arithmetic, so its
     # calls are read for the decimal contexts' own methods
     touches_decimal = may_touch_decimal(fn, *bound_funcs.values())
-    pinned = [point for point in _pinned_arg_sets(
-        cj, len(kinds), kinds=list(kinds.values()))
+    pinned = [point for point in _read_pins(
+        cj, len(kinds), kinds=list(kinds.values()))[0]
         if _inside_the_claim(point, kinds, cj_domain)]
     # `^n` holds n = 1: after every other draw, one more takes every free
     # axis that two parameters share, or that spans a matrix, at its

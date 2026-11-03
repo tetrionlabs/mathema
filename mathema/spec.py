@@ -1128,18 +1128,39 @@ def witnesses_path(key: str, root: str = ".") -> str:
 
 def load_witnesses(key: str, root: str = ".") -> dict:
     """Intent:
-        `key`'s witnesses by id; nothing when it has no file, or a file
-        that does not read as one, which leaves each row naming an id to
-        say that the file does not hold it.
+        `key`'s witnesses by id; nothing when it has no file.
+
+    Raises:
+        DamagedWitnessFile: the file is there and does not read as a
+            mapping of ids to entries under `key`, a merge's conflict
+            markers for instance.
     """
     import yaml
+    from ._witness import DamagedWitnessFile
+    path = witnesses_path(key, root)
+    shown = os.path.relpath(path, root)
     try:
-        with open(witnesses_path(key, root), encoding="utf-8") as fh:
-            doc = yaml.load(fh.read(), Loader=_SAFE_LOADER)
-        found = doc[key]["witnesses"]
-    except (OSError, yaml.YAMLError, KeyError, TypeError):
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except FileNotFoundError:
         return {}
-    return found if isinstance(found, dict) else {}
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DamagedWitnessFile(
+            f"the witness file {shown} does not read: {exc}") from None
+    try:
+        doc = yaml.load(text, Loader=_SAFE_LOADER)
+    except yaml.YAMLError as exc:
+        first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        raise DamagedWitnessFile(
+            f"the witness file {shown} does not read as yaml ({first}); "
+            f"it is kept as it is") from None
+    found = doc.get(key) if isinstance(doc, dict) else None
+    found = found.get("witnesses") if isinstance(found, dict) else None
+    if not isinstance(found, dict):
+        raise DamagedWitnessFile(
+            f"the witness file {shown} holds no witnesses under {key!r}; it "
+            f"is kept as it is")
+    return found
 
 
 def save_witnesses(key: str, witnesses: dict, root: str = ".") -> None:
@@ -1161,13 +1182,21 @@ def file_witnesses(key: str, spec: dict, prior: "dict | None",
         Move a fresh record's witnesses to `key`'s witness file. Each row
         then names, in `mathema.witnesses`, every id its prior row named,
         the entries of a prior row from before the file, and the witness
-        this run found; entries already on file stay as they are.
+        this run found; entries already on file stay as they are. While
+        the file does not read, it is left as it is and each row keeps
+        the ids it named and holds this run's witness itself, in
+        `mathema.counterexample_args`, until a later run can file it.
     """
-    from ._witness import ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD, witness_id
+    from ._witness import (ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD,
+                           DamagedWitnessFile, witness_id)
     prior_rows = {c.get("name"): c.get("meta") or {}
                   for c in (prior or {}).get("claims") or []
                   if isinstance(c, dict)}
-    filed = load_witnesses(key, root)
+    try:
+        filed = load_witnesses(key, root)
+    except DamagedWitnessFile:
+        _hold_witnesses_in_rows(spec, prior_rows)
+        return
     before = dict(filed)
     for c in spec.get("claims") or []:
         if not isinstance(c, dict):
@@ -1191,6 +1220,27 @@ def file_witnesses(key: str, spec: dict, prior: "dict | None",
             c["meta"] = meta
     if filed != before:
         save_witnesses(key, filed, root)
+
+
+def _hold_witnesses_in_rows(spec: dict, prior_rows: dict) -> None:
+    """Intent:
+        Each row of a fresh record keeps the ids its prior row named and,
+        when this run found none, the entries its prior row held itself.
+    """
+    from ._witness import ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD
+    for c in spec.get("claims") or []:
+        if not isinstance(c, dict):
+            continue
+        was = prior_rows.get(c.get("name"), {})
+        meta = dict(c.get("meta") or {})
+        if was.get(WITNESSES_FIELD):
+            meta[WITNESSES_FIELD] = list(was[WITNESSES_FIELD])
+        if not meta.get(ARGS_FIELD) and was.get(ARGS_FIELD):
+            meta[ARGS_FIELD] = was[ARGS_FIELD]
+            if was.get(TYPES_FIELD):
+                meta[TYPES_FIELD] = was[TYPES_FIELD]
+        if meta:
+            c["meta"] = meta
 
 
 def save_verified_entry(key: str, entry: dict, root: str = ".") -> str:
@@ -1400,7 +1450,6 @@ def _apply_verdict_history(spec: dict, key: str, path: str) -> None:
                       for c in prior_claims if c.get("name")}
     except Exception:
         return
-    from ._witness import UNREADABLE_FIELD
     for c in spec.get("claims") or []:
         # the last-supported pointer survives every rewrite: set when a
         # supported verdict is left behind, carried forward otherwise,
@@ -1414,10 +1463,6 @@ def _apply_verdict_history(spec: dict, key: str, path: str) -> None:
             c["meta"] = meta0
         prev = prior.get(c.get("name"))
         if prev is None or prev == c.get("verdict"):
-            continue
-        if UNREADABLE_FIELD in (c.get("meta") or {}):
-            # a witness this version could not read says nothing about
-            # the claim
             continue
         meta = dict(c.get("meta") or {})
         meta["mathema.previous_verdict"] = prev
@@ -2564,8 +2609,13 @@ def attach_recorded_pins(conjectures: list, verified_entry: dict | None,
     """
     if not verified_entry:
         return
-    from ._witness import ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD, witness_id
-    filed = load_witnesses(key, root) if key is not None else {}
+    from ._witness import (ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD,
+                           DamagedWitnessFile, witness_id)
+    damaged = None
+    try:
+        filed = load_witnesses(key, root) if key is not None else {}
+    except DamagedWitnessFile as exc:
+        filed, damaged = {}, str(exc)
     stored: dict = {}
     for c in verified_entry.get("claims") or []:
         meta = c.get("meta") or {}
@@ -2578,7 +2628,9 @@ def attach_recorded_pins(conjectures: list, verified_entry: dict | None,
                          "types": meta.get(TYPES_FIELD)})
         for wid in meta.get(WITNESSES_FIELD) or []:
             entry = filed.get(wid)
-            if not isinstance(entry, dict) or "args" not in entry:
+            if damaged is not None:
+                pins.append({"unreadable": f"the witness {wid}: {damaged}"})
+            elif not isinstance(entry, dict) or "args" not in entry:
                 pins.append({"unreadable": (
                     f"the row names the witness {wid}, which the witness "
                     f"file does not hold")})
@@ -2589,6 +2641,10 @@ def attach_recorded_pins(conjectures: list, verified_entry: dict | None,
             else:
                 pins.append({"args": entry["args"],
                              "types": entry.get("types")})
+        held = {k: c[k] for k in ("verdict", "counterexample", "route")
+                if c.get(k) is not None}
+        for pin in pins:
+            pin["row"] = held
     for cj in conjectures:
         pins = stored.get(cj.name)
         if pins:

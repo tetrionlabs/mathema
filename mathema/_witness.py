@@ -44,18 +44,17 @@ import re
 
 from ._walk import Node, rebuild
 
-__all__ = ["ARGS_FIELD", "ENCODED", "TAGGED_LEVELS", "TYPES_FIELD",
-           "UNREADABLE_FIELD", "UnreadableWitness", "VOCABULARY",
+__all__ = ["ARGS_FIELD", "DamagedWitnessFile", "ENCODED", "TAGGED_LEVELS",
+           "TYPES_FIELD", "UnreadableWitness", "VOCABULARY",
            "WITNESSES_FIELD", "complex_from", "is_opaque", "recorded_args",
-           "replayed_argument", "require_known_vocabulary", "unreplayed_note",
-           "witness_fields", "witness_id", "witness_meta"]
+           "replayed_argument", "require_known_vocabulary", "unread_note",
+           "unreplayed_note", "witness_fields", "witness_id",
+           "witness_meta"]
 
 ARGS_FIELD = "mathema.counterexample_args"
 TYPES_FIELD = "mathema.counterexample_types"
 #: a row's list of witness ids
 WITNESSES_FIELD = "mathema.witnesses"
-#: on a row left undecided by a witness it could not read: what that was
-UNREADABLE_FIELD = "mathema.witness_unreadable"
 #: the key marking an argument's entry as encoded
 ENCODED = "mathema.encoded"
 #: the type vocabulary this version writes and reads
@@ -81,6 +80,11 @@ _LEAVES = (type(None), bool, int, float, str, complex)
 class UnreadableWitness(ValueError):
     """A recorded witness in a form or vocabulary this version cannot
     read."""
+
+
+class DamagedWitnessFile(UnreadableWitness):
+    """A witness file that does not read as one: not yaml, or not a
+    mapping of ids to entries under its key."""
 
 
 class _NotStated(Exception):
@@ -129,6 +133,19 @@ def unreplayed_note(pins, args) -> "str | None":
         return None
     return ("a recorded witness was not replayed, since no call rebuilds it ("
             + "; ".join(shown) + ")")
+
+
+def unread_note(said: list) -> "str | None":
+    """Intent:
+        The sentence a verdict carries when recorded witnesses could not
+        be read: what each was, and that the verdict is not theirs.
+        None when every witness read.
+    """
+    shown = list(dict.fromkeys(said))
+    if not shown:
+        return None
+    return ("a recorded witness could not be read and leaves the verdict "
+            "as it was (" + "; ".join(shown) + ")")
 
 
 def recorded_args(args) -> list:

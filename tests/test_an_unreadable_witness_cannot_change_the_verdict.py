@@ -91,6 +91,7 @@ funcs.keep:
 
 def _damage(root):
     path = _witness_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(MERGE_LEFT)
     return path.read_bytes()
 
@@ -137,7 +138,7 @@ def test_a_rename_is_refused_while_the_file_is_damaged(tmp_path):
     before = _damage(tmp_path)
     source = (tmp_path / "funcs.py").read_text()
     (tmp_path / "funcs.py").write_text(source.replace("def keep", "def kept"))
-    run = _accept(tmp_path, "funcs.kept", "--from", KEY)
+    run = _accept(tmp_path, "funcs.kept", "--as", "reconciled", "--from", KEY)
     assert run.returncode != 0, run.stdout + run.stderr
     assert "witnesses" in run.stdout + run.stderr
     assert _witness_path(tmp_path).read_bytes() == before

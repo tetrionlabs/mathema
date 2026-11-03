@@ -46,7 +46,7 @@ from .identity import namespaced_form, same_form
 from .routes import safety_predicates
 from .spec import (classify_verdict, load_witnesses, save_witnesses,
                    write_yaml)
-from ._witness import WITNESSES_FIELD, witness_fields
+from ._witness import DamagedWitnessFile, WITNESSES_FIELD, witness_fields
 
 ACCEPT_AS = ("evidence", "risk", "discovery", "historical", "superseded",
              "trusted", "reconciled")
@@ -593,7 +593,8 @@ def plan_rename(root: str, new_key: str, old_key: str,
         UnknownAcceptanceTarget: `old_key` has no record, or `new_key`
             does not resolve to a live function.
         AcceptanceError: `old_key` still resolves (a copy, not a move),
-            or `new_key` already has a record.
+            `new_key` already has a record, or `old_key`'s witness file
+            does not read.
     """
     from . import analyze
     from .conjecture import _resolve_func_ref
@@ -603,6 +604,7 @@ def plan_rename(root: str, new_key: str, old_key: str,
         raise AcceptanceError("--from names the same key; a rename needs "
                               "two different keys")
     old_path, doc = _load_record(root, old_key)
+    _require_readable_witnesses(old_key, root)
     fn = _resolve_func_ref(new_key, root=root)
     if fn is None:
         raise UnknownAcceptanceTarget(
@@ -705,6 +707,22 @@ def _apply_rename(plan: dict, attestation: "dict | None") -> str:
     return f"reconciled: {old_key} renamed to {new_key} (by {who})"
 
 
+def _require_readable_witnesses(key: str, root: str) -> None:
+    """Intent:
+        Refuse a write that moves or edits `key`'s witness file while
+        that file does not read.
+
+    Raises:
+        AcceptanceError: names the file and what is wrong with it.
+    """
+    try:
+        load_witnesses(key, root)
+    except DamagedWitnessFile as exc:
+        raise AcceptanceError(
+            f"{exc}; mend it, a merge's conflict markers for instance, "
+            f"before this write") from None
+
+
 def plan_witness_retirement(root: str, key: str, claim_name: str,
                             witness: str, by: str | None = None) -> dict:
     """Intent:
@@ -715,6 +733,7 @@ def plan_witness_retirement(root: str, key: str, claim_name: str,
 
     Raises:
         UnknownAcceptanceTarget: no such record, claim or witness.
+        AcceptanceError: the witness file does not read.
     """
     path, doc = _load_record(root, key)
     entry = doc[key]
@@ -727,6 +746,7 @@ def plan_witness_retirement(root: str, key: str, claim_name: str,
             f"{claim_name!r} in {key!r} names no witness {witness!r}")
     others = any(witness in ((c.get("meta") or {}).get(WITNESSES_FIELD) or [])
                  for c in entry.get("claims") or [] if c is not row)
+    _require_readable_witnesses(key, root)
     return {"root": root, "key": key, "claim": claim_name, "witness": witness,
             "path": path, "doc": doc, "row": row, "by": by,
             "deletes_entry": not others}

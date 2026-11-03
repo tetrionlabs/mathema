@@ -242,8 +242,6 @@ def _carry_recorded_verdicts(probes, path: str, key: str) -> None:
                & set(c.get("meta") or {})}
     rows = {c.get("name"): c for c in entry.get("claims") or []}
     for p in probes:
-        if "mathema.witness_unreadable" in (p.meta or {}):
-            continue
         if classify_verdict(stored.get(p.name) or "") == "invalidated":
             p.verdict = stored[p.name]
             p.meta = {**(p.meta or {}), **{
