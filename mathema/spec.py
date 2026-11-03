@@ -1191,8 +1191,9 @@ def file_witnesses(key: str, spec: dict, prior: "dict | None",
         the ids it named and holds this run's witness itself, in
         `mathema.counterexample_args`, until a later run can file it.
     """
-    from ._witness import (ARGS_FIELD, FOUND_FIELD, TYPES_FIELD,
-                           WITNESSES_FIELD, DamagedWitnessFile, witness_id)
+    from ._witness import (ARGS_FIELD, FOUND_FIELD, READING_FIELD,
+                           TYPES_FIELD, WITNESSES_FIELD, DamagedWitnessFile,
+                           witness_id)
     prior_rows = {c.get("name"): c.get("meta") or {}
                   for c in (prior or {}).get("claims") or []
                   if isinstance(c, dict)}
@@ -1215,11 +1216,13 @@ def file_witnesses(key: str, spec: dict, prior: "dict | None",
             types = source.get(TYPES_FIELD) or "py/1"
             wid = witness_id(args, types)
             entry = {"types": types, "args": args}
+            if source.get(READING_FIELD):
+                entry["reading"] = source[READING_FIELD]
             if source.get(FOUND_FIELD):
                 entry["found"] = source[FOUND_FIELD]
             filed.setdefault(wid, entry)
             ids.append(wid)
-        for field in (ARGS_FIELD, TYPES_FIELD, FOUND_FIELD):
+        for field in (ARGS_FIELD, TYPES_FIELD, READING_FIELD, FOUND_FIELD):
             meta.pop(field, None)
         if ids:
             meta[WITNESSES_FIELD] = list(dict.fromkeys(ids))
@@ -1234,7 +1237,8 @@ def _hold_witnesses_in_rows(spec: dict, prior_rows: dict) -> None:
         Each row of a fresh record keeps the ids its prior row named and,
         when this run found none, the entries its prior row held itself.
     """
-    from ._witness import ARGS_FIELD, FOUND_FIELD, TYPES_FIELD, WITNESSES_FIELD
+    from ._witness import (ARGS_FIELD, FOUND_FIELD, READING_FIELD,
+                           TYPES_FIELD, WITNESSES_FIELD)
     for c in spec.get("claims") or []:
         if not isinstance(c, dict):
             continue
@@ -1243,7 +1247,8 @@ def _hold_witnesses_in_rows(spec: dict, prior_rows: dict) -> None:
         if was.get(WITNESSES_FIELD):
             meta[WITNESSES_FIELD] = list(was[WITNESSES_FIELD])
         if not meta.get(ARGS_FIELD) and was.get(ARGS_FIELD):
-            for field in (ARGS_FIELD, TYPES_FIELD, FOUND_FIELD):
+            for field in (ARGS_FIELD, TYPES_FIELD, READING_FIELD,
+                          FOUND_FIELD):
                 if was.get(field):
                     meta[field] = was[field]
         if meta:
@@ -2620,8 +2625,8 @@ def attach_recorded_pins(conjectures: list, verified_entry: dict | None,
     """
     if not verified_entry:
         return
-    from ._witness import (ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD,
-                           DamagedWitnessFile, witness_id)
+    from ._witness import (ARGS_FIELD, READING_FIELD, TYPES_FIELD,
+                           WITNESSES_FIELD, DamagedWitnessFile, witness_id)
     damaged = None
     try:
         filed = load_witnesses(key, root) if key is not None else {}
@@ -2637,6 +2642,7 @@ def attach_recorded_pins(conjectures: list, verified_entry: dict | None,
         if meta.get(ARGS_FIELD):
             pins.append({"args": meta[ARGS_FIELD],
                          "types": meta.get(TYPES_FIELD),
+                         "reading": meta.get(READING_FIELD),
                          "id": witness_id(meta[ARGS_FIELD],
                                           meta.get(TYPES_FIELD) or "py/1")})
         for wid in meta.get(WITNESSES_FIELD) or []:
@@ -2653,7 +2659,8 @@ def attach_recorded_pins(conjectures: list, verified_entry: dict | None,
                     f"was edited")})
             else:
                 pins.append({"args": entry["args"],
-                             "types": entry.get("types")})
+                             "types": entry.get("types"),
+                             "reading": entry.get("reading")})
             pins[-1]["id"] = wid
         held = {k: c[k] for k in ("verdict", "counterexample", "route")
                 if c.get(k) is not None}

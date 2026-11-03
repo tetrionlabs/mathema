@@ -426,19 +426,34 @@ funcs.settle:
       types: "py/1"
       args:
         - -5.0
+      reading: "executed"
       found:
         seed: 20260718
         draw: 0
         mathema: "0.6.4"
 ```
 
-`found` says how a draw found the witness: the sampler's seed, the draw's
-ordinal among the draws after the replayed witnesses, and the version of
-mathema that drew it. It is not part of the id.
+`found` says how the witness was found: the version of mathema that found
+it and, for a witness a draw found, the sampler's seed and the draw's
+ordinal among the draws after the replayed witnesses. It is not part of the
+id.
+
+A derive disproof stands on the point that corroborates it
+([guarantees](../guarantees.md)), so that point is filed the same way, with
+`reading` naming what established it: `executed` where the code run at the
+point failed the claim, `exact` where only the body read exactly failed
+there (`x + 1e-20` against `f(x) == x`, which every float call passes). An
+entry with no `reading` was found by a draw of the code and replays as
+`executed`.
 
 Every later run replays a row's witnesses before it draws any other point,
-and the row keeps them after the claim holds, so a bug that comes back is
-caught at the point that broke the claim. A witness counts only as a member
+each by its reading: an `executed` entry by calling the code at the point,
+an `exact` entry by reading the body exactly there, so a claim false only in
+exact arithmetic is falsified again on every run and on every route, and the
+plain float call never decides it. An `exact` entry the body can no longer
+be read for is not replayable, and the row is held as for any witness not
+replayed. The row keeps its witnesses after the claim holds, so a bug that
+comes back is caught at the point that broke the claim. A witness counts only as a member
 of the domain the claim states now, with the claim's type. To retire one, run
 `mathema accept KEY CLAIM --as historical --witness ID`
 ([`mathema accept`](accept.md)).

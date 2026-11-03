@@ -516,26 +516,35 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None) -> list:
 
 def _read_pins(cj, arity: int, kinds: "list | None" = None) -> tuple:
     """Intent:
-        The claim's recorded counterexamples that read, as argument
-        tuples (`_pinned_arg_sets`), and each pin that does not read
-        with what was wrong with it.
+        The claim's recorded counterexamples that read: those of the
+        executed reading as argument tuples (`_pinned_arg_sets`), which
+        the probe calls the code at; each pin that does not read with
+        what was wrong with it; and those of the exact reading as
+        `(pin, point)`, which replay by reading the body exactly.
     """
     from types import SimpleNamespace
     points: list = []
     unread: list = []
+    exact: list = []
     for pin in cj.pins or []:
         try:
-            points += _pinned_arg_sets(SimpleNamespace(pins=[pin]), arity,
-                                       kinds=kinds)
+            read = _pinned_arg_sets(SimpleNamespace(pins=[pin]), arity,
+                                    kinds=kinds)
         except UnreadableWitness as exc:
             unread.append((pin, str(exc)))
-    return points, unread
+            continue
+        if isinstance(pin, dict) and pin.get("reading") == "exact":
+            exact += [(pin, point) for point in read]
+        else:
+            points += read
+    return points, unread, exact
 
 
 def _not_replayable(pin) -> bool:
-    """Whether a pin holds an argument no recorded call rebuilds."""
-    return isinstance(pin, dict) and any(
-        is_opaque(v) for v in pin.get("args") or ())
+    """Whether a pin holds an argument no recorded call rebuilds, or a
+    witness of the exact reading the body could not be read for."""
+    return isinstance(pin, dict) and (bool(pin.get("not_replayable")) or any(
+        is_opaque(v) for v in pin.get("args") or ()))
 
 
 def _settle_past_unreplayed(probe, cj, unread: list, form) -> None:
@@ -554,9 +563,15 @@ def _settle_past_unreplayed(probe, cj, unread: list, form) -> None:
         return
     notes = []
     for pin, said in missed:
+        wid = pin.get("id") if isinstance(pin, dict) else None
+        if said is None and isinstance(pin, dict) and pin.get("not_replayable"):
+            said = pin["not_replayable"]
+            notes.append(f"the recorded witness {wid} is not replayable: "
+                         f"{said}" if wid else
+                         f"a recorded witness is not replayable: {said}")
+            continue
         if said is None:
             continue
-        wid = pin.get("id") if isinstance(pin, dict) else None
         notes.append(f"the recorded witness {wid} was not found: {said}"
                      if wid else f"a recorded witness was not found: {said}")
     row = next((pin.get("row") for pin, _ in missed
@@ -10062,6 +10077,7 @@ from .gates import (  # noqa: E402
     _float_companion as _float_companion,
     _fmt_point as _fmt_point,
     _point_evaluator as _point_evaluator,
+    replay_exact_witness as replay_exact_witness,
 )
 
 def _stmt_lines(nodes) -> set:
@@ -12626,9 +12642,25 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # whether a draw's computation can reach decimal arithmetic, so its
     # calls are read for the decimal contexts' own methods
     touches_decimal = may_touch_decimal(fn, *bound_funcs.values())
-    pinned = [point for point in _read_pins(
-        cj, len(kinds), kinds=list(kinds.values()))[0]
-        if _inside_the_claim(point, kinds, cj_domain)]
+    read_points, _unread, exact_pins = _read_pins(
+        cj, len(kinds), kinds=list(kinds.values()))
+    pinned = [point for point in read_points
+              if _inside_the_claim(point, kinds, cj_domain)]
+    # a witness of the exact reading replays by that reading, before any
+    # draw: a violation there is the verdict; a witness the body cannot
+    # be read for is marked on its pin for the row to name
+    for pin, point in exact_pins:
+        if not _inside_the_claim(point, kinds, cj_domain):
+            continue
+        replayed_exactly = replay_exact_witness(
+            cj, fn, facts, cj_domain, bound_funcs, ctx.assumption or [],
+            dict(zip(kinds, point)), statement, note,
+            route=(pin.get("row") or {}).get("route") or "derive")
+        if replayed_exactly is None:
+            pin["not_replayable"] = ("the body cannot be read exactly at "
+                                     "the recorded point")
+        elif replayed_exactly is not True:
+            return replayed_exactly
     # the draws before this one replay recorded witnesses
     replayed = len(pinned)
     # `^n` holds n = 1: after every other draw, one more takes every free

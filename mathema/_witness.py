@@ -46,7 +46,7 @@ from pathlib import PurePath
 from ._walk import Node, rebuild
 
 __all__ = ["ARGS_FIELD", "DamagedWitnessFile", "ENCODED", "FOUND_FIELD",
-           "TAGGED_LEVELS",
+           "READING_FIELD", "TAGGED_LEVELS",
            "TYPES_FIELD", "UnreadableWitness", "VOCABULARY",
            "WITNESSES_FIELD", "complex_from", "is_opaque", "recorded_args",
            "replayed_argument", "require_known_vocabulary", "unreplayed_note",
@@ -55,6 +55,9 @@ __all__ = ["ARGS_FIELD", "DamagedWitnessFile", "ENCODED", "FOUND_FIELD",
 ARGS_FIELD = "mathema.counterexample_args"
 #: how a witness was found: seed, draw ordinal and mathema version
 FOUND_FIELD = "mathema.counterexample_found"
+#: the reading that established a witness: `executed`, the code failing
+#: at the point, or `exact`, the body read exactly failing there
+READING_FIELD = "mathema.counterexample_reading"
 TYPES_FIELD = "mathema.counterexample_types"
 #: a row's list of witness ids
 WITNESSES_FIELD = "mathema.witnesses"
@@ -102,14 +105,20 @@ def witness_meta(args) -> dict:
     return {ARGS_FIELD: recorded_args(args)}
 
 
-def witness_found(seed: int, draw: int) -> dict:
+def witness_found(seed: "int | None" = None,
+                  draw: "int | None" = None) -> dict:
     """Intent:
-        How a draw found a witness: the sampler's seed, the draw's
-        ordinal among the draws after the replayed witnesses, and this
-        mathema's version.
+        How a witness was found: this mathema's version and, for one a
+        draw found, the sampler's seed and the draw's ordinal among the
+        draws after the replayed witnesses.
     """
     from . import __version__
-    return {"seed": seed, "draw": draw, "mathema": __version__}
+    found: dict = {}
+    if seed is not None:
+        found["seed"] = seed
+        found["draw"] = draw
+    found["mathema"] = __version__
+    return found
 
 
 def witness_fields(meta: dict) -> dict:
@@ -118,7 +127,7 @@ def witness_fields(meta: dict) -> dict:
         another row together; nothing when it holds no witness.
     """
     return {k: meta[k] for k in (ARGS_FIELD, TYPES_FIELD, FOUND_FIELD,
-                                 WITNESSES_FIELD)
+                                 READING_FIELD, WITNESSES_FIELD)
             if meta.get(k)}
 
 

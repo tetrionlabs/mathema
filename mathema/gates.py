@@ -1514,10 +1514,7 @@ def _exact_witness_violation(cj, fn, facts, cj_domain, bound_funcs, assum,
     """
     import random
     from . import corroboration as C
-    if cj.relation == "~=" and cj.tolerance is None and cj.rhs:
-        from dataclasses import replace
-        cj = replace(cj, lhs=f"abs(({cj.lhs}) - ({cj.rhs}))", relation="<=",
-                     rhs="ε")
+    cj = _exact_form(cj)
     if cj.relation not in ("<=", ">=", "=="):
         return None, False
     deps = _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum,
@@ -1735,6 +1732,87 @@ def _certified_point_witness(cj, deps, proof, cj_domain) -> "str | None":
         return None
 
 
+def _file_point(falsified, facts, point, reading: str) -> None:
+    """Intent:
+        Give a derive falsification the witness fields a probe
+        falsification carries, so the record files its corroborating
+        point: each parameter's value at `point` as a record entry, the
+        reading that established it (`executed` or `exact`), and how it
+        was found (this mathema's version). A point that leaves a
+        parameter unset files nothing.
+    """
+    from ._witness import READING_FIELD, witness_found, witness_meta
+    names = list(facts.params)
+    if any(n not in point for n in names):
+        return
+    falsified.meta = {**(falsified.meta or {}),
+                      **witness_meta([point[n] for n in names]),
+                      READING_FIELD: reading}
+    falsified.found = witness_found()
+
+
+def _exact_form(cj):
+    """The claim as the exact reading decides it: `~=` with no declared
+    tolerance is `abs(lhs - rhs) <= ε`."""
+    if cj.relation == "~=" and cj.tolerance is None and cj.rhs:
+        from dataclasses import replace
+        return replace(cj, lhs=f"abs(({cj.lhs}) - ({cj.rhs}))", relation="<=",
+                       rhs="ε")
+    return cj
+
+
+def replay_exact_witness(cj, fn, facts, cj_domain, bound_funcs, assum, point,
+                         statement: str, note: str, route: str):
+    """Intent:
+        A recorded witness of the `exact` reading, run again by that
+        reading: the body read exactly at `point`, each coordinate as
+        written. A violation there gives the falsified row, with the
+        point as its counterexample and `mathema.exact_witness` as a
+        derive disproof records it; True where the claim holds there
+        exactly; None where the reading cannot run (no point evaluation,
+        the point outside the claim, no exact value for a side).
+    """
+    cj = _exact_form(cj)
+    if cj.relation not in ("<=", ">=", "=="):
+        return None
+    try:
+        deps = _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum,
+                                sequences=True, exact=True)
+    except Exception:
+        return None
+    if deps is None or any(n not in point for n in deps["names"]):
+        return None
+    point = {n: point[n] for n in deps["names"]}
+    try:
+        if not deps["admits"](point):
+            return None
+        held, record, _ = _exact_reading(cj, deps, cj_domain, point,
+                                         "mathematics")
+    except Exception:
+        return None
+    if held is None:
+        return None
+    if held:
+        return True
+    falsified = Probe(cj.name, statement, "falsified", route=route, note=note)
+    record = _exact_witness_found(falsified, deps, fn, facts, point, record,
+                                  named=not cj.domain)
+    pt = record["at"]
+    if pt:
+        falsified.counterexample = (
+            f"{pt}: {record['computed']}, false here in exact arithmetic "
+            f"({record['exact']})")
+    falsified.note = (
+        f"{falsified.note}; the recorded witness replays by the exact "
+        f"reading: the code, run on the point's exact values, makes the "
+        f"claim false there ({record['exact']})"
+        + (", while the float computation agrees within its allowance"
+           if record["computation"] == "holds within its allowance"
+           else "")).lstrip("; ")
+    _file_point(falsified, facts, point, "exact")
+    return falsified
+
+
 def _exact_witness_found(falsified, deps, fn, facts, point, record,
                          named: bool = True) -> dict:
     """Intent:
@@ -1874,6 +1952,8 @@ def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
             # the evidence bar for indicting the mathematics itself
             falsified.stratum = {"mathematics": "unsound",
                                  "blame": "claim", "witness": pt}
+        if named:
+            _file_point(falsified, facts, result.point, "executed")
         if result.seeded and \
                 proof.meta.get("mathema.derive_route") != "brute_force":
             # a seeded reproduction means the analytical witness guided
@@ -1896,6 +1976,7 @@ def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
             f"{falsified.note}; reproduced exactly at derive's witness: "
             f"{_allowed_miss_words(deps, exact_point)}, and compared "
             f"exactly it fails").lstrip("; ")
+        _file_point(falsified, facts, exact_point, "executed")
         return falsified
     certified = (_certified_point_witness(cj, deps, proof, cj_domain)
                  if not assum else None)
@@ -1933,6 +2014,7 @@ def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
             + (", while the float computation agrees within its allowance"
                if record["computation"] == "holds within its allowance"
                else "") + disagreement_text).lstrip("; ")
+        _file_point(falsified, facts, exact_point, "exact")
         return falsified
     falsified.verdict = "unknown"
     falsified.meta = {**(falsified.meta or {}),
