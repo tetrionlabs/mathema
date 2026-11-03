@@ -250,11 +250,10 @@ def test_a_retired_witness_is_no_longer_expected_and_a_proof_reads_proven(
         tmp_path):
     _project(tmp_path, "def keep(x: float) -> float:\n    return -1.0\n",
              route="best")
-    _inject(tmp_path, [0.0])
-    _rerun(tmp_path, "def keep(x: float) -> float:\n    return -1.0 + 0.0\n")
     row = _row(tmp_path)
     assert row["verdict"] == "falsified", row
     (wid,) = row["meta"]["mathema.witnesses"]
+    assert _file(tmp_path)[wid]["reading"] == "executed"
     run = _accept(tmp_path, KEY, "c", "--as", "historical", "--witness", wid)
     assert run.returncode == 0, run.stdout + run.stderr
     _rerun(tmp_path, "def keep(x: float) -> float:\n    return 1.0\n")
