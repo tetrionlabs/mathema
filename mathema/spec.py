@@ -1419,10 +1419,14 @@ def _apply_verdict_history(spec: dict, key: str, path: str) -> None:
         The record layer's memory: compare each claim's fresh verdict
         against the prior record at `path` and (a) stamp
         `meta["mathema.previous_verdict"]` whenever the verdict
-        changed, (b) turn a supported->unsupported transition into the
-        `invalidated` error state; a claim that was `proven`/`holds`
-        and can no longer be established is a regression, categorically
-        different from a claim that was never supported. The raw fresh
+        changed, (b) turn a proven->unsupported transition into the
+        `invalidated` error state; a claim that was `proven` and can no
+        longer be established is a regression, categorically different
+        from a claim that was never supported. A claim that held and is
+        now falsified or unknown reads as that, with the verdict it had
+        and its last supported commit kept: holding was never shown for
+        every input, so a witness found after it is new knowledge, not
+        evidence that a change broke the claim. The raw fresh
         outcome is kept in `meta["mathema.regressed_to"]`, and an
         already-`invalidated` claim that still fails stays
         `invalidated` (the error stands until the claim is re-
@@ -1470,7 +1474,7 @@ def _apply_verdict_history(spec: dict, key: str, path: str) -> None:
             meta["mathema.last_supported_commit"] = prior_commit
         base_prev = classify_verdict(prev)
         base_new = classify_verdict(c["verdict"] or "")
-        if base_prev in SUPPORTED_VERDICTS and base_new in _REGRESSABLE:
+        if base_prev == "proven" and base_new in _REGRESSABLE:
             meta["mathema.regressed_to"] = c["verdict"]
             c["verdict"] = "invalidated"
         elif base_prev == "invalidated" and base_new in _REGRESSABLE:

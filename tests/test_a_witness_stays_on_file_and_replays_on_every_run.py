@@ -118,9 +118,11 @@ def test_a_fixed_bug_that_comes_back_is_caught_at_its_witness(tmp_path):
     assert row["meta"]["mathema.witnesses"] == ids
     _rerun(tmp_path, _rare_bug(" + 0.0"))
     row = _row(tmp_path)
-    # a claim that held and fails again is the standing regression
-    assert row["verdict"] == "invalidated", row
-    assert row["meta"]["mathema.regressed_to"] == "falsified"
+    # a claim that held and fails again at its witness is falsified,
+    # and the record says it held before
+    assert row["verdict"] == "falsified", row
+    assert row["meta"]["mathema.previous_verdict"] == "holds"
+    assert "mathema.regressed_to" not in row["meta"]
     assert RARE_POINT == _file(tmp_path)[ids[0]]["args"][0]
     assert str(RARE_POINT) in row["counterexample"]
 

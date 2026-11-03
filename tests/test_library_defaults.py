@@ -164,7 +164,8 @@ def test_verify_readjudicates_when_a_library_default_moves(
         {"extlib.scaled": {"k": "-2.0"}}
     assert "defaults changed" in line, line
     # the claim held at the old default and fails at the new one
-    assert row["verdict"] == "invalidated"
+    assert row["verdict"] == "falsified"
+    assert row["meta"]["mathema.previous_verdict"] == "holds"
 
 
 def test_a_numeric_pin_of_a_parameter_the_function_lacks_is_misspecified():

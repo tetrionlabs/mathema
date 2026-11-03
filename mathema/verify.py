@@ -25,7 +25,7 @@ import os
 from dataclasses import dataclass, field
 
 from .identity import namespaced_form, same_form
-from .records import claim_row, classify_verdict
+from .records import SUPPORTED_VERDICTS, claim_row, classify_verdict
 
 
 def _claim_fields(c) -> tuple[str, str, dict, str]:
@@ -64,6 +64,8 @@ class GateReport:
     proven: int = 0
     holds: int = 0
     falsified: int = 0
+    #: of the falsified claims, those whose record held them before
+    held_before: int = 0
     invalidated: int = 0
     unknown: int = 0
     owned: int = 0
@@ -226,7 +228,8 @@ def _carry_recorded_verdicts(probes, path: str, key: str) -> None:
         level of a trusted row the sweep could not settle
         (`mathema.trusted_unsettled`) or settled only more weakly
         (`mathema.strongest_evidence`, with the row's note), with that
-        marker; every other verdict is already the probe's own.
+        marker; a falsified row carries the verdict it held before, when
+        it changed; every other verdict is already the probe's own.
     """
     import yaml
 
@@ -247,6 +250,13 @@ def _carry_recorded_verdicts(probes, path: str, key: str) -> None:
             p.meta = {**(p.meta or {}), **{
                 k: v for k, v in (rows[p.name].get("meta") or {}).items()
                 if k in ("mathema.previous_verdict", "mathema.regressed_to")}}
+        elif classify_verdict(p.verdict or "") == "falsified" \
+                and stored.get(p.name) == p.verdict \
+                and "mathema.previous_verdict" in (
+                    rows[p.name].get("meta") or {}):
+            # a claim that held before and is falsified now says so
+            p.meta = {**(p.meta or {}), "mathema.previous_verdict":
+                      rows[p.name]["meta"]["mathema.previous_verdict"]}
         elif p.name in trusted:
             row = trusted[p.name]
             p.verdict = stored[p.name]
@@ -327,6 +337,9 @@ def gate(claims, *, strict: bool,
             r.holds += 1
         elif kind == "falsified":
             r.falsified += 1
+            if classify_verdict(str(meta.get("mathema.previous_verdict")
+                                    or "")) in SUPPORTED_VERDICTS:
+                r.held_before += 1
         elif kind == "invalidated":
             r.invalidated += 1
         elif kind == "unknown":
@@ -355,7 +368,9 @@ def gate(claims, *, strict: bool,
                                  else ""))
         others = r.falsified - len(r.policy_problems) - len(gate_fails)
         if others > 0:
-            r.problems.append(f"{others} falsified claim(s)")
+            r.problems.append(f"{others} falsified claim(s)"
+                              + (f", {r.held_before} held before"
+                                 if r.held_before else ""))
     if r.invalidated:
         r.problems.append(f"{r.invalidated} invalidated claim(s)")
     if r.unknown:
