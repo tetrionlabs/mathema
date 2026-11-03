@@ -569,6 +569,28 @@ def observe(obj):
     return obj
 
 
+def adapted(obj) -> "tuple | None":
+    """Intent:
+        `(name, abstract)` for an object one of the installed adapters
+        recognises as a vector, matrix or table it carries: the adapter's
+        registered name and what it observes; None for anything else.
+    """
+    for found in adapters().values():
+        if found.name == ListAdapter.name or not installed(found):
+            continue
+        if _root_module_of(obj) not in (*found.requires, "builtins") \
+                and found.requires:
+            continue
+        try:
+            seen = found.observe(obj)
+        except Exception:
+            continue
+        if seen is not NotMine and isinstance(
+                seen, (AbstractVec, AbstractMat, AbstractTable)):
+            return found.name, seen
+    return None
+
+
 def _root_module_of(obj) -> str:
     """The library `obj`'s type comes from: the first class in its
     method resolution order that mathema does not define, so mathema's

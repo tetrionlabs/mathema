@@ -3,50 +3,60 @@
 """A falsifying witness as a record holds it, and back.
 
 `mathema.counterexample_args` holds one entry per argument, in one of
-three forms:
+these forms:
 
 - plain yaml, where that replays the argument exactly: numbers, strings,
   booleans, null, lists and string-keyed dicts;
 - `{mathema.encoded: "tagged", value: ...}`, which keeps the argument's
   own nesting and tags what plain yaml loses: `{tuple: [...]}`,
-  `{complex: "1+2j"}`, and `{dict: [[key, value], ...]}` for a dict with
-  a key that is not a string or that reads as a tag;
+  `{set: [...]}`, `{frozenset: [...]}`, `{complex: "1+2j"}`, and
+  `{dict: [[key, value], ...]}` for a dict with a key that is not a
+  string or that reads as a tag;
 - `{mathema.encoded: "nodes", nodes: [...]}`, a table with one row per
   container, for an argument nested past `TAGGED_LEVELS` or holding a
   container twice (itself included). A row is `{list: [...]}`,
-  `{tuple: [...]}` or `{dict: [[key, value], ...]}`, a leaf stands in its
-  place and `{at: n}` refers to the row `n` rows on from this one; the
-  last row is the argument, and `{repeat: k, row: ...}` stands for `k`
-  rows alike.
-
-A value py/1 has no word for stands in either form as a call,
-`{construct: "decimal.Decimal", args: ["1.5"], kwargs: {...}}`: a dotted
-path and arguments that are themselves entries. Replay resolves the path
-and calls it on that data; no text is evaluated. Where the call does not
-rebuild the value (same type, same repr), the whole argument is
-`{mathema.encoded: "opaque", type: ..., repr: ...}`, kept and shown and
-never replayed.
+  `{tuple: [...]}`, `{set: [...]}`, `{frozenset: [...]}` or
+  `{dict: [[key, value], ...]}`, a leaf stands in its place and
+  `{at: n}` refers to the row `n` rows on from this one; the last row is
+  the argument, and `{repeat: k, row: ...}` stands for `k` rows alike;
+- `{mathema.encoded: "adaptor", adaptor: <key>, value: ...}` for a value
+  an adaptor built from a plain draw: `value` is the draw in the forms
+  above and `adaptor` the key of what built it, resolved only through
+  mathema's own registries: a runtime type adapter's registered name
+  (`pandas.Series`), `language:<name>` for a member of a language, or
+  `receiver` for an instance the claim's own class builds from the
+  drawn fields. Replay runs the same adaptor over the same data. No key
+  is ever imported or called as a path;
+- `{mathema.encoded: "opaque", type: ..., repr: ...}` for a value no
+  adaptor rebuilds (a value no draw produces, or one from outside the
+  claim's arguments, which `note` says), kept and shown and never
+  replayed.
 
 A record keeps these in `.mathema/witnesses/<key>.yaml`, one entry per
 witness under an id taken from its content, `{types: "py/1", args: [...]}`,
 and a claim's row lists its ids in `mathema.witnesses`. `types` names the
 vocabulary the entries are read in. A row from before that file holds the
 same entries in `mathema.counterexample_args`, and any
-`mathema.counterexample_types` beside them, which reads as `py/1` when it
+`mathema.counterexample_types` is the vocabulary it was written in. A row
+naming none is in `py/1`.
+
+Reading refuses what it cannot replay honestly: a vocabulary or an
+encoded kind this version does not know, an entry that does not hold
+what its kind holds, a key no registry holds, and a table whose rows
+refer outside it. A text witness replays as text only where the
+parameter holds text; a text under a number, a sequence or a bool
+parameter is an older record's rendering of a value, and that witness
 is absent.
 """
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
-import re
-from pathlib import PurePath
 
 from ._walk import Node, rebuild
 
 __all__ = ["ARGS_FIELD", "DamagedWitnessFile", "ENCODED", "FOUND_FIELD",
-           "READING_FIELD", "TAGGED_LEVELS",
+           "NotReplayable", "OUTSIDE_NOTE", "READING_FIELD", "TAGGED_LEVELS",
            "TYPES_FIELD", "UnreadableWitness", "VOCABULARY",
            "WITNESSES_FIELD", "complex_from", "is_opaque", "recorded_args",
            "replayed_argument", "require_known_vocabulary", "unreplayed_note",
@@ -68,24 +78,37 @@ VOCABULARY = "py/1"
 #: the deepest nesting written as plain or tagged
 TAGGED_LEVELS = 16
 #: the single keys a tagged mapping is read by
-_TAGS = frozenset({"tuple", "complex", "dict"})
-#: the key marking a mapping as a recorded call, and the fields it holds
-_CONSTRUCT = "construct"
-_CALL_FIELDS = frozenset({_CONSTRUCT, "args", "kwargs"})
-#: the most recorded calls nested inside one another
-_CALL_LEVELS = 16
+_TAGS = frozenset({"tuple", "complex", "dict", "set", "frozenset"})
+#: the key of an adaptor entry naming what built the value
+_ADAPTOR = "adaptor"
+#: the prefix of an adaptor key naming a language
+_LANGUAGE_KEY = "language:"
+#: the adaptor key of an instance the claim's own class builds
+_RECEIVER_KEY = "receiver"
+#: the note an entry carries when its value came from outside the
+#: claim's arguments
+OUTSIDE_NOTE = ("the claim reads state outside its arguments; a depends "
+                "on clause names it")
 #: the longest repr an opaque entry keeps
 _REPR_LIMIT = 2000
 #: the most rows a node table stands for
 ROW_LIMIT = 1_000_000
 #: the containers and leaves py/1 states itself, by exact type
-_CONTAINERS = (list, tuple, dict)
+_CONTAINERS = (list, tuple, dict, set, frozenset)
 _LEAVES = (type(None), bool, int, float, str, complex)
+#: the containers built after what they hold, since they cannot be
+#: filled later
+_BUILT_LATE = {"tuple": tuple, "set": set, "frozenset": frozenset}
 
 
 class UnreadableWitness(ValueError):
     """A recorded witness in a form or vocabulary this version cannot
     read."""
+
+
+class NotReplayable(UnreadableWitness):
+    """A recorded witness whose adaptor key resolves to nothing mathema
+    holds, or whose adaptor refuses to rebuild it."""
 
 
 class DamagedWitnessFile(UnreadableWitness):
@@ -97,12 +120,12 @@ class _NotStated(Exception):
     """A value no recorded call rebuilds."""
 
 
-def witness_meta(args) -> dict:
+def witness_meta(args, origins: "list | None" = None) -> dict:
     """Intent:
         The `meta` a falsified claim carries until the record files it:
-        each argument's entry.
+        each argument's entry (`recorded_args`).
     """
-    return {ARGS_FIELD: recorded_args(args)}
+    return {ARGS_FIELD: recorded_args(args, origins)}
 
 
 def witness_found(seed: "int | None" = None,
@@ -151,41 +174,145 @@ def unreplayed_note(pins, args) -> "str | None":
     entries = [e for pin in pins or () for e in pin.get("args") or ()
                if isinstance(pin, dict)]
     entries += list(args or ())
-    shown = list(dict.fromkeys(f"{e.get('type')}: {e.get('repr')}"
-                               for e in entries if is_opaque(e)))
+    shown = list(dict.fromkeys(
+        f"{e.get('type')}: {e.get('repr')}"
+        + (f" ({e['note']})" if e.get("note") else "")
+        for e in entries if is_opaque(e)))
     if not shown:
         return None
-    return ("a recorded witness is not replayable, since no call rebuilds it ("
-            + "; ".join(shown) + ")")
+    return ("a recorded witness is not replayable, since no adaptor of "
+            "mathema's rebuilds it (" + "; ".join(shown) + ")")
 
 
-def recorded_args(args) -> list:
+def recorded_args(args, origins: "list | None" = None) -> list:
     """Intent:
-        Each argument of a falsifying call as its record entry.
+        Each argument of a falsifying call as its record entry. `origins`
+        says, per argument, where its value came from when that is not
+        py/1 data: `("receiver",)` for an instance the claim's own class
+        built, `("language", name)` for a member of that language,
+        `("outside",)` for a value the claim did not draw.
     """
-    return [_recorded(v) for v in args]
+    origins = list(origins or ())
+    origins += [None] * (len(args) - len(origins))
+    return [_recorded(v, o) for v, o in zip(args, origins)]
 
 
-def _recorded(value, calls: int = 0):
+def _recorded(value, origin=None):
     """Intent:
-        An argument's entry. A value no recorded call rebuilds makes the
-        whole argument opaque.
+        An argument's entry: py/1 data where the value is that, the
+        plain draw plus the key of the adaptor that built it where an
+        adaptor of mathema's did, and otherwise the whole argument kept
+        as its type and repr, never replayed.
     """
     try:
-        return _stated(value, calls)
+        return _stated(value)
     except _NotStated:
-        if calls:
-            raise
-        return _opaque(value)
+        pass
+    from .runtime_types import observe
+    try:
+        seen = observe(value)
+        if seen is not value and type(seen) in _LEAVES:
+            # a library's scalar is the number it equals
+            return _stated(seen)
+    except Exception:
+        pass
+    try:
+        if origin and origin[0] == "receiver":
+            return _receiver_entry(value)
+        if origin and origin[0] == "language":
+            return _language_entry(value, origin[1])
+        if not origin or origin[0] != "outside":
+            adapted = _adapted_entry(value)
+            if adapted is not None:
+                return adapted
+    except _NotStated:
+        pass
+    return _opaque(value, OUTSIDE_NOTE
+                   if origin and origin[0] == "outside" else None)
 
 
-def _stated(value, calls: int):
+def _stated(value):
     form = _form_of(value)
     if form == "plain":
         return _copied(value)
     if form == "tagged":
-        return {ENCODED: "tagged", "value": _tagged(value, calls)}
-    return {ENCODED: "nodes", "nodes": _node_rows(value, calls)}
+        return {ENCODED: "tagged", "value": _tagged(value)}
+    return {ENCODED: "nodes", "nodes": _node_rows(value)}
+
+
+def _adaptor_entry(key: str, value) -> dict:
+    return {ENCODED: "adaptor", _ADAPTOR: key, "value": _stated(value)}
+
+
+def _receiver_entry(value) -> dict:
+    """Intent:
+        The entry of an instance the claim's own class built: its drawn
+        fields, each py/1 data, under the key `receiver`.
+
+    Raises:
+        _NotStated: a field is not py/1 data.
+    """
+    import dataclasses
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        fields = {f.name: getattr(value, f.name)
+                  for f in dataclasses.fields(value)}
+    else:
+        fields = dict(getattr(value, "__dict__", None) or {})
+    if not fields:
+        raise _NotStated(repr(value))
+    return _adaptor_entry(_RECEIVER_KEY, fields)
+
+
+def _language_entry(value, name: str) -> dict:
+    """Intent:
+        The entry of a member of the language `name`: its plain form,
+        as the language's own `to_plain` gives it, under the key
+        `language:<name>`.
+
+    Raises:
+        _NotStated: the language has no plain form for its members.
+    """
+    from .languages import resolve_language
+    try:
+        language = resolve_language(name)
+    except Exception:
+        raise _NotStated(name) from None
+    to_plain = getattr(language, "to_plain", None)
+    if not callable(to_plain):
+        raise _NotStated(name)
+    try:
+        return _adaptor_entry(_LANGUAGE_KEY + name, to_plain(value))
+    except _NotStated:
+        raise
+    except Exception as exc:
+        raise _NotStated(str(exc)) from None
+
+
+def _adapted_entry(value) -> "dict | None":
+    """Intent:
+        The entry of a value one of the runtime type adapters built: its
+        plain value under the adapter's registered name, with the labels
+        its positions carry and the element type it states. None for a
+        value no adapter recognises.
+    """
+    from .runtime_types import adapted
+    from .runtime_types._abstract import (AbstractMat, AbstractTable,
+                                          AbstractVec, Labelled, plain)
+    found = adapted(value)
+    if found is None:
+        return None
+    key, abstract = found
+    if not isinstance(abstract, (AbstractVec, AbstractMat, AbstractTable)):
+        return None
+    data = plain(abstract)
+    entry = _adaptor_entry(key, list(data) if isinstance(data, Labelled)
+                           else data)
+    if isinstance(data, Labelled) and data.labels:
+        entry["labels"] = list(data.labels)
+    element = getattr(abstract, "element", None)
+    if element is not None:
+        entry["element"] = element
+    return entry
 
 
 def _type_name(value) -> str:
@@ -193,242 +320,26 @@ def _type_name(value) -> str:
     return f"{kind.__module__}.{kind.__qualname__}"
 
 
-def _opaque(value) -> dict:
+def _opaque(value, note: "str | None" = None) -> dict:
     """Intent:
         An argument's entry when it cannot be replayed: its type and its
-        repr, in text the record writer can hold.
+        repr, in text the record writer can hold, and the note on why
+        when there is one.
     """
     try:
         shown = repr(value)
     except Exception:
         shown = f"<{_type_name(value)}>"
     shown = shown.encode("utf-8", "backslashreplace").decode("utf-8")
-    return {ENCODED: "opaque", "type": _type_name(value),
-            "repr": shown[:_REPR_LIMIT]}
+    entry = {ENCODED: "opaque", "type": _type_name(value),
+             "repr": shown[:_REPR_LIMIT]}
+    if note:
+        entry["note"] = note
+    return entry
 
 
 def is_opaque(entry) -> bool:
     return isinstance(entry, dict) and entry.get(ENCODED) == "opaque"
-
-
-def _dotted_path(target) -> str:
-    """Intent:
-        The path a callable resolves back from.
-
-    Raises:
-        _NotStated: it does not resolve to that same object.
-    """
-    path = f"{getattr(target, '__module__', None)}." \
-           f"{getattr(target, '__qualname__', None)}"
-    try:
-        if _resolved(path) is target:
-            return path
-    except UnreadableWitness:
-        pass
-    raise _NotStated(path)
-
-
-#: the classes that only build a value from data, named by a recorded call
-#: although their module is one a claim may not name
-_VALUE_BUILDERS = frozenset(
-    [f"builtins.{name}" for name in (
-        "bool", "int", "float", "complex", "str", "bytes", "bytearray",
-        "list", "tuple", "dict", "set", "frozenset", "range", "slice")]
-    + [f"pathlib{inner}.{name}" for inner in ("", "._local")
-       for name in ("PurePath", "PurePosixPath", "PureWindowsPath", "Path",
-                    "PosixPath", "WindowsPath")])
-#: the deepest a rebuilt value's state is compared
-_STATE_LEVELS = 16
-#: a dotted path: names joined by dots
-_DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+")
-
-
-def _resolved(path):
-    """Intent:
-        The object a dotted path names: the longest importable module,
-        then attributes. The path passes the gate a name in a claim's
-        text passes before anything is imported, and every object on the
-        way is judged as a claim's would be; the classes in
-        `_VALUE_BUILDERS` are named directly.
-
-    Raises:
-        UnreadableWitness: it is no dotted path, names nothing, reaches
-            the system, or importing it raises.
-    """
-    from ._claim_reach import object_refusal, path_refusal
-    if not isinstance(path, str) or not _DOTTED.fullmatch(path):
-        raise UnreadableWitness(
-            f"a recorded witness calls {path!r}, which is no dotted path")
-    builder = path in _VALUE_BUILDERS
-    refused = None if builder else path_refusal(path)
-    if refused:
-        raise UnreadableWitness(
-            f"a recorded witness calls {path!r}, and is refused: {refused}")
-    parts = path.split(".")
-    found = None
-    for end in range(len(parts) - 1, 0, -1):
-        module = ".".join(parts[:end])
-        try:
-            found = _escaping(importlib.import_module, module)
-        except ImportError:
-            continue
-        except UnreadableWitness as exc:
-            raise UnreadableWitness(
-                f"a recorded witness calls {path!r}, and importing "
-                f"{module!r} raises {exc}") from None
-        rest = parts[end:]
-        break
-    if found is None:
-        raise UnreadableWitness(
-            f"a recorded witness calls {path!r}, and no module of it imports")
-    trail = [found]
-    for name in rest:
-        try:
-            found = _escaping(getattr, found, name)
-        except (AttributeError, UnreadableWitness):
-            raise UnreadableWitness(
-                f"a recorded witness calls {path!r}, which names "
-                f"nothing") from None
-        trail.append(found)
-    if builder:
-        return found
-    for obj in trail:
-        refused = object_refusal(obj, path)
-        if refused:
-            raise UnreadableWitness(
-                f"a recorded witness calls {path!r}, and is refused: "
-                f"{refused}")
-    return found
-
-
-def _escaping(call, *args):
-    """Intent:
-        What `call(*args)` returns. Anything it raises other than an
-        `ImportError` or an `AttributeError`, an exit or another
-        `BaseException` included, comes back as `UnreadableWitness`
-        naming it; an interrupt and the wall clock's alarm pass through.
-
-    Raises:
-        UnreadableWitness: the call raised.
-    """
-    from ._timeout import _WallClockExpired
-    try:
-        return call(*args)
-    except (ImportError, AttributeError, KeyboardInterrupt,
-            _WallClockExpired):
-        raise
-    except BaseException as exc:
-        raise UnreadableWitness(f"{type(exc).__name__}: {exc}") from None
-
-
-def _recipe(value) -> tuple:
-    """Intent:
-        `(callable, args, kwargs)` that should rebuild a value py/1 cannot
-        state: what numpy, pandas and polars values are built from, and
-        for anything else what the value's own pickling says, a set's
-        elements in the order of their reprs.
-
-    Raises:
-        _NotStated: the value offers no such call.
-    """
-    kind = type(value)
-    root = kind.__module__.split(".", 1)[0]
-    if isinstance(value, (bytes, bytearray)):
-        return kind, [list(value)], {}
-    if isinstance(value, (set, frozenset)):
-        return kind, [sorted(value, key=_canonical_text)], {}
-    if isinstance(value, PurePath):
-        return kind, [str(value)], {}
-    if isinstance(value, re.Pattern):
-        return _resolved("re.compile"), [value.pattern, value.flags], {}
-    if root == "numpy":
-        if hasattr(value, "tolist") and getattr(value, "ndim", 0):
-            return _resolved("numpy.array"), [value.tolist()], {
-                "dtype": str(value.dtype)}
-        if hasattr(value, "item"):
-            return kind, [value.item()], {}
-    if root == "pandas":
-        recipe = _pandas_recipe(value)
-        if recipe is not None:
-            return recipe
-    if root == "polars":
-        if kind.__name__ == "Series":
-            return kind, [value.name, value.to_list()], {}
-        if kind.__name__ == "DataFrame":
-            return kind, [value.to_dict(as_series=False)], {}
-    try:
-        reduced = value.__reduce_ex__(2)
-    except Exception as exc:
-        raise _NotStated(str(exc)) from None
-    if not isinstance(reduced, tuple) or len(reduced) < 2:
-        raise _NotStated(repr(reduced))
-    target, args = reduced[0], list(reduced[1])
-    state = reduced[2] if len(reduced) > 2 else None
-    items = list(reduced[3]) if len(reduced) > 3 and reduced[3] is not None \
-        else None
-    pairs = list(reduced[4]) if len(reduced) > 4 and reduced[4] is not None \
-        else None
-    if getattr(target, "__name__", "") == "__newobj__" and args:
-        target, args = args[0], args[1:]
-    if state is not None and not isinstance(state, dict):
-        raise _NotStated(repr(state))
-    if items is not None:
-        args = args + [items]
-    if pairs is not None:
-        args = args + [[list(pair) for pair in pairs]]
-    return target, args, dict(state or {})
-
-
-def _pandas_recipe(value) -> "tuple | None":
-    """Intent:
-        The call that builds a pandas Series, DataFrame or index with its
-        index, None for any other pandas value.
-    """
-    kind = type(value).__name__
-    if kind == "RangeIndex":
-        return type(value), [value.start, value.stop, value.step], {
-            "name": value.name}
-    if kind == "DatetimeIndex":
-        return type(value), [[stamp.isoformat() for stamp in value]], {
-            "freq": value.freqstr, "name": value.name}
-    if kind == "Index":
-        return type(value), [value.tolist()], {"dtype": str(value.dtype),
-                                               "name": value.name}
-    if kind == "Series":
-        return type(value), [value.tolist()], {
-            "index": value.index, "dtype": str(value.dtype),
-            "name": value.name}
-    if kind == "DataFrame":
-        return type(value), [{c: value[c].tolist() for c in value.columns}], {
-            "index": value.index}
-    return None
-
-
-def _call_of(value, calls: int) -> dict:
-    """Intent:
-        The recorded call of a value py/1 cannot state, its arguments
-        entries in turn.
-
-    Raises:
-        _NotStated: no call rebuilds it: the same type and the same repr.
-    """
-    if calls >= _CALL_LEVELS:
-        raise _NotStated("nested too deep")
-    target, args, kwargs = _recipe(value)
-    entry: dict = {_CONSTRUCT: _dotted_path(target)}
-    if args:
-        entry["args"] = [_recorded(a, calls + 1) for a in args]
-    if kwargs:
-        entry["kwargs"] = {k: _recorded(v, calls + 1)
-                           for k, v in kwargs.items()}
-    try:
-        rebuilt = _called(entry)
-        same = _same_value(rebuilt, value)
-    except Exception as exc:
-        raise _NotStated(str(exc)) from None
-    if not same:
-        raise _NotStated(repr(value))
-    return entry
 
 
 def _canonical_text(value) -> str:
@@ -443,81 +354,121 @@ def _canonical_text(value) -> str:
     return repr(value)
 
 
-def _own_repr(value) -> bool:
-    """Whether a value's class, or a class it derives from other than
-    `object`, defines its repr."""
-    return type(value).__repr__ is not object.__repr__
+def _ordered(value) -> list:
+    """A set's or frozenset's elements in the order their texts sort."""
+    return sorted(value, key=_canonical_text)
 
 
-def _same_value(rebuilt, value, level: int = 0) -> bool:
+def _escaping(call, *args):
     """Intent:
-        Whether a rebuilt value is the value it was built from: the same
-        type, and then a set's same elements, a list's, tuple's or
-        dict's same items in turn, the same repr where the class defines
-        one, and otherwise the same state from what pickling gives
-        (`__reduce_ex__`), compared the same way.
-    """
-    if type(rebuilt) is not type(value) or level > _STATE_LEVELS:
-        return False
-    if isinstance(value, (set, frozenset)):
-        return _canonical_text(rebuilt) == _canonical_text(value)
-    if type(value) in (list, tuple):
-        return len(rebuilt) == len(value) and all(
-            _same_value(a, b, level + 1) for a, b in zip(rebuilt, value))
-    if type(value) is dict:
-        return list(rebuilt) == list(value) and all(
-            _same_value(rebuilt[k], value[k], level + 1) for k in value)
-    if _own_repr(value):
-        return repr(rebuilt) == repr(value)
-    try:
-        mine = value.__reduce_ex__(2)
-        theirs = rebuilt.__reduce_ex__(2)
-    except Exception:
-        return False
-    if not (isinstance(mine, tuple) and isinstance(theirs, tuple)):
-        return False
-    return _same_value(list(theirs[1:]), list(mine[1:]), level + 1)
-
-
-def _called(entry: dict):
-    """Intent:
-        The value a recorded call builds: its path resolved, its
-        arguments read, the callable called on them.
+        What `call(*args)` returns. Anything it raises, an exit or
+        another `BaseException` included, comes back as
+        `UnreadableWitness` naming it; an interrupt and the wall clock's
+        alarm pass through.
 
     Raises:
-        UnreadableWitness: the path, the arguments or the call does not
-            read; the message names the path.
+        UnreadableWitness: the call raised.
     """
-    path = entry.get(_CONSTRUCT)
-    target = _resolved(path)
-    args = entry.get("args", [])
-    kwargs = entry.get("kwargs", {})
-    if not isinstance(args, list):
-        raise UnreadableWitness(
-            f"a recorded witness calls {path!r} with args {args!r}, which "
-            f"are no list")
-    if not isinstance(kwargs, dict):
-        raise UnreadableWitness(
-            f"a recorded witness calls {path!r} with kwargs {kwargs!r}, "
-            f"which are no mapping")
-    if not callable(target):
-        raise UnreadableWitness(
-            f"a recorded witness calls {path!r}, which cannot be called")
-    values = [_entry_value(a) for a in args]
-    named = {k: _entry_value(v) for k, v in kwargs.items()}
+    from ._timeout import _WallClockExpired
     try:
-        return _escaping(lambda: target(*values, **named))
-    except (ImportError, AttributeError) as exc:
-        raise UnreadableWitness(
-            f"a recorded witness calls {path!r}, which raises "
-            f"{type(exc).__name__}: {exc}") from None
+        return call(*args)
+    except (KeyboardInterrupt, _WallClockExpired):
+        raise
+    except BaseException as exc:
+        raise UnreadableWitness(f"{type(exc).__name__}: {exc}") from None
+
+
+def _from_adaptor(entry: dict, cls=None):
+    """Intent:
+        The value an adaptor entry stands for: its data replayed, then
+        the adaptor its key names run over it. The key resolves through
+        mathema's registries only: a runtime type adapter's registered
+        name, `language:<name>`, or `receiver` with `cls`, the class the
+        claim's parameter holds.
+
+    Raises:
+        NotReplayable: the key names nothing a registry holds, or the
+            adaptor refuses the data.
+        UnreadableWitness: the data does not read.
+    """
+    key = entry.get(_ADAPTOR)
+    if not isinstance(key, str) or not key:
+        raise NotReplayable(
+            f"a recorded witness names the adaptor {key!r}, which is no "
+            f"adaptor key")
+    if "value" not in entry:
+        raise NotReplayable(
+            f"a recorded witness of the adaptor {key!r} holds no value")
+    data = _entry_value(entry["value"])
+    if key == _RECEIVER_KEY:
+        if cls is None:
+            raise NotReplayable(
+                "a recorded witness is an instance for the receiver, and "
+                "this parameter holds no class to build one")
+        if not isinstance(data, dict):
+            raise NotReplayable(
+                f"a recorded witness is an instance for the receiver, and "
+                f"its value {data!r} is no mapping of fields")
+        try:
+            return _escaping(lambda: cls(**data))
+        except UnreadableWitness as exc:
+            raise NotReplayable(
+                f"a recorded witness is an instance for the receiver, and "
+                f"{cls.__name__} refuses its fields: {exc}") from None
+    if key.startswith(_LANGUAGE_KEY):
+        from .languages import resolve_language
+        name = key[len(_LANGUAGE_KEY):]
+        try:
+            language = _escaping(resolve_language, name)
+        except UnreadableWitness as exc:
+            raise NotReplayable(
+                f"a recorded witness is a member of the language {name!r}, "
+                f"which does not resolve: {exc}") from None
+        from_plain = getattr(language, "from_plain", None)
+        if not callable(from_plain):
+            raise NotReplayable(
+                f"a recorded witness is a member of the language {name!r}, "
+                f"which builds no member from a plain form")
+        try:
+            return _escaping(from_plain, data)
+        except UnreadableWitness as exc:
+            raise NotReplayable(
+                f"a recorded witness is a member of the language {name!r}, "
+                f"which refuses its plain form: {exc}") from None
+    from .runtime_types import adapter, installed
+    found = adapter(key)
+    if found is None:
+        raise NotReplayable(
+            f"a recorded witness names the adaptor {key!r}, which no "
+            f"registry of mathema holds")
+    if not installed(found):
+        raise NotReplayable(
+            f"a recorded witness names the adaptor {key!r}, whose library "
+            f"is not installed")
+    from .runtime_types._abstract import AbstractVec, abstract_of
+    from dataclasses import replace
+    abstract = abstract_of(data)
+    if abstract is None:
+        raise NotReplayable(
+            f"a recorded witness names the adaptor {key!r}, and its value "
+            f"{data!r} is no vector, matrix or table")
+    labels = entry.get("labels")
+    if labels and isinstance(abstract, AbstractVec):
+        abstract = replace(abstract, labels=tuple(labels))
+    element = entry.get("element")
+    if element and isinstance(abstract, AbstractVec) \
+            and abstract.element is None:
+        abstract = replace(abstract, element=element)
+    try:
+        return _escaping(found.realise, abstract, {})
     except UnreadableWitness as exc:
-        raise UnreadableWitness(
-            f"a recorded witness calls {path!r}, which raises {exc}") from None
+        raise NotReplayable(
+            f"a recorded witness names the adaptor {key!r}, which refuses "
+            f"its value: {exc}") from None
 
 
 def _entry_value(entry):
-    """The value one entry of a recorded call stands for."""
+    """The value one entry of a recorded value stands for."""
     if isinstance(entry, dict) and ENCODED in entry:
         return replayed_argument(entry)
     return entry
@@ -544,8 +495,7 @@ def _plain_keys(value: dict) -> bool:
         as keys, not one tag alone, not the encoded mark.
     """
     from .spec import _key
-    if ENCODED in value or _CONSTRUCT in value or (
-            len(value) == 1 and next(iter(value)) in _TAGS):
+    if ENCODED in value or (len(value) == 1 and next(iter(value)) in _TAGS):
         return False
     for k in value:
         if type(k) is not str:
@@ -581,12 +531,17 @@ def _form_of(value) -> str:
             continue
         if kind in (list, tuple):
             children = v
+        elif kind in (set, frozenset):
+            children = list(v)
+            form = "tagged"
         elif kind is dict:
             children = [*v, *v.values()]
             if not _plain_keys(v):
                 form = "tagged"
         else:
-            if kind not in _LEAVES or kind is complex:
+            if kind not in _LEAVES:
+                raise _NotStated(_type_name(v))
+            if kind is complex:
                 form = "tagged"
             continue
         if kind is tuple:
@@ -618,30 +573,34 @@ def _copied(value):
     return value
 
 
-def _tagged(value, calls: int):
+def _tagged(value):
     """An argument's tagged spelling. Bounded by `TAGGED_LEVELS`."""
     kind = type(value)
     if kind is list:
-        return [_tagged(v, calls) for v in value]
+        return [_tagged(v) for v in value]
     if kind is tuple:
-        return {"tuple": [_tagged(v, calls) for v in value]}
+        return {"tuple": [_tagged(v) for v in value]}
+    if kind in (set, frozenset):
+        return {kind.__name__: [_tagged(v) for v in _ordered(value)]}
     if kind is complex:
         return {"complex": _complex_text(value)}
     if kind is dict:
         if _plain_keys(value):
-            return {k: _tagged(v, calls) for k, v in value.items()}
-        return {"dict": [[_tagged(k, calls), _tagged(v, calls)]
+            return {k: _tagged(v) for k, v in value.items()}
+        return {"dict": [[_tagged(k), _tagged(v)]
                          for k, v in value.items()]}
-    if kind in _LEAVES:
-        return value
-    return _call_of(value, calls)
+    return value
 
 
 def _children(value) -> list:
-    return [*value, *value.values()] if type(value) is dict else list(value)
+    if type(value) is dict:
+        return [*value, *value.values()]
+    if type(value) in (set, frozenset):
+        return _ordered(value)
+    return list(value)
 
 
-def _node_rows(value, calls: int = 0) -> list:
+def _node_rows(value) -> list:
     """Intent:
         The node table of a container, each container before the ones
         holding it unless it holds them too, and the argument last.
@@ -665,17 +624,15 @@ def _node_rows(value, calls: int = 0) -> list:
             return {"at": index[id(child)] - at}
         if kind is complex:
             return {"complex": _complex_text(child)}
-        if kind in _LEAVES:
-            return child
-        return _call_of(child, calls)
+        return child
 
     rows: list = []
     last_chain = None
     for at, v in enumerate(order):
         if type(v) is dict:
             row = {"dict": [[cell(k, at), cell(c, at)] for k, c in v.items()]}
-        elif type(v) is tuple:
-            row = {"tuple": [cell(c, at) for c in v]}
+        elif type(v) in (tuple, set, frozenset):
+            row = {type(v).__name__: [cell(c, at) for c in _children(v)]}
         else:
             row = {"list": [cell(c, at) for c in v]}
         chain = _chain_of(v, at, index)
@@ -726,13 +683,16 @@ def require_known_vocabulary(types) -> None:
             f"this version of mathema reads {VOCABULARY!r}")
 
 
-def replayed_argument(entry):
+def replayed_argument(entry, cls=None):
     """Intent:
-        The argument an encoded record entry stands for.
+        The argument an encoded record entry stands for; `cls` is the
+        class the claim's parameter holds, for an entry of the adaptor
+        `receiver`.
 
     Raises:
         UnreadableWitness: the entry's kind is not one this version
-            reads, or the entry does not hold what its kind holds.
+            reads, the entry does not hold what its kind holds, or its
+            adaptor key names nothing a registry holds.
     """
     kind = entry[ENCODED]
     if kind == "tagged":
@@ -742,13 +702,15 @@ def replayed_argument(entry):
         return _untagged(entry["value"])
     if kind == "nodes":
         return _from_rows(entry.get("nodes"))
+    if kind == "adaptor":
+        return _from_adaptor(entry, cls)
     if kind == "opaque":
         raise UnreadableWitness(
             f"a recorded witness of the type {entry.get('type')!r} is not "
             f"replayable and has no value to read")
     raise UnreadableWitness(
         f"a recorded witness is of the kind {kind!r}, and this version of "
-        f"mathema reads 'plain', 'tagged', 'nodes' and 'opaque'")
+        f"mathema reads 'plain', 'tagged', 'nodes', 'adaptor' and 'opaque'")
 
 
 def complex_from(text):
@@ -798,18 +760,16 @@ def _untagged(value):
             return Node(v, list)
         if not isinstance(v, dict):
             return v
-        if _CONSTRUCT in v and set(v) <= _CALL_FIELDS:
-            return _called(v)
         if len(v) == 1:
             ((tag, body),) = v.items()
             if tag == "complex":
                 return complex_from(body)
-            if tag == "tuple":
+            if tag in _BUILT_LATE:
                 if not isinstance(body, list):
                     raise UnreadableWitness(
-                        f"a recorded witness holds the tuple {body!r}, which "
+                        f"a recorded witness holds the {tag} {body!r}, which "
                         f"is no list")
-                return Node(body, tuple)
+                return Node(body, _late(_BUILT_LATE[tag]))
             if tag == "dict":
                 if not isinstance(body, list):
                     raise UnreadableWitness(
@@ -821,6 +781,19 @@ def _untagged(value):
         keys = list(v)
         return Node(list(v.values()), lambda parts: dict(zip(keys, parts)))
     return rebuild(value, step)
+
+
+def _late(build):
+    """A builder of `build` (a tuple, a set or a frozenset) from its
+    parts, refusing parts it cannot hold."""
+    def made(parts):
+        try:
+            return build(parts)
+        except TypeError:
+            raise UnreadableWitness(
+                f"a recorded witness holds a {build.__name__} whose "
+                f"elements cannot be held in one") from None
+    return made
 
 
 def _rows_of(table) -> list:
@@ -850,7 +823,7 @@ def _rows_of(table) -> list:
                 or kind not in _ROW_KINDS or not isinstance(held[kind], list):
             raise UnreadableWitness(
                 f"a recorded witness holds the row {held!r}, and this version "
-                f"of mathema reads list, tuple and dict rows")
+                f"of mathema reads list, tuple, set, frozenset and dict rows")
         total += count
         if total > ROW_LIMIT:
             raise UnreadableWitness(
@@ -861,15 +834,15 @@ def _rows_of(table) -> list:
     return rows
 
 
-_ROW_KINDS = frozenset({"list", "tuple", "dict"})
+_ROW_KINDS = frozenset({"list", "tuple", "dict", "set", "frozenset"})
 
 
 def _from_rows(table):
     """Intent:
         The argument a node table stands for. Lists and dicts exist from
-        the start and are filled last; tuples are built once the tuples
-        they hold are, so a loop running through a list or a dict reads
-        back whole.
+        the start and are filled last; tuples, sets and frozensets are
+        built once the ones they hold are, so a loop running through a
+        list or a dict reads back whole.
 
     Raises:
         UnreadableWitness: a row does not read, a reference falls outside
@@ -896,8 +869,6 @@ def _from_rows(table):
         if isinstance(cell, dict):
             if set(cell) == {"complex"}:
                 return complex_from(cell["complex"])
-            if _CONSTRUCT in cell and set(cell) <= _CALL_FIELDS:
-                return _called(cell)
             raise UnreadableWitness(
                 f"a recorded witness holds the cell {cell!r}, and this "
                 f"version of mathema reads a reference or a complex number")
@@ -906,10 +877,10 @@ def _from_rows(table):
     waiting: dict = {}
     held_by: dict = {}
     for at, (kind, body) in enumerate(rows):
-        if kind != "tuple":
+        if kind not in _BUILT_LATE:
             continue
         inner = {t for t in (target(at, c) for c in body)
-                 if t is not None and rows[t][0] == "tuple"}
+                 if t is not None and rows[t][0] in _BUILT_LATE}
         waiting[at] = len(inner)
         for t in inner:
             held_by.setdefault(t, []).append(at)
@@ -917,7 +888,8 @@ def _from_rows(table):
     done = 0
     while ready:
         at = ready.pop()
-        built[at] = tuple(read(at, c) for c in rows[at][1])
+        built[at] = _late(_BUILT_LATE[rows[at][0]])(
+            [read(at, c) for c in rows[at][1]])
         done += 1
         for holder in held_by.get(at, ()):
             waiting[holder] -= 1
@@ -925,8 +897,8 @@ def _from_rows(table):
                 ready.append(holder)
     if done != len(waiting):
         raise UnreadableWitness(
-            "a recorded witness holds a tuple that holds only itself, which "
-            "no value can be")
+            "a recorded witness holds a tuple or a set that holds only "
+            "itself, which no value can be")
     for at, (kind, body) in enumerate(rows):
         if kind == "list":
             built[at].extend(read(at, c) for c in body)

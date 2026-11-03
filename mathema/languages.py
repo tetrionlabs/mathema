@@ -214,7 +214,15 @@ class Language(Protocol):
     `excluded_outside_domain` checks for in place of any raise.
     `defined_answer`, a `DefinedAnswer`, is what counts as answering a
     member, which `is_language_defined` checks for in place of no
-    unguarded crash. Either may be absent or None."""
+    unguarded crash. Either may be absent or None.
+
+    A language whose members are not plain data (a schema language's
+    instances) may give `to_plain(member)`, the member as plain data
+    (numbers, text, booleans, null, lists and dicts), and
+    `from_plain(data)`, the member that data stands for. A witness
+    record holds such a member in that form under the key
+    `language:<name>` and rebuilds it through `from_plain`; a language
+    without the pair has no replayable witnesses of its own."""
 
     name: str
     kind: str

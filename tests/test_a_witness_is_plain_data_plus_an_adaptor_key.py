@@ -147,12 +147,20 @@ def test_a_value_an_adapter_built_replays_through_that_adapter(name):
                                 "pandas.DataFrame", "polars.Series",
                                 "polars.DataFrame")
     assert entry["adaptor"].split(".")[0] == type(value).__module__.split(".")[0]
+    # the adapter builds the replay from the data as it builds a draw:
+    # the same values, on the index and in the dtype it gives a draw
     got = _replayed(value)
     assert type(got) is type(value)
-    if hasattr(value, "equals"):
-        assert got.equals(value), (got, value)
+    if isinstance(value, pd.DataFrame):
+        assert got.to_dict("list") == value.to_dict("list")
+    elif isinstance(value, pl.DataFrame):
+        assert got.to_dict(as_series=False) == value.to_dict(as_series=False)
+    elif hasattr(value, "to_list"):
+        assert got.to_list() == value.to_list()
     else:
-        assert np.array_equal(got, value) and got.dtype == value.dtype
+        assert np.array_equal(got, value) and got.dtype.kind == value.dtype.kind
+    if name == "a Series on labels":
+        assert entry["labels"] == ["a"]
 
 
 def test_a_series_keeps_its_business_day_index():

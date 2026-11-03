@@ -36,7 +36,7 @@ def _adaptor(key, value=None):
     "receiver.x",
 ])
 def test_a_key_outside_the_registries_is_not_replayable(key):
-    with pytest.raises(UnreadableWitness, match="adaptor"):
+    with pytest.raises(UnreadableWitness, match="adaptor|language|receiver"):
         replayed_argument({ENCODED: "adaptor", "adaptor": key,
                            "value": [1.0]})
 

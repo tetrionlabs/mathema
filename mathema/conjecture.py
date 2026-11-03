@@ -80,7 +80,7 @@ from .symbolic import (mentions_matrix_ops, try_prove, try_prove_matrix,
 from .runtime_types import SEQUENCE_KINDS
 from ._signatures import callable_signature
 from ._walk import Node, any_node, flatten, leaves_of, rebuild
-from ._witness import (ARGS_FIELD, ENCODED, UnreadableWitness,
+from ._witness import (ARGS_FIELD, ENCODED, NotReplayable, UnreadableWitness,
                        complex_from, is_opaque, recorded_args,
                        replayed_argument, require_known_vocabulary,
                        unreplayed_note, witness_found, witness_meta)
@@ -458,12 +458,14 @@ def _sample_in_domain(value, bound) -> bool:
         return True
 
 
-def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None) -> list:
+def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None,
+                     classes: "list | None" = None) -> list:
     """Intent:
         The claim's recorded counterexamples (`Conjecture.pins`) as
         replayable argument tuples, restored from their YAML-safe
         spellings; entries with the wrong arity are skipped rather
-        than misapplied.
+        than misapplied. `classes` gives, per parameter, the class an
+        instance for it is built by (`_instance_bundles`), or None.
 
     Raises:
         UnreadableWitness: a pin is in a vocabulary or an encoded form
@@ -489,8 +491,10 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None) -> list:
         restored = []
         for i, v in enumerate(stored):
             kind = kinds[i] if kinds is not None and i < len(kinds) else None
+            cls = classes[i] if classes is not None and i < len(classes) \
+                else None
             if isinstance(v, dict) and ENCODED in v:
-                restored.append(replayed_argument(v))
+                restored.append(replayed_argument(v, cls))
                 continue
             if isinstance(v, dict) and set(v) == {"complex"}:
                 restored.append(complex_from(v["complex"]))
@@ -514,7 +518,8 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None) -> list:
     return out
 
 
-def _read_pins(cj, arity: int, kinds: "list | None" = None) -> tuple:
+def _read_pins(cj, arity: int, kinds: "list | None" = None,
+               classes: "list | None" = None) -> tuple:
     """Intent:
         The claim's recorded counterexamples that read: those of the
         executed reading as argument tuples (`_pinned_arg_sets`), which
@@ -529,7 +534,11 @@ def _read_pins(cj, arity: int, kinds: "list | None" = None) -> tuple:
     for pin in cj.pins or []:
         try:
             read = _pinned_arg_sets(SimpleNamespace(pins=[pin]), arity,
-                                    kinds=kinds)
+                                    kinds=kinds, classes=classes)
+        except NotReplayable as exc:
+            if isinstance(pin, dict):
+                pin["not_replayable"] = str(exc)
+            continue
         except UnreadableWitness as exc:
             unread.append((pin, str(exc)))
             continue
@@ -4520,6 +4529,27 @@ def _exact_products(tree):
 
 
 
+def _instance_classes(fn, facts, kinds: dict) -> list:
+    """Intent:
+        Per parameter in `kinds`, the class the claim builds an instance
+        of for it (`_instance_bundles`), or None.
+    """
+    try:
+        bundles = _instance_bundles(fn, facts)
+    except Exception:
+        bundles = {}
+    return [bundles[p][0] if p in bundles else None for p in kinds]
+
+
+def _language_name(bound) -> "str | None":
+    """The name of the language a bound quantifies over, or None."""
+    from .domain import LanguageRef
+    for piece in getattr(bound, "pieces", None) or ():
+        if isinstance(piece, LanguageRef):
+            return piece.name
+    return None
+
+
 def _instance_bundles(fn, facts) -> dict:
     """Intent:
         The parameters that sample as INSTANCES rather than scalars:
@@ -6141,7 +6171,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         _stamp_examine_route(probe, cj, fn, facts)
         if probe.name == cj.name and cj.pins:
             _settle_past_unreplayed(probe, cj, _read_pins(
-                cj, len(kinds), kinds=list(kinds.values()))[1],
+                cj, len(kinds), kinds=list(kinds.values()),
+                classes=_instance_classes(fn, facts, kinds))[1],
                 getattr(facts, "form", None))
         warnings = _third_party_warnings(cj, fn)
         if warnings:
@@ -12642,8 +12673,9 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # whether a draw's computation can reach decimal arithmetic, so its
     # calls are read for the decimal contexts' own methods
     touches_decimal = may_touch_decimal(fn, *bound_funcs.values())
+    instance_classes = _instance_classes(fn, facts, kinds)
     read_points, _unread, exact_pins = _read_pins(
-        cj, len(kinds), kinds=list(kinds.values()))
+        cj, len(kinds), kinds=list(kinds.values()), classes=instance_classes)
     pinned = [point for point in read_points
               if _inside_the_claim(point, kinds, cj_domain)]
     # a witness of the exact reading replays by that reading, before any
@@ -12690,6 +12722,14 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # at their defaults, and a pinned one at its pin: fixed values, not
     # samples, and a pin is passed on every call of f
     kept_defaults, call_pins, _problem = call_defaults(fn, cj)
+    # where each argument's value comes from when it is not py/1 data:
+    # the class the claim builds an instance by, the language it is a
+    # member of, or a default's object from outside the arguments
+    origins = [("receiver",) if cls is not None else
+               ("language", _language_name(cj_domain.get(p))) if
+               _language_name(cj_domain.get(p)) else
+               ("outside",) if p in kept_defaults else None
+               for p, cls in zip(kinds, instance_classes)]
     literal_args.update({p: v for p, v in {**kept_defaults,
                                            **call_pins}.items()
                          if p in kinds and p not in literal_args})
@@ -14153,7 +14193,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                                set(premise_draws), runtime_names, nested,
                                lap_floor, {p: c.holes for p, c in containers.items()}),
                           "mathema.confidence": _probe_density(risk, checked),
-                          **witness_meta(args),
+                          **witness_meta(args, origins),
                           **shrunk_meta, **missing_meta})
     if undecided:
         return Probe(cj.name, statement, "unknown", route="probe", n=checked,
