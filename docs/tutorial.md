@@ -139,7 +139,7 @@ mathema verify --root .
 
 <!-- example: loop output -->
 ```text
-FAIL funcs.settle: form changed; 1 proven, 3 holds, 0 falsified, 1 invalidated  <- 1 invalidated claim(s)
+FAIL funcs.settle: form changed; 1 proven, 3 holds, 1 falsified  <- 1 falsified claim(s), 1 held before
 1 unchanged since the last run (not run again), 1 checked, 1 problem(s)
 grammars detected: mathema; verified by this run: mathema
 2 intents to accept (2 functions): mathema accept --intent
@@ -153,12 +153,11 @@ and the record now keeps the arc (trimmed):
 ```yaml
     - name: "negative_exposure_negative"
       statement: "for x in [-5.0, -1.0] : float|missing, f(x) <= 0"
-      verdict: "invalidated"
+      verdict: "falsified"
       n: 1
       counterexample: "(-5): 5.0 vs 0"
       # ...
         mathema.previous_verdict: "holds"
-        mathema.regressed_to: "falsified"
     - name: "nonneg"
       statement: "for x in [-5.0, 5.0] : float|missing, f(x) >= 0"
       verdict: "holds"
@@ -178,12 +177,14 @@ clear the exact points that falsified them before: a recorded
 counterexample replays on every later run, so a bug cannot be fixed by
 accident and un-fixed quietly.
 
-And `negative_exposure_negative` went from `holds` to **`invalidated`**.
-That is its own verdict, not an ordinary failure: a claim that used to
-be supported and no longer is. Fixing the code exposed a belief that
-was never true. mathema will not launder that into a plain
-`falsified`, because "this used to pass" is information a reviewer
-needs.
+And `negative_exposure_negative` went from `holds` to **`falsified`**,
+and the sweep line says it held before. Fixing the code exposed a belief
+that was never true: `holds` was only ever evidence over the points
+drawn, so a witness found now is new knowledge about the claim, not a
+sign that the change broke it. The record keeps the previous verdict
+because "this used to pass" is information a reviewer needs. A claim that
+was `proven` and can no longer be established is `invalidated`, its own
+verdict.
 
 `mathema.previous_verdict` is one step: the verdict immediately before
 this one, not a history. The record has no history field because the
@@ -217,7 +218,7 @@ acceptance and asks again: you accepted evidence about *that* code.
 
 ## 4. There is no accepting a bug
 
-The invalidated claim is still sitting there. The obvious move is to
+The falsified claim is still sitting there. The obvious move is to
 wave it through as a known risk, and mathema refuses:
 
 <!-- example: loop run -->
@@ -227,7 +228,7 @@ mathema accept funcs.settle negative_exposure_negative --as risk
 
 <!-- example: loop output -->
 ```text
-cannot accept: negative_exposure_negative is invalidated: a falsification is never accepted as risk, diagnose it (--as discovery), or fix the code until it stops falsifying
+cannot accept: negative_exposure_negative is falsified: a falsification is never accepted as risk, diagnose it (--as discovery), or fix the code until it stops falsifying
 ```
 
 This is the rule that makes the rest of it worth trusting. A
@@ -248,7 +249,7 @@ echo y | mathema accept funcs.settle negative_exposure_negative --as discovery -
 <!-- example: loop output -->
 ```text
 accept funcs.settle :: negative_exposure_negative as a discovery, by Ada Lovelace
-  invalidated at x = -5: 5.0 vs 0
+  falsified at x = -5: 5.0 vs 0
   the claim moves to discoveries with that witness, out of claims/demo.claims.yaml
   the corrected claim takes its place: negative_exposure_negative_corrected [probe]: for x in [-5.0, -1.0] : float|missing, f(x) > 0, checked now: holds over 127 trials
 write this acceptance? [y/N] written.

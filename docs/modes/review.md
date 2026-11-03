@@ -139,21 +139,23 @@ mathema review HEAD
 
 <!-- example: delta output -->
 ```text
-FAIL functions.softmax: form changed; 1 proven, 5 holds, 0 falsified, 1 invalidated  <- 1 invalidated claim(s)
+FAIL functions.softmax: form changed; 1 proven, 5 holds, 1 falsified  <- 1 falsified claim(s), 1 held before
 1 unchanged since the last run (not run again), 1 checked, 1 problem(s)
 grammars detected: mathema; verified by this run: mathema
 1 intent to accept (1 function): mathema accept --intent
-Claim changes since HEAD: 1 function(s), 1 verdict flip(s), 1 added, 0 removed, 0 newly falsified, 0 reconciled.
+Claim changes since HEAD: 1 function(s), 1 verdict flip(s), 1 added, 0 removed, 1 newly falsified, 0 reconciled.
 
 functions.softmax
-    sums_to_one: holds -> invalidated  !!
+    sums_to_one: holds -> falsified  !!
     + bounded
 ```
 
-`sums_to_one` regressed and a new `bounded` claim was declared; the
-reviewer sees exactly that, and nothing else. A claim that held at the
-base and now has a counterexample is `invalidated`, not newly
-falsified, so the falsified count stays at 0.
+`sums_to_one` has a counterexample now and a new `bounded` claim was
+declared; the reviewer sees exactly that, and nothing else. A claim that
+held at the base and fails now is newly falsified, and the sweep line says
+it held before: holding was never shown for every input, so the witness is
+new knowledge rather than proof that the change broke it. A claim that was
+`proven` and can no longer be established is `invalidated`.
 
 ## The record shape it reads
 

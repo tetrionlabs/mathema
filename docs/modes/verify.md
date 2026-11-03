@@ -42,7 +42,7 @@ bare-name key fails as a clear per-key problem line.
 | Finding | Default (strict) | `--lenient` |
 |---|---|---|
 | `falsified` claim | fails | fails |
-| `invalidated` claim (held before, fails now) | fails | fails |
+| `invalidated` claim (proven before, not established now) | fails | fails |
 | `unknown` claim, not accepted | fails | fails |
 | `unknown` claim, accepted as risk | fails (`N accepted-risk claim(s)`) | passes, named in the row |
 | `skipped` (unverifiable) claim | fails | passes, informational |
@@ -154,15 +154,15 @@ and re-run:
 <!-- example: sweep session -->
 ```
 $ mathema verify --root .
-FAIL functions.softmax: form changed; 1 proven, 3 holds, 0 falsified, 1 invalidated  <- 1 invalidated claim(s)
+FAIL functions.softmax: form changed; 1 proven, 3 holds, 1 falsified  <- 1 falsified claim(s), 1 held before
 1 unchanged since the last run (not run again), 1 checked, 1 problem(s)
 grammars detected: mathema; verified by this run: mathema
 1 intent to accept (1 function): mathema accept --intent
 ```
 
-`sums_to_one` now fails, and because it held before it is reported
-as `invalidated` rather than `falsified`; the counterexample is kept
-in the record, and the exit code is 1. Restore the fix (the first
+`sums_to_one` now fails, and because it held before the problem line says
+so; the record keeps the counterexample and the verdict it had
+(`mathema.previous_verdict`), and the exit code is 1. Restore the fix (the first
 version of `functions.py` above) and re-verify:
 
 <!-- example: sweep file=functions.py -->
