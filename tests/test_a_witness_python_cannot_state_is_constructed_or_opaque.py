@@ -281,3 +281,59 @@ def test_a_witness_of_another_type_is_no_member(fn, statement, witness):
 def test_membership_reads_the_claim_s_type(value, kind, bound, inside):
     domain = claim(f"for x in {bound}, f(x) >= 0").domain
     assert _inside_the_claim([value], {"x": kind}, domain) is inside
+
+
+@pytest.mark.parametrize("value, kind, bound, inside", [
+    (decimal.Decimal("1.5"), "scalar", "[0, 5]", False),
+    (decimal.Decimal("1.5"), "scalar", None, False),
+    (fractions.Fraction(3, 2), "scalar", "[0, 5]", False),
+    (decimal.Decimal("2"), "int", "{0, 1, 2, 3}", False),
+    (decimal.Decimal("2"), "unknown", "{0, 1, 2, 3}", False),
+    (3.0, "dict", None, False),
+    ("3", "dict", None, False),
+    ({"a": 1}, "dict", None, True),
+    (3.0, "table", None, False),
+    (1, "bool", None, False),
+    (True, "bool", None, True),
+    ("x", "scalar", None, False),
+    (1.5, "string", None, False),
+    (decimal.Decimal("1.5"), "sequence", None, False),
+    (1.5, "complex", None, True),
+    (None, "scalar", None, True),
+    (float("nan"), "int", None, True),
+    (np.float64(1.5), "scalar", "[0, 5]", True),
+    (np.int64(2), "int", "{0, 1, 2, 3}", True),
+    (decimal.Decimal("1.5"), "unknown", "[0, 5]", True),
+])
+def test_a_witness_is_a_member_only_in_the_parameter_s_type(
+        value, kind, bound, inside):
+    domain = claim(f"for x in {bound}, f(x) >= 0").domain if bound else {}
+    assert _inside_the_claim([value], {"x": kind}, domain) is inside
+
+
+def keeps_floats(x: float) -> float:
+    return float(x * 0.0) + 1.0
+
+
+def keeps_dicts(x: dict) -> float:
+    return float(len(x))
+
+
+@pytest.mark.parametrize("fn, statement, witness", [
+    (keeps_floats, "for x in [0, 5], f(x) >= 0", [[1.0, 2.0]]),
+    (keeps_floats, "for x in [0, 5], f(x) >= 0",
+     {ENCODED: "tagged", "value": {"construct": "decimal.Decimal",
+                                   "args": ["1.5"]}}),
+    (keeps_floats, "f(x) >= 0",
+     {ENCODED: "tagged", "value": {"construct": "decimal.Decimal",
+                                   "args": ["1.5"]}}),
+    (keeps_dicts, "f(x) >= 0", 3.0),
+], ids=["a list under a float", "a Decimal under a float range",
+        "a Decimal under a float", "a number under a dict"])
+def test_a_witness_of_another_type_leaves_the_claim_as_it_is(
+        fn, statement, witness):
+    cj = claim(statement, route="probe")
+    cj.pins = [{"args": [witness]}]
+    (row,) = check_conjectures(fn, [cj])
+    assert row.verdict == "holds", (row.verdict, row.counterexample,
+                                    row.note)
