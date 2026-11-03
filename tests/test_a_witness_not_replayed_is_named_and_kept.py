@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
-"""A witness this version cannot read says nothing about the claim, either
-way. A claim that was falsified stays falsified with its counterexample, a
-fresh failure still falsifies and still reads as a regression of a claim
-that held, a readable witness beside an unreadable one still replays, and
-every route says what it could not read. A witness file that does not read
-as one, a merge left half done for instance, is never rewritten or removed:
-verify keeps the verdicts it supported and says so, a new witness waits in
-its row until the file reads again, and a retirement or a rename is
-refused."""
+"""A recorded witness that cannot be replayed (one this version cannot read,
+one the witness file does not hold, one no call rebuilds) is named on the
+verdict, and the claim is adjudicated past it. A claim falsified before
+stays falsified while fresh draws pass, until a person retires the witness;
+it is falsified again, with the new witness, where a draw fails; proven
+after a code change stands; proven with the code unchanged where a witness
+was expected is unknown with a flag. A witness file that does not read as
+one, a merge left half done for instance, is never rewritten or removed: a
+new witness waits in its row until the file reads again, and a retirement
+or a rename is refused."""
 from __future__ import annotations
 
 import subprocess
@@ -28,7 +29,8 @@ def _witness_path(root):
     return root / ".mathema" / "witnesses" / f"{KEY}.yaml"
 
 
-def test_a_falsified_claim_keeps_its_counterexample(tmp_path):
+def test_a_falsified_claim_stays_falsified_until_a_person_retires_it(
+        tmp_path):
     _project(tmp_path, "def keep(x: float) -> float:\n    return -1.0\n")
     shown = _row(tmp_path)["counterexample"]
     _inject(tmp_path, NO_SUCH)
@@ -36,8 +38,11 @@ def test_a_falsified_claim_keeps_its_counterexample(tmp_path):
     row = _row(tmp_path)
     assert row["verdict"] == "falsified", row
     assert row["counterexample"] == shown
-    assert "no.such.thing" in row["note"]
+    assert "no.such.thing" in row["note"] and "not found" in row["note"]
     assert "mathema.witness_unreadable" not in row["meta"]
+    for wid in row["meta"]["mathema.witnesses"]:
+        assert (f"mathema accept {KEY} c --as historical --witness {wid}"
+                in row["note"]), row["note"]
 
 
 def test_a_readable_witness_beside_an_unreadable_one_still_falsifies(
@@ -52,17 +57,18 @@ def test_a_readable_witness_beside_an_unreadable_one_still_falsifies(
     assert wid in row["meta"]["mathema.witnesses"]
 
 
-def test_a_claim_that_held_and_fails_again_regresses(tmp_path):
+def test_a_claim_that_held_and_fails_again_is_falsified(tmp_path):
     _project(tmp_path, _fixed())
     _inject(tmp_path, NO_SUCH, verdict="holds")
     _rerun(tmp_path, "def keep(x: float) -> float:\n    return -1.0\n")
     row = _row(tmp_path)
-    assert row["verdict"] == "invalidated", row
-    assert row["meta"]["mathema.regressed_to"] == "falsified"
+    assert row["verdict"] == "falsified", row
+    assert "mathema.regressed_to" not in row["meta"]
     assert row["meta"]["mathema.previous_verdict"] == "holds"
+    assert "not found" in row["note"]
 
 
-def test_a_proven_claim_says_what_it_could_not_read(tmp_path):
+def test_proven_after_a_code_change_stands(tmp_path):
     _project(tmp_path, _fixed(), route="derive")
     assert _row(tmp_path)["verdict"] == "proven"
     _inject(tmp_path, NO_SUCH, verdict="proven")
@@ -113,7 +119,7 @@ def test_a_new_witness_waits_in_its_row_while_the_file_is_damaged(tmp_path):
     _rerun(tmp_path, "def keep(x: float) -> float:\n    return -1.0\n")
     assert _witness_path(tmp_path).read_bytes() == before
     row = _row(tmp_path)
-    assert row["verdict"] == "invalidated", row
+    assert row["verdict"] == "falsified", row
     waiting = row["meta"]["mathema.counterexample_args"]
     _witness_path(tmp_path).unlink()
     _rerun(tmp_path, "def keep(x: float) -> float:\n    return -1.0 + 0.0\n")
@@ -187,3 +193,70 @@ def test_a_merge_of_two_branches_witnesses_loses_neither(tmp_path):
     for wid in ids["a"] + ids["b"]:
         assert wid in text, (wid, text)
 
+
+
+def test_a_witness_no_call_rebuilds_keeps_a_falsified_claim_falsified(
+        tmp_path):
+    source = ("class Unbuildable:\n    def __repr__(self):\n"
+              "        return 'Unbuildable()'\n"
+              "def keep(x: float) -> float:\n    return -1.0\n")
+    _project(tmp_path, source)
+    _inject(tmp_path, [{"mathema.encoded": "opaque",
+                        "type": "funcs.Unbuildable", "repr": "Unbuildable()"}])
+    _rerun(tmp_path, source.replace("-1.0", "1.0"))
+    row = _row(tmp_path)
+    assert row["verdict"] == "falsified", row
+    assert "Unbuildable()" in row["note"]
+    (wid,) = row["meta"]["mathema.witnesses"]
+    assert (f"mathema accept {KEY} c --as historical --witness {wid}"
+            in row["note"]), row["note"]
+    assert _accept(tmp_path, KEY, "c", "--as", "historical",
+                   "--witness", wid).returncode == 0
+    _rerun(tmp_path, source.replace("-1.0", "1.0 + 0.0"))
+    assert _row(tmp_path)["verdict"] == "holds"
+
+
+def _always_one(x: float) -> float:
+    return 1.0
+
+
+def _pin(form, verdict="holds"):
+    return {"unreadable": "the row names the witness wfeed, which the "
+                          "witness file does not hold",
+            "id": "wfeed",
+            "row": {"verdict": verdict, "form": form, "key": "m.k"}}
+
+
+def test_proven_with_the_code_unchanged_where_a_witness_was_expected():
+    from mathema.analysis import analyze_source
+    from mathema.conjecture import check_conjectures, claim
+    form = analyze_source(_always_one).form
+    cj = claim("for x in [0, 5], f(x) >= 0", route="derive")
+    cj.pins = [_pin(form)]
+    (row,) = check_conjectures(_always_one, [cj])
+    assert row.verdict == "unknown", (row.verdict, row.note)
+    assert "wfeed" in row.note and "unchanged" in row.note
+    cj = claim("for x in [0, 5], f(x) >= 0", route="derive")
+    cj.pins = [_pin("another form")]
+    (row,) = check_conjectures(_always_one, [cj])
+    assert row.verdict == "proven", (row.verdict, row.note)
+    assert "wfeed" in row.note
+
+
+def test_a_retired_witness_is_no_longer_expected_and_a_proof_reads_proven(
+        tmp_path):
+    _project(tmp_path, "def keep(x: float) -> float:\n    return -1.0\n",
+             route="best")
+    _inject(tmp_path, [0.0])
+    _rerun(tmp_path, "def keep(x: float) -> float:\n    return -1.0 + 0.0\n")
+    row = _row(tmp_path)
+    assert row["verdict"] == "falsified", row
+    (wid,) = row["meta"]["mathema.witnesses"]
+    run = _accept(tmp_path, KEY, "c", "--as", "historical", "--witness", wid)
+    assert run.returncode == 0, run.stdout + run.stderr
+    _rerun(tmp_path, "def keep(x: float) -> float:\n    return 1.0\n")
+    row = _row(tmp_path)
+    assert row["verdict"] == "proven", row
+    assert "not found" not in (row.get("note") or "")
+    assert wid not in (row.get("note") or "")
+    assert wid not in _file(tmp_path)
