@@ -305,6 +305,10 @@ def to_spec(ex, include_suggestions: bool = False) -> dict:
         # reads either shape identically
         row_meta = ({**(p.meta or {}), "mathema.stratum": p.stratum}
                     if getattr(p, "stratum", None) else (p.meta or None))
+        if getattr(p, "found", None) and (row_meta or {}).get(
+                "mathema.counterexample_args"):
+            row_meta = {**(row_meta or {}),
+                        "mathema.counterexample_found": p.found}
         if row_meta and isinstance(row_meta.get("mathema.policy"), dict):
             # a policy row's record states what it has, no empty fields
             row_meta = {**row_meta, "mathema.policy": {
@@ -1187,8 +1191,8 @@ def file_witnesses(key: str, spec: dict, prior: "dict | None",
         the ids it named and holds this run's witness itself, in
         `mathema.counterexample_args`, until a later run can file it.
     """
-    from ._witness import (ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD,
-                           DamagedWitnessFile, witness_id)
+    from ._witness import (ARGS_FIELD, FOUND_FIELD, TYPES_FIELD,
+                           WITNESSES_FIELD, DamagedWitnessFile, witness_id)
     prior_rows = {c.get("name"): c.get("meta") or {}
                   for c in (prior or {}).get("claims") or []
                   if isinstance(c, dict)}
@@ -1210,9 +1214,12 @@ def file_witnesses(key: str, spec: dict, prior: "dict | None",
                 continue
             types = source.get(TYPES_FIELD) or "py/1"
             wid = witness_id(args, types)
-            filed.setdefault(wid, {"types": types, "args": args})
+            entry = {"types": types, "args": args}
+            if source.get(FOUND_FIELD):
+                entry["found"] = source[FOUND_FIELD]
+            filed.setdefault(wid, entry)
             ids.append(wid)
-        for field in (ARGS_FIELD, TYPES_FIELD):
+        for field in (ARGS_FIELD, TYPES_FIELD, FOUND_FIELD):
             meta.pop(field, None)
         if ids:
             meta[WITNESSES_FIELD] = list(dict.fromkeys(ids))
@@ -1227,7 +1234,7 @@ def _hold_witnesses_in_rows(spec: dict, prior_rows: dict) -> None:
         Each row of a fresh record keeps the ids its prior row named and,
         when this run found none, the entries its prior row held itself.
     """
-    from ._witness import ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD
+    from ._witness import ARGS_FIELD, FOUND_FIELD, TYPES_FIELD, WITNESSES_FIELD
     for c in spec.get("claims") or []:
         if not isinstance(c, dict):
             continue
@@ -1236,9 +1243,9 @@ def _hold_witnesses_in_rows(spec: dict, prior_rows: dict) -> None:
         if was.get(WITNESSES_FIELD):
             meta[WITNESSES_FIELD] = list(was[WITNESSES_FIELD])
         if not meta.get(ARGS_FIELD) and was.get(ARGS_FIELD):
-            meta[ARGS_FIELD] = was[ARGS_FIELD]
-            if was.get(TYPES_FIELD):
-                meta[TYPES_FIELD] = was[TYPES_FIELD]
+            for field in (ARGS_FIELD, TYPES_FIELD, FOUND_FIELD):
+                if was.get(field):
+                    meta[field] = was[field]
         if meta:
             c["meta"] = meta
 

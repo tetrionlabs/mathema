@@ -426,7 +426,15 @@ funcs.settle:
       types: "py/1"
       args:
         - -5.0
+      found:
+        seed: 20260718
+        draw: 0
+        mathema: "0.6.4"
 ```
+
+`found` says how a draw found the witness: the sampler's seed, the draw's
+ordinal among the draws after the replayed witnesses, and the version of
+mathema that drew it. It is not part of the id.
 
 Every later run replays a row's witnesses before it draws any other point,
 and the row keeps them after the claim holds, so a bug that comes back is
@@ -435,7 +443,8 @@ of the domain the claim states now, with the claim's type. To retire one, run
 `mathema accept KEY CLAIM --as historical --witness ID`
 ([`mathema accept`](accept.md)).
 
-An id is the first 16 hex digits of the SHA-256 of the entry, so the same
+An id is the first 16 hex digits of the SHA-256 of the entry's `types` and
+`args`, so the same
 point has the same id on every run and an entry edited by hand no longer
 matches it. The ids on a row are under its integrity checksum; the file's
 entries answer to their ids, and neither makes a record stale. A row written

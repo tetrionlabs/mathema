@@ -83,7 +83,7 @@ from ._walk import Node, any_node, flatten, leaves_of, rebuild
 from ._witness import (ARGS_FIELD, ENCODED, UnreadableWitness,
                        complex_from, is_opaque, recorded_args,
                        replayed_argument, require_known_vocabulary,
-                       unreplayed_note, witness_meta)
+                       unreplayed_note, witness_found, witness_meta)
 from itertools import chain
 
 
@@ -12629,6 +12629,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     pinned = [point for point in _read_pins(
         cj, len(kinds), kinds=list(kinds.values()))[0]
         if _inside_the_claim(point, kinds, cj_domain)]
+    # the draws before this one replay recorded witnesses
+    replayed = len(pinned)
     # `^n` holds n = 1: after every other draw, one more takes every free
     # axis that two parameters share, or that spans a matrix, at its
     # least size together (vectors of length 1 side by side, a 1 by 1
@@ -14110,6 +14112,9 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     if cx is not None:
         return Probe(cj.name, statement, "falsified", n=checked, route=probe_route,
                      counterexample=cx, note=note, stratum=cx_stratum,
+                     found=None if trial < replayed else witness_found(
+                         _RNG_SEED + 2 if trial == smallest_trial
+                         else _RNG_SEED, trial - replayed),
                      meta={"mathema.sampling": _sampling_shorthand(
                                sampled_kinds, cj_domain, checked, critical_hints,
                                truncated_hints, observed_lengths,

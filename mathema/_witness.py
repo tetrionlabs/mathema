@@ -45,13 +45,16 @@ from pathlib import PurePath
 
 from ._walk import Node, rebuild
 
-__all__ = ["ARGS_FIELD", "DamagedWitnessFile", "ENCODED", "TAGGED_LEVELS",
+__all__ = ["ARGS_FIELD", "DamagedWitnessFile", "ENCODED", "FOUND_FIELD",
+           "TAGGED_LEVELS",
            "TYPES_FIELD", "UnreadableWitness", "VOCABULARY",
            "WITNESSES_FIELD", "complex_from", "is_opaque", "recorded_args",
            "replayed_argument", "require_known_vocabulary", "unreplayed_note",
-           "witness_fields", "witness_id", "witness_meta"]
+           "witness_fields", "witness_found", "witness_id", "witness_meta"]
 
 ARGS_FIELD = "mathema.counterexample_args"
+#: how a witness was found: seed, draw ordinal and mathema version
+FOUND_FIELD = "mathema.counterexample_found"
 TYPES_FIELD = "mathema.counterexample_types"
 #: a row's list of witness ids
 WITNESSES_FIELD = "mathema.witnesses"
@@ -99,12 +102,23 @@ def witness_meta(args) -> dict:
     return {ARGS_FIELD: recorded_args(args)}
 
 
+def witness_found(seed: int, draw: int) -> dict:
+    """Intent:
+        How a draw found a witness: the sampler's seed, the draw's
+        ordinal among the draws after the replayed witnesses, and this
+        mathema's version.
+    """
+    from . import __version__
+    return {"seed": seed, "draw": draw, "mathema": __version__}
+
+
 def witness_fields(meta: dict) -> dict:
     """Intent:
         The witness fields a record's `meta` holds, to carry them to
         another row together; nothing when it holds no witness.
     """
-    return {k: meta[k] for k in (ARGS_FIELD, TYPES_FIELD, WITNESSES_FIELD)
+    return {k: meta[k] for k in (ARGS_FIELD, TYPES_FIELD, FOUND_FIELD,
+                                 WITNESSES_FIELD)
             if meta.get(k)}
 
 

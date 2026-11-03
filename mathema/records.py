@@ -101,6 +101,13 @@ class Probe:
     # Persisted as meta["mathema.stratum"] (spec.to_spec folds it), so
     # the on-disk shape needs no schema change at CDD spec v0.2.0.
     stratum: dict | None = None
+    # How a draw found a falsifying witness, stated only on a probe
+    # falsified by its own draw: the sampler's seed, the draw's ordinal
+    # among the draws after the replayed witnesses, and the mathema
+    # version. Persisted on the witness entry as `found` (spec.to_spec
+    # carries it through meta["mathema.counterexample_found"] until the
+    # record files the witness).
+    found: dict | None = None
 
     def __setattr__(self, name: str, value) -> None:
         # A note is built by appending `; <remark>` fragments onto
