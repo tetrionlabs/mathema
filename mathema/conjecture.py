@@ -459,13 +459,16 @@ def _sample_in_domain(value, bound) -> bool:
 
 
 def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None,
-                     classes: "list | None" = None) -> list:
+                     classes: "list | None" = None,
+                     adapters: "list | None" = None) -> list:
     """Intent:
         The claim's recorded counterexamples (`Conjecture.pins`) as
         replayable argument tuples, restored from their YAML-safe
         spellings; entries with the wrong arity are skipped rather
         than misapplied. `classes` gives, per parameter, the class an
-        instance for it is built by (`_instance_bundles`), or None.
+        instance for it is built by (`_instance_bundles`), or None, and
+        `adapters` the runtime type adapter that builds it at each call,
+        or None.
 
     Raises:
         UnreadableWitness: a pin is in a vocabulary or an encoded form
@@ -494,7 +497,9 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None,
             cls = classes[i] if classes is not None and i < len(classes) \
                 else None
             if isinstance(v, dict) and ENCODED in v:
-                restored.append(replayed_argument(v, cls))
+                restored.append(replayed_argument(
+                    v, cls, adapters[i] if adapters is not None
+                    and i < len(adapters) else None))
                 continue
             if isinstance(v, dict) and set(v) == {"complex"}:
                 restored.append(complex_from(v["complex"]))
@@ -519,7 +524,8 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None,
 
 
 def _read_pins(cj, arity: int, kinds: "list | None" = None,
-               classes: "list | None" = None) -> tuple:
+               classes: "list | None" = None,
+               adapters: "list | None" = None) -> tuple:
     """Intent:
         The claim's recorded counterexamples that read: those of the
         executed reading as argument tuples (`_pinned_arg_sets`), which
@@ -534,7 +540,8 @@ def _read_pins(cj, arity: int, kinds: "list | None" = None,
     for pin in cj.pins or []:
         try:
             read = _pinned_arg_sets(SimpleNamespace(pins=[pin]), arity,
-                                    kinds=kinds, classes=classes)
+                                    kinds=kinds, classes=classes,
+                                    adapters=adapters)
         except NotReplayable as exc:
             if isinstance(pin, dict):
                 pin["not_replayable"] = str(exc)
@@ -4541,6 +4548,34 @@ def _instance_classes(fn, facts, kinds: dict) -> list:
     return [bundles[p][0] if p in bundles else None for p in kinds]
 
 
+def _realising_adapters(facts, kinds: dict) -> list:
+    """Per parameter in `kinds`, the name of the runtime type adapter that
+    builds it at each call, or None."""
+    from .runtime_types import realised_parameters
+    found = realised_parameters(facts)
+    return [found[p].adapter if p in found else None for p in kinds]
+
+
+def witness_origins(fn, facts, kinds: dict, domain: dict, kept=()) -> list:
+    """Intent:
+        Where each argument's value comes from, as `_witness.recorded_args`
+        reads it: the adapter that builds it at each call, the class the
+        claim builds an instance by, the language it is a member of, a
+        default's object from outside the arguments, or None for a plain
+        draw.
+    """
+    classes = _instance_classes(fn, facts, kinds)
+    adapters = _realising_adapters(facts, kinds)
+    out = []
+    for p, cls, adapter in zip(kinds, classes, adapters):
+        language = _language_name(domain.get(p))
+        out.append(("adapter", adapter) if adapter else
+                   ("receiver",) if cls is not None else
+                   ("language", language) if language else
+                   ("outside",) if p in kept else None)
+    return out
+
+
 def _language_name(bound) -> "str | None":
     """The name of the language a bound quantifies over, or None."""
     from .domain import LanguageRef
@@ -6172,7 +6207,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         if probe.name == cj.name and cj.pins:
             _settle_past_unreplayed(probe, cj, _read_pins(
                 cj, len(kinds), kinds=list(kinds.values()),
-                classes=_instance_classes(fn, facts, kinds))[1],
+                classes=_instance_classes(fn, facts, kinds),
+                adapters=_realising_adapters(facts, kinds))[1],
                 getattr(facts, "form", None))
         warnings = _third_party_warnings(cj, fn)
         if warnings:
@@ -12675,7 +12711,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     touches_decimal = may_touch_decimal(fn, *bound_funcs.values())
     instance_classes = _instance_classes(fn, facts, kinds)
     read_points, _unread, exact_pins = _read_pins(
-        cj, len(kinds), kinds=list(kinds.values()), classes=instance_classes)
+        cj, len(kinds), kinds=list(kinds.values()), classes=instance_classes,
+        adapters=_realising_adapters(facts, kinds))
     pinned = [point for point in read_points
               if _inside_the_claim(point, kinds, cj_domain)]
     # a witness of the exact reading replays by that reading, before any
@@ -12722,14 +12759,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # at their defaults, and a pinned one at its pin: fixed values, not
     # samples, and a pin is passed on every call of f
     kept_defaults, call_pins, _problem = call_defaults(fn, cj)
-    # where each argument's value comes from when it is not py/1 data:
-    # the class the claim builds an instance by, the language it is a
-    # member of, or a default's object from outside the arguments
-    origins = [("receiver",) if cls is not None else
-               ("language", _language_name(cj_domain.get(p))) if
-               _language_name(cj_domain.get(p)) else
-               ("outside",) if p in kept_defaults else None
-               for p, cls in zip(kinds, instance_classes)]
+    origins = witness_origins(fn, facts, kinds, cj_domain, kept_defaults)
     literal_args.update({p: v for p, v in {**kept_defaults,
                                            **call_pins}.items()
                          if p in kinds and p not in literal_args})

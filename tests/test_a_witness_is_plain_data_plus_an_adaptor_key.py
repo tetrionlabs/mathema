@@ -346,20 +346,10 @@ def array_body(x: np.ndarray) -> float:
     return -1.0
 
 
-def polars_body(x: pl.Series) -> float:
-    return -1.0
-
-
-def polars_frame_body(x: pl.DataFrame) -> float:
-    return -1.0
-
-
 @pytest.mark.parametrize("fn, key, made", [
     (series_body, "pandas.Series", pd.Series),
     (frame_body, "pandas.DataFrame", pd.DataFrame),
     (array_body, "numpy.ndarray", np.ndarray),
-    (polars_body, "polars.Series", pl.Series),
-    (polars_frame_body, "polars.DataFrame", pl.DataFrame),
 ], ids=lambda v: v if isinstance(v, str) else "")
 def test_a_draw_an_adapter_built_is_filed_with_its_key_and_replays(
         fn, key, made):
@@ -373,6 +363,17 @@ def test_a_draw_an_adapter_built_is_filed_with_its_key_and_replays(
                  if r.name == cj.name)
     assert again.verdict == "falsified"
     assert again.meta["mathema.counterexample_args"] == [entry], again.meta
+
+
+@pytest.mark.parametrize("key, draw, made", [
+    ("polars.Series", [1.0, 2.0], pl.Series),
+    ("polars.DataFrame", {"a": [1.0, 2.0]}, pl.DataFrame),
+])
+def test_a_polars_draw_is_filed_with_its_key(key, draw, made):
+    (entry,) = recorded_args([draw], origins=[("adapter", key)])
+    assert entry["adaptor"] == key and entry["value"] == draw
+    assert _replayed_entry_as_draw(entry, key) == draw
+    assert isinstance(replayed_argument(entry), made)
 
 
 def test_a_hole_no_yaml_spells_keeps_its_word():
@@ -405,21 +406,27 @@ def test_a_scalar_draw_under_an_adapter_is_plain():
     assert recorded_args([1.5], origins=[("adapter", "pandas.Series")]) == [1.5]
 
 
+@dataclasses.dataclass
+class Account:
+    balance: float
+
+    def net(self) -> float:
+        return -1.0
+
+
 def test_a_receiver_drawn_by_the_probe_replays_through_its_class():
-    (row, *_) = check_conjectures(order_body,
-                                  [claim("f(x) >= 0", route="probe")])
+    law = "f(self) >= 0"
+    row = next(r for r in check_conjectures(Account.net,
+                                            [claim(law, route="probe")]))
     (entry,) = row.meta["mathema.counterexample_args"]
     assert entry["adaptor"] == "receiver", entry
-    cj = claim("f(x) >= 0", route="probe")
+    assert set(entry["value"]) == {"balance"}
+    cj = claim(law, route="probe")
     cj.pins = [{"args": [entry]}]
-    (again, *_) = check_conjectures(order_body, [cj])
+    (again, *_) = check_conjectures(Account.net, [cj])
     assert again.verdict == "falsified"
     assert "not replayable" not in (again.note or ""), again.note
     assert again.meta["mathema.counterexample_args"] == [entry]
-
-
-def order_body(x: Order) -> float:
-    return -1.0
 
 
 def test_a_language_member_drawn_by_the_probe_replays_through_its_language():

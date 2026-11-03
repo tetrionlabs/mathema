@@ -1732,7 +1732,7 @@ def _certified_point_witness(cj, deps, proof, cj_domain) -> "str | None":
         return None
 
 
-def _file_point(falsified, facts, point, reading: str) -> None:
+def _file_point(falsified, fn, facts, domain, point, reading: str) -> None:
     """Intent:
         Give a derive falsification the witness fields a probe
         falsification carries, so the record files its corroborating
@@ -1741,12 +1741,16 @@ def _file_point(falsified, facts, point, reading: str) -> None:
         was found (this mathema's version). A point that leaves a
         parameter unset files nothing.
     """
+    from .conjecture import witness_origins
     from ._witness import READING_FIELD, witness_found, witness_meta
     names = list(facts.params)
     if any(n not in point for n in names):
         return
+    kinds = {n: facts.param_kinds.get(n, "unknown") for n in names}
     falsified.meta = {**(falsified.meta or {}),
-                      **witness_meta([point[n] for n in names]),
+                      **witness_meta([point[n] for n in names],
+                                     witness_origins(fn, facts, kinds,
+                                                     domain)),
                       READING_FIELD: reading}
     falsified.found = witness_found()
 
@@ -1809,7 +1813,7 @@ def replay_exact_witness(cj, fn, facts, cj_domain, bound_funcs, assum, point,
         + (", while the float computation agrees within its allowance"
            if record["computation"] == "holds within its allowance"
            else "")).lstrip("; ")
-    _file_point(falsified, facts, point, "exact")
+    _file_point(falsified, fn, facts, cj_domain, point, "exact")
     return falsified
 
 
@@ -1953,7 +1957,8 @@ def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
             falsified.stratum = {"mathematics": "unsound",
                                  "blame": "claim", "witness": pt}
         if named:
-            _file_point(falsified, facts, result.point, "executed")
+            _file_point(falsified, fn, facts, cj_domain, result.point,
+                        "executed")
         if result.seeded and \
                 proof.meta.get("mathema.derive_route") != "brute_force":
             # a seeded reproduction means the analytical witness guided
@@ -1976,7 +1981,7 @@ def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
             f"{falsified.note}; reproduced exactly at derive's witness: "
             f"{_allowed_miss_words(deps, exact_point)}, and compared "
             f"exactly it fails").lstrip("; ")
-        _file_point(falsified, facts, exact_point, "executed")
+        _file_point(falsified, fn, facts, cj_domain, exact_point, "executed")
         return falsified
     certified = (_certified_point_witness(cj, deps, proof, cj_domain)
                  if not assum else None)
@@ -2014,7 +2019,7 @@ def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
             + (", while the float computation agrees within its allowance"
                if record["computation"] == "holds within its allowance"
                else "") + disagreement_text).lstrip("; ")
-        _file_point(falsified, facts, exact_point, "exact")
+        _file_point(falsified, fn, facts, cj_domain, exact_point, "exact")
         return falsified
     falsified.verdict = "unknown"
     falsified.meta = {**(falsified.meta or {}),

@@ -531,6 +531,10 @@ args:
       - 1.5
 ```
 
+A hole yaml has no spelling for (`pd.NA`, `pd.NaT`) is null in `value`, with
+its position and its word in `holes`, and the adapter puts its own spelling
+back.
+
 A value no draw produces (a `Decimal`, a `Fraction`, `bytes`, a date, a path,
 a compiled pattern, an instance no adaptor knows) is not replayable: its type
 and repr are kept and shown, under the encoded kind `opaque`, and it is never

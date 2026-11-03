@@ -187,9 +187,10 @@ def unreplayed_note(pins, args) -> "str | None":
 def recorded_args(args, origins: "list | None" = None) -> list:
     """Intent:
         Each argument of a falsifying call as its record entry. `origins`
-        says, per argument, where its value came from when that is not
-        py/1 data: `("receiver",)` for an instance the claim's own class
-        built, `("language", name)` for a member of that language,
+        says, per argument, where its value came from: `("adapter", name)`
+        for a draw that runtime type adapter builds into the object the
+        call receives, `("receiver",)` for an instance the claim's own
+        class built, `("language", name)` for a member of that language,
         `("outside",)` for a value the claim did not draw.
     """
     origins = list(origins or ())
@@ -204,6 +205,13 @@ def _recorded(value, origin=None):
         adaptor of mathema's did, and otherwise the whole argument kept
         as its type and repr, never replayed.
     """
+    if origin and origin[0] == "adapter":
+        try:
+            drawn = _draw_entry(value, origin[1])
+        except _NotStated:
+            drawn = None
+        if drawn is not None:
+            return drawn
     try:
         return _stated(value)
     except _NotStated:
@@ -242,6 +250,70 @@ def _stated(value):
 
 def _adaptor_entry(key: str, value) -> dict:
     return {ENCODED: "adaptor", _ADAPTOR: key, "value": _stated(value)}
+
+
+def _draw_entry(value, key: str) -> "dict | None":
+    """Intent:
+        The entry of a draw the adapter `key` builds into what the call
+        receives: the draw under that key, each hole yaml has no spelling
+        for held as null with its word in `holes`, `[[position...], word]`.
+        None for a value that is no vector, matrix or table draw.
+
+    Raises:
+        _NotStated: an element is not py/1 data.
+    """
+    from .runtime_types._abstract import abstract_of
+    if abstract_of(value) is None:
+        return None
+    holes: list = []
+    data = _without_holes(value, [], holes)
+    entry = _adaptor_entry(key, data)
+    if holes:
+        entry["holes"] = holes
+    return entry
+
+
+def _without_holes(value, at: list, holes: list):
+    """`value`, a vector, matrix or table draw, with each element that is
+    a hole of a library's own (`pd.NA`, `pd.NaT`) as None, its position
+    and word added to `holes`."""
+    from .domain import member_of
+    if isinstance(value, dict):
+        return {k: _without_holes(v, [*at, k], holes)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_holes(v, [*at, i], holes)
+                for i, v in enumerate(value)]
+    if type(value) not in _LEAVES:
+        word = member_of(value)
+        if word is not None:
+            holes.append([at, word])
+            return None
+    return value
+
+
+def _with_holes(data, holes, spellings: dict):
+    """`data` with the holes `holes` names put back, each by its adapter's
+    spelling of the word.
+
+    Raises:
+        NotReplayable: the adapter has no such word, or no such position.
+    """
+    for at, word in holes or ():
+        if word not in spellings or not at:
+            raise NotReplayable(
+                f"a recorded witness holds the hole {word!r}, which its "
+                f"adaptor has no spelling for")
+        try:
+            place = data
+            for step in at[:-1]:
+                place = place[step]
+            place[at[-1]] = spellings[word][0]()
+        except (KeyError, IndexError, TypeError):
+            raise NotReplayable(
+                f"a recorded witness places a hole at {at!r}, outside its "
+                f"value") from None
+    return data
 
 
 def _receiver_entry(value) -> dict:
@@ -378,13 +450,16 @@ def _escaping(call, *args):
         raise UnreadableWitness(f"{type(exc).__name__}: {exc}") from None
 
 
-def _from_adaptor(entry: dict, cls=None):
+def _from_adaptor(entry: dict, cls=None, adapter_name=None):
     """Intent:
         The value an adaptor entry stands for: its data replayed, then
         the adaptor its key names run over it. The key resolves through
         mathema's registries only: a runtime type adapter's registered
         name, `language:<name>`, or `receiver` with `cls`, the class the
-        claim's parameter holds.
+        claim's parameter holds. Where the key is `adapter_name`, the
+        adapter the parameter is already built by at each call, the
+        value is the draw itself, which that call builds as it built the
+        original.
 
     Raises:
         NotReplayable: the key names nothing a registry holds, or the
@@ -447,6 +522,10 @@ def _from_adaptor(entry: dict, cls=None):
             f"is not installed")
     from .runtime_types._abstract import AbstractVec, abstract_of
     from dataclasses import replace
+    data = _with_holes(data, entry.get("holes"),
+                       getattr(found, "SPELLINGS", {}))
+    if key == adapter_name:
+        return data
     abstract = abstract_of(data)
     if abstract is None:
         raise NotReplayable(
@@ -683,11 +762,12 @@ def require_known_vocabulary(types) -> None:
             f"this version of mathema reads {VOCABULARY!r}")
 
 
-def replayed_argument(entry, cls=None):
+def replayed_argument(entry, cls=None, adapter_name=None):
     """Intent:
         The argument an encoded record entry stands for; `cls` is the
         class the claim's parameter holds, for an entry of the adaptor
-        `receiver`.
+        `receiver`, and `adapter_name` the adapter that builds the
+        parameter at each call (`_from_adaptor`).
 
     Raises:
         UnreadableWitness: the entry's kind is not one this version
@@ -703,7 +783,7 @@ def replayed_argument(entry, cls=None):
     if kind == "nodes":
         return _from_rows(entry.get("nodes"))
     if kind == "adaptor":
-        return _from_adaptor(entry, cls)
+        return _from_adaptor(entry, cls, adapter_name)
     if kind == "opaque":
         raise UnreadableWitness(
             f"a recorded witness of the type {entry.get('type')!r} is not "
