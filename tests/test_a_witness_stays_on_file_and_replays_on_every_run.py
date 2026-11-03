@@ -4,9 +4,10 @@
 taken from its content, and the row keeps the id. It replays on every
 later run, after the claim holds too, until a person retires it, so a bug
 that comes back is caught at the point that broke the claim. A witness
-this version cannot read leaves the claim `unknown` with a note naming
-what could not be read, is kept as it was, and never turns the claim
-`invalidated`. A row from before the file still replays."""
+this version cannot read cannot change the verdict either way: the claim
+keeps its previous verdict with a note naming what could not be read, and
+the witness is kept as it was. A row from before the file still
+replays."""
 from __future__ import annotations
 
 import hashlib
@@ -162,7 +163,7 @@ def _unreadable_cases():
 @pytest.mark.parametrize("route", ["probe", "best"])
 @pytest.mark.parametrize("args, types, named", _unreadable_cases(),
                          ids=["a kind", "a vocabulary", "a malformed entry"])
-def test_an_unreadable_witness_is_unknown_and_kept(
+def test_an_unreadable_witness_keeps_the_verdict_and_is_kept(
         tmp_path, args, types, named, prior, route):
     _project(tmp_path, ("import math\n" if route == "best" else "")
              + "def keep(x: float) -> float:\n"
@@ -173,27 +174,29 @@ def test_an_unreadable_witness_is_unknown_and_kept(
     row = _row(tmp_path)
     if route == "best" and row["verdict"] == "proven":
         return
-    assert row["verdict"] == "unknown", row
+    assert row["verdict"] == prior, row
     assert named in row["note"]
+    assert "mathema.regressed_to" not in row["meta"]
     (wid,) = row["meta"]["mathema.witnesses"]
     kept = _file(tmp_path)[wid]
     assert kept["args"] == args
     assert kept["types"] == (types or "py/1")
     # and it is still there, unchanged, after another run
-    _rerun(tmp_path, _fixed(" + 0.00"))
+    _rerun(tmp_path, _fixed(" * 1.0"))
     row = _row(tmp_path)
-    assert row["verdict"] == "unknown", row
+    assert row["verdict"] == prior, row
     assert _file(tmp_path)[wid] == kept
 
 
-def test_a_row_naming_a_witness_the_file_does_not_hold_is_unknown(tmp_path):
+def test_a_row_naming_a_witness_the_file_does_not_hold_keeps_its_verdict(
+        tmp_path):
     _project(tmp_path, "def keep(x: float) -> float:\n    return -1.0\n")
     (wid,) = _row(tmp_path)["meta"]["mathema.witnesses"]
     path = tmp_path / ".mathema" / "witnesses" / f"{KEY}.yaml"
     path.unlink()
     _rerun(tmp_path, _fixed())
     row = _row(tmp_path)
-    assert row["verdict"] == "unknown", row
+    assert row["verdict"] == "falsified", row
     assert wid in row["note"]
     assert row["meta"]["mathema.witnesses"] == [wid]
 
@@ -207,7 +210,7 @@ def test_an_entry_edited_by_hand_no_longer_matches_its_id(tmp_path):
     path.write_text(yaml.safe_dump(doc))
     _rerun(tmp_path, _fixed())
     row = _row(tmp_path)
-    assert row["verdict"] == "unknown", row
+    assert row["verdict"] == "falsified", row
     assert wid in row["note"]
 
 

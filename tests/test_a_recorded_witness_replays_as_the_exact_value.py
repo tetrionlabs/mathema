@@ -372,7 +372,7 @@ def test_a_deep_witness_survives_the_record_and_verify_replays_it(tmp_path):
     ([{"mathema.encoded": "zipped"}], None, "zipped"),
     ([1.5], "py/2", "py/2"),
 ], ids=["an encoding", "a vocabulary"])
-def test_verify_leaves_a_claim_undecided_on_a_witness_it_cannot_read(
+def test_verify_keeps_a_claim_s_verdict_on_a_witness_it_cannot_read(
         tmp_path, encoded, types, named):
     _project(tmp_path, DEPTH_OF.format(step=1))
     _seed(tmp_path, tmp_path / "funcs.py", ["keep"])
@@ -381,7 +381,7 @@ def test_verify_leaves_a_claim_undecided_on_a_witness_it_cannot_read(
     _next_form(tmp_path, 2)
     run = _verify(tmp_path)
     row = _claim_named(_record(tmp_path, KEY), "shallow")
-    assert row["verdict"] == "unknown", (row, run.stdout, run.stderr)
+    assert row["verdict"] == "falsified", (row, run.stdout, run.stderr)
     assert named in row["note"]
 
 
