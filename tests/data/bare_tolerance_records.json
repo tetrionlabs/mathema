@@ -225,6 +225,10 @@
     "counterexample": "x = 0.06163325083761284",
     "meta": {
      "mathema.corroboration": "reproduced",
+     "mathema.counterexample_args": [
+      0.06163325083761284
+     ],
+     "mathema.counterexample_reading": "executed",
      "mathema.missing": {
       "admitted": {
        "x": {
@@ -746,6 +750,10 @@
     "counterexample": "x = 0.6163325083761284",
     "meta": {
      "mathema.corroboration": "reproduced",
+     "mathema.counterexample_args": [
+      0.6163325083761284
+     ],
+     "mathema.counterexample_reading": "executed",
      "mathema.exact_witness": {
       "at": "x = 0.6163325083761284",
       "computation": "holds within its allowance",
@@ -892,6 +900,10 @@
     "counterexample": "x = 61634.189204362",
     "meta": {
      "mathema.corroboration": "reproduced",
+     "mathema.counterexample_args": [
+      61634.189204362
+     ],
+     "mathema.counterexample_reading": "executed",
      "mathema.exact_witness": {
       "at": "x = 61634.189204362",
       "computation": "holds within its allowance",
