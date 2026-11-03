@@ -515,8 +515,9 @@ args:
 ```
 
 mathema rebuilds each call when it records it and compares the type and the
-repr. Where they differ the whole argument is `opaque`, its type and repr kept
-and shown, and it is never replayed. The verdict's note says so:
+repr. Where they differ the whole argument is not replayable: its type and repr
+are kept and shown, under the encoded kind `opaque`, and it is never replayed.
+The verdict's note says so:
 
 ```yaml
 args:
@@ -526,10 +527,19 @@ args:
 ```
 
 A dict argument that has the key `mathema.encoded` or `construct` is itself
-tagged, so those keys always mark an encoded entry. A claim whose recorded
-witness is in a form or a vocabulary this version does not read, or whose entry
-is missing or edited, comes back `unknown` with a note naming what it could not
-read. The entry stays as it was, and the claim does not become `invalidated`.
+tagged, so those keys always mark an encoded entry. A recorded witness that
+does not replay (one in a form or a vocabulary this version does not read, one
+whose entry is missing or edited, one in a witness file that does not read, or
+one that is not replayable) is named in the verdict's note, and the claim is
+judged on the rest of its evidence. A claim that was falsified stays falsified
+while fresh draws pass, and the note names the command that retires each
+witness that did not replay, `mathema accept KEY CLAIM --as historical
+--witness ID`. A fresh failure falsifies it again with the new witness. A proof
+after the code changed stands; a proof with the code unchanged, where a witness
+was expected, is `unknown` and flagged. The witness file is never rewritten
+while it does not read: a new witness waits in its row, in
+`mathema.counterexample_args`, until the file reads again, and a retirement or
+a rename is refused.
 
 `types` names the vocabulary the entries are read in. It is `py/1`, and an
 entry or a row that names none is read as `py/1`:

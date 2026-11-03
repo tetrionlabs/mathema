@@ -40,9 +40,10 @@ def test_a_falsified_claim_stays_falsified_until_a_person_retires_it(
     assert row["counterexample"] == shown
     assert "no.such.thing" in row["note"] and "not found" in row["note"]
     assert "mathema.witness_unreadable" not in row["meta"]
-    for wid in row["meta"]["mathema.witnesses"]:
-        assert (f"mathema accept {KEY} c --as historical --witness {wid}"
-                in row["note"]), row["note"]
+    (wid,) = [w for w in row["meta"]["mathema.witnesses"]
+              if _file(tmp_path)[w]["args"] == NO_SUCH]
+    assert (f"mathema accept {KEY} c --as historical --witness {wid}"
+            in row["note"]), row["note"]
 
 
 def test_a_readable_witness_beside_an_unreadable_one_still_falsifies(
@@ -207,11 +208,13 @@ def test_a_witness_no_call_rebuilds_keeps_a_falsified_claim_falsified(
     row = _row(tmp_path)
     assert row["verdict"] == "falsified", row
     assert "Unbuildable()" in row["note"]
-    (wid,) = row["meta"]["mathema.witnesses"]
+    (wid,) = [w for w in row["meta"]["mathema.witnesses"]
+              if _file(tmp_path)[w]["args"][0] != 0.0]
     assert (f"mathema accept {KEY} c --as historical --witness {wid}"
             in row["note"]), row["note"]
-    assert _accept(tmp_path, KEY, "c", "--as", "historical",
-                   "--witness", wid).returncode == 0
+    for wid in row["meta"]["mathema.witnesses"]:
+        assert _accept(tmp_path, KEY, "c", "--as", "historical",
+                       "--witness", wid).returncode == 0
     _rerun(tmp_path, source.replace("-1.0", "1.0 + 0.0"))
     assert _row(tmp_path)["verdict"] == "holds"
 

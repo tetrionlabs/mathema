@@ -240,7 +240,7 @@ def test_a_witness_nothing_can_rebuild_says_so_on_the_verdict(tmp_path):
     _rerun(tmp_path, source.replace("1.0", "2.0"))
     row = _row(tmp_path)
     assert row["verdict"] == "holds", row
-    assert "not replayed" in row["note"] and "Unbuildable()" in row["note"]
+    assert "not replayable" in row["note"] and "Unbuildable()" in row["note"]
     (wid,) = row["meta"]["mathema.witnesses"]
     assert _file(tmp_path)[wid]["args"][0]["type"] == "funcs.Unbuildable"
 

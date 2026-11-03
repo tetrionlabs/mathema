@@ -47,9 +47,8 @@ from ._walk import Node, rebuild
 __all__ = ["ARGS_FIELD", "DamagedWitnessFile", "ENCODED", "TAGGED_LEVELS",
            "TYPES_FIELD", "UnreadableWitness", "VOCABULARY",
            "WITNESSES_FIELD", "complex_from", "is_opaque", "recorded_args",
-           "replayed_argument", "require_known_vocabulary", "unread_note",
-           "unreplayed_note", "witness_fields", "witness_id",
-           "witness_meta"]
+           "replayed_argument", "require_known_vocabulary", "unreplayed_note",
+           "witness_fields", "witness_id", "witness_meta"]
 
 ARGS_FIELD = "mathema.counterexample_args"
 TYPES_FIELD = "mathema.counterexample_types"
@@ -121,8 +120,9 @@ def witness_id(args: list, types: "str | None" = None) -> str:
 
 def unreplayed_note(pins, args) -> "str | None":
     """Intent:
-        The sentence a verdict carries when a witness is opaque: each one's
-        type and repr, kept and not replayed. None when none is.
+        The sentence a verdict carries when a witness is not replayable
+        (its entry is of the kind `opaque`): each one's type and repr,
+        kept and not replayed. None when none is.
     """
     entries = [e for pin in pins or () for e in pin.get("args") or ()
                if isinstance(pin, dict)]
@@ -131,21 +131,8 @@ def unreplayed_note(pins, args) -> "str | None":
                                for e in entries if is_opaque(e)))
     if not shown:
         return None
-    return ("a recorded witness was not replayed, since no call rebuilds it ("
+    return ("a recorded witness is not replayable, since no call rebuilds it ("
             + "; ".join(shown) + ")")
-
-
-def unread_note(said: list) -> "str | None":
-    """Intent:
-        The sentence a verdict carries when recorded witnesses could not
-        be read: what each was, and that the verdict is not theirs.
-        None when every witness read.
-    """
-    shown = list(dict.fromkeys(said))
-    if not shown:
-        return None
-    return ("a recorded witness could not be read and leaves the verdict "
-            "as it was (" + "; ".join(shown) + ")")
 
 
 def recorded_args(args) -> list:
@@ -675,8 +662,8 @@ def replayed_argument(entry):
         return _from_rows(entry.get("nodes"))
     if kind == "opaque":
         raise UnreadableWitness(
-            f"a recorded witness of the type {entry.get('type')!r} is opaque "
-            f"and has no value to read")
+            f"a recorded witness of the type {entry.get('type')!r} is not "
+            f"replayable and has no value to read")
     raise UnreadableWitness(
         f"a recorded witness is of the kind {kind!r}, and this version of "
         f"mathema reads 'plain', 'tagged', 'nodes' and 'opaque'")

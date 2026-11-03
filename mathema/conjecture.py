@@ -83,7 +83,7 @@ from ._walk import Node, any_node, flatten, leaves_of, rebuild
 from ._witness import (ARGS_FIELD, ENCODED, UnreadableWitness,
                        complex_from, is_opaque, recorded_args,
                        replayed_argument, require_known_vocabulary,
-                       unread_note, unreplayed_note, witness_meta)
+                       unreplayed_note, witness_meta)
 from itertools import chain
 
 
@@ -517,8 +517,8 @@ def _pinned_arg_sets(cj, arity: int, kinds: "list | None" = None) -> list:
 def _read_pins(cj, arity: int, kinds: "list | None" = None) -> tuple:
     """Intent:
         The claim's recorded counterexamples that read, as argument
-        tuples (`_pinned_arg_sets`), and what each one that does not read
-        was.
+        tuples (`_pinned_arg_sets`), and each pin that does not read
+        with what was wrong with it.
     """
     from types import SimpleNamespace
     points: list = []
@@ -528,32 +528,67 @@ def _read_pins(cj, arity: int, kinds: "list | None" = None) -> tuple:
             points += _pinned_arg_sets(SimpleNamespace(pins=[pin]), arity,
                                        kinds=kinds)
         except UnreadableWitness as exc:
-            unread.append(str(exc))
+            unread.append((pin, str(exc)))
     return points, unread
 
 
-def _keep_verdict_past_unread(probe, cj, unread: list) -> None:
+def _not_replayable(pin) -> bool:
+    """Whether a pin holds an argument no recorded call rebuilds."""
+    return isinstance(pin, dict) and any(
+        is_opaque(v) for v in pin.get("args") or ())
+
+
+def _settle_past_unreplayed(probe, cj, unread: list, form) -> None:
     """Intent:
-        A row whose recorded witnesses did not all read says so, and
-        those witnesses change its verdict neither way: a claim its row
-        held falsified or invalidated stays so, with its counterexample
-        and route, unless this run falsified it again; any other verdict
-        is this run's own, reached without them.
+        A row whose recorded witnesses did not all replay names each one
+        and is adjudicated past them. A row held falsified stays so,
+        with its counterexample and route, where this run's draws pass,
+        until a person retires each witness that did not replay; a
+        proof with the code unchanged, where a witness was expected, is
+        unknown and flagged, since the verdict moved with nothing
+        changed. Any other verdict is this run's own.
     """
-    said = unread_note(unread)
-    if said is None:
+    missed = [(pin, said) for pin, said in unread]
+    missed += [(pin, None) for pin in cj.pins or [] if _not_replayable(pin)]
+    if not missed:
         return
-    if said not in (probe.note or ""):
-        probe.note = f"{probe.note or ''}; {said}".lstrip("; ")
-    row = next((pin.get("row") for pin in cj.pins or []
+    notes = []
+    for pin, said in missed:
+        if said is None:
+            continue
+        wid = pin.get("id") if isinstance(pin, dict) else None
+        notes.append(f"the recorded witness {wid} was not found: {said}"
+                     if wid else f"a recorded witness was not found: {said}")
+    row = next((pin.get("row") for pin, _ in missed
                 if isinstance(pin, dict) and pin.get("row")), None) or {}
+    ids = list(dict.fromkeys(pin["id"] for pin, _ in missed
+                             if isinstance(pin, dict) and pin.get("id")))
     held = row.get("verdict")
-    if held in ("falsified", "invalidated") \
-            and probe.verdict not in ("falsified", "invalidated"):
+    if held in ("falsified", "invalidated") and probe.verdict == "holds":
         probe.verdict = held
         probe.counterexample = row.get("counterexample",
                                        probe.counterexample)
         probe.route = row.get("route", probe.route)
+        if ids:
+            notes.append(
+                "the claim stays " + held + " until a person retires "
+                + ("each witness not replayed: " if len(ids) > 1 else
+                   "the witness not replayed: ")
+                + "; ".join(f"mathema accept {row.get('key') or 'KEY'} "
+                            f"{cj.name} --as historical --witness {w}"
+                            for w in ids))
+    elif probe.verdict == "proven" and row and row.get("form") == form:
+        probe.verdict = "unknown"
+        probe.meta = {**(probe.meta or {}),
+                      "mathema.flag": "proven where a recorded witness "
+                                      "was expected, the code unchanged"}
+        notes.append("proven with the code unchanged where the recorded "
+                     "witness " + ", ".join(ids or ["on file"])
+                     + " was expected, a verdict that moved with nothing "
+                       "changed, so unknown and flagged for review")
+    for said in notes:
+        if said not in (probe.note or ""):
+            probe.note = f"{probe.note or ''}; {said}".lstrip("; ")
 
 
 #: the parameter kinds a recorded string is a value of
@@ -6090,8 +6125,9 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                 probe.note = f"{probe.note or ''}; {said}".lstrip("; ")
         _stamp_examine_route(probe, cj, fn, facts)
         if probe.name == cj.name and cj.pins:
-            _keep_verdict_past_unread(probe, cj, _read_pins(
-                cj, len(kinds), kinds=list(kinds.values()))[1])
+            _settle_past_unreplayed(probe, cj, _read_pins(
+                cj, len(kinds), kinds=list(kinds.values()))[1],
+                getattr(facts, "form", None))
         warnings = _third_party_warnings(cj, fn)
         if warnings:
             probe.meta = {**(probe.meta or {}),

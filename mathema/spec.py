@@ -2625,11 +2625,13 @@ def attach_recorded_pins(conjectures: list, verified_entry: dict | None,
         pins = stored.setdefault(name, [])
         if meta.get(ARGS_FIELD):
             pins.append({"args": meta[ARGS_FIELD],
-                         "types": meta.get(TYPES_FIELD)})
+                         "types": meta.get(TYPES_FIELD),
+                         "id": witness_id(meta[ARGS_FIELD],
+                                          meta.get(TYPES_FIELD) or "py/1")})
         for wid in meta.get(WITNESSES_FIELD) or []:
             entry = filed.get(wid)
             if damaged is not None:
-                pins.append({"unreadable": f"the witness {wid}: {damaged}"})
+                pins.append({"unreadable": damaged})
             elif not isinstance(entry, dict) or "args" not in entry:
                 pins.append({"unreadable": (
                     f"the row names the witness {wid}, which the witness "
@@ -2641,8 +2643,11 @@ def attach_recorded_pins(conjectures: list, verified_entry: dict | None,
             else:
                 pins.append({"args": entry["args"],
                              "types": entry.get("types")})
+            pins[-1]["id"] = wid
         held = {k: c[k] for k in ("verdict", "counterexample", "route")
                 if c.get(k) is not None}
+        held["form"] = (verified_entry.get("identity") or {}).get("form")
+        held["key"] = key
         for pin in pins:
             pin["row"] = held
     for cj in conjectures:
