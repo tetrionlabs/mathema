@@ -336,3 +336,25 @@ def test_a_renamed_record_takes_its_witnesses_along(tmp_path):
     moved = yaml.safe_load((tmp_path / ".mathema" / "witnesses"
                             / "funcs.moved_here.yaml").read_text())
     assert wid in moved["funcs.moved_here"]["witnesses"]
+
+
+def test_a_witness_records_how_it_was_found(tmp_path):
+    import mathema
+    _project(tmp_path, "def keep(x: float) -> float:\n    return x - 2.5\n")
+    row = _row(tmp_path)
+    assert row["verdict"] == "falsified", row
+    (wid,) = row["meta"]["mathema.witnesses"]
+    found = _file(tmp_path)[wid]["found"]
+    assert set(found) == {"seed", "draw", "mathema"}
+    assert isinstance(found["seed"], int) and isinstance(found["draw"], int)
+    assert found["draw"] >= 0 and found["mathema"] == mathema.__version__
+    assert f"seed={found['seed']}" in row["meta"]["mathema.sampling"]
+    assert wid == witness_id(_file(tmp_path)[wid]["args"], "py/1")
+    # the same draw is found again by a fresh project
+    again = tmp_path / "again"
+    again.mkdir()
+    _project(again, "def keep(x: float) -> float:\n    return x - 2.5\n")
+    assert _file(again)[wid]["found"] == found
+    # a replay of the witness leaves how it was found as it was
+    _rerun(tmp_path, "def keep(x: float) -> float:\n    return x - 2.5 + 0.0\n")
+    assert _file(tmp_path)[wid]["found"] == found
