@@ -572,6 +572,8 @@ def _inside_the_claim(point: list, kinds: dict, domain: dict) -> bool:
     """
     from .domain import _as_domain, domain_contains, is_missing
     for (name, kind), value in zip(kinds.items(), point):
+        if not is_missing(value) and not _of_the_kind(value, kind):
+            return False
         container = isinstance(value, (list, tuple))
         if container and kind in ("scalar", "int", "bool", "complex", "string"):
             return False
@@ -585,8 +587,9 @@ def _inside_the_claim(point: list, kinds: dict, domain: dict) -> bool:
         if bound is None:
             continue
         try:
-            if kind == "unknown" and isinstance(value, float) \
-                    and not is_missing(value) and _only_ints(_as_domain(bound)):
+            if kind == "unknown" and _number(value) \
+                    and not _whole_int(value) and not is_missing(value) \
+                    and _only_ints(_as_domain(bound)):
                 return False
             if domain_contains(value, bound):
                 continue
@@ -597,6 +600,61 @@ def _inside_the_claim(point: list, kinds: dict, domain: dict) -> bool:
                 return False
         except Exception:
             return False
+    return True
+
+
+def _numpy_bool():
+    """numpy's bool type, or bool where numpy is not installed."""
+    try:
+        import numpy
+    except ImportError:
+        return bool
+    return numpy.bool_
+
+
+def _number(value) -> bool:
+    """Whether a value is a number other than a bool."""
+    import numbers
+    return isinstance(value, numbers.Number) and not isinstance(
+        value, (bool, _numpy_bool()))
+
+
+def _whole_int(value) -> bool:
+    """Whether a value is an int, Python's or numpy's, and not a bool."""
+    import numbers
+    return isinstance(value, numbers.Integral) and _number(value)
+
+
+def _of_the_kind(value, kind: str) -> bool:
+    """Intent:
+        Whether a recorded argument is of the type a parameter of `kind`
+        takes: a float, an int or a numpy real for a scalar, an int for
+        an int, a bool for a bool, any of those or a complex for a
+        complex, text for a string, a mapping for a dict, no number for
+        a table or a sequence. A Decimal or a Fraction is a number of
+        its own type and of no kind but `unknown`, which takes anything.
+    """
+    import numbers
+    from collections.abc import Mapping
+    from decimal import Decimal
+    from fractions import Fraction
+    own = isinstance(value, (Decimal, Fraction))
+    if kind == "scalar":
+        return isinstance(value, numbers.Real) and _number(value) \
+            and not own
+    if kind == "int":
+        return _whole_int(value)
+    if kind == "bool":
+        return isinstance(value, (bool, _numpy_bool()))
+    if kind == "complex":
+        return isinstance(value, numbers.Complex) and _number(value) \
+            and not own
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "dict":
+        return isinstance(value, Mapping)
+    if kind == "table" or kind in SEQUENCE_KINDS:
+        return not _number(value) and not isinstance(value, bool)
     return True
 
 
