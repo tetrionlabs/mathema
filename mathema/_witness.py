@@ -40,6 +40,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import re
 
 from ._walk import Node, rebuild
 
@@ -199,46 +200,91 @@ def _dotted_path(target) -> str:
     raise _NotStated(path)
 
 
+#: the classes that only build a value from data, named by a recorded call
+#: although their module is one a claim may not name
+_VALUE_BUILDERS = frozenset(f"builtins.{name}" for name in (
+    "bool", "int", "float", "complex", "str", "bytes", "bytearray", "list",
+    "tuple", "dict", "set", "frozenset", "range", "slice"))
+#: a dotted path: names joined by dots
+_DOTTED = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+")
+
+
 def _resolved(path):
     """Intent:
         The object a dotted path names: the longest importable module,
-        then attributes.
+        then attributes. The path passes the gate a name in a claim's
+        text passes before anything is imported, and every object on the
+        way is judged as a claim's would be; the classes in
+        `_VALUE_BUILDERS` are named directly.
 
     Raises:
-        UnreadableWitness: it names nothing, or reaches the system.
+        UnreadableWitness: it is no dotted path, names nothing, reaches
+            the system, or importing it raises.
     """
-    from ._claim_reach import object_refusal
-    if not isinstance(path, str) or "." not in path:
+    from ._claim_reach import object_refusal, path_refusal
+    if not isinstance(path, str) or not _DOTTED.fullmatch(path):
         raise UnreadableWitness(
             f"a recorded witness calls {path!r}, which is no dotted path")
+    builder = path in _VALUE_BUILDERS
+    refused = None if builder else path_refusal(path)
+    if refused:
+        raise UnreadableWitness(
+            f"a recorded witness calls {path!r}, and is refused: {refused}")
     parts = path.split(".")
     found = None
     for end in range(len(parts) - 1, 0, -1):
+        module = ".".join(parts[:end])
         try:
-            found = importlib.import_module(".".join(parts[:end]))
+            found = _escaping(importlib.import_module, module)
         except ImportError:
             continue
+        except UnreadableWitness as exc:
+            raise UnreadableWitness(
+                f"a recorded witness calls {path!r}, and importing "
+                f"{module!r} raises {exc}") from None
         rest = parts[end:]
         break
     if found is None:
         raise UnreadableWitness(
             f"a recorded witness calls {path!r}, and no module of it imports")
+    trail = [found]
     for name in rest:
         try:
-            found = getattr(found, name)
-        except AttributeError:
+            found = _escaping(getattr, found, name)
+        except (AttributeError, UnreadableWitness):
             raise UnreadableWitness(
                 f"a recorded witness calls {path!r}, which names "
                 f"nothing") from None
-    # a builtin class only builds a value; every other builtin is a
-    # function a claim may not name
-    builtin_class = isinstance(found, type) and parts[0] == "builtins"
-    refused = None if builtin_class else object_refusal(found, path)
-    if refused:
-        raise UnreadableWitness(
-            f"a recorded witness calls {path!r}, and is refused: "
-            f"{refused}")
+        trail.append(found)
+    if builder:
+        return found
+    for obj in trail:
+        refused = object_refusal(obj, path)
+        if refused:
+            raise UnreadableWitness(
+                f"a recorded witness calls {path!r}, and is refused: "
+                f"{refused}")
     return found
+
+
+def _escaping(call, *args):
+    """Intent:
+        What `call(*args)` returns. Anything it raises other than an
+        `ImportError` or an `AttributeError`, an exit or another
+        `BaseException` included, comes back as `UnreadableWitness`
+        naming it; an interrupt and the wall clock's alarm pass through.
+
+    Raises:
+        UnreadableWitness: the call raised.
+    """
+    from ._timeout import _WallClockExpired
+    try:
+        return call(*args)
+    except (ImportError, AttributeError, KeyboardInterrupt,
+            _WallClockExpired):
+        raise
+    except BaseException as exc:
+        raise UnreadableWitness(f"{type(exc).__name__}: {exc}") from None
 
 
 def _recipe(value) -> tuple:
@@ -371,15 +417,17 @@ def _called(entry: dict):
     if not callable(target):
         raise UnreadableWitness(
             f"a recorded witness calls {path!r}, which cannot be called")
+    values = [_entry_value(a) for a in args]
+    named = {k: _entry_value(v) for k, v in kwargs.items()}
     try:
-        return target(*[_entry_value(a) for a in args],
-                      **{k: _entry_value(v) for k, v in kwargs.items()})
-    except UnreadableWitness:
-        raise
-    except Exception as exc:
+        return _escaping(lambda: target(*values, **named))
+    except (ImportError, AttributeError) as exc:
         raise UnreadableWitness(
             f"a recorded witness calls {path!r}, which raises "
             f"{type(exc).__name__}: {exc}") from None
+    except UnreadableWitness as exc:
+        raise UnreadableWitness(
+            f"a recorded witness calls {path!r}, which raises {exc}") from None
 
 
 def _entry_value(entry):
