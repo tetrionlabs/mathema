@@ -48,7 +48,9 @@ def test_a_probe_witness_prints_the_shape_and_a_first_row(mod):
     assert "30 by 15" in cx, cx
     assert "450 entries" in cx, cx
     assert len(cx) < 400, len(cx)
-    (full,) = p.meta["mathema.counterexample_args"]
+    (entry,) = p.meta["mathema.counterexample_args"]
+    assert entry["adaptor"] == "numpy.ndarray"
+    full = entry["value"]
     assert len(full) == 30 and all(len(row) == 15 for row in full)
 
 

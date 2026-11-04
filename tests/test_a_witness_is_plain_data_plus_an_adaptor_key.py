@@ -312,6 +312,10 @@ def test_a_language_without_a_plain_form_is_not_replayable():
     languages.register_language(Opaque.name, Opaque())
     (entry,) = recorded_args([Member(1)], origins=[("language", Opaque.name)])
     assert is_opaque(entry) and "Member" in entry["type"]
+    with pytest.raises(UnreadableWitness, match="builds no member"):
+        replayed_argument({ENCODED: "adaptor",
+                           "adaptor": f"language:{Opaque.name}",
+                           "value": {"n": 1}})
 
 
 def test_a_value_from_outside_the_arguments_says_so():
