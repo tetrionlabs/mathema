@@ -100,10 +100,10 @@ NAMED = [
     ("[0, 1] : float|absent|nan", "[0.0, 1.0] : float|absent|nan"),
     ("{1, None}", "{1, absent}"),
     ("{1, nan}", "{1, nan}"),
-    ("R | {None}", "R|absent"),
+    ("R | {None}", "R | {absent}"),
     ("R|absent", "R|absent"),
-    ("R | {nan}", "R|nan"),
-    ("Z | {None}", "Z|absent"),
+    ("R | {nan}", "R | {nan}"),
+    ("Z | {None}", "Z | {absent}"),
 ]
 NAMED_IDS = [written for written, _canonical_text in NAMED]
 FUNCTIONS = [None, unannotated, floats, optional]
@@ -240,15 +240,20 @@ def test_the_text_of_a_domain_that_names_nothing_is_a_fixed_point(written):
         assert canonical_claim_text(_completed(claim(text), fn)) == text
 
 
-# the default written out by hand names nothing: the stated limit
+# the default written out by hand names nothing: the stated limit. A
+# union the author writes (`R | {None, missing}`) names what it lists
 DEFAULT_BY_HAND = [
     ("[0, 1] : float|absent|missing", "[0, 1]", None),
     ("[0, 1] : float|absent|missing", "[0, 1]", unannotated),
     ("[0, 1] : float|missing", "[0, 1]", floats),
     ("R|absent|missing", "R", None),
-    ("R | {None, missing}", "R", None),
     ("R|missing", "R", floats),
 ]
+
+
+def test_a_union_written_out_by_hand_names_its_values():
+    assert _canonical("R | {None, missing}") == "R | {absent, missing}"
+    assert _fingerprint("R | {None, missing}") != _fingerprint("R")
 
 
 @pytest.mark.parametrize("by_hand, plain, fn", DEFAULT_BY_HAND)

@@ -4,10 +4,14 @@
 but stored a claim naming a missing value under the text of the plain
 interval is moved by its stored text, whatever its reasoning version:
 the claim is checked again as written, re-recorded with the note once,
-and fresh on the next run. The record is written by that build's own
-code, exported from git and run in a child interpreter."""
+and fresh on the next run. The records are the ones that build's own
+code writes, kept under `tests/data/develop_named_value_records/`; where
+the clone holds that commit, a second check writes them again with it,
+exported from git and run in a child interpreter, and finds them the
+same."""
 import importlib
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -20,6 +24,8 @@ import yaml
 #: version 2 and the stored text that did not keep a named value
 EARLIER = "2f74cb3f"
 REPO = Path(__file__).resolve().parent.parent
+#: the records that commit writes for `_CLAIMS` over `_MOD`
+PINNED = Path(__file__).resolve().parent / "data" / "develop_named_value_records" / "verified"
 
 NAMED = "dvpkg.mod.unit"
 OPT = "dvpkg.mod.opt"
@@ -74,9 +80,7 @@ def _forget():
     importlib.invalidate_caches()
 
 
-@pytest.fixture
-def project(tmp_path, monkeypatch):
-    _forget()
+def _new_project(tmp_path) -> Path:
     root = tmp_path / "proj"
     (root / "dvpkg").mkdir(parents=True)
     (root / "dvpkg" / "__init__.py").write_text("")
@@ -84,6 +88,11 @@ def project(tmp_path, monkeypatch):
     (root / "claims").mkdir()
     (root / "claims" / "d.claims.yaml").write_text(yaml.safe_dump(_CLAIMS))
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    return root
+
+
+def _written_by_earlier(tmp_path) -> Path:
+    root = _new_project(tmp_path)
     tree = _earlier_tree(tmp_path)
     script = ("import sys, mathema\n"
               f"assert mathema.__file__.startswith({str(tree)!r}), mathema.__file__\n"
@@ -94,9 +103,37 @@ def project(tmp_path, monkeypatch):
     env["PYTHONPATH"] = os.pathsep.join([str(tree), str(root)])
     subprocess.run([sys.executable, "-c", script], cwd=root, env=env, check=True,
                    capture_output=True)
+    return root
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    _forget()
+    root = _new_project(tmp_path)
+    shutil.copytree(PINNED, root / ".mathema" / "verified")
     monkeypatch.syspath_prepend(str(root))
     yield root
     _forget()
+
+
+def _without_date(path: Path) -> dict:
+    entry = yaml.safe_load(path.read_text())
+    for body in entry.values():
+        (body.get("lineage") or {}).pop("date", None)
+    return entry
+
+
+def test_the_pinned_records_are_what_that_commit_writes(tmp_path):
+    _forget()
+    try:
+        root = _written_by_earlier(tmp_path)
+    finally:
+        _forget()
+    written = sorted(p.name for p in (root / ".mathema" / "verified").iterdir())
+    assert written == sorted(p.name for p in PINNED.iterdir())
+    for name in written:
+        assert _without_date(root / ".mathema" / "verified" / name) == \
+            _without_date(PINNED / name), name
 
 
 def _why(out):
