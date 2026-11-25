@@ -20,6 +20,10 @@ value  what it changed
        other parameters
 2      the canonical text reading: a missing value named beside an
        interval or a named type stays in the canonical text
+2      the raise reading: a `raises` claim is proven only where the
+       path to the raise, the building of the exception, the wrappers
+       around the function and the arguments of the claim's call are
+       each read as unable to do anything else
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could
@@ -27,7 +31,7 @@ change a verdict adds its own entry under the release's value.
 """
 from __future__ import annotations
 
-# :draft the wording of the two value-2 rows of the table above
+# :draft the wording of the value-2 rows of the table above
 REASONING_VERSION = 2
 RULES = REASONING_VERSION  # :draft alias, kept for one release: the old name of REASONING_VERSION
 
