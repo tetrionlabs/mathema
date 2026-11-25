@@ -448,6 +448,10 @@ def claim_conflicts(fn, file_entry: dict,
                                                   owner=_fn_key(fn))}
     from .spec import written_under_earlier_rules
     earlier = written_under_earlier_rules(verified_entry, fn)
+    # a record whose stored texts keep every named missing value was
+    # written by this release's reading, never by an earlier build
+    kept = ((verified_entry or {}).get("lineage") or {}).get(
+        "named_values") == "kept"  # :draft
 
     def defect(name, surface, error, c, row=None):
         return {"kind": "canonical-text-defect", "claim": name,
@@ -479,7 +483,10 @@ def claim_conflicts(fn, file_entry: dict,
                 # nothing, so there is no verdict for the record to
                 # keep: the authored claim is adjudicated as written
                 continue
-            moved = (_legacy_move(c, v, fn) if earlier
+            moved = (_legacy_move(c, v, fn, names=None if not kept else tuple(
+                         n for n in _legacy_renderings() if n != "named-missing-value"))
+                     if earlier
+                     else None if kept
                      else _legacy_move(c, v, fn, names=("named-missing-value",)))
             if moved and not _checked_differently(c, v):
                 # the row records this claim in the text an earlier

@@ -7046,6 +7046,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             try:
                 raw = _adjudicate_probe(ctx, fn, facts, kinds, _sampling)
                 probed = _arbitrate_empirical_fallback(raw, ctx)
+                if probed.verdict == "unknown":
+                    probed = _listed_result_not_admitted(ctx, fn, facts) or probed
                 if probed.verdict == "holds":
                     probed = _probe_with_listed_sentinels(
                         probed, _listed_sentinels_fail(
@@ -9465,7 +9467,7 @@ def _listed_sentinels_fail(ctx, fn, facts, cj_domain: dict, bound_funcs,
         for sentinel, value in values:
             tried.setdefault(p, []).append(repr(value))
             points, combinations, over, corners = _listed_value_points(
-                deps, names, p, value, others, axes)
+                deps, names, p, value, others, axes, listed)
             swept = combinations is None and axes is not None
             started = _listed_value_clock()
             run = held = 0
@@ -9487,6 +9489,10 @@ def _listed_sentinels_fail(ctx, fn, facts, cj_domain: dict, bound_funcs,
                     break
                 if outcome is True:
                     held += 1
+                elif _at_named_value_of_another(point, p, listed):
+                    # no value where another parameter is at one of its
+                    # own named values is judged in that parameter's turn
+                    continue
                 elif len(classified) < _N_BASE:
                     classified.append(point)
             if failed:
@@ -9587,6 +9593,86 @@ def _listed_sentinels_fail(ctx, fn, facts, cj_domain: dict, bound_funcs,
                        "mathema.witness_executed": True})
 
 
+def _listed_result_not_admitted(ctx, fn, facts) -> "Probe | None":
+    """Intent:
+        A falsified `Probe` for a claim no route decided, when at one of
+        the missing values it names f returns None or nan, which its
+        return annotation does not admit; the other parameters at a
+        point inside their domains. None otherwise.
+    """
+    from .domain import NO_ANNOTATION, _as_domain, named_missing, realise_sentinel
+    from .gates import _fmt_point
+    for p, bound in (ctx.cj_domain or {}).items():
+        if p not in facts.params:
+            continue
+        try:
+            dom = _as_domain(bound)
+        except Exception:
+            continue
+        if dom.base_type == "L" or dom.dims:
+            continue
+        policy = ctx.missing.get(p, NO_ANNOTATION)
+        base = {q: _listed_value_inside((ctx.cj_domain or {}).get(q))
+                for q in facts.params if q != p}
+        for sentinel in named_missing(dom, policy):
+            for value in realise_sentinel(sentinel, policy.members, policy.absence):
+                point = {**base, p: value}
+                try:
+                    result = _call_by_name(fn, point)
+                except Exception:
+                    continue
+                if not (result is None or (isinstance(result, float)
+                                           and result != result)):
+                    continue
+                shown = _fmt_point({p: value}, [p])
+                outcome = _listed_value_judged(fn, facts, p, sentinel, shown, [point])
+                if outcome.wrong is None:
+                    continue
+                witness = _fmt_point(point, list(facts.params))
+                said = f"at {witness} {outcome.text}"  # :draft
+                return Probe(ctx.cj.name, ctx.statement, "falsified", route="derive",
+                             counterexample=witness, note=said, sketch=said,
+                             meta={"mathema.corroboration": "reproduced",
+                                   "mathema.witness_executed": True})
+    return None
+
+
+def _has_ordinary_values(bound) -> bool:
+    """Intent:
+        Whether a binding admits a value other than a missing one: an
+        interval, a named type, or a set with a member that is not a
+        sentinel.
+    """
+    from .domain import _as_domain, _sentinel_piece
+    try:
+        dom = _as_domain(bound)
+    except Exception:
+        return True
+    return any(not _sentinel_piece(piece) and not (
+        isinstance(piece, frozenset) and all(_is_sentinel_or_none(v) for v in piece))
+        for piece in dom.pieces) or (not dom.pieces and dom.base_type != "L")
+
+
+def _is_sentinel_or_none(value) -> bool:
+    from .domain import is_sentinel
+    return value is None or is_sentinel(value)
+
+
+def _at_named_value_of_another(point: dict, p: str, listed: dict) -> bool:
+    """Intent:
+        Whether some parameter of `point` other than `p` sits at one of
+        its own named missing values (`listed`, as
+        `_listed_sentinels_fail` builds it).
+    """
+    for q, values in (listed or {}).items():
+        if q == p or q not in point:
+            continue
+        here = repr(point[q])
+        if any(repr(v) == here for _s, v in values):
+            return True
+    return False
+
+
 def _restates_missing_defaults(dom, defaults) -> bool:  # :draft
     """Intent:
         `domain.restates_missing_defaults`.
@@ -9610,13 +9696,14 @@ def _listed_value_axes(others: list, cj_domain: dict, listed: dict) -> "list | N
         (`[]` when there are none), when each is bound to a finite set:
         its members, then the sentinels it lists (`listed`, as
         `_listed_sentinels_fail` builds it). None when some parameter is
-        not finite.
+        not finite, its own listed values aside.
     """
     from .domain import _member_sort_key
     axes = []
     for n in others:
-        members = _finite_members((cj_domain or {}).get(n))
-        if members is None and n not in listed:
+        bound = (cj_domain or {}).get(n)
+        members = _finite_members(bound)
+        if members is None and (n not in listed or _has_ordinary_values(bound)):
             return None
         axes.append(sorted(members or (), key=_member_sort_key)
                     + [v for _s, v in listed.get(n, ())])
@@ -9624,7 +9711,7 @@ def _listed_value_axes(others: list, cj_domain: dict, listed: dict) -> "list | N
 
 
 def _listed_value_points(deps, names: list, p: str, value, others: list,
-                         axes) -> tuple:
+                         axes, listed: "dict | None" = None) -> tuple:
     """Intent:
         `(points, combinations, over, corners)`: the points a listed value `value` of
         `p` is run at, each one the domain and the claim's assumptions
@@ -9634,7 +9721,9 @@ def _listed_value_points(deps, names: list, p: str, value, others: list,
         estimate of a few points, `_brute_force._SWEEP_SECONDS`;
         `combinations` is then None. Otherwise the domain's corners
         followed by `probing._N_BASE` draws of the other parameters from
-        `deps["sample"]` with the sampler's fixed seed; `combinations`
+        `deps["sample"]` with the sampler's fixed seed, then the corners
+        with each other parameter at each of its own named values
+        (`listed`, as `_listed_sentinels_fail` builds it); `combinations`
         is the number of combinations of finite `axes` that were over
         the budget, else None, and `over` names the budget, `point` or
         `time`. Points are distinct; `corners` is how many of the first
@@ -9684,7 +9773,13 @@ def _listed_value_points(deps, names: list, p: str, value, others: list,
     drawn = distinct([ordered({**{n: deps["sample"](n, rng) for n in others},
                                p: value})
                       for _ in range(_N_BASE)])
-    return (corners + drawn, combinations,
+    # each other parameter at each of its own named values, the rest at
+    # the domain's corners
+    named_others = distinct([ordered({**c, q: v, p: value})
+                             for q, values in (listed or {}).items()
+                             if q in others for _s, v in values
+                             for c in deps["corners"][:8]])
+    return (corners + drawn + named_others, combinations,
             over if combinations is not None else None, len(corners))
 
 
@@ -9916,19 +10011,42 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
             continue
         base = {q: _listed_value_inside((cj_domain or {}).get(q))
                 for q in facts.params if q != p}
+        others = [q for q in facts.params if q != p]
+        grid = _raises_grid(others, cj_domain, listed) if raises else None
         for sentinel, value in values:
             shown = _fmt_point({p: value}, [p])
-            point = {**base, p: value}
-            raised = None
-            try:
-                result = _call_by_name(fn, point)
-            except Exception as exc:
-                raised, result = exc, None
-            witness = _fmt_point(point, list(facts.params))
             if raises:
-                if raised is not None and (expected is None or isinstance(raised, expected)):
-                    lowered = lowered or bool(base)
+                # a raises claim is run at every combination of the
+                # other parameters when each is finite, else at one
+                # point of them and at each of their own named values
+                plan = ([{**dict(zip(others, combo)), p: value} for combo in grid]
+                        if grid is not None else
+                        [{**base, p: value}] + [{**base, q: v, p: value}
+                                                for q, named in listed.items()
+                                                if q in base for _s, v in named])
+                failed = None
+                for point in plan:
+                    raised = None
+                    try:
+                        _call_by_name(fn, point)
+                    except Exception as exc:
+                        raised = exc
+                    if raised is not None and (expected is None
+                                               or isinstance(raised, expected)):
+                        continue
+                    failed = point, raised
+                    break
+                if failed is None:
+                    lowered = lowered or (bool(base) and grid is None)
                     continue
+                point, raised = failed
+                result = None
+                if raised is None:
+                    try:
+                        result = _call_by_name(fn, point)
+                    except Exception as exc:
+                        raised = exc
+                witness = _fmt_point(point, list(facts.params))
                 # :draft
                 said = (f"at {witness} f returned {value_shown(result)} instead of "
                         f"raising {ctx.cj.rhs}" if raised is None else
@@ -9939,6 +10057,13 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
                              counterexample=witness, note=said, sketch=said,
                              meta={"mathema.corroboration": "reproduced",
                                    "mathema.witness_executed": True})
+            point = {**base, p: value}
+            raised = None
+            try:
+                result = _call_by_name(fn, point)
+            except Exception as exc:
+                raised, result = exc, None
+            witness = _fmt_point(point, list(facts.params))
             if raised is None and (result is None or (
                     isinstance(result, float) and result != result)):
                 outcome = _listed_value_judged(fn, facts, p, sentinel, shown, [point])
@@ -9967,9 +10092,11 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
         notes.append(
             # :draft
             "the listed values raised as claimed at one point of the other "
-            "parameters, which is evidence, not a proof")
+            "parameters and at each of their named values, which is "
+            "evidence, not a proof")
     return Probe(ctx.cj.name, statement, "holds" if lowered else "proven",
-                 meta={"mathema.listed_left_out": left_out} if left_out else {},
+                 meta={"mathema.listed_named": _named_words(listed),  # :draft
+                       **({"mathema.listed_left_out": left_out} if left_out else {})},
                  # :draft
                  note="the relation was derived over the real points; "
                       + "; ".join(notes) if notes else
@@ -9987,7 +10114,12 @@ def link_claim_groups(probes: list) -> None:
     """
     policy_rows = [p for p in probes if (p.meta or {}).get("mathema.policy")]
     for row in probes:
-        left_out = (row.meta or {}).get("mathema.listed_left_out") or {}
+        left_out = dict((row.meta or {}).get("mathema.listed_left_out") or {})
+        # a value a claim that is not run at a point (a raises claim, a
+        # derivative) names and keeps is judged by the same rows
+        for param, words in ((row.meta or {}).get("mathema.listed_named") or {}).items():
+            left_out[param] = [*left_out.get(param, []),
+                               *(w for w in words if w not in left_out.get(param, []))]
         group = []
         for param, words in left_out.items():
             for word in words:
@@ -10000,6 +10132,57 @@ def link_claim_groups(probes: list) -> None:
                                       "value": f"{param} = {shown}"})
         if group:
             row.meta = {**row.meta, "mathema.claim_group": group}  # :draft
+
+
+def grouped_verdict(verdict: str, meta: "dict | None") -> str:  # :draft
+    """Intent:
+        A claim row's verdict with its group read in: a proven or holds
+        claim whose group (`meta["mathema.claim_group"]`) holds a
+        falsified policy row is falsified, and one whose group holds an
+        unknown row is unknown, as its headline reads.
+    """
+    if str(verdict).split(":", 1)[0] not in ("proven", "holds"):
+        return verdict
+    group = [e for e in (meta or {}).get("mathema.claim_group") or ()
+             if isinstance(e, dict)]
+    if any(e.get("verdict") == "falsified" for e in group):
+        return "falsified"
+    if any(str(e.get("verdict")).split(":", 1)[0] == "unknown" for e in group):
+        return "unknown"
+    return verdict
+
+
+def _named_words(listed: dict) -> dict:
+    """Intent:
+        `{param: [word]}`: the words (`absent`, `nan`, `missing`) of the
+        missing values each parameter's binding names (`listed`, as
+        `_listed_sentinels_fail` builds it), each once.
+    """
+    from .domain import _sentinel_word
+    out: dict = {}
+    for p, values in (listed or {}).items():
+        for sentinel, _value in values:
+            word = _sentinel_word(sentinel, ascii_mode=True)
+            if word not in out.setdefault(p, []):
+                out[p].append(word)
+    return out
+
+
+def _raises_grid(others: list, cj_domain: dict, listed: dict) -> "list | None":
+    """Intent:
+        Every combination of the `others` parameters' values (each a
+        finite set's members, then its own named values) as tuples in
+        `others` order, when each is finite and the combinations fit
+        the brute-force point budget; None otherwise.
+    """
+    import itertools
+    import math
+
+    from ._brute_force import BRUTE_FORCE_POINT_BUDGET
+    axes = _listed_value_axes(others, cj_domain, listed)
+    if axes is None or math.prod(len(a) for a in axes) > BRUTE_FORCE_POINT_BUDGET:
+        return None
+    return list(itertools.product(*axes))
 
 
 def _listed_value_inside(bound):

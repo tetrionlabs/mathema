@@ -133,6 +133,6 @@ def test_naming_none_after_a_plain_record_is_not_unchanged(project):
     assert not first.problems, first.problems
     _write(project, "for y in [0, 3] | {None}, f(y) >= 0")
     out = verify_project(root=str(project))
-    why = {r["key"]: r["why"] for r in out.keys}
-    assert why.get(KEY) != "fresh", (why, out.lines)
-    assert out.problems, out.lines
+    assert any(KEY in p and "re-authored" in p for p in out.problems), out.lines
+    assert not any("unchanged since the last run" in ln and "1 unchanged" in ln
+                   for ln in out.lines), out.lines

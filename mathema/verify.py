@@ -113,6 +113,14 @@ def _group_falsified(meta: dict) -> bool:  # :draft
                for e in (meta or {}).get("mathema.claim_group") or ())
 
 
+def _group_unknown(meta: dict) -> bool:  # :draft
+    """Intent:
+        Whether a row's claim group holds an unknown row.
+    """
+    return any(isinstance(e, dict) and str(e.get("verdict")).split(":", 1)[0] == "unknown"
+               for e in (meta or {}).get("mathema.claim_group") or ())
+
+
 def _unaccounted_text(report) -> str:
     """One clause per policy row mathema wrote that does not hold:
     `; missing[x]: f drops a missing x (nan in, 1.0 out), the row says
@@ -385,6 +393,9 @@ def gate(claims, *, strict: bool,
             # one written claim is its rows together: a falsified policy
             # row judging a value the claim names falsifies the claim
             kind = "falsified"
+        elif kind in ("proven", "holds") and _group_unknown(meta):
+            # and an unknown row leaves the claim unknown
+            kind = "unknown"
         own = c.get("accepted") if isinstance(c, dict) else None
         expired = lapsed_risk.get(name) or (
             str(own["expires"]) if (own or {}).get("as") == "risk"

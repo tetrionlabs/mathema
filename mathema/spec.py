@@ -213,6 +213,11 @@ def to_spec(ex, include_suggestions: bool = False) -> dict:
                     "CDD_spec_version": SPEC_VERSION,
                     "date": datetime.date.today().isoformat()},
     }
+    from ._scan import uses_legacy_named_filled
+    if not uses_legacy_named_filled():
+        # the stored text of each claim keeps the missing values it
+        # names, so a stored text is never one an earlier build wrote
+        spec["lineage"]["named_values"] = "kept"  # :draft
     from .runtime_types import identity_entries
     runtime = identity_entries(f)
     if runtime:
@@ -276,7 +281,8 @@ def to_spec(ex, include_suggestions: bool = False) -> dict:
             # freshness fact) asserts no law and carries no statement;
             # its reason rides `note`
             row["statement"] = p.statement
-        row["verdict"] = p.verdict
+        from .conjecture import grouped_verdict
+        row["verdict"] = grouped_verdict(p.verdict, p.meta)
         if p.n:
             row["n"] = p.n
         if p.counterexample is not None:
