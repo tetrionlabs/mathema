@@ -49,6 +49,10 @@ value  what it changed
        claim
 2      the let argument: a `let`-bound function passed as an
        argument is the function itself
+2      the raise reading: a `raises` claim is proven only where the
+       path to the raise, the building of the exception, the wrappers
+       around the function and the arguments of the claim's call are
+       each read as unable to do anything else
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could
