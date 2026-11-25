@@ -333,6 +333,23 @@ def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
                  meta=_provenance_meta(swept))
 
 
+def _raise_read_at_named_values(ctx: "_ClaimContext", fn, facts):
+    """Intent:
+        The raise reading of a `raises` claim whose call passes `None`
+        or nan as written. `try_prove_raises` reads the path to the
+        raise with each parameter the call passes a literal holding
+        exactly that literal, never a real number in its place, so a
+        proven result is an exact reading at the value passed. None for
+        any other claim: a negated one, one over other functions, or one
+        of another relation.
+    """
+    cj = ctx.cj
+    if cj.relation != "raises" or cj.negated or ctx.extra:
+        return None
+    return try_prove_raises(fn, facts, cj.lhs, cj.rhs or None,
+                            domain=ctx.cj_domain, missing=ctx.missing)
+
+
 def _names_in_text(text: str) -> set:
     """The bare names a claim expression reads (its variables, not the
     functions it calls)."""
@@ -13380,14 +13397,19 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
              if non_real else None)
     if isinstance(named, Probe):
         return named
-    if non_real and named != "unread":
+    exact = (_raise_read_at_named_values(ctx, fn, facts)
+             if non_real and named != "unread" else None)
+    if non_real and named != "unread" and (exact is None
+                                           or exact.status != "proven"):
         # a call passing None is one concrete call that
         # derive's real symbols do not model, so running it decides
+        unread = (f"; {exact.sketch}" if exact is not None and exact.sketch
+                  and exact.status in ("undecided", "unliftable") else "")
         ctx.derive_undecided = Probe(
             cj.name, statement, "unknown", route="derive",
             note=(f"{note}; the claim calls f with {', '.join(non_real)}, "  # :draft
                   f"which derive does not read as a real number, so the "
-                  f"call is run").lstrip("; "),
+                  f"call is run{unread}").lstrip("; "),
             meta={"mathema.derive_status": "undecided"})
         return None
     family_derive = family.routes().get("derive") if family is not None else None
