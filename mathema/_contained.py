@@ -27,6 +27,7 @@ import base64
 import json
 import os
 import pickle
+import struct
 import subprocess
 import sys
 
@@ -72,7 +73,7 @@ def not_importable(fn) -> "str | None":
     loaded = sys.modules.get(module)
     path = getattr(loaded, "__file__", None)
     if loaded is None or not path or not os.path.isfile(path):
-        return f"its module {module} was not loaded from a file"
+        return "its module was not loaded from a file"  # :draft
     found = loaded
     for part in qualname.split("."):
         found = getattr(found, part, None)
@@ -183,10 +184,59 @@ def _is(kind, *kinds) -> bool:
 
 _TYPE_DICT = type.__dict__["__dict__"]
 _TYPE_MRO = type.__dict__["__mro__"]
+_TYPE_BASE = type.__dict__["__base__"]
+_BASICSIZE = type.__dict__["__basicsize__"]
+_DICTOFFSET = type.__dict__["__dictoffset__"]
+_WEAKREFOFFSET = type.__dict__["__weakrefoffset__"]
+_FLAGS = type.__dict__["__flags__"]
+_POINTER = struct.calcsize("P")
+# a type whose instances keep their `__dict__` or weak references
+# outside the instance's own memory
+_MANAGED_DICT = 1 << 4 if sys.version_info >= (3, 11) else 0
+_MANAGED_WEAKREF = 1 << 3 if sys.version_info >= (3, 12) else 0
+_UNREAD = "keeps state the comparison cannot read"  # :draft
+
+
+def _adds_state(cls) -> bool:
+    """Intent:
+        Whether instances of `cls` hold memory its base type does not
+        lay out, beyond its own slots, `__dict__` and weak reference
+        pointers: state set up by C code, which no descriptor of a
+        `__dict__` or a slot reads. Every size is read through `type`'s
+        own descriptors.
+    """
+    import types
+    base = _TYPE_BASE.__get__(cls)
+    extra = _BASICSIZE.__get__(cls) - _BASICSIZE.__get__(base)
+    for held in _TYPE_DICT.__get__(cls).values():
+        if type(held) is types.MemberDescriptorType \
+                and held.__objclass__ is cls:
+            extra -= _POINTER
+    flags = _FLAGS.__get__(cls)
+    if _DICTOFFSET.__get__(base) == 0 and _DICTOFFSET.__get__(cls) != 0 \
+            and not flags & _MANAGED_DICT:
+        extra -= _POINTER
+    if _WEAKREFOFFSET.__get__(base) == 0 \
+            and _WEAKREFOFFSET.__get__(cls) != 0 \
+            and not flags & _MANAGED_WEAKREF:
+        extra -= _POINTER
+    return extra != 0
+
+
+def _left_unread(kind, read_as) -> bool:
+    """Whether a type between `kind` and the type its contents were
+    read as (`read_as`, None when none was), along the chain of base
+    types that lay out an instance, adds state no descriptor reads."""
+    cls = kind
+    while cls is not object and cls is not read_as:
+        if _adds_state(cls):
+            return True
+        cls = _TYPE_BASE.__get__(cls)
+    return False
 
 
 def snapshot(value, depth: int = SNAPSHOT_DEPTH,
-             values: int = SNAPSHOT_VALUES):
+             values: int = SNAPSHOT_VALUES, gaps: "list | None" = None):
     """Intent:
         What `value` holds, as nested tuples of plain values that are
         equal exactly when two values hold the same, read without
@@ -194,8 +244,11 @@ def snapshot(value, depth: int = SNAPSHOT_DEPTH,
         or bytes by its type and value (a float by its bits, every nan
         the same); a list, tuple, deque or array by its items in order;
         a set or a dict by its items in any order and an OrderedDict by
-        its items in order; a Decimal, a date, a time or a timedelta by
-        its text; a compiled pattern by its pattern and flags; a numpy
+        its items in order; a Decimal by its text; a date, a datetime,
+        a time and a timedelta by their fields, read through the
+        descriptors of the base type; an exception by its arguments,
+        cause and context; a compiled pattern by its pattern and flags;
+        a numpy
         array by its type, shape and bytes; a module, class or function
         by which object it is; any other object by its class, the
         built-in value it extends, its `__dict__` and its slots, each
@@ -204,7 +257,10 @@ def snapshot(value, depth: int = SNAPSHOT_DEPTH,
         up it was met; a container of more than `DIGESTED` items is its
         length and a digest of its items' snapshots. Which object a
         value is (but for a module, class or function), its `__eq__`
-        and its `repr` are never read.
+        and its `repr` are never read. A part of the value that is not
+        read (state a type set up in C that no descriptor reads, an
+        exception's traceback) is said in `gaps`, one reason for each,
+        and the snapshot holds the rest.
 
     Raises:
         NotCompared: the value is nested deeper than `depth`, holds
@@ -212,9 +268,11 @@ def snapshot(value, depth: int = SNAPSHOT_DEPTH,
             object whose class defines how its attributes or its
             `__dict__` are read, or shadows a slot, or is an object
             with no `__dict__`, no slots and no listed value it
-            extends.
+            extends, or an OrderedDict with a key whose hash would run
+            code of the key's own class.
     """
-    return _snap(value, depth, [values, values], {}, 0)
+    return _snap(value, depth, [values, values], {}, 0,
+                 [] if gaps is None else gaps)
 
 
 def _over_budget(left: list) -> NotCompared:
@@ -222,7 +280,8 @@ def _over_budget(left: list) -> NotCompared:
                        f"was reached before all of it was read")
 
 
-def _snap(value, depth: int, left: list, path: dict, level: int):
+def _snap(value, depth: int, left: list, path: dict, level: int,
+          gaps: list):
     import types
     left[0] -= 1
     if left[0] < 0:
@@ -235,8 +294,8 @@ def _snap(value, depth: int, left: list, path: dict, level: int):
     if kind is float:
         return ("float", "nan" if value != value else value.hex())
     if kind is complex:
-        return ("complex", _snap(value.real, depth, left, path, level),
-                _snap(value.imag, depth, left, path, level))
+        return ("complex", _snap(value.real, depth, left, path, level, gaps),
+                _snap(value.imag, depth, left, path, level, gaps))
     if kind is bytearray:
         return ("bytearray", bytes(value))
     mro = _TYPE_MRO.__get__(kind)
@@ -250,7 +309,7 @@ def _snap(value, depth: int, left: list, path: dict, level: int):
     path = {**path, id(value): level}
 
     def inner(item):
-        return _snap(item, depth - 1, left, path, level + 1)
+        return _snap(item, depth - 1, left, path, level + 1, gaps)
 
     def items(name: str, iterator, ordered: bool,
               paired: bool = False) -> tuple:
@@ -271,22 +330,19 @@ def _snap(value, depth: int, left: list, path: dict, level: int):
             read.sort(key=repr)
         return (name, tuple(read))
 
-    contents = _contents(value, kind, mro, items, left)
-    if contents is not None and (_is(kind, *_LISTED_KINDS)
-                                 or contents[0] == "ndarray"):
+    read_as, contents = _contents(value, kind, mro, items, left, gaps)
+    if contents is not None and read_as is kind \
+            and _DICTOFFSET.__get__(kind) == 0:
         return contents
-    return _object(value, kind, mro, contents, inner, items)
+    return _object(value, kind, mro, (read_as, contents), inner, items,
+                   gaps)
 
 
-def _contents(value, kind, mro, items, left) -> "tuple | None":
-    """What a value holds as the first listed type in `mro` it extends
-    holds it, read through that type's own methods; None when it
-    extends none that is read by its contents."""
-    import array
-    import collections
-    import datetime
-    import decimal
-    import re
+def _contents(value, kind, mro, items, left, gaps) -> tuple:
+    """`(type, contents)`: what a value holds as the first listed type
+    in `mro` it extends holds it, read through that type's own methods
+    and descriptors; `(None, None)` when it extends none that is read
+    by its contents."""
     numpy = sys.modules.get("numpy")
     ndarray = getattr(numpy, "ndarray", None) if numpy is not None else None
     if ndarray is not None and kind is ndarray:
@@ -295,63 +351,126 @@ def _contents(value, kind, mro, items, left) -> "tuple | None":
         left[0] -= int(value.size)
         if left[0] < 0:
             raise _over_budget(left)
-        return ("ndarray", str(value.dtype), tuple(value.shape),
-                value.tobytes())
+        return ndarray, ("ndarray", str(value.dtype), tuple(value.shape),
+                         value.tobytes())
     for cls in mro:
-        if cls is collections.OrderedDict:
-            return items("OrderedDict",
-                         collections.OrderedDict.items(value), True, True)
-        if cls is collections.defaultdict:
-            factory = collections.defaultdict.default_factory.__get__(value)
-            return ("defaultdict", items("factory", [factory], True),
-                    items("items", dict.items(value), False, True))
-        if cls is dict:
-            return items("dict", dict.items(value), False, True)
-        if cls is collections.deque:
-            maxlen = collections.deque.maxlen.__get__(value)
-            return ("deque", maxlen, items(
-                "items", collections.deque.__iter__(value), True))
-        if _is(cls, list, tuple):
-            return items(cls.__name__, cls.__iter__(value), True)
-        if _is(cls, set, frozenset):
-            return items(cls.__name__, cls.__iter__(value), False)
-        if cls is array.array:
-            left[0] -= array.array.__len__(value)
-            if left[0] < 0:
-                raise _over_budget(left)
-            return ("array", array.array.typecode.__get__(value),
-                    array.array.tobytes(value))
-        if cls is decimal.Decimal:
-            return ("Decimal", decimal.Decimal.__str__(value))
-        if _is(cls, datetime.datetime, datetime.time):
-            zone = cls.tzinfo.__get__(value)
-            if zone is not None and type(zone) is not datetime.timezone:
-                raise NotCompared(f"{_object_called(cls)} with a time zone "  # :draft
-                                  f"of another type cannot be read")
-            return (listed_name(cls), cls.isoformat(value),
-                    cls.fold.__get__(value))
-        if _is(cls, datetime.date, datetime.timedelta):
-            return (listed_name(cls), cls.__str__(value))
-        if cls is re.Pattern:
-            return ("Pattern", re.Pattern.pattern.__get__(value),
-                    re.Pattern.flags.__get__(value))
-        if cls is str:
-            return ("str", str.__str__(value))
-        if cls is bytes:
-            return ("bytes", bytes.__getitem__(value, slice(None)))
-        if cls is int:
-            return ("int", int.__int__(value))
-        if cls is float:
-            number = float.__float__(value)
-            return ("float", "nan" if number != number else number.hex())
+        read = _read_as(cls, value, kind, items, left, gaps)
+        if read is not None:
+            return cls, read
+    return None, None
+
+
+def _plainly_hashed(key) -> bool:
+    """Whether hashing `key` runs no code its own class defines: an
+    exact built-in number, text, bytes or None, or an exact tuple or
+    frozenset of such keys."""
+    kind = type(key)
+    if key is None or _is(kind, bool, int, float, complex, str, bytes):
+        return True
+    if _is(kind, tuple, frozenset):
+        return all(_plainly_hashed(k) for k in kind.__iter__(key))
+    return False
+
+
+def _fields(value, kind, names) -> tuple:
+    """The fields `names` of `value`, each read through the descriptor
+    the base type `kind` defines."""
+    return tuple(_TYPE_DICT.__get__(kind)[name].__get__(value)
+                 for name in names)
+
+
+def _read_as(cls, value, kind, items, left, gaps) -> "tuple | None":
+    """What `value` holds as the listed type `cls` holds it, or None
+    when `cls` is not one read by its contents."""
+    import array
+    import collections
+    import datetime
+    import decimal
+    import re
+    if cls is collections.OrderedDict:
+        keys = list(dict.__iter__(value))
+        if not all(_plainly_hashed(k) for k in keys):
+            raise NotCompared(f"{_object_called(kind)} has a key whose "  # :draft
+                              f"hash would run code of its own class")
+        held = {id(k): v for k, v in dict.items(value)}
+        return items("OrderedDict", [
+            (k, held[id(k)])
+            for k in collections.OrderedDict.__iter__(value)], True, True)
+    if cls is collections.defaultdict:
+        factory = collections.defaultdict.default_factory.__get__(value)
+        return ("defaultdict", items("factory", [factory], True),
+                items("items", dict.items(value), False, True))
+    if cls is dict:
+        return items("dict", dict.items(value), False, True)
+    if cls is collections.deque:
+        maxlen = collections.deque.maxlen.__get__(value)
+        return ("deque", maxlen, items(
+            "items", collections.deque.__iter__(value), True))
+    if _is(cls, list, tuple):
+        return items(cls.__name__, cls.__iter__(value), True)
+    if _is(cls, set, frozenset):
+        return items(cls.__name__, cls.__iter__(value), False)
+    if cls is array.array:
+        left[0] -= array.array.__len__(value)
+        if left[0] < 0:
+            raise _over_budget(left)
+        return ("array", array.array.typecode.__get__(value),
+                array.array.tobytes(value))
+    if cls is decimal.Decimal:
+        return ("Decimal", decimal.Decimal.__str__(value))
+    if _is(cls, datetime.datetime, datetime.time):
+        zone = _fields(value, cls, ("tzinfo",))[0]
+        if zone is not None and type(zone) is not datetime.timezone:
+            raise NotCompared(f"{_object_called(cls)} with a time zone "  # :draft
+                              f"of another type cannot be read")
+        day = (_fields(value, datetime.date, ("year", "month", "day"))
+               if cls is datetime.datetime else ())
+        clock = _fields(value, cls, ("hour", "minute", "second",
+                                     "microsecond", "fold"))
+        offset = (None if zone is None else (
+            _fields(datetime.timezone.utcoffset(zone, None),
+                    datetime.timedelta,
+                    ("days", "seconds", "microseconds")),
+            str.__str__(datetime.timezone.tzname(zone, None))))
+        return (listed_name(cls), day, clock, offset)
+    if cls is datetime.date:
+        return ("date", _fields(value, cls, ("year", "month", "day")))
+    if cls is datetime.timedelta:
+        return ("timedelta", _fields(value, cls, (
+            "days", "seconds", "microseconds")))
+    if cls is bytearray:
+        return ("bytearray", bytes(bytearray.__getitem__(
+            value, slice(None))))
+    if cls is BaseException:
+        if _fields(value, cls, ("__traceback__",))[0] is not None:
+            gaps.append(f"its traceback {_UNREAD}")  # :draft
+        arguments, cause, context = _fields(
+            value, cls, ("args", "__cause__", "__context__"))
+        return ("exception", items("args", tuple.__iter__(arguments),
+                                   True),
+                items("chained", [cause, context], True))
+    if cls is re.Pattern:
+        return ("Pattern", re.Pattern.pattern.__get__(value),
+                re.Pattern.flags.__get__(value))
+    if cls is str:
+        return ("str", str.__str__(value))
+    if cls is bytes:
+        return ("bytes", bytes.__getitem__(value, slice(None)))
+    if cls is int:
+        return ("int", int.__int__(value))
+    if cls is float:
+        number = float.__float__(value)
+        return ("float", "nan" if number != number else number.hex())
     return None
 
 
-def _object(value, kind, mro, contents, inner, items) -> tuple:
+def _object(value, kind, mro, read, inner, items, gaps) -> tuple:
     """An object of a class not listed: its class, the listed value it
     extends (`contents`), its `__dict__` and its slots, each read
-    through the descriptor its type defines."""
+    through the descriptor its type defines. A type it extends that
+    adds state none of these read is said in `gaps`."""
     import types
+    read_as, contents = read
     own_vars = [_TYPE_DICT.__get__(cls) for cls in mro]
     listed = [_is(cls, *_LISTED_KINDS) or cls is object for cls in mro]
     for cls, names, trusted in zip(mro, own_vars, listed):
@@ -400,8 +519,9 @@ def _object(value, kind, mro, contents, inner, items) -> tuple:
         if len(mro) == 1:
             raise NotCompared(f"{_object_called(kind)} has no state the "  # :draft
                               f"comparison can read")
-        raise NotCompared(f"{_object_called(kind)} keeps state the "  # :draft
-                          f"comparison cannot read")
+        raise NotCompared(f"{_object_called(kind)} {_UNREAD}")  # :draft
+    if _left_unread(kind, read_as):
+        gaps.append(f"{_object_called(kind)} {_UNREAD}")  # :draft
     return ("object", id(kind), tuple(parts))
 
 
@@ -543,18 +663,18 @@ def _observed(request: dict) -> dict:
     try:
         module = importlib.import_module(request["module"])
     except BaseException as exc:
-        return {"failed": f"a child process could not import its module "
-                          f"{request['module']} ({an_exception(exc)})"}
+        return {"failed": f"a child process could not import the "  # :draft
+                          f"function's module ({an_exception(exc)})"}
     path = getattr(module, "__file__", None)
     if not path or os.path.abspath(path) != request["file"]:
-        return {"failed": f"a child process importing {request['module']} "
-                          f"loaded another file"}
+        return {"failed": "a child process importing the function's "  # :draft
+                          "module loaded another file"}
     fn = module
     for part in request["qualname"].split("."):
         fn = getattr(fn, part, None)
     if not callable(fn):
-        return {"failed": f"a child process found no function "
-                          f"{request['qualname']} in {request['module']}"}
+        return {"failed": "a child process found no function at the "  # :draft
+                          "function's own name in its module"}
     try:
         from ._examine import _unwrapped
         from .analysis import effective_facts
@@ -566,8 +686,16 @@ def _observed(request: dict) -> dict:
         return {"failed": f"a child process could not prepare the call "
                           f"({an_exception(exc)})"}
     unread: dict = {}
+    # values compared whose snapshot left a part unread, with the reason
+    partly: dict = {}
     # how many points were called and compared
     ran = [0]
+
+    def read(value) -> tuple:
+        """A value's snapshot, and the first part of it left unread, or
+        None when every part was read."""
+        gaps: list = []
+        return snapshot(value, gaps=gaps), (gaps[0] if gaps else None)
 
     def scope_of(module_name: str) -> dict:
         return (own if own.get("__name__") == module_name
@@ -589,10 +717,11 @@ def _observed(request: dict) -> dict:
                     "its module is not loaded"
                 continue
             if name not in scope:
-                out[name] = (_ABSENT, "not set")
+                out[name] = (_ABSENT, "not set", None)
                 continue
             try:
-                out[name] = (snapshot(scope[name]), described(scope[name]))
+                held, gap = read(scope[name])
+                out[name] = (held, described(scope[name]), gap)
             except NotCompared as exc:
                 unread[f"the module-level {name}"] = str(exc)
             except Exception as exc:
@@ -607,11 +736,12 @@ def _observed(request: dict) -> dict:
                 continue
             for key in keys:
                 if key not in sys.modules:
-                    out[holder, key] = (_ABSENT, "not set")
+                    out[holder, key] = (_ABSENT, "not set", None)
                     continue
                 try:
-                    out[holder, key] = (snapshot(sys.modules[key]),
-                                        described(sys.modules[key]))
+                    held, gap = read(sys.modules[key])
+                    out[holder, key] = (held, described(sys.modules[key]),
+                                        gap)
                 except Exception:
                     unread[f"{holder}[{key!r}]"] = "it could not be read"
         return out
@@ -651,9 +781,10 @@ def _observed(request: dict) -> dict:
             raise AttributeError(name)
 
     def not_seen() -> dict:
-        if not unread:
+        missed = {**partly, **unread}
+        if not missed:
             return {"seen": None, "ran": ran[0]}
-        name, why = sorted(unread.items())[0]
+        name, why = sorted(missed.items())[0]
         when = ("" if request["kind"] != "is_state_safe"
                 else " before and after the call")
         return {"seen": None,
@@ -704,6 +835,15 @@ def _observed(request: dict) -> dict:
                         "after": items_after[holder, key][1]}
         if counted is not None and counted.count > 0:
             return {"seen": "stdout", "point": index, "count": counted.count}
+        for name in before:
+            gap = before[name][2] or (after.get(name) or (0, 0, None))[2]
+            if gap and name in after:
+                partly.setdefault(f"the module-level {name}", gap)
+        for holder, key in items:
+            gap = items[holder, key][2] or (
+                items_after.get((holder, key)) or (0, 0, None))[2]
+            if gap and (holder, key) in items_after:
+                partly.setdefault(f"{holder}[{key!r}]", gap)
         return None
 
     def results_point(index: int, args) -> "dict | None":
@@ -714,7 +854,8 @@ def _observed(request: dict) -> dict:
             # a call that raises returns no result to compare
             return None
         try:
-            differ = snapshot(first) != snapshot(second)
+            (one, gap), (other, other_gap) = read(first), read(second)
+            differ = one != other
         except NotCompared as exc:
             unread["the two results"] = str(exc)
             return None
@@ -726,6 +867,8 @@ def _observed(request: dict) -> dict:
         if differ:
             return {"seen": "results", "point": index,
                     "first": described(first), "second": described(second)}
+        if gap or other_gap:
+            partly.setdefault("the two results", gap or other_gap)
         return None
 
     if request["kind"] == "is_state_safe" and not (

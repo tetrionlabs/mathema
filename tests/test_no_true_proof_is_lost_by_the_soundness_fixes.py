@@ -8,13 +8,14 @@ one, and stays falsified. Each row of `NOT_PROVEN` is a false claim one
 step beside a proof (the write never runs over the domain, or the
 statement changes nothing), and is not proven. Each row of `EXCEPTIONS`
 is a true claim that was proven before and is unknown now, with the
-reason the row gives: the function cannot be run contained, the run
-did not finish within its budget, the function opens a file for
+reason the row gives: the function cannot be run contained, no child
+process can import its module, the run did not finish within its budget, the function opens a file for
 writing and file writers are not run, what it writes is not something
 a child process's witness watches, the value it changes is larger than
 the comparison's budget, is an object whose class defines how its
 attributes are read, or keeps state the comparison cannot read (a
-generator, a numpy array of objects), or the witness search reached its budget of
+generator, a numpy array of objects, a numpy array subclass), or the
+witness search reached its budget of
 points before the member that writes.
 
 Three rows were proven before the fixes, lost to the reading of a
@@ -43,6 +44,8 @@ _ENDS = "test_an_enforced_domain_inside_the_claims_is_read_with_exact_ends"
 _EMPTY = "test_is_empty_safe_runs_every_empty_value_the_parameter_admits"
 _STATE = "test_is_state_safe_sees_process_state"
 _HOLD = "test_a_witness_reads_values_by_what_they_hold"
+_NAMES = "test_a_contained_run_names_no_module_or_function"
+_UNREAD = "test_state_the_comparison_cannot_read_is_said"
 _ST = "for x in [0, 1], not is_state_safe(f)"
 _ND = "for x in [0, 1], not is_deterministic(f)"
 _MEMBERS = "{" + ", ".join(str(k) for k in range(5000)) + "}"
@@ -548,6 +551,16 @@ EXCEPTIONS = [
      "(a generator object keeps state the comparison cannot read)"),
     (_HOLD, "writes_into_an_array_of_objects", _ST, "proven",
      "(it is a numpy array of objects)"),
+    # state a type set up in C that no descriptor reads: a numpy array
+    # subclass, compared by its `__dict__` alone
+    (_UNREAD, "writes_into_an_array_subclass", _ST, "proven",
+     "(an object keeps state the comparison cannot read)"),
+    (_UNREAD, "returns_an_array_subclass_of_a_draw", _ND, "proven",
+     "(an object keeps state the comparison cannot read)"),
+    # a module name no child can import
+    (_NAMES, "appends_under_a_module_set_at_run_time", _ST, "proven",
+     "a child process could not import the function's module "
+     "(ModuleNotFoundError)"),
 ]
 
 
