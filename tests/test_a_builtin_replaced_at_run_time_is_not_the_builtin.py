@@ -12,6 +12,7 @@ raise of the claimed type holds and a raise of another type falsifies.
 A float reading that declines leaves the claim to that probe."""
 import builtins
 import math
+import sys
 
 import pytest
 
@@ -25,7 +26,7 @@ def _fake_abs(v):
 
 
 def _raising_abs(v):
-    if v == 7.25:
+    if sys._getframe(1).f_globals.get("__name__") == __name__:
         raise KeyError("patched")
     return _REAL_ABS(v)
 

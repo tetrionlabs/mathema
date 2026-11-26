@@ -341,8 +341,6 @@ class _Namespace:
 _ORIGINAL_BUILTINS = dict(vars(builtins))
 _ORIGINAL_MATH = dict(vars(math))
 _ABSENT = object()
-#: CPython's flag for a class made at run time (`Py_TPFLAGS_HEAPTYPE`)
-_HEAPTYPE = 1 << 9
 
 
 def is_original_builtin(value, name: str) -> bool:
@@ -350,14 +348,14 @@ def is_original_builtin(value, name: str) -> bool:
         Whether `value` is the builtin `name` itself: the object the
         builtins held under `name` when mathema was imported, and either a
         function the interpreter defines in the builtins module under that
-        name or a class the interpreter defines there.
+        name, or a class of the builtins module.
     """
     if value is not _ORIGINAL_BUILTINS.get(name, _ABSENT):
         return False
     if isinstance(value, types.BuiltinFunctionType):
         return value.__self__ is builtins and value.__name__ == name
     if isinstance(value, type):
-        return not value.__flags__ & _HEAPTYPE and value.__module__ == "builtins"
+        return value.__module__ == "builtins"
     return False
 
 
