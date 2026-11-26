@@ -5708,6 +5708,13 @@ def _raises_read(fn, facts, exc_name: str | None, domain: dict | None,
                            "negative, ...) can't be proven this way; only an "
                            "explicit `if cond: raise ...` guard can")
 
+    from ._base import innermost
+    from ._conditioned import _CALL_CONSTANTS
+    from ._float_reading import float_reading
+    floats = float_reading(innermost(fn), facts.tree, list(facts.params),
+                           _CALL_CONSTANTS.get() or {}, domain or {})
+    if isinstance(floats, str):
+        return ProofResult("unliftable", sketch=floats)
     conditioned = lift_conditioned(fn, facts, domain or {}, max_callee_depth=max_callee_depth)
     if conditioned is None:
         branch_sketch = _branch_pruning_sketch(fn, facts)
