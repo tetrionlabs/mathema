@@ -6944,10 +6944,7 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         # derive reads; only a pin no call writes (`let p be v`) is not
         written = _pins_in_calls(cj)
         unread_pins = {p: v for p, v in call_pins.items() if p not in written}
-        # a claim a registered family takes is read by the family, which
-        # gives the names it calls their meaning (`cost(f(xs)) == Theta(n)`);
-        # each route refuses the unresolved names if the family declines
-        unresolved = [] if ctx.family is not None else _unresolved_bound_names(cj)
+        unresolved = _unresolved_bound_names(cj)
         if unresolved:
             out.append(stamp(_unresolved_bound_probe(ctx, fn, unresolved),
                              _cap=verdict_cap))
