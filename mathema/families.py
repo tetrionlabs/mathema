@@ -53,7 +53,15 @@ class ClaimFamily(Protocol):
     `steps(f(x)) == Order(1)`, or the `Order` it is measured in). A
     claim the family takes may call those names unbound; every other
     name it calls must be bound. A family with no `supplied_names`
-    supplies no name. `supplied_names` reads the attribute."""  # :draft
+    supplies no name. A family should declare only names that are its
+    own vocabulary, since a claim calling a declared name is never
+    refused as calling an undefined function. It may also hold
+    `relations`, the relations outside the comparisons its claims are
+    stated with (`in` in `steps(f(x)) in Order(1)`); a claim named for
+    the family and stated with one of them reaches it. Both are read
+    once, when the family is registered or first asked, as sets of
+    names (`supplied_names`, `declared_relations`); a declaration that
+    is not one supplies nothing, with a warning."""  # :draft
 
     def can_handle(self, fn, facts, claim_name: str) -> bool:
         """Whether this family recognizes `fn`'s body shape, the
@@ -74,18 +82,64 @@ class ClaimFamily(Protocol):
         ...
 
 
+#: each family's declarations as read: id -> (family, names, relations)
+_DECLARED: dict = {}
+
+
+def _set_of_names(value, family, field: str) -> frozenset:
+    """Intent:
+        A family's declaration `field` as a set of names: none for no
+        declaration, one for a single name, and none, with a warning,
+        for a value that is not names.
+    """
+    if value is None:
+        return frozenset()
+    if isinstance(value, str):
+        return frozenset({value})
+    try:
+        items = list(value)
+    except TypeError:
+        items = None
+    if items is None or not all(isinstance(n, str) for n in items):
+        warnings.warn(f"mathema: claim family {family!r} declares {field} {value!r}, "  # :draft
+                      f"which is not a set of names, so it supplies none", stacklevel=3)
+        return frozenset()
+    return frozenset(items)
+
+
+def _declarations(family) -> tuple:
+    """Intent:
+        `(supplied names, declared relations)` of `family`, read from its
+        `supplied_names` and `relations` the first time and kept, so a
+        declaration read from an iterator gives the same sets every time.
+    """
+    if family is None:
+        return frozenset(), frozenset()
+    kept = _DECLARED.get(id(family))
+    if kept is None or kept[0] is not family:
+        names = _set_of_names(getattr(family, "supplied_names", None), family, "supplied_names")
+        relations = _set_of_names(getattr(family, "relations", None), family, "relations")
+        kept = (family, names, relations)
+        _DECLARED[id(family)] = kept
+    return kept[1], kept[2]
+
+
 def supplied_names(family) -> frozenset:  # :draft
     """Intent:
         The names `family`'s claims may call unbound because the family
         gives them their meaning: its `supplied_names`, as a set of
         names, and none for a family that holds none or for no family.
     """
-    names = getattr(family, "supplied_names", None) if family is not None else None
-    if not names:
-        return frozenset()
-    if isinstance(names, str):
-        return frozenset({names})
-    return frozenset(str(n) for n in names)
+    return _declarations(family)[0]
+
+
+def declared_relations(family) -> frozenset:  # :draft
+    """Intent:
+        The relations outside the comparisons that `family`'s claims are
+        stated with: its `relations`, as a set of names, and none for a
+        family that holds none or for no family.
+    """
+    return _declarations(family)[1]
 
 
 _REGISTRY: dict[str, ClaimFamily] = {}
@@ -126,7 +180,10 @@ def call_route(route: Callable, /, *args, **kwargs):
 def register(name: str, family: ClaimFamily) -> None:
     """Register a built-in family under `name`, internal to mathema
     itself. Re-registering the same name replaces the previous entry
-    (used by tests to substitute a family for the duration of a test)."""
+    (used by tests to substitute a family for the duration of a test).
+    The family's declarations are read here (`_declarations`)."""
+    _DECLARED.pop(id(family), None)
+    _declarations(family)
     _REGISTRY[name] = family
 
 
@@ -157,6 +214,7 @@ def _discovered_external() -> dict[str, ClaimFamily]:
             continue
         try:
             _LOADED[ep.name] = ep.load()
+            _declarations(_LOADED[ep.name])
         except Exception as e:
             if (ep.name, ep.value) not in _WARNED:
                 _WARNED.add((ep.name, ep.value))
