@@ -191,8 +191,12 @@ def _branch_condition_truth(test: ast.AST, domain: dict, unmodified: set,
     if floats is not None and floats.reads(test):
         # a parameter holding nan or an infinity is no real number, so a
         # test reading it is settled by float semantics or not at all
-        return floats.truth(test, lambda pair: _compare_truth(
-            pair, domain, unmodified, affine_locals, params))
+        try:
+            return floats.truth(test, lambda pair: _compare_truth(
+                pair, domain, unmodified, affine_locals, params))
+        except Exception:
+            # a test the float reading does not finish is not settled
+            return None
     if isinstance(test, ast.Name) and test.id in unmodified:
         dom = domain.get(test.id)
         if not isinstance(dom, frozenset):

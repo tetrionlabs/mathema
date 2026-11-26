@@ -50,9 +50,17 @@ def non_real_values(constants: dict, domain: dict) -> dict:
             if p not in (domain or {}) and type(v) is float and not math.isfinite(v)}
 
 
+#: the largest magnitude of a number read as one nan absorbs; past it an
+#: int does not convert to a float (`nan * 10**400` raises OverflowError)
+_LARGEST = 10 ** 300
+
+
 def _finite_number(value) -> bool:
-    return (type(value) in (int, float) and math.isfinite(value)
-            and abs(value) <= 1e300)
+    """Whether `value` is an int or a float that converts to a finite
+    float of magnitude at most `_LARGEST`."""
+    if type(value) is int:
+        return -_LARGEST <= value <= _LARGEST
+    return type(value) is float and math.isfinite(value) and abs(value) <= _LARGEST
 
 
 def _bounded_interval(bound) -> bool:
@@ -96,20 +104,43 @@ def _tainted(tree: ast.AST, start: set) -> frozenset:
     return frozenset(tainted)
 
 
-def _assigned(tree: ast.AST) -> dict:
+def _bound_names(node: ast.AST) -> list:
+    """The names `node` binds or unbinds in the scope it runs in, other
+    than by a plain store into a name: an import, a `def`, a `class`, an
+    `except ... as`, a match capture, a `global` or `nonlocal`, and the
+    parameters of a nested function or lambda."""
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return [(a.asname or a.name).split(".", 1)[0] for a in node.names]
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [node.name]
+    if isinstance(node, ast.ExceptHandler):
+        return [node.name] if node.name else []
+    if isinstance(node, (ast.MatchAs, ast.MatchStar)):
+        return [node.name] if node.name else []
+    if isinstance(node, ast.MatchMapping):
+        return [node.rest] if node.rest else []
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return list(node.names)
+    if isinstance(node, ast.arguments):
+        return [a.arg for a in (*node.posonlyargs, *node.args, *node.kwonlyargs,
+                                *(x for x in (node.vararg, node.kwarg) if x))]
+    return []
+
+
+def _assigned(tree: ast.FunctionDef) -> dict:
+    """How many times each name is bound or deleted in the body of
+    `tree`: once for each store into it or `del` of it, once for each
+    other binding form (`_bound_names`). The function's own parameters
+    and name are not counted."""
     counts: dict = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            for t in node.targets:
-                for name in _target_names(t):
-                    counts[name] = counts.get(name, 0) + 1
-        elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.For, ast.AsyncFor,
-                               ast.NamedExpr)):
-            for name in _target_names(node.target):
-                counts[name] = counts.get(name, 0) + 2
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            for name in node.names:
-                counts[name] = counts.get(name, 0) + 2
+    for stmt in tree.body:
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                names = [node.id]
+            else:
+                names = _bound_names(node)
+            for name in names:
+                counts[name] = counts.get(name, 0) + 1
     return counts
 
 
@@ -251,6 +282,16 @@ def float_reading(fn, tree: "ast.FunctionDef | None", params: list, constants: d
     values = {p: v for p, v in non_real_values(constants, domain).items() if p in params}
     if not values:
         return None
+    try:
+        return _reading(fn, tree, params, constants, domain, values)
+    except Exception as error:  # the reading declines rather than fails the claim
+        return (f"the call passes a value that is not a real number, and the float "  # :draft
+                f"reading of the body did not finish ({type(error).__name__})")
+
+
+def _reading(fn, tree, params: list, constants: dict, domain: dict,
+             values: dict) -> "FloatReading | str":
+    """`float_reading` for the non-real floats `values` of `constants`."""
     shown = ", ".join(f"{p} = {v!r}" for p, v in values.items())
     if tree is None:
         return f"the call passes {shown}, and the function's source is not read"  # :draft
@@ -261,9 +302,13 @@ def float_reading(fn, tree: "ast.FunctionDef | None", params: list, constants: d
                 f"{', '.join(moved)}")
     tainted = _tainted(tree, set(values))
     scope = getattr(fn, "__globals__", None) or {}
-    local = set(params) | set(counts)
-    abs_names = frozenset({"abs"} if "abs" not in local
-                          and scope.get("abs", builtins.abs) is builtins.abs else ())
+    code = getattr(fn, "__code__", None)
+    local = set(params) | set(counts) | set(
+        () if code is None else (*code.co_varnames, *code.co_cellvars, *code.co_freevars))
+    held = getattr(fn, "__builtins__", None)
+    built = held if isinstance(held, dict) else vars(builtins)
+    abs_names = frozenset({"abs"} if "abs" not in local and "abs" not in scope
+                          and built.get("abs") is builtins.abs else ())
     math_names = frozenset(n for n, v in scope.items() if v is math and n not in local)
     numbers = frozenset(
         [p for p in params if p not in values and not counts.get(p)
