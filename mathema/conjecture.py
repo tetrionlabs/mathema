@@ -6944,7 +6944,7 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         # derive reads; only a pin no call writes (`let p be v`) is not
         written = _pins_in_calls(cj)
         unread_pins = {p: v for p, v in call_pins.items() if p not in written}
-        unresolved = _unresolved_bound_names(cj)
+        unresolved = _unresolved_bound_names(cj, ctx.family)
         if unresolved:
             out.append(stamp(_unresolved_bound_probe(ctx, fn, unresolved),
                              _cap=verdict_cap))
@@ -12914,12 +12914,16 @@ def _derive_alone(ctx: "_ClaimContext", probed: "Probe",
     return fallen
 
 
-def _unresolved_bound_names(cj) -> list:
+def _unresolved_bound_names(cj, family=None) -> list:
     """Intent:
         The names a claim binds (by `funcs=` or by a call it makes) that
-        resolve to no function, sorted.
+        resolve to no function, sorted, leaving out the names `family`,
+        the family that takes the claim, supplies
+        (`families.supplied_names`).
     """
-    return sorted(n for n, v in _bound_callables(cj).items() if v is None)
+    supplied = families.supplied_names(family)
+    return sorted(n for n, v in _bound_callables(cj).items()
+                  if v is None and n not in supplied)
 
 
 def _called_names(cj) -> set:

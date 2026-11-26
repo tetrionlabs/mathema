@@ -46,7 +46,14 @@ class ClaimFamily(Protocol):
     `try_prove()` itself receives (a claim is unpacked into these
     before it reaches this layer; there is no `Conjecture` object
     down here), extended with whatever a probe-tier route additionally
-    needs (a seeded RNG, a trial budget) to actually sample `fn`."""
+    needs (a seeded RNG, a trial budget) to actually sample `fn`.
+
+    A family may also hold `supplied_names`, the names its claims call
+    that the family gives their meaning (a quantity such as `steps` in
+    `steps(f(x)) == Order(1)`, or the `Order` it is measured in). A
+    claim the family takes may call those names unbound; every other
+    name it calls must be bound. A family with no `supplied_names`
+    supplies no name. `supplied_names` reads the attribute."""  # :draft
 
     def can_handle(self, fn, facts, claim_name: str) -> bool:
         """Whether this family recognizes `fn`'s body shape, the
@@ -65,6 +72,20 @@ class ClaimFamily(Protocol):
         though `can_handle` matched, leaving the caller to fall back
         further, the same way `try_adjudicate` used to."""
         ...
+
+
+def supplied_names(family) -> frozenset:  # :draft
+    """Intent:
+        The names `family`'s claims may call unbound because the family
+        gives them their meaning: its `supplied_names`, as a set of
+        names, and none for a family that holds none or for no family.
+    """
+    names = getattr(family, "supplied_names", None) if family is not None else None
+    if not names:
+        return frozenset()
+    if isinstance(names, str):
+        return frozenset({names})
+    return frozenset(str(n) for n in names)
 
 
 _REGISTRY: dict[str, ClaimFamily] = {}
