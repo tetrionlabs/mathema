@@ -9,6 +9,7 @@ Notable changes to mathema are recorded here from its first public release onwar
 - The number 0.6.6.2 called the rules number is called the reasoning version; `mathema._rules.RULES` still reads as an alias.
 
 ### Fixes
+- A claim a registered claim family takes by its name, such as `ops(f(xs)) == 2*n + 5` or `cost(f(xs)) == Theta(n)`, is decided by the family again; 0.6.6.2 refused it as calling an unresolved name before the family ran. A claim no family takes that calls an unresolved name is still misspecified.
 - A `raises(f(x), E)` claim is proven only when nothing Python runs on the way to the `raise` can raise something else first: every statement, branch test, default of a lambda built there, argument, cause and the exception's own constructor. Bounds on numbers round outward, so a value next to the largest float is not read as fitting.
 - A `raises(...)` claim over a finite set that lists a missing value (`{-1, nan}`, `{-1, None}`) is not proven by derive; the set is swept point by point, the missing values included.
 - Derive does not prove a `raises(...)` claim at a call that passes a variable of the claim anywhere but as itself in its own place (`f(-x)`, `f(x + 10)`, `f(y, x)`), or a literal where the claim's domain binds that parameter to other values (`for x in [-5, -1]`, `f(1)`); such a claim is decided by running it. A call of literals alone keeps the domain inferred from them.
