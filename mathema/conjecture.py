@@ -15330,9 +15330,13 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
 
     def completed_at(point_args) -> bool:
         # a missing input the claim's own binding does not list: the
-        # parameter's binding, or the binding of the path that reached it
+        # parameter's binding, or the binding of the path that reached it.
+        # A value the claim's call writes (`f(nan)`) is a point the claim
+        # names, judged by it  :draft
         from ._missing_policy import keys_of
         for p, v in zip(kinds, point_args):
+            if p in written_by_the_call:
+                continue
             for q, _k, _m in keys_of({p: v}, executed_record.paths):
                 if not _lists_sentinel(cj_domain.get(q if q in cj_domain else p)):
                     return True
@@ -15423,6 +15427,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     if cj.rhs:
         literal_args.update(_literal_call_args(cj.rhs, facts.params, varied))
     literal_args = {p: v for p, v in literal_args.items() if p not in varied}
+    written_by_the_call = frozenset(literal_args)
     # a library call's defaulted parameters the claim leaves alone stay
     # at their defaults, and a pinned one at its pin: fixed values, not
     # samples, and a pin is passed on every call of f

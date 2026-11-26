@@ -24,10 +24,11 @@
 from __future__ import annotations
 
 import ast
-import builtins
 import contextvars
 import math
 from dataclasses import dataclass, field
+
+from .._raise_reading import is_original_builtin, is_original_math
 
 #: the value an expression has under float semantics: nan, or a number
 #: that is not nan (an int or a float the domain or the call gives)
@@ -50,17 +51,19 @@ def non_real_values(constants: dict, domain: dict) -> dict:
             if p not in (domain or {}) and type(v) is float and not math.isfinite(v)}
 
 
-#: the largest magnitude of a number read as one nan absorbs; past it an
-#: int does not convert to a float (`nan * 10**400` raises OverflowError)
-_LARGEST = 10 ** 300
+#: the largest magnitude of a number read as one nan absorbs, far inside
+#: the range of a float; an int past the range does not convert to a
+#: float (`nan * 10**400` raises OverflowError)
+_LARGEST = 1e300
 
 
 def _finite_number(value) -> bool:
-    """Whether `value` is an int or a float that converts to a finite
-    float of magnitude at most `_LARGEST`."""
+    """Whether `value` is an int or a float of magnitude at most
+    `_LARGEST`. An int is compared with the float bound exactly, without
+    converting it, so an int of any size is judged without overflow."""
     if type(value) is int:
         return -_LARGEST <= value <= _LARGEST
-    return type(value) is float and math.isfinite(value) and abs(value) <= _LARGEST
+    return type(value) is float and -_LARGEST <= value <= _LARGEST
 
 
 def _bounded_interval(bound) -> bool:
@@ -168,7 +171,8 @@ class FloatReading:
         value is computed from one of them; `definitions`, the opening
         assignments of single-assigned locals; `numbers`, the names that
         hold a number nan absorbs; `abs_names` and `math_names`, the
-        names that are the built-in `abs` and the `math` module.
+        names that are the built-in `abs` and the `math` module, each the
+        original (`is_original_builtin`, `is_original_math`).
     """
     values: dict
     tainted: frozenset
@@ -306,10 +310,12 @@ def _reading(fn, tree, params: list, constants: dict, domain: dict,
     local = set(params) | set(counts) | set(
         () if code is None else (*code.co_varnames, *code.co_cellvars, *code.co_freevars))
     held = getattr(fn, "__builtins__", None)
-    built = held if isinstance(held, dict) else vars(builtins)
-    abs_names = frozenset({"abs"} if "abs" not in local and "abs" not in scope
-                          and built.get("abs") is builtins.abs else ())
-    math_names = frozenset(n for n, v in scope.items() if v is math and n not in local)
+    built = vars(held) if isinstance(held, type(math)) else (held or {})
+    found_abs = scope["abs"] if "abs" in scope else built.get("abs")
+    abs_names = frozenset({"abs"} if "abs" not in local
+                          and is_original_builtin(found_abs, "abs") else ())
+    math_names = frozenset(n for n, v in scope.items() if v is math and n not in local
+                           and is_original_math(vars(math).get("fabs"), "fabs"))
     numbers = frozenset(
         [p for p in params if p not in values and not counts.get(p)
          and (_bounded_interval(domain.get(p))

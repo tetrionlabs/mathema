@@ -332,7 +332,44 @@ class _Namespace:
             of that name itself.
         """
         return isinstance(node, ast.Name) and node.id == name \
-            and self.lookup(name) is getattr(builtins, name)
+            and is_original_builtin(self.lookup(name), name)
+
+
+#: the builtins and the functions of `math` as they were when mathema was
+#: imported; an assignment over one later (`builtins.abs = ...`,
+#: `math.fabs = ...`) is never taken for the original
+_ORIGINAL_BUILTINS = dict(vars(builtins))
+_ORIGINAL_MATH = dict(vars(math))
+_ABSENT = object()
+#: CPython's flag for a class made at run time (`Py_TPFLAGS_HEAPTYPE`)
+_HEAPTYPE = 1 << 9
+
+
+def is_original_builtin(value, name: str) -> bool:
+    """Intent:
+        Whether `value` is the builtin `name` itself: the object the
+        builtins held under `name` when mathema was imported, and either a
+        function the interpreter defines in the builtins module under that
+        name or a class the interpreter defines there.
+    """
+    if value is not _ORIGINAL_BUILTINS.get(name, _ABSENT):
+        return False
+    if isinstance(value, types.BuiltinFunctionType):
+        return value.__self__ is builtins and value.__name__ == name
+    if isinstance(value, type):
+        return not value.__flags__ & _HEAPTYPE and value.__module__ == "builtins"
+    return False
+
+
+def is_original_math(value, name: str) -> bool:
+    """Intent:
+        Whether `value` is the function `name` of the `math` module itself:
+        the object `math` held under `name` when mathema was imported, a
+        function the interpreter defines in `math` under that name.
+    """
+    return (value is _ORIGINAL_MATH.get(name, _ABSENT)
+            and type(value) is types.BuiltinFunctionType
+            and value.__self__ is math and value.__name__ == name)
 
 
 def _is_numeric(kind: ValueKind) -> bool:
@@ -560,7 +597,7 @@ def _call_level(node: ast.Call, kinds: dict, ns: _Namespace):
                                     kind.least, 1 if kind.least > 0.0 else 0)
         return UNKNOWN, ANY
     called = ns.resolve(node.func)
-    if any(called is getattr(math, name) for name in _MATH_TESTS):
+    if any(is_original_math(called, name) for name in _MATH_TESTS):
         if _is_numeric(kind):
             return min(level, TOTAL if _converts_to_float(kind) else HALTS), _BOOL
         return UNKNOWN, _BOOL
@@ -875,21 +912,22 @@ def _library_kind(called, k: ValueKind) -> "ValueKind | None":  # :draft
         number known to be above zero.
     """
     above = k.sign == 1 and k.least > 0.0
-    if called is math.exp and k.magnitude <= _EXP_MOST:
-        return ValueKind(frozenset({float}), _up(math.exp(k.magnitude) * _LIBRARY_SLACK),
-                         math.exp(-k.magnitude) / _LIBRARY_SLACK, 1)
-    if any(called is known for known in (math.sin, math.cos, math.tanh)):
+    exp, sqrt, log = (_ORIGINAL_MATH[n] for n in ("exp", "sqrt", "log"))
+    if is_original_math(called, "exp") and k.magnitude <= _EXP_MOST:
+        return ValueKind(frozenset({float}), _up(exp(k.magnitude) * _LIBRARY_SLACK),
+                         exp(-k.magnitude) / _LIBRARY_SLACK, 1)
+    if any(is_original_math(called, known) for known in ("sin", "cos", "tanh")):
         return ValueKind(frozenset({float}), 1.0)
-    if called is math.atan:
+    if is_original_math(called, "atan"):
         return ValueKind(frozenset({float}), 2.0)
-    if called is math.fabs:
+    if is_original_math(called, "fabs"):
         return ValueKind(frozenset({float}), k.magnitude, k.least, 1 if k.least > 0.0 else 0)
-    if called is math.sqrt and above:
-        return ValueKind(frozenset({float}), _up(math.sqrt(k.magnitude) * _LIBRARY_SLACK),
-                         math.sqrt(k.least) / _LIBRARY_SLACK, 1)
-    if called is math.log and above:
-        return ValueKind(frozenset({float}), _up(max(abs(math.log(k.least)),
-                                                     abs(math.log(k.magnitude)))
+    if is_original_math(called, "sqrt") and above:
+        return ValueKind(frozenset({float}), _up(sqrt(k.magnitude) * _LIBRARY_SLACK),
+                         sqrt(k.least) / _LIBRARY_SLACK, 1)
+    if is_original_math(called, "log") and above:
+        return ValueKind(frozenset({float}), _up(max(abs(log(k.least)),
+                                                     abs(log(k.magnitude)))
                                                  * _LIBRARY_SLACK))
     return None
 
@@ -1151,7 +1189,7 @@ def constructor_refusal(cls: type, count: int, keywords: list) -> "str | None":
                 return (f"building a `{name}` runs a constructor written outside the "
                         f"builtins, which is not shown to be unable to raise")
             continue
-        if getattr(builtins, klass.__name__, None) is not klass \
+        if not is_original_builtin(klass, klass.__name__) \
                 or klass.__name__ not in BUILTIN_CONSTRUCTORS:
             # :draft
             return (f"building `{name}` runs the constructor of `{klass.__name__}`, "
@@ -1196,7 +1234,7 @@ def _refuses_keywords(cls: type) -> bool:  # :draft
                 return False
             continue
         return klass.__name__ in KEYWORD_REFUSING \
-            and getattr(builtins, klass.__name__, None) is klass
+            and is_original_builtin(klass, klass.__name__)
     return False
 
 
@@ -1435,7 +1473,7 @@ def read_raise_path(fn, steps: list, stmt: ast.Raise, kinds: dict) -> "ReadRaise
         # :draft
         return UnreadRaise(f"`{name}` where the function is defined is not an exception "
                            f"class")
-    group = cls is getattr(builtins, "ExceptionGroup", None) and isinstance(exc, ast.Call) \
+    group = is_original_builtin(cls, "ExceptionGroup") and isinstance(exc, ast.Call) \
         and _group_is_read(exc, kinds, ns)  # :draft
     if group:
         count, keywords, known = 2, [], True
