@@ -14022,8 +14022,11 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     f_call = LastCall()
     from .probing import parameter_defaults
     f_call.defaults = parameter_defaults(fn)
-    from ._missing_words import declared_optional_return
+    from ._missing_words import claim_states_none, declared_optional_return
     declared_return = declared_optional_return(fn)
+    # a claim stating None as a side declares the absence, as the return
+    # type would
+    states_none = claim_states_none(cj)
     # a membership whose right-hand side names a missing value asks
     # about the missing output itself, and is judged at every point
     asks_missing = _asks_missing(cj)
@@ -15217,9 +15220,10 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 else:
                     from .policy import record_introduced
                     record_introduced(dict(zip(kinds, args)))
-                    if absence_agrees(lv, rv, cj.relation):
-                        # a None the return type does not declare is no
-                        # value, though both sides are that None
+                    if absence_agrees(lv, rv, cj.relation) and not states_none:
+                        # a None neither the return type nor the claim
+                        # declares is no value, though both sides are that
+                        # None
                         checked += 1
                         cx = (f"{_point_text(args)}: "
                               f"{undeclared_none_words(fn)}")

@@ -256,6 +256,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     tally = DrawTally()
     from ._missing_words import declared_optional_return
     declared_return = declared_optional_return(fn)
+    # a claim stating None as a side declares the absence, as the return
+    # type would
+    from ._missing_words import claim_states_none
+    states_none = claim_states_none(cj)
 
     def _tag(callee, label):
         # a complex result under a real claim counts as a raise too
@@ -584,7 +588,8 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             if absence_agrees(lv, rv, cj.relation):
                 # both sides absent agree, unless f's own None is one the
                 # return type does not declare, which is no value
-                if not declared_return and _f_returned_none():
+                if not declared_return and not states_none \
+                        and _f_returned_none():
                     from ._missing_words import undeclared_none_words
                     no_value[0] = undeclared_none_words(fn)  # :draft
                     return False
@@ -730,7 +735,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                                          undeclared_none_words)
             _record_returned_none(point, lv, rv)
             if absence_agrees(lv, rv, cj.relation) and not declared_return \
-                    and _f_returned_none():
+                    and not states_none and _f_returned_none():
                 return undeclared_none_words(fn)
             if absence_agrees(lv, rv, cj.relation) or declared_return:
                 return None

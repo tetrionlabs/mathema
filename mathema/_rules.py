@@ -19,7 +19,10 @@ value  what it changed
        each read as unable to do anything else;
        a parameter annotated with a type whose name only contains a
        container word (`Settings`, `Offset`, `Playlist`) is read by
-       the body's use, never as a sequence
+       the body's use, never as a sequence;
+       a claim that states None as a compared side (`f(x) == None`)
+       declares the absence, so a None f returns from present inputs
+       is the value claimed, whatever its return type says
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could
