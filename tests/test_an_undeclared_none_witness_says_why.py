@@ -37,16 +37,21 @@ _LAWS = [
     'for k in {1, 2}, f("text", k, "add") == None',
 ]
 
+#: each law with the point its witness names: the call's own arguments
+#: for a ground claim, the swept coordinate for a claim over a set
+_POINTS = [(_LAWS[0], "literal = 'text', k = 1, how = 'add': "),
+           (_LAWS[1], "k = 1: ")]
 
-@pytest.mark.parametrize("law", _LAWS)
-def test_the_witness_of_an_undeclared_none_names_the_absence(law):
+
+@pytest.mark.parametrize("law, point", _POINTS)
+def test_the_witness_of_an_undeclared_none_names_the_absence(law, point):
     (p,) = check_conjectures(number_undeclared, [claim(law)])
     assert p.verdict == "falsified", (p.verdict, p.note)
     cx = p.counterexample or ""
     assert "None vs None" not in cx, cx
     assert "f returned None from present inputs" in cx, cx
     assert "does not declare it" in cx, cx
-    assert "how = 'add'" in cx, cx
+    assert cx.startswith(point), cx
 
 
 @pytest.mark.parametrize("law", _LAWS)
