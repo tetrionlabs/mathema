@@ -17,6 +17,12 @@ Notable changes to mathema are recorded here from its first public release onwar
 - `"{²}".format(x)` in a raise message no longer stops `check_conjectures`.
 - A claim whose call takes a remainder by zero (`f(x, 1 % 0)`) gets a row that names the argument; it no longer stops `check_conjectures`.
 - A claim whose call holds an integer of more digits than Python writes out (`f(x, 2 ** 100000)`) gets a row, with its statement as written; it no longer stops `check_conjectures`.
+- A claim comparing f's None with None, where f's return type does not declare the None, is falsified on every route with the same witness: the call, and that f returned None from present inputs which its return type does not declare. The derive route's witness had shown the two sides, `None vs None`.
+- A claim whose own call passes a number next to the largest float (`f(1e308, 1e308)`) is decided; the value filled in for a missing input there is a point of the domain the literal gives.
+- `mathema check --format json` and `--format compact` write a witness value JSON has no spelling for (a dataclass instance from `L[Model]`) as its text.
+- A binding to a module's value rather than a function (`let rules = pkg.mod.RULES`) is refused with a note naming the value's type; the module has that attribute, and the note says so.
+- A parameter annotated with a type whose name only contains a container word (`Settings`, `Offset`, `Playlist`) is read by how the body uses it. A container named by its type (`list[float]`, `Sequence[int]`, `npt.NDArray`, `frozenset[str]`, a `FloatArray` alias) is a sequence as before.
+- A method that calls another method through its receiver (`self._g(x)`, `cls._make(x)` in a classmethod) lists that method among its dependencies, as the method its defining class resolves the name to (its own or an inherited one). Its record goes stale when that method changes, and the call graph (`centrality`, badges) carries the edge. A subclass override may change what runs at a call through `self`.
 
 ## 0.6.6.2
 
