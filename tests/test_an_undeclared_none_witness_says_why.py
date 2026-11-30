@@ -37,10 +37,13 @@ _LAWS = [
     'for k in {1, 2}, f("text", k, "add") == None',
 ]
 
-#: each law with the point its witness names: the call's own arguments
-#: for a ground claim, the swept coordinate for a claim over a set
-_POINTS = [(_LAWS[0], "literal = 'text', k = 1, how = 'add': "),
-           (_LAWS[1], "k = 1: ")]
+#: claims that state no None, each with how its witness opens: the
+#: claim's own calls for a ground claim, the point run for a claim over
+#: a set
+_POINTS = [('f("text", 1, "add") == f("text", 2, "add")',
+            "f('text', 1, 'add'), f('text', 2, 'add'): "),
+           ('for k in {1, 2}, f("text", k, "add") == f("text", 3, "add")',
+            "literal = 'text', k = ")]
 
 
 @pytest.mark.parametrize("law, point", _POINTS)
