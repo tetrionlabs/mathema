@@ -9669,7 +9669,9 @@ def _fill_value(bound):
     elif math.isinf(lo):
         point = hi - 1.0
     else:
-        point = (lo + hi) / 2.0
+        # halves added, so two ends near the largest float give their
+        # middle, never the overflow of their sum
+        point = lo / 2.0 + hi / 2.0
     if integral:
         point = float(math.floor(point))
         for candidate in (point, point + 1.0, lo, hi):
@@ -12970,12 +12972,48 @@ def _names_in_words(names: list) -> str:
     return ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def _binding_failure(name: str, ref: str, called: bool) -> str:
+def _bound_value(ref: str):
+    """Intent:
+        The module value a dotted `ref` names when it names one that is
+        not a function (`pkg.mod.RULES`, a tuple), else None.
+    """
+    from .targets import _prefix_walk
+    try:
+        walked = _prefix_walk(ref, ".")
+    except Exception:
+        return None
+    if walked is None or walked[2] is None or callable(walked[2]) \
+            or inspect.ismodule(walked[2]):
+        return None
+    return walked[2]
+
+
+def _bound_value_words(ref: str) -> "str | None":
+    """Intent:
+        `pkg.mod.RULES, a tuple value, not a function` when `ref` names
+        a module value that is not a function, else None.
+    """
+    value = _bound_value(ref)
+    if value is None:
+        return None
+    return f"{ref}, a {type(value).__name__} value, not a function"  # :draft
+
+
+def _binding_failure(name: str, ref: str, called: bool,
+                     used: bool = False) -> str:
     """Intent:
         The sentence saying why the explicit binding `name = ref` named
-        no function, with its fix.
+        no function, with its fix. `called` is whether the statement
+        calls `name`, `used` whether it names it at all.
     """
     import importlib
+    value = _bound_value_words(ref)
+    if value is not None:
+        fix = ("A binding names a function: write the value into the "
+               "claim, or bind a function that gives it." if called or used
+               else f"Fix the path, or remove the binding (the statement "
+                    f"does not use {name}).")  # :draft
+        return f"{name} is bound to {value}. {fix}"
     module, _, attr = ref.rpartition(".")
     try:
         importlib.import_module(module or ref)
@@ -13017,9 +13055,12 @@ def _unresolved_bound_message(cj, fn, unresolved: list) -> str:
             f"{'them' if many else 'it'}:" + (" " if many else "\n")
             + f"funcs={{{binds}}}")
         short.append(f"{names} {'are' if many else 'is'} not defined")
+    used = _names_in_claim(cj)
     for n, ref in explicit.items():
-        sentences.append(_binding_failure(n, ref, n in called))
-        short.append(f"{n} is bound to {ref}, which does not resolve")
+        sentences.append(_binding_failure(n, ref, n in called, n in used))
+        value = _bound_value_words(ref)
+        short.append(f"{n} is bound to {value}" if value is not None
+                     else f"{n} is bound to {ref}, which does not resolve")
     if explicit:
         title = "claim has a binding that does not resolve"
     else:
