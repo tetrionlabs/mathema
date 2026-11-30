@@ -1429,6 +1429,99 @@ def _locate(dep: dict, obj: object, kind: str) -> None:
         dep["line"] = line
 
 
+def _add_function_form(dep: dict, obj) -> None:
+    """Intent:
+        Set, in place, the callee function `obj`'s current `form`, its
+        `reaches`, its `chain` and, for a body that arrived as KOINE,
+        its `provenance` on its dependency entry `dep`, when its facts
+        can be read.
+    """
+    callee_facts = quiet_facts(obj)
+    if callee_facts is None:
+        return
+    dep["form"] = callee_facts.form
+    dep["reaches"] = dependency_reach(obj)
+    dep["chain"] = chain_summary(dep)
+    from .koine.facts import provenance
+    body = provenance(callee_facts)
+    if body:
+        dep["provenance"] = body
+
+
+def _defining_class(fn) -> "type | None":
+    """Intent:
+        The class whose body defines the method `fn`, found by walking
+        its qualified name from its module (`A.f` to `A`, `A.B.f` to
+        `A.B`), or None for a function defined at module level or
+        inside another function, or one the walk does not lead back to.
+    """
+    parts = (getattr(fn, "__qualname__", "") or "").split(".")[:-1]
+    if not parts or "<locals>" in parts:
+        return None
+    obj: object = module_scope(fn).get(parts[0])
+    for part in parts[1:]:
+        obj = inspect.getattr_static(obj, part, None)
+    if not inspect.isclass(obj):
+        return None
+    own = inspect.getattr_static(obj, getattr(fn, "__name__", ""), None)
+    own = getattr(own, "__func__", own)
+    return obj if own is getattr(fn, "__func__", fn) else None
+
+
+def _receiver_callees(fn) -> list[tuple[str, object]]:
+    """Intent:
+        The methods a method `fn` calls through its receiver, its first
+        parameter (`self._g(x)`, `cls._make(x)` in a classmethod), as
+        `(spelling, function)` pairs sorted by spelling: each attribute
+        called on the receiver that its defining class resolves
+        statically to a function (its own, or one it inherits), a
+        static or class method read as its function. Empty for a
+        static method, a function that is no method, a receiver the
+        body rebinds or shadows, and a body that cannot be read.
+
+    Notes:
+        A call through the receiver dispatches at run time, so a
+        subclass that overrides the method changes what runs; the
+        method named is the one the defining class resolves the name to.
+    """
+    from .analysis import foreign_body, get_tree
+    if foreign_body(fn):
+        return []
+    cls = _defining_class(fn)
+    if cls is None or isinstance(
+            inspect.getattr_static(cls, fn.__name__, None), staticmethod):
+        return []
+    try:
+        _src, fdef = get_tree(fn)
+    except Exception:
+        return []
+    params = [*fdef.args.posonlyargs, *fdef.args.args]
+    if not params:
+        return []
+    receiver = params[0].arg
+    for node in ast.walk(fdef):
+        if isinstance(node, ast.Name) and node.id == receiver \
+                and not isinstance(node.ctx, ast.Load):
+            return []
+        if isinstance(node, ast.arg) and node is not params[0] \
+                and node.arg == receiver:
+            return []
+    found: dict = {}
+    for node in ast.walk(fdef):
+        if not (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == receiver
+                and not node.func.attr.startswith("__")):
+            continue
+        target = inspect.getattr_static(cls, node.func.attr, None)
+        if isinstance(target, (staticmethod, classmethod)):
+            target = target.__func__
+        if inspect.isfunction(target):
+            found.setdefault(f"{receiver}.{node.func.attr}", target)
+    return sorted(found.items())
+
+
 def function_dependencies(fn: Callable[..., Any], facts: Facts | None = None) -> list[dict]:
     """One-deep dependency records for the verified spec: every callee
     this function references (sibling functions, classes, modules,
@@ -1441,7 +1534,10 @@ def function_dependencies(fn: Callable[..., Any], facts: Facts | None = None) ->
     this function was adjudicated, and, for a callee whose body arrived
     as KOINE, its body `provenance`. A function reached through a
     referenced module (`lib.g(x)`) is recorded as its own callee beside
-    the module. One level deep is enough by
+    the module. A method's call through its receiver (`self._g(x)`,
+    `cls._make(x)`) is recorded as the method its defining class
+    resolves the name to statically; a subclass override may change
+    what runs. One level deep is enough by
     design: freshness composes, an unchanged callee form means that
     callee's own claims still stand."""
     return _dependencies(fn, facts, chains=True)
@@ -1510,18 +1606,21 @@ def _dependencies(fn: Callable[..., Any], facts: Facts | None,
                 dep["reaches"] = class_reach(obj)
                 dep["chain"] = chain_summary(dep)
         if chains and kind == "function":
-            callee_facts = quiet_facts(obj)
-            if callee_facts is not None:
-                dep["form"] = callee_facts.form
-                dep["reaches"] = dependency_reach(obj)
-                dep["chain"] = chain_summary(dep)
-                from .koine.facts import provenance
-                body = provenance(callee_facts)
-                if body:
-                    dep["provenance"] = body
+            _add_function_form(dep, obj)
         out.append(dep)
         if kind == "module":
             out.extend(_module_attribute_callees(fn, name, obj, chains))
+    listed_keys = {d.get("key") for d in out}
+    for name, obj in _receiver_callees(fn):
+        key = f"{obj.__module__}.{obj.__qualname__}"
+        if key in listed_keys:
+            continue
+        listed_keys.add(key)
+        dep = {"name": name, "kind": "function", "key": key}
+        if chains:
+            _locate(dep, obj, "function")
+            _add_function_form(dep, obj)
+        out.append(dep)
     try:
         sig = callable_signature(fn)
     except (TypeError, ValueError):
