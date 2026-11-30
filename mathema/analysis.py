@@ -34,6 +34,23 @@ _MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "update",
              "add", "discard", "sort", "reverse", "setdefault", "write",
              "writelines", "popitem"}
 _SEQ_HINTS = ("list", "sequence", "iterable", "tuple", "ndarray", "array", "set")
+#: container type names beyond the plain hints: the compound spellings of
+#: `typing`, `collections.abc` and `numpy.typing`
+_SEQ_NAMES = frozenset({"frozenset", "abstractset", "mutableset",
+                        "mutablesequence", "arraylike"})
+
+
+def _names_a_container(text: str) -> bool:
+    """Intent:
+        Whether a lowercased annotation text names a container type:
+        an identifier in it is a sequence hint (`list`, `set`,
+        `sequence`, ...), a compound container name (`frozenset`,
+        `mutablesequence`, `arraylike`), or ends with `array`
+        (`ndarray`, a `floatarray` alias). A name that only contains a
+        hint (`settings`, `playlist`, `offset`) names none.
+    """
+    return any(t in _SEQ_HINTS or t in _SEQ_NAMES or t.endswith("array")
+               for t in re.findall(r"[a-z_][a-z0-9_]*", text))
 # a bare parameter turned into an array by one of these calls, or read
 # through one of these array attributes, is sequence-like even without an
 # annotation (`np.asarray(x).shape[0]`, `len(np.asarray(x))`): the array
@@ -499,7 +516,7 @@ def annotation_kind(text: str) -> "str | None":
     if head in ("dict", "mapping", "mutablemapping", "ordereddict",
                 "defaultdict", "counter") or "mapping" in head:
         return "dict"
-    if any(h in head for h in _SEQ_HINTS):
+    if _names_a_container(head):
         return "sequence"
     if a.startswith("str"):
         return "string"
@@ -511,7 +528,7 @@ def annotation_kind(text: str) -> "str | None":
         return "complex"
     if a.startswith(("float", "real", "number")):
         return "scalar"
-    if any(h in a for h in _SEQ_HINTS):
+    if _names_a_container(a):
         # a container anywhere deeper in the annotation
         # (Optional[list[float]], Union[list, ...]) still reads as a
         # sequence
@@ -618,7 +635,7 @@ def finite_annotation_domains(fn) -> dict:
 def _returns_kind(fdef: ast.FunctionDef) -> str:
     if fdef.returns is not None:
         a = _annotation_base(ast.unparse(fdef.returns).lower())
-        if any(h in a for h in _SEQ_HINTS):
+        if _names_a_container(a):
             return "sequence"
         if a.startswith("bool"):
             return "bool"
