@@ -258,12 +258,13 @@ def _format_check(rows: list[dict], fmt: str) -> str:
 
     if fmt == "compact":
         # the adjudication agent shape: stance/source/gates per row,
-        # counterexample present iff refuted, blocked_by iff blocked
+        # counterexample present iff refuted, blocked_by iff blocked; a
+        # witness value JSON has no spelling for is written as its text
         import json
         payload = [{"key": r["name"], "passed": not r["problems"],
                     "problems": r["problems"], "claims": r["claim_rows"]}
                    for r in rows]
-        return json.dumps(payload, separators=(",", ":"))
+        return json.dumps(payload, separators=(",", ":"), default=str)
     if fmt == "json":
         import json
         totals = {"functions": len(rows),
@@ -275,7 +276,8 @@ def _format_check(rows: list[dict], fmt: str) -> str:
                 for r in rows]
         return json.dumps({"tool": "mathema", "version": __version__,
                            "CDD_spec_version": SPEC_VERSION,
-                           "functions": slim, "totals": totals}, indent=1)
+                           "functions": slim, "totals": totals}, indent=1,
+                          default=str)
     if fmt == "junit":
         import xml.sax.saxutils as sx
         cases = []
