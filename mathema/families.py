@@ -27,7 +27,9 @@ as absent.
 from __future__ import annotations
 
 import functools
+import os
 import re
+import sys
 import warnings
 from importlib.metadata import entry_points
 from typing import Callable, Protocol, runtime_checkable
@@ -60,8 +62,9 @@ class ClaimFamily(Protocol):
     stated with (`in` in `steps(f(x)) in Order(1)`); a claim named for
     the family and stated with one of them reaches it. Both are read
     once, when the family is registered or first asked, as sets of
-    names (`supplied_names`, `declared_relations`); a declaration that
-    is not one supplies nothing, with a warning."""  # :draft
+    names (`supplied_names`, `declared_relations`), a dict declaring
+    its keys; a declaration that is not one, or that raises when read,
+    supplies nothing, with a warning."""  # :draft
 
     def can_handle(self, fn, facts, claim_name: str) -> bool:
         """Whether this family recognizes `fn`'s body shape, the
@@ -86,23 +89,51 @@ class ClaimFamily(Protocol):
 _DECLARED: dict = {}
 
 
-def _set_of_names(value, family, field: str) -> frozenset:
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def _caller_stacklevel() -> int:
     """Intent:
-        A family's declaration `field` as a set of names: none for no
-        declaration, one for a single name, and none, with a warning,
-        for a value that is not names.
+        The `stacklevel` that attributes a warning, issued by the
+        function calling this one, to the first frame outside mathema;
+        the immediate caller when every frame is inside it.
     """
-    if value is None:
-        return frozenset()
-    if isinstance(value, str):
-        return frozenset({value})
+    frame, level = sys._getframe(1), 1
+    while frame is not None:
+        if not os.path.abspath(frame.f_code.co_filename).startswith(_PACKAGE_DIR):
+            return level
+        frame, level = frame.f_back, level + 1
+    return 2
+
+
+def _set_of_names(family, field: str) -> frozenset:
+    """Intent:
+        `family`'s declaration `field` as a set of names: none for no
+        declaration, one for a single name, its keys for a dict, and
+        none, with a warning, for a value that is not names or that
+        raises when read.
+    """
     try:
-        items = list(value)
-    except TypeError:
-        items = None
-    if items is None or not all(isinstance(n, str) for n in items):
-        warnings.warn(f"mathema: claim family {family!r} declares {field} {value!r}, "  # :draft
-                      f"which is not a set of names, so it supplies none", stacklevel=3)
+        value = getattr(family, field, None)
+        if value is None:
+            return frozenset()
+        if isinstance(value, str):
+            return frozenset({value})
+        try:
+            items = list(value)
+        except TypeError:
+            items = None
+    except Exception as e:
+        warnings.warn(f"mathema: claim family {family!r} raised {e!r} when its {field} "  # :draft
+                      "was read, so it supplies none", stacklevel=_caller_stacklevel())
+        return frozenset()
+    bad = [n for n in items if not isinstance(n, str)] if items is not None else None
+    if bad is None or bad:
+        shown = items if items is not None and iter(value) is value else value
+        which = f" ({bad[0]!r} is not a name)" if bad else ""
+        warnings.warn(f"mathema: claim family {family!r} declares {field} {shown!r}, "  # :draft
+                      f"which is not a set of names{which}, so it supplies none",
+                      stacklevel=_caller_stacklevel())
         return frozenset()
     return frozenset(items)
 
@@ -111,15 +142,14 @@ def _declarations(family) -> tuple:
     """Intent:
         `(supplied names, declared relations)` of `family`, read from its
         `supplied_names` and `relations` the first time and kept, so a
-        declaration read from an iterator gives the same sets every time.
+        declaration read from an iterator gives the same sets every time,
+        however often the family is registered or asked.
     """
     if family is None:
         return frozenset(), frozenset()
     kept = _DECLARED.get(id(family))
     if kept is None or kept[0] is not family:
-        names = _set_of_names(getattr(family, "supplied_names", None), family, "supplied_names")
-        relations = _set_of_names(getattr(family, "relations", None), family, "relations")
-        kept = (family, names, relations)
+        kept = (family, _set_of_names(family, "supplied_names"), _set_of_names(family, "relations"))
         _DECLARED[id(family)] = kept
     return kept[1], kept[2]
 
@@ -182,7 +212,6 @@ def register(name: str, family: ClaimFamily) -> None:
     itself. Re-registering the same name replaces the previous entry
     (used by tests to substitute a family for the duration of a test).
     The family's declarations are read here (`_declarations`)."""
-    _DECLARED.pop(id(family), None)
     _declarations(family)
     _REGISTRY[name] = family
 
@@ -213,14 +242,16 @@ def _discovered_external() -> dict[str, ClaimFamily]:
         if ep.name in _LOADED:
             continue
         try:
-            _LOADED[ep.name] = ep.load()
-            _declarations(_LOADED[ep.name])
+            family = ep.load()
         except Exception as e:
             if (ep.name, ep.value) not in _WARNED:
                 _WARNED.add((ep.name, ep.value))
                 warnings.warn(f"mathema: claim family {ep.value!r} registered "
                               f"under {ep.name!r} failed to load ({e!r}), "
                               "skipping it until it loads", stacklevel=2)
+            continue
+        _declarations(family)
+        _LOADED[ep.name] = family
     return dict(_LOADED)
 
 
