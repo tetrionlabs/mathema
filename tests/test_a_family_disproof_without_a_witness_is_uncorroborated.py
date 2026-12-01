@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""A family's disproof that names no witness is read inside a check as
+every disproof no run of the code reproduced: undecided, marked
+uncorroborated, its reason that the family gave no witness. It is not a
+fault of the family's package, and the check carries on."""
+import pytest
+
+from mathema import families
+from mathema.claim_families import SafetyFamily
+from mathema.conjecture import check_conjectures, claim
+from mathema.symbolic import ProofResult
+
+
+def reciprocal(x: float) -> float:
+    return 1.0 / (x - 2.0)
+
+
+def _disproves(fn, facts, lhs, rhs, rel, domain=None, tolerance=None):
+    return ProofResult("disproven", sketch="the stand-in says it breaks")
+
+
+_disproves.__module__ = "brokenpkg.family"
+
+
+@pytest.fixture
+def disproving_family():
+    families.register("is_pkg_safe", SafetyFamily("is_pkg_safe", derive=_disproves))
+    try:
+        yield
+    finally:
+        families._REGISTRY.pop("is_pkg_safe", None)
+
+
+def test_a_safety_disproof_without_a_witness_is_uncorroborated(disproving_family):
+    rows = {p.name: p for p in check_conjectures(reciprocal, [
+        claim("for x in [1, 5], is_pkg_safe(x)", name="is_pkg_safe[x]", route="best"),
+        claim("for x in [1, 2], x >= 1", name="ordinary")])}
+    p = rows["is_pkg_safe[x]"]
+    assert p.verdict == "unknown", p.note
+    assert p.meta.get("mathema.corroboration") == "uncorroborated", p.meta
+    assert p.meta.get("mathema.corroboration_reason") == "the family gave no witness", p.meta
+    assert "mathema.package_raised" not in p.meta, p.meta
+    assert rows["ordinary"].verdict == "proven", rows["ordinary"].note
