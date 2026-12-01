@@ -420,11 +420,60 @@ def _top_level_split(text: str, sep: str) -> list[str]:
     return parts
 
 
-def _param_kinds(fdef: ast.FunctionDef, params: list[str]) -> dict[str, str]:
+def _resolved_annotations(fn, params: list[str]) -> dict[str, str]:
+    """Intent:
+        `{param: text}` for each parameter whose annotation resolves at
+        run time (`typing.get_type_hints`), as the lowercased text of
+        the type it names: an alias `IntList = list[int]` as
+        `list[int]`, `Optional[IntList]` as `optional[list[int]]`. A
+        class that subclasses a list, tuple, set or frozenset, a named
+        tuple aside, reads as `list`. Empty when the hints cannot be
+        resolved.
+    """
+    import typing
+
+    from ._annotation_text import annotation_text
+    try:
+        hints = typing.get_type_hints(fn)
+    except Exception:
+        return {}
+    out: dict[str, str] = {}
+    for p in params:
+        hint = hints.get(p)
+        if hint is None:
+            continue
+        if inspect.isclass(hint) and issubclass(
+                hint, (list, tuple, set, frozenset)) \
+                and not hasattr(hint, "_fields"):
+            out[p] = "list"
+            continue
+        if typing.get_origin(hint) is typing.Literal:
+            out[p] = "literal[" + ", ".join(
+                repr(v) for v in typing.get_args(hint)) + "]"
+            continue
+        try:
+            out[p] = annotation_text(hint).lower()
+        except Exception:
+            continue
+    return out
+
+
+#: an annotation written as a bare name, or a name in an `Optional[...]`
+#: or `X | None`: the spellings an alias is written in
+_ALIAS_SPELLING = re.compile(
+    r"['\"]?(optional\[)?[a-z_][a-z0-9_.]*\]?( *\| *none)?['\"]?")
+
+
+def _param_kinds(fdef: ast.FunctionDef, params: list[str],
+                 resolved: "dict[str, str] | None" = None) -> dict[str, str]:
     kinds: dict[str, str] = {}
     ann = {a.arg: ast.unparse(a.annotation).lower()
            for a in [*fdef.args.posonlyargs, *fdef.args.args, *fdef.args.kwonlyargs]
            if a.annotation is not None}
+    # a name, an alias or a class, is read as the type it resolves to
+    for p, text in list(ann.items()):
+        if (resolved or {}).get(p) and _ALIAS_SPELLING.fullmatch(text):
+            ann[p] = resolved[p]
     iterated: set[str] = set()
     arithmetic: set[str] = set()
     mapping: set[str] = set()
@@ -499,6 +548,33 @@ def _param_kinds(fdef: ast.FunctionDef, params: list[str]) -> dict[str, str]:
     return kinds
 
 
+#: the scalar kinds a type's own name states, each as the whole name:
+#: `int`, `int64`, `integer`; `float32`, `floating`, `real`, `number`
+_SCALAR_NAMES = (("string", re.compile(r"str(ing)?_?")),
+                 ("bool", re.compile(r"bool(ean)?_?")),
+                 ("int", re.compile(r"int(\d+|eger)?_?")),
+                 ("complex", re.compile(r"complex(\d+)?_?")),
+                 ("scalar", re.compile(r"float(\d+|ing)?_?|real|number")))
+
+
+def _scalar_kind(a: str) -> "str | None":
+    """Intent:
+        The scalar kind the leading type name of an annotation's
+        lowercased text states (`int64` is "int", `float` "scalar"),
+        when that whole name is a scalar type's: a name that only starts
+        with one (`intlist`, `floatlist`, `strset`) states none. Every
+        type of the `numbers` module is "scalar".
+    """
+    m = re.match(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*", a)
+    name = m.group(0) if m else ""
+    if name.startswith("numbers."):
+        return "scalar"
+    for kind, pattern in _SCALAR_NAMES:
+        if pattern.fullmatch(name):
+            return kind
+    return None
+
+
 def annotation_kind(text: str) -> "str | None":
     """Intent:
         The parameter kind an annotation's lowercased source text states
@@ -518,16 +594,9 @@ def annotation_kind(text: str) -> "str | None":
         return "dict"
     if _names_a_container(head):
         return "sequence"
-    if a.startswith("str"):
-        return "string"
-    if a.startswith("bool"):
-        return "bool"
-    if a.startswith("int"):
-        return "int"
-    if a.startswith("complex"):
-        return "complex"
-    if a.startswith(("float", "real", "number")):
-        return "scalar"
+    scalar = _scalar_kind(a)
+    if scalar is not None:
+        return scalar
     if _names_a_container(a):
         # a container anywhere deeper in the annotation
         # (Optional[list[float]], Union[list, ...]) still reads as a
@@ -1265,7 +1334,8 @@ def _python_facts(fn: Callable[..., Any]) -> Facts:
     from .runtime_types import (detect_parameters, promotions,
                                 undrawable_parameters, usage_hints,
                                 with_unsupported)
-    param_kinds = _param_kinds(fdef, params)
+    param_kinds = _param_kinds(fdef, params,
+                               _resolved_annotations(fn, params))
     detected = detect_parameters(fn)
     undrawable = undrawable_parameters(fn, detected)
     for p in undrawable:
