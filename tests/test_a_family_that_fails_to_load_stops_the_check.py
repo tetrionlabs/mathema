@@ -99,6 +99,9 @@ def test_check_stops_with_one_import_error_and_runs_no_claim(broken):
     _names_everything(str(raised.value))
     assert CALLS["n"] == 0
     assert broken.loads == 1
+    with pytest.raises(ImportError):
+        check_conjectures(gain, claims[:1])
+    assert broken.loads == 2
 
 
 def test_families_outside_a_check_still_skips_it(broken):

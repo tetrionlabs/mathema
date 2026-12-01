@@ -3,8 +3,6 @@
 """A package is named by the distribution that registered its entry
 point, whether its family failed to load or raised once loaded, and
 whatever its modules are called."""
-import contextlib
-
 import pytest
 
 from mathema import families
@@ -66,12 +64,19 @@ def entry_point(monkeypatch):
 COST = "for x in [1, 5], cost(f(x)) >= 0"
 
 
-@pytest.mark.parametrize("loads", [True, False], ids=["raised", "failed-load"])
-def test_the_note_names_the_distribution(entry_point, loads):
-    entry_point(loads)
-    with pytest.warns(UserWarning) if not loads else contextlib.nullcontext():
-        (p,) = check_conjectures(gain, [claim(COST, name="cost")])
+def test_the_note_names_the_distribution(entry_point):
+    entry_point(True)
+    (p,) = check_conjectures(gain, [claim(COST, name="cost")])
     assert p.verdict == "skipped", p.note
     assert "broken-distribution" in p.note, p.note
     assert "brokenmods" not in p.note.replace("broken-distribution", ""), p.note
 
+
+def test_a_failed_load_names_the_distribution(entry_point):
+    entry_point(False)
+    with pytest.raises(ImportError) as raised:
+        check_conjectures(gain, [claim(COST, name="cost")])
+    said = str(raised.value)
+    assert "broken-distribution" in said, said
+    assert "brokenmods" not in said.replace("broken-distribution", "").replace(
+        "'brokenmods.family:FAMILY'", ""), said

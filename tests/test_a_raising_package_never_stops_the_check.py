@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """Code a package contributes is called at a boundary: its family's
-`can_handle`, its `routes()`, each route it offers and the load of its
-entry point. An exception raised there gives the claim that reached it a
-row, `skipped` (load, `can_handle`, `routes()`) or `unknown` (a route),
-whose note names the package and the exception's type. It never ends the
-check, and never reads as `holds` or `falsified`. The other claims in
+`can_handle`, its `routes()` and each route it offers. An exception
+raised there gives the claim that reached it a row, `skipped`
+(`can_handle`, `routes()`) or `unknown` (a route), whose note names the
+package and the exception's type. It never ends the check, and never
+reads as `holds` or `falsified`. The other claims in
 the same check, and the other families, keep their verdicts. The
 wall-clock expiry, and the `TimeoutError` it becomes, still end the
 check as before."""
@@ -129,54 +129,6 @@ def test_the_other_claims_and_families_keep_their_verdicts(register, where, rout
     for name in ("ordinary", "steps[Order(1)]"):
         assert (rows[name].verdict, rows[name].route) == \
             (alone[name].verdict, alone[name].route), rows[name].note
-
-
-class _EntryPoint:
-    """An entry point registered as `cost` whose load raises."""
-
-    name = "cost"
-    value = "brokenpkg.family:FAMILY"
-    group = families.FAMILY_GROUP
-
-    class dist:
-        name = "brokenpkg"
-        metadata = {"Name": "brokenpkg"}
-
-    def load(self):
-        raise ImportError("brokenpkg needs a module that is not installed")
-
-
-@pytest.fixture
-def broken_entry_point(monkeypatch):
-    real = families.entry_points
-
-    def entry_points(**kwargs):
-        if kwargs.get("group") == families.FAMILY_GROUP:
-            return [_EntryPoint()]
-        return real(**kwargs)
-
-    monkeypatch.setattr(families, "entry_points", entry_points)
-    families._reset_discovery()
-    yield
-    monkeypatch.undo()
-    families._reset_discovery()
-
-
-def test_a_family_that_fails_to_load_skips_the_claims_that_call_it(broken_entry_point):
-    with pytest.warns(UserWarning, match="failed to load"):
-        rows = _rows(claim(COST, name="cost"), claim(ORDINARY, name="ordinary"))
-    p = rows["cost"]
-    assert p.verdict == "skipped", p.note
-    assert "brokenpkg" in p.note and "ImportError" in p.note, p.note
-    assert rows["ordinary"].verdict in ("proven", "holds"), rows["ordinary"].note
-
-
-def test_a_claim_named_for_a_family_that_fails_to_load_is_skipped(broken_entry_point):
-    with pytest.warns(UserWarning, match="failed to load"):
-        rows = _rows(claim(ORDINARY, name="cost"))
-    assert rows["cost"].verdict == "skipped", rows["cost"].note
-    assert "brokenpkg" in rows["cost"].note and "ImportError" in rows["cost"].note, \
-        rows["cost"].note
 
 
 @pytest.mark.parametrize("error", [_timeout._WallClockExpired("expired"),
