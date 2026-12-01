@@ -5682,7 +5682,10 @@ def check_conjectures(fn, conjectures: list[Conjecture],
     Raises:
         InvalidDomain: a function-level or `MATHEMA_PSEUDO_INFINITY`
             value that `let |inf| be` would refuse.
+        ImportError: a registered claim family's package fails to load
+            (`families._require_every_family`), before any claim runs.
     """
+    families._require_every_family()
     from .probing import resolve_trials_downscale
     trials_scale = resolve_trials_downscale(trials_downscale, trials_scale)
     from ._instance_callable import read_through
@@ -5730,11 +5733,10 @@ def check_conjectures(fn, conjectures: list[Conjecture],
     # read; a nested check (a chain's links) keeps the outer ones too
     stated_token = STATED.set((*STATED.get(), *built))
     try:
-        with families._loads_tried_once():
-            out = _check_built(fn, built, values, stated, gates, scalar_empty,
-                               fn_mats, runtime_mats, domain, trials,
-                               trials_scale, facts, extensive, known_premises,
-                               float_companions, pseudo_infinity)
+        out = _check_built(fn, built, values, stated, gates, scalar_empty,
+                           fn_mats, runtime_mats, domain, trials,
+                           trials_scale, facts, extensive, known_premises,
+                           float_companions, pseudo_infinity)
         return _stamp_language_definitions(
             out + [_adjudicate_domain_relation(c, fn) for c in between], built, fn)
     finally:
@@ -6234,7 +6236,7 @@ def _package_raised_row(cj, raised) -> "Probe":
     """Intent:
         The row of a claim whose adjudication reached a package's code
         that raised: `unknown` when a route raised, `skipped` when the
-        package's load, `can_handle` or `routes()` did, the note naming
+        package's `can_handle` or `routes()` did, the note naming
         the package, the call and the exception, and never a verdict on
         the claim itself. When the function under check raised while the
         package's code ran it (`by_function`), the row is `unknown` and
@@ -6250,8 +6252,7 @@ def _package_raised_row(cj, raised) -> "Probe":
                   "mathema.function_raised": {"package": raised.package,  # :draft
                                               "call": raised.call,
                                               "error": type(error).__name__}})
-    where = {"load": "loading its claim family",
-             "can_handle": "its claim family's can_handle()",
+    where = {"can_handle": "its claim family's can_handle()",
              "routes": "its claim family's routes()",
              "suggest_targets": "its claim family's suggest_targets()",
              "route": "a route of its claim family",
@@ -6266,28 +6267,6 @@ def _package_raised_row(cj, raised) -> "Probe":
               "mathema.package_raised": {"package": raised.package,  # :draft
                                          "call": raised.call,
                                          "error": type(error).__name__}})
-
-
-def _raise_failed_load(cj) -> None:
-    """Intent:
-        Nothing, unless a family whose package failed to load
-        (`families._load_failures`) would have been offered the claim
-        had it loaded: the claim's base name or its relation names it,
-        as `_claim_family` dispatches, and the claim does not bind that
-        name itself.
-
-    Raises:
-        families._PackageRaised: that family's package, with the
-            exception its load raised.
-    """
-    failed = families._load_failures()
-    if not failed:
-        return
-    own = _own_bindings(cj)
-    for name in (families.claim_base_name(cj.name), cj.relation):
-        if name in failed and name not in own:
-            package, error = failed[name]
-            raise families._PackageRaised(package, "load", error)
 
 
 def _unrepeatable(row, witness: str):
@@ -7127,7 +7106,6 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             # probe:algorithmic half, a plain route="probe" claim on a
             # family-owned name reaches the family's own empirical
             # technique rather than the generic sampling loop
-            _raise_failed_load(cj)
             ctx.family = _claim_family(cj, fn, facts)
             from . import _premises
             from .types import shapes_from_signature

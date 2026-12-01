@@ -182,7 +182,7 @@ class _PackageRaised(BaseException):
         Raised in place of an exception that code a package contributed
         raised when mathema called it: `package` is the distribution (or
         top-level module) the code came from, `call` the call that
-        raised (`load`, `can_handle`, `routes` or `route`) and `error`
+        raised (`can_handle`, `routes` or `route`, say) and `error`
         the exception itself. With `by_function`, the exception was
         raised by the function under check while the package's code ran
         it, not by the package's own code.
@@ -536,28 +536,6 @@ def _call_derive(route: Callable, /, *args, **kwargs):
     return _contract(route, _proof_or_none, call_route(route, *args, **kwargs))
 
 
-#: set while one check runs: the entry points whose load failed in it,
-#: which the rest of the check does not try again
-_FAILED_IN_CHECK = contextvars.ContextVar("mathema_failed_in_check", default=None)
-
-
-@contextlib.contextmanager
-def _loads_tried_once():
-    """Intent:
-        Inside, an entry point whose load fails is not tried again until
-        the outermost `_loads_tried_once` ends; outside one, a failed load
-        is tried again on every call (`_discovered_external`).
-    """
-    if _FAILED_IN_CHECK.get() is not None:
-        yield
-        return
-    token = _FAILED_IN_CHECK.set(set())
-    try:
-        yield
-    finally:
-        _FAILED_IN_CHECK.reset(token)
-
-
 def _attribute(family, field: str, default=None):
     """Intent:
         `getattr(family, field, default)`, read at the package boundary
@@ -707,11 +685,11 @@ _LOADED: dict[str, ClaimFamily] = {}
 #: the entry points whose failed load has been warned about
 _WARNED: set = set()
 #: the external families whose last load raised, by entry-point name:
-#: (package, exception)
+#: (package, entry point value, exception)
 _LOAD_FAILED: dict = {}
 
 
-def _discovered_external() -> dict[str, ClaimFamily]:
+def _discovered_external(warn: bool = True) -> dict[str, ClaimFamily]:
     """Intent:
         Every external family that loads, by entry-point name. An entry
         point is loaded on the first call that needs it and kept once it
@@ -719,20 +697,16 @@ def _discovered_external() -> dict[str, ClaimFamily]:
         warning (once per entry point) and tried again on the next, so a
         family that could not import yet, because the module importing
         it was still being imported, is read as soon as it can be.
-        Inside a check (`_loads_tried_once`) a failed load is not tried
-        again until the check ends.
+        Without `warn`, a failed load is recorded and not warned about.
     """
-    held = _FAILED_IN_CHECK.get()
     for ep in _entry_points():
-        if ep.name in _LOADED or (held is not None and ep.name in held):
+        if ep.name in _LOADED:
             continue
         try:
             family = ep.load()
         except Exception as e:
-            _LOAD_FAILED[ep.name] = (_entry_point_package(ep), e)
-            if held is not None:
-                held.add(ep.name)
-            if (ep.name, ep.value) not in _WARNED:
+            _LOAD_FAILED[ep.name] = (_entry_point_package(ep), ep.value, e)
+            if warn and (ep.name, ep.value) not in _WARNED:
                 _WARNED.add((ep.name, ep.value))
                 warnings.warn(f"mathema: claim family {ep.value!r} registered "
                               f"under {ep.name!r} failed to load ({e!r}), "
@@ -763,16 +737,40 @@ def _entry_point_package(ep) -> str:
     return str(getattr(ep, "value", "")).split(":", 1)[0].split(".", 1)[0]
 
 
-def _load_failures() -> dict:
+class _FamilyLoadError(ImportError):
     """Intent:
-        The registered family names whose package failed to load, each
-        with `(package, exception)`, after trying again every load not
-        already tried in this check (`_discovered_external`). A name a built-in family uses is never
-        one, since the built-in answers to it.
+        Raised before a check runs any claim when a registered claim
+        family's package failed to load (`_require_every_family`): a
+        fault in the environment the check runs in, not in a claim.
     """
-    _discovered_external()
-    return {name: failed for name, failed in _LOAD_FAILED.items()
-            if name not in _REGISTRY}
+
+
+def _require_every_family() -> None:
+    """Intent:
+        Nothing, once every registered claim family has loaded: each
+        entry point not loaded yet is loaded now, once
+        (`_discovered_external`). A name a built-in family uses never
+        fails, since the built-in answers to it.
+
+    Raises:
+        ImportError: a family's package failed to load
+            (`_FamilyLoadError`); the message names, for each, the
+            package, the entry point, the exception and its message,
+            and how to resolve it.
+    """
+    _discovered_external(warn=False)
+    failed = sorted((name, held) for name, held in _LOAD_FAILED.items()
+                    if name not in _REGISTRY)
+    if not failed:
+        return
+    said = "; ".join(
+        f"the claim family {value!r} that {package} registers under the "  # :draft
+        f"entry point {name!r} failed to load: {type(error).__name__}: {error}"
+        for name, (package, value, error) in failed)
+    raise _FamilyLoadError(
+        f"{said}. Fix that package's environment (its dependencies, its "  # :draft
+        f"install, the Python version it supports) or uninstall it, then "
+        f"run again; no claim was checked")
 
 
 def _registered_names() -> frozenset:
