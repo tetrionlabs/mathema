@@ -6051,15 +6051,18 @@ def _language_hook_failure(exc: BaseException) -> "tuple | None":
 
 def _around_failing_languages(run, claims: list) -> list:
     """Intent:
-        `run(claims)`, the rows of the claims; when a language one claim
-        ranges over raises from one of its hooks, or a package's code
-        raises while one claim is adjudicated (`families._PackageRaised`),
-        that claim's row says so (`_package_raised_row`) and the other
-        claims are adjudicated again without it, so one broken language
-        or package never ends the check. That claim's row stands where
-        it was declared (`_in_declared_order`), and what the aborted
-        pass filed in the policy batch is forgotten (`_batch_mark`)
-        before the other claims run again.
+        `run(claims)`, the rows of the claims. `run` gives a claim whose
+        adjudication a language's hook or a package's code raised in
+        its row itself (`_check_conjectures`), and adjudicates the rest
+        once. A raise that reaches here with a claim in hand (one
+        `_check_conjectures` holds no boundary for) is caught here: that
+        claim's row says so (`_language_raised_row`,
+        `_package_raised_row`) and the other claims are adjudicated
+        again without it, so one broken language or package never ends
+        the check. That claim's row stands where it was declared
+        (`_in_declared_order`), and what the aborted pass filed in the
+        policy batch is forgotten (`_batch_mark`) before the other
+        claims run again.
 
     Raises:
         TimeoutError: as `run` does.
@@ -6092,18 +6095,26 @@ def _around_failing_languages(run, claims: list) -> list:
             if hook is None or culprit is None:
                 raise
             rewind()
-            name, where = hook
-            faulted.append((culprit, Probe(
-                culprit.name,
-                statement_text(culprit.relation, culprit.lhs, culprit.rhs),
-                "skipped", route=None,
-                note=(f"L[{name}] raised {type(exc).__name__} in its "
-                      f"{where}(): {exc}; the claim cannot be evaluated "
-                      f"over that language"),
-                meta={"mathema.surface": culprit.source})))
+            faulted.append((culprit, _language_raised_row(culprit, hook, exc)))
             remaining.remove(culprit)
         finally:
             _ADJUDICATING.reset(token)
+
+
+def _language_raised_row(cj, hook: tuple, exc: BaseException) -> "Probe":
+    """Intent:
+        The `skipped` row of a claim over a language whose hook raised:
+        `hook` is `(language name, hook)` (`_language_hook_failure`) and
+        `exc` the exception.
+    """
+    name, where = hook
+    return Probe(
+        cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
+        "skipped", route=None,
+        note=(f"L[{name}] raised {type(exc).__name__} in its "
+              f"{where}(): {exc}; the claim cannot be evaluated "
+              f"over that language"),
+        meta={"mathema.surface": cj.source})
 
 
 def _batch_mark():
@@ -6685,645 +6696,668 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
     outer_remit = _outside_remit.get()
     from ._called_text import forget_realised
     function_facts, function_kinds = facts, kinds
+    # the claim in hand when a language or a package raises is the one
+    # that gets the row, only at the outermost check of this boundary; a
+    # nested check (a correction) lets the raise reach the claim it serves
+    owns_boundary = adjudicating is not None and not adjudicating.get("owned")
+    if owns_boundary:
+        adjudicating["owned"] = True
     for cj in ordered:
-        facts, kinds = function_facts, function_kinds
-        _policy_claim.set(cj.name)
-        forget_realised()
-        _outside_remit.set(outer_remit or cj.route == MATH_ONLY_ROUTE)
-        if adjudicating is not None:
-            adjudicating["cj"] = cj
-        if overflow_links and not cj.overflow_safe \
-                and "is_defined" in (region_row_kind(cj.name),
-                                     cj.relation):
-            cj = _dc_replace(cj, overflow_safe=overflow_links)
-        if cj.resolved_pseudo_infinity is None:
-            # the working copy carries the operational infinity that
-            # applies to this claim's computation; a claim synthesized
-            # from an outer one (a chain link, a roll-up child) arrives
-            # already resolved
-            cj = _dc_replace(cj, resolved_pseudo_infinity=
-                             resolve_pseudo_infinity(cj.pseudo_infinity,
-                                                     pseudo_infinity))
-        math_only = cj.route == MATH_ONLY_ROUTE
-        if math_only:
-            # the opt-out adjudicates exactly as a derive claim; only the
-            # companion it would spawn is withheld
-            cj = _dc_replace(cj, route="derive")
-        undrawn = _undrawable_drawn(cj, fn, facts, domain)
-        if undrawn is not None:
-            out.append(_stamped(Probe(
-                cj.name, _chain_statement(cj) if cj.links else
-                statement_text(cj.relation, cj.lhs, cj.rhs),
-                "skipped", route="probe", note=undrawn,
-                meta={"mathema.probe_gap": "input-synthesis"}), cj))
-            continue
-        gate_premise = _gate_premise_refusal(cj)
-        if cj.links and gate_premise is not None:
-            # a gate written as a premise is refused once for the claim,
-            # never once per link
-            out.append(_stamped(Probe(cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
-                                      "skipped:misspecified", route=None,
-                                      note=gate_premise), cj))
-            continue
-        if cj.links and region_row_kind(cj.name) is None:
-            # a chained comparison is the conjunction of its links: run
-            # each link through the full ordinary adjudication (same
-            # domain/funcs/assuming/route) and fold, so no proof path is
-            # duplicated; the exact combination rule tuple claims use
-            chained, companion = _adjudicate_chain(
-                cj, fn, facts, domain, trials, trials_scale, extensive,
-                float_companions=(float_companions and not math_only
-                                  and cj.route in ("derive", "best")))
-            if math_only and chained.verdict == "proven":
-                chained.meta = {**(chained.meta or {}),
-                                "mathema.float_companion":
-                                    "none (derive:math_only)"}
-            # the links bound the chain's call names; one bound to the
-            # function under test is f, with nothing to `let`
-            cj.under_test = cj.under_test | {n for n, v in cj.funcs.items()
-                                             if v != n and _is_under_test(v, fn)}
-            lines = (chained.meta or {}).pop("mathema.chain_lines", None) or []
-            out.append(_stamped(chained, cj))
-            if companion is not None:
-                _emit_companion(out, _stamped(companion, cj), cj.name)
-            out.extend(lines)
-            continue
-        if (cj.relation in routes.safety_predicates() and cj.lhs == "f"
-                and "f" not in facts.params
-                and not families._attribute(families.families().get(cj.relation),
-                                            "whole_function", False)):
-            # the function-wide spelling: the predicate over f is the
-            # conjunction of the predicate over every numeric parameter
-            # (a family that examines the whole function at once, the
-            # computation roll-up, adjudicates `f` itself below)
-            out.append(_stamped(_adjudicate_function_wide_safety(
-                cj, fn, facts, domain, trials, trials_scale, extensive), cj))
-            continue
-        statement = statement_text(cj.relation, cj.lhs, cj.rhs)
-        if cj.negated:
-            statement = f"not {statement.strip()}"
-        # no provenance prose: the source rides
-        # meta["mathema.surface"] (and the compact rows' own
-        # source field), and verdicts are always mathema's own, the
-        # note carries only claim-specific substance
-        note = _bind_scope_functions(cj, fn).lstrip("; ")
-        reach = _system_reach(cj)
-        if reach is not None:
-            out.append(_stamped(Probe(
-                cj.name, statement, "skipped:misspecified", route=None,
-                note=f"{note}; {reach}".lstrip("; ")), cj))
-            continue
-        # an explicit route that can't evaluate this claim's forms
-        # (probe asked to differentiate/integrate, ...) skips up front,
-        # with the reason in the sketch, never mis-adjudicated or
-        # reported as an "unresolved bound function"
-        unsupported = routes.unsupported_forms(cj.route, cj)
-        if unsupported == ["d"] and cj.route == "probe" \
-                and _derivative_family_decides(cj, fn, facts):
-            # a derivative-sign statement the probe decides with the
-            # family's own technique
-            unsupported = []
-        other_spelling = (_derivative_outside_the_family_forms(cj, facts)
-                          if unsupported == ["d"] and cj.route == "probe"
-                          else None)
-        if other_spelling is not None:
-            out.append(_stamped(Probe(
-                cj.name, statement, "skipped", route=None, note=note,
-                sketch=f"not implemented on the probe route: d outside the "
-                       f"shape claims' spellings; {other_spelling}"), cj))
-            continue
-        if unsupported:
-            out.append(_stamped(Probe(
-                cj.name, statement, "skipped", route=None, note=note,
-                sketch=f"not implemented on the {cj.route} route: "
-                       f"{', '.join(unsupported)}, the {cj.route} route's "
-                       f"vocabulary does not evaluate these forms"), cj))
-            continue
-        shadowed = _shadowed_constants(cj.lhs, cj.rhs, set(facts.params))
-        if shadowed:
-            note += (f"; {', '.join(shadowed)} read as the parameter"
-                     f"{'s' if len(shadowed) > 1 else ''}, not the math "
-                     f"constant, "
-                     + ", ".join(_CONSTANT_SPELLINGS[c] for c in shadowed))
-        assumption = _interpret_assumption(cj, conjectures)
-        if isinstance(assumption, Probe):
-            out.append(_stamped(assumption, cj))
-            continue
-        verdict_cap = None
-        defined_mode = False
-        discharged: list = []
-        premise_structures: dict = {}
-        if assumption is not None and assumption[0] == "structure":
-            # a matrix-structure premise narrows synthesis (and, on the
-            # derive route, becomes a sympy assumption); it is not a
-            # region, so it does not touch the domain box
-            _kind, display, premise_structures = assumption
-            statement = f"assuming {display}, {statement}"
-            cj = _dc_replace(cj, assuming=f"assuming {display}")
-            assumption = None
-        if assumption is not None and assumption[0] in ("defined",
-                                                         "defined-pinned"):
-            expansion = _defined_expansion(fn, facts, cj)
-            if assumption[0] == "defined-pinned":
-                pinned = assumption[2]
-                if _region_texts_agree(pinned, expansion):
-                    # the pin still describes the code: keep its exact
-                    # spelling, so the record stays byte-stable
-                    expansion = pinned
-                else:
-                    note += (f"; the pinned definedness region "
-                             f"({pinned}) no longer matches the code; "
-                             f"recomputed as "
-                             f"({expansion or 'no raise regions'})")
-            premise = (f"assuming f is defined --> {expansion}"
-                       if expansion else "assuming f is defined")
-            statement = f"{premise}, {statement}"
-            cj = _dc_replace(cj, assuming=premise)
-            assumption = None
-            defined_mode = True
-        elif assumption is not None and assumption[0] == "verdict":
-            _kind, display, refs, lemmas = assumption
-            statement = f"assuming {display}, {statement}"
-            cj = _dc_replace(cj, assuming=f"assuming {display}")
-            ref_name = refs[0][0]
-            # a reference the caller places in a premise cycle across
-            # functions is reported as a cycle like a sibling one
-            cycled = [name for name, _ in refs
-                      if isinstance((known_premises or {}).get(name), dict)
-                      and known_premises[name].get("cycle")]
-            if cycled:
-                ref_name = cycled[0]
-            if cj.name in premise_cycles or cycled:
+        claimed, kept, rewind = cj, len(out), _batch_mark()
+        try:
+            facts, kinds = function_facts, function_kinds
+            _policy_claim.set(cj.name)
+            forget_realised()
+            _outside_remit.set(outer_remit or cj.route == MATH_ONLY_ROUTE)
+            if adjudicating is not None:
+                adjudicating["cj"] = cj
+            if overflow_links and not cj.overflow_safe \
+                    and "is_defined" in (region_row_kind(cj.name),
+                                         cj.relation):
+                cj = _dc_replace(cj, overflow_safe=overflow_links)
+            if cj.resolved_pseudo_infinity is None:
+                # the working copy carries the operational infinity that
+                # applies to this claim's computation; a claim synthesized
+                # from an outer one (a chain link, a roll-up child) arrives
+                # already resolved
+                cj = _dc_replace(cj, resolved_pseudo_infinity=
+                                 resolve_pseudo_infinity(cj.pseudo_infinity,
+                                                         pseudo_infinity))
+            math_only = cj.route == MATH_ONLY_ROUTE
+            if math_only:
+                # the opt-out adjudicates exactly as a derive claim; only the
+                # companion it would spawn is withheld
+                cj = _dc_replace(cj, route="derive")
+            undrawn = _undrawable_drawn(cj, fn, facts, domain)
+            if undrawn is not None:
                 out.append(_stamped(Probe(
-                    cj.name, statement, "skipped", route=None,
-                    note=f"{note}; premise cycle: {cj.name} and "
-                         f"{ref_name} rest on each other, so neither can "
-                         f"be established first",
-                    meta={"mathema.premise": "dependency-cycle"}), cj))
+                    cj.name, _chain_statement(cj) if cj.links else
+                    statement_text(cj.relation, cj.lhs, cj.rhs),
+                    "skipped", route="probe", note=undrawn,
+                    meta={"mathema.probe_gap": "input-synthesis"}), cj))
                 continue
-            if ref_name in duplicate_names:
+            gate_premise = _gate_premise_refusal(cj)
+            if cj.links and gate_premise is not None:
+                # a gate written as a premise is refused once for the claim,
+                # never once per link
+                out.append(_stamped(Probe(cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
+                                          "skipped:misspecified", route=None,
+                                          note=gate_premise), cj))
+                continue
+            if cj.links and region_row_kind(cj.name) is None:
+                # a chained comparison is the conjunction of its links: run
+                # each link through the full ordinary adjudication (same
+                # domain/funcs/assuming/route) and fold, so no proof path is
+                # duplicated; the exact combination rule tuple claims use
+                chained, companion = _adjudicate_chain(
+                    cj, fn, facts, domain, trials, trials_scale, extensive,
+                    float_companions=(float_companions and not math_only
+                                      and cj.route in ("derive", "best")))
+                if math_only and chained.verdict == "proven":
+                    chained.meta = {**(chained.meta or {}),
+                                    "mathema.float_companion":
+                                        "none (derive:math_only)"}
+                # the links bound the chain's call names; one bound to the
+                # function under test is f, with nothing to `let`
+                cj.under_test = cj.under_test | {n for n, v in cj.funcs.items()
+                                                 if v != n and _is_under_test(v, fn)}
+                lines = (chained.meta or {}).pop("mathema.chain_lines", None) or []
+                out.append(_stamped(chained, cj))
+                if companion is not None:
+                    _emit_companion(out, _stamped(companion, cj), cj.name)
+                out.extend(lines)
+                continue
+            if (cj.relation in routes.safety_predicates() and cj.lhs == "f"
+                    and "f" not in facts.params
+                    and not families._attribute(families.families().get(cj.relation),
+                                                "whole_function", False)):
+                # the function-wide spelling: the predicate over f is the
+                # conjunction of the predicate over every numeric parameter
+                # (a family that examines the whole function at once, the
+                # computation roll-up, adjudicates `f` itself below)
+                out.append(_stamped(_adjudicate_function_wide_safety(
+                    cj, fn, facts, domain, trials, trials_scale, extensive), cj))
+                continue
+            statement = statement_text(cj.relation, cj.lhs, cj.rhs)
+            if cj.negated:
+                statement = f"not {statement.strip()}"
+            # no provenance prose: the source rides
+            # meta["mathema.surface"] (and the compact rows' own
+            # source field), and verdicts are always mathema's own, the
+            # note carries only claim-specific substance
+            note = _bind_scope_functions(cj, fn).lstrip("; ")
+            reach = _system_reach(cj)
+            if reach is not None:
                 out.append(_stamped(Probe(
-                    cj.name, statement, "unknown", route=None,
-                    note=f"{note}; prerequisite {ref_name!r} names more "
-                         f"than one claim in this batch, so there is no "
-                         f"one verdict to rest on; give them distinct "
-                         f"names",
-                    meta={"mathema.premise": "ambiguous-reference"}), cj))
+                    cj.name, statement, "skipped:misspecified", route=None,
+                    note=f"{note}; {reach}".lstrip("; ")), cj))
                 continue
-            in_batch = {name for name, _ in refs
-                        if any(p.name == name for p in out)}
-            external: dict = {}
-            hints: list = []
-            ambiguous: list = []
-            for name, _wanted in refs:
-                if name in in_batch:
+            # an explicit route that can't evaluate this claim's forms
+            # (probe asked to differentiate/integrate, ...) skips up front,
+            # with the reason in the sketch, never mis-adjudicated or
+            # reported as an "unresolved bound function"
+            unsupported = routes.unsupported_forms(cj.route, cj)
+            if unsupported == ["d"] and cj.route == "probe" \
+                    and _derivative_family_decides(cj, fn, facts):
+                # a derivative-sign statement the probe decides with the
+                # family's own technique
+                unsupported = []
+            other_spelling = (_derivative_outside_the_family_forms(cj, facts)
+                              if unsupported == ["d"] and cj.route == "probe"
+                              else None)
+            if other_spelling is not None:
+                out.append(_stamped(Probe(
+                    cj.name, statement, "skipped", route=None, note=note,
+                    sketch=f"not implemented on the probe route: d outside the "
+                           f"shape claims' spellings; {other_spelling}"), cj))
+                continue
+            if unsupported:
+                out.append(_stamped(Probe(
+                    cj.name, statement, "skipped", route=None, note=note,
+                    sketch=f"not implemented on the {cj.route} route: "
+                           f"{', '.join(unsupported)}, the {cj.route} route's "
+                           f"vocabulary does not evaluate these forms"), cj))
+                continue
+            shadowed = _shadowed_constants(cj.lhs, cj.rhs, set(facts.params))
+            if shadowed:
+                note += (f"; {', '.join(shadowed)} read as the parameter"
+                         f"{'s' if len(shadowed) > 1 else ''}, not the math "
+                         f"constant, "
+                         + ", ".join(_CONSTANT_SPELLINGS[c] for c in shadowed))
+            assumption = _interpret_assumption(cj, conjectures)
+            if isinstance(assumption, Probe):
+                out.append(_stamped(assumption, cj))
+                continue
+            verdict_cap = None
+            defined_mode = False
+            discharged: list = []
+            premise_structures: dict = {}
+            if assumption is not None and assumption[0] == "structure":
+                # a matrix-structure premise narrows synthesis (and, on the
+                # derive route, becomes a sympy assumption); it is not a
+                # region, so it does not touch the domain box
+                _kind, display, premise_structures = assumption
+                statement = f"assuming {display}, {statement}"
+                cj = _dc_replace(cj, assuming=f"assuming {display}")
+                assumption = None
+            if assumption is not None and assumption[0] in ("defined",
+                                                             "defined-pinned"):
+                expansion = _defined_expansion(fn, facts, cj)
+                if assumption[0] == "defined-pinned":
+                    pinned = assumption[2]
+                    if _region_texts_agree(pinned, expansion):
+                        # the pin still describes the code: keep its exact
+                        # spelling, so the record stays byte-stable
+                        expansion = pinned
+                    else:
+                        note += (f"; the pinned definedness region "
+                                 f"({pinned}) no longer matches the code; "
+                                 f"recomputed as "
+                                 f"({expansion or 'no raise regions'})")
+                premise = (f"assuming f is defined --> {expansion}"
+                           if expansion else "assuming f is defined")
+                statement = f"{premise}, {statement}"
+                cj = _dc_replace(cj, assuming=premise)
+                assumption = None
+                defined_mode = True
+            elif assumption is not None and assumption[0] == "verdict":
+                _kind, display, refs, lemmas = assumption
+                statement = f"assuming {display}, {statement}"
+                cj = _dc_replace(cj, assuming=f"assuming {display}")
+                ref_name = refs[0][0]
+                # a reference the caller places in a premise cycle across
+                # functions is reported as a cycle like a sibling one
+                cycled = [name for name, _ in refs
+                          if isinstance((known_premises or {}).get(name), dict)
+                          and known_premises[name].get("cycle")]
+                if cycled:
+                    ref_name = cycled[0]
+                if cj.name in premise_cycles or cycled:
+                    out.append(_stamped(Probe(
+                        cj.name, statement, "skipped", route=None,
+                        note=f"{note}; premise cycle: {cj.name} and "
+                             f"{ref_name} rest on each other, so neither can "
+                             f"be established first",
+                        meta={"mathema.premise": "dependency-cycle"}), cj))
                     continue
-                info = (known_premises or {}).get(name)
-                if isinstance(info, str):
-                    hints.append(info)
-                elif isinstance(info, dict) and info.get("verdict"):
-                    # resolved outside the batch (a verified row under
-                    # another key, or an accepted library-stub row):
-                    # the premise is satisfied at that evidence level
-                    external[name] = info
-                elif isinstance(info, dict) and info.get("ambiguous"):
-                    ambiguous.append((name, info["ambiguous"]))
-                elif isinstance(info, dict) and info.get("hint"):
-                    hints.append(info["hint"])
-            if ambiguous:
-                name, keys = ambiguous[0]
-                out.append(_stamped(Probe(
-                    cj.name, statement, "unknown", route=None,
-                    note=f"{note}; prerequisite {name!r} matches claims "
-                         f"under {', '.join(keys)}; qualify it "
-                         f"({keys[0]}.{name})",
-                    meta={"mathema.premise": "ambiguous-reference"}), cj))
+                if ref_name in duplicate_names:
+                    out.append(_stamped(Probe(
+                        cj.name, statement, "unknown", route=None,
+                        note=f"{note}; prerequisite {ref_name!r} names more "
+                             f"than one claim in this batch, so there is no "
+                             f"one verdict to rest on; give them distinct "
+                             f"names",
+                        meta={"mathema.premise": "ambiguous-reference"}), cj))
+                    continue
+                in_batch = {name for name, _ in refs
+                            if any(p.name == name for p in out)}
+                external: dict = {}
+                hints: list = []
+                ambiguous: list = []
+                for name, _wanted in refs:
+                    if name in in_batch:
+                        continue
+                    info = (known_premises or {}).get(name)
+                    if isinstance(info, str):
+                        hints.append(info)
+                    elif isinstance(info, dict) and info.get("verdict"):
+                        # resolved outside the batch (a verified row under
+                        # another key, or an accepted library-stub row):
+                        # the premise is satisfied at that evidence level
+                        external[name] = info
+                    elif isinstance(info, dict) and info.get("ambiguous"):
+                        ambiguous.append((name, info["ambiguous"]))
+                    elif isinstance(info, dict) and info.get("hint"):
+                        hints.append(info["hint"])
+                if ambiguous:
+                    name, keys = ambiguous[0]
+                    out.append(_stamped(Probe(
+                        cj.name, statement, "unknown", route=None,
+                        note=f"{note}; prerequisite {name!r} matches claims "
+                             f"under {', '.join(keys)}; qualify it "
+                             f"({keys[0]}.{name})",
+                        meta={"mathema.premise": "ambiguous-reference"}), cj))
+                    continue
+                missing = [name for name, _ in refs
+                           if name not in in_batch and name not in external]
+                if missing:
+                    named = ", ".join(repr(m) for m in missing)
+                    hint = ("; " + "; ".join(hints)) if hints else ""
+                    out.append(_stamped(Probe(
+                        cj.name, statement, "unknown", route=None,
+                        note=f"{note}; prerequisite {named} is not a claim "
+                             f"in this batch, nothing to rest this claim on"
+                             f"{hint}",
+                        meta={"mathema.premise": "missing-prerequisite"}), cj))
+                    continue
+                resolved = [(name, wanted,
+                             next(p for p in out if p.name == name))
+                            for name, wanted in refs if name in in_batch]
+                resolved += [
+                    (name, wanted,
+                     Probe(name, name, external[name]["verdict"],
+                           route=external[name].get("route"),
+                           note=external[name].get("provenance", "")))
+                    for name, wanted in refs if name in external]
+                unmet = [(name, wanted, ref) for name, wanted, ref in resolved
+                         if not (ref.verdict == "proven" if wanted == "proven"
+                                 else ref.verdict in ("proven", "holds"))]
+                if unmet:
+                    name, wanted, ref = unmet[0]
+                    out.append(_stamped(Probe(
+                        cj.name, statement, "unknown", route=None,
+                        note=f"{note}; prerequisite {name} is "
+                             f"{ref.verdict}, not {wanted}, nothing to rest "
+                             f"this claim on",
+                        meta={"mathema.premise": "unmet-prerequisite"}), cj))
+                    continue
+                # the weakest lemma bounds the conclusion; an external
+                # premise is named by its provenance so the cap says whose
+                # word it rests on
+                empirical = [
+                    (external[name].get("provenance", name)
+                     if name in external else name)
+                    for name, _, ref in resolved if ref.verdict == "holds"]
+                within = [(external[name].get("provenance", name)
+                           if name in external else name)
+                          for name, _, ref in resolved
+                          if (getattr(ref, "route", None) or "")
+                          .endswith(":within_float64")]
+                if empirical:
+                    verdict_cap = ("holds", ", ".join(empirical))
+                elif within:
+                    # a proof capped at float64 caps what rests on it
+                    verdict_cap = ("within_float64", ", ".join(within))
+                discharged = lemmas
+                assumption = None
+            elif assumption is not None:
+                statement = f"assuming {assumption[1]}, {statement}"
+                cj = _dc_replace(cj, assuming=f"assuming {assumption[1]}")
+                if len(assumption) > 3:
+                    # structure conjuncts beside the relations
+                    premise_structures = assumption[3]
+            validated = _validate_claim(cj, statement, note, facts, domain, fn=fn)
+            if isinstance(validated, Probe):
+                # a claim in another grammar is still the claim written,
+                # `let` sections and bound functions included, so its row
+                # keeps the canonical text and re-reads as the same claim;
+                # any other rejected claim has no canonical form (it was
+                # never a claim), so its record keeps what was written
+                # a skipped claim's record states it whole, quantifier
+                # included, so it reads back as the claim that was written;
+                # text that was never a claim (an unknown relation) keeps
+                # what was written
+                out.append(_stamped(validated, cj, canonical=_renders(cj)))
                 continue
-            missing = [name for name, _ in refs
-                       if name not in in_batch and name not in external]
-            if missing:
-                named = ", ".join(repr(m) for m in missing)
-                hint = ("; " + "; ".join(hints)) if hints else ""
-                out.append(_stamped(Probe(
-                    cj.name, statement, "unknown", route=None,
-                    note=f"{note}; prerequisite {named} is not a claim "
-                         f"in this batch, nothing to rest this claim on"
-                         f"{hint}",
-                    meta={"mathema.premise": "missing-prerequisite"}), cj))
-                continue
-            resolved = [(name, wanted,
-                         next(p for p in out if p.name == name))
-                        for name, wanted in refs if name in in_batch]
-            resolved += [
-                (name, wanted,
-                 Probe(name, name, external[name]["verdict"],
-                       route=external[name].get("route"),
-                       note=external[name].get("provenance", "")))
-                for name, wanted in refs if name in external]
-            unmet = [(name, wanted, ref) for name, wanted, ref in resolved
-                     if not (ref.verdict == "proven" if wanted == "proven"
-                             else ref.verdict in ("proven", "holds"))]
-            if unmet:
-                name, wanted, ref = unmet[0]
-                out.append(_stamped(Probe(
-                    cj.name, statement, "unknown", route=None,
-                    note=f"{note}; prerequisite {name} is "
-                         f"{ref.verdict}, not {wanted}, nothing to rest "
-                         f"this claim on",
-                    meta={"mathema.premise": "unmet-prerequisite"}), cj))
-                continue
-            # the weakest lemma bounds the conclusion; an external
-            # premise is named by its provenance so the cap says whose
-            # word it rests on
-            empirical = [
-                (external[name].get("provenance", name)
-                 if name in external else name)
-                for name, _, ref in resolved if ref.verdict == "holds"]
-            within = [(external[name].get("provenance", name)
-                       if name in external else name)
-                      for name, _, ref in resolved
-                      if (getattr(ref, "route", None) or "")
-                      .endswith(":within_float64")]
-            if empirical:
-                verdict_cap = ("holds", ", ".join(empirical))
-            elif within:
-                # a proof capped at float64 caps what rests on it
-                verdict_cap = ("within_float64", ", ".join(within))
-            discharged = lemmas
-            assumption = None
-        elif assumption is not None:
-            statement = f"assuming {assumption[1]}, {statement}"
-            cj = _dc_replace(cj, assuming=f"assuming {assumption[1]}")
-            if len(assumption) > 3:
-                # structure conjuncts beside the relations
-                premise_structures = assumption[3]
-        validated = _validate_claim(cj, statement, note, facts, domain, fn=fn)
-        if isinstance(validated, Probe):
-            # a claim in another grammar is still the claim written,
-            # `let` sections and bound functions included, so its row
-            # keeps the canonical text and re-reads as the same claim;
-            # any other rejected claim has no canonical form (it was
-            # never a claim), so its record keeps what was written
-            # a skipped claim's record states it whole, quantifier
-            # included, so it reads back as the claim that was written;
-            # text that was never a claim (an unknown relation) keeps
-            # what was written
-            out.append(_stamped(validated, cj, canonical=_renders(cj)))
-            continue
-        ctx = validated
-        ctx.bound_as_values = tuple(_bound_as_values(fn, facts, ctx.cj_domain))
-        if ctx.bound_as_values:
-            # every route that runs the code calls f with these values
-            facts = _dc_replace(facts, param_kinds={
-                **facts.param_kinds,
-                **{p: "unknown" for p in ctx.bound_as_values}})
-            kinds = {**kinds, **{p: "unknown" for p in ctx.bound_as_values}}
-        written_domain = {p: b for p, b in (ctx.record_domain or {}).items()
-                          if p not in ctx.implied}
-        cj_record = _dc_replace(cj, domain=written_domain) if written_domain else cj
-        if assumption is not None:
-            ctx.assumption = assumption[2]
-            ctx.assumption_display = assumption[1]
-        elif discharged:
-            # what the lemmas establish is available to this proof, not
-            # just the fact that they were established
-            lent = _lemma_conjuncts(discharged, cj, ctx.cj_domain)
-            if lent:
-                ctx.assumption = lent
-                ctx.assumption_display = ", ".join(
-                    f"{r.lhs} {r.relation} {r.rhs}" for r in lent)
-        ctx.assume_defined = defined_mode
-        ctx.exclude_own_guards = (not defined_mode and
-                                  _reads_working_domain(fn, facts, cj, domain))
-        ctx.premise_structures = premise_structures
-        ctx.companion_mode = (
-            "math_only" if math_only else
-            "spawn" if float_companions and cj.route in ("derive", "best")
-            else None)
-        ctx.companion_budget = cj.trials if cj.trials is not None else trials
-        _corrections.forget_miss()
+            ctx = validated
+            ctx.bound_as_values = tuple(_bound_as_values(fn, facts, ctx.cj_domain))
+            if ctx.bound_as_values:
+                # every route that runs the code calls f with these values
+                facts = _dc_replace(facts, param_kinds={
+                    **facts.param_kinds,
+                    **{p: "unknown" for p in ctx.bound_as_values}})
+                kinds = {**kinds, **{p: "unknown" for p in ctx.bound_as_values}}
+            written_domain = {p: b for p, b in (ctx.record_domain or {}).items()
+                              if p not in ctx.implied}
+            cj_record = _dc_replace(cj, domain=written_domain) if written_domain else cj
+            if assumption is not None:
+                ctx.assumption = assumption[2]
+                ctx.assumption_display = assumption[1]
+            elif discharged:
+                # what the lemmas establish is available to this proof, not
+                # just the fact that they were established
+                lent = _lemma_conjuncts(discharged, cj, ctx.cj_domain)
+                if lent:
+                    ctx.assumption = lent
+                    ctx.assumption_display = ", ".join(
+                        f"{r.lhs} {r.relation} {r.rhs}" for r in lent)
+            ctx.assume_defined = defined_mode
+            ctx.exclude_own_guards = (not defined_mode and
+                                      _reads_working_domain(fn, facts, cj, domain))
+            ctx.premise_structures = premise_structures
+            ctx.companion_mode = (
+                "math_only" if math_only else
+                "spawn" if float_companions and cj.route in ("derive", "best")
+                else None)
+            ctx.companion_budget = cj.trials if cj.trials is not None else trials
+            _corrections.forget_miss()
 
-        def _adjudicate_correction(text, cj=cj):
-            offered = claim(text, name=cj.name, route=cj.route, funcs=cj.funcs,
-                            tolerance=cj.tolerance)
-            # the correction is adjudicated as its own claim; the claim in
-            # hand is still the one a package's raise is laid on after it
-            holder = _ADJUDICATING.get()
-            in_hand = holder["cj"] if holder is not None else None
-            try:
-                rows = _check_conjectures(fn, [offered], domain=domain,
-                                          trials=trials, trials_scale=trials_scale,
-                                          facts=facts)
-            finally:
-                if holder is not None:
-                    holder["cj"] = in_hand
-            return next(p.verdict for p in rows if p.name == offered.name)
+            def _adjudicate_correction(text, cj=cj):
+                offered = claim(text, name=cj.name, route=cj.route, funcs=cj.funcs,
+                                tolerance=cj.tolerance)
+                # the correction is adjudicated as its own claim; the claim in
+                # hand is still the one a package's raise is laid on after it
+                holder = _ADJUDICATING.get()
+                in_hand = holder["cj"] if holder is not None else None
+                try:
+                    rows = _check_conjectures(fn, [offered], domain=domain,
+                                              trials=trials, trials_scale=trials_scale,
+                                              facts=facts)
+                finally:
+                    if holder is not None:
+                        holder["cj"] = in_hand
+                return next(p.verdict for p in rows if p.name == offered.name)
 
-        def stamp(probe, _cap=None):
-            # `condition` is rendered text that gets read back,
-            # docsync compares a verified row by feeding
-            # f"{condition}, {statement}" through the claim grammar,
-            # so it may only ever hold what the grammar accepts. An
-            # assumed region reaches it the way a declared one does:
-            # the premise narrows the quantified interval itself
-            # (symbolic._prove._tighten_domain_by_assumption), and the
-            # premise text rides in the statement.
-            probe = _stamped(probe, cj_record, written=cj.domain or {})
-            if _cap and classify_verdict(probe.verdict) == "proven":
-                # a claim can be no better established than what it
-                # rests on: resting a proof on a lemma that is itself
-                # only empirically supported makes this evidence too,
-                # whichever route reached it. Stated in the note and in
-                # meta, never applied silently.
-                capped_to, ref_name = _cap
-                if capped_to == "within_float64":
-                    if not (probe.route or "").endswith(":within_float64"):
-                        probe.route = f"{probe.route or 'derive'}:within_float64"
-                        probe.note = (f"{probe.note}; rests on {ref_name}, "
-                                      f"whose proof is capped at "
-                                      f"within_float64 (every point run in "
-                                      f"float64), so this proof is capped "
-                                      f"there too").lstrip("; ")
+            def stamp(probe, _cap=None):
+                # `condition` is rendered text that gets read back,
+                # docsync compares a verified row by feeding
+                # f"{condition}, {statement}" through the claim grammar,
+                # so it may only ever hold what the grammar accepts. An
+                # assumed region reaches it the way a declared one does:
+                # the premise narrows the quantified interval itself
+                # (symbolic._prove._tighten_domain_by_assumption), and the
+                # premise text rides in the statement.
+                probe = _stamped(probe, cj_record, written=cj.domain or {})
+                if _cap and classify_verdict(probe.verdict) == "proven":
+                    # a claim can be no better established than what it
+                    # rests on: resting a proof on a lemma that is itself
+                    # only empirically supported makes this evidence too,
+                    # whichever route reached it. Stated in the note and in
+                    # meta, never applied silently.
+                    capped_to, ref_name = _cap
+                    if capped_to == "within_float64":
+                        if not (probe.route or "").endswith(":within_float64"):
+                            probe.route = f"{probe.route or 'derive'}:within_float64"
+                            probe.note = (f"{probe.note}; rests on {ref_name}, "
+                                          f"whose proof is capped at "
+                                          f"within_float64 (every point run in "
+                                          f"float64), so this proof is capped "
+                                          f"there too").lstrip("; ")
+                            probe.meta = {**(probe.meta or {}),
+                                          "mathema.capped_by": ref_name}
+                    else:
+                        probe.verdict = capped_to
+                        probe.note = (f"{probe.note}; rests on {ref_name}, whose "
+                                      f"own evidence is empirical (holds), capped "
+                                      f"to {capped_to}").lstrip("; ")
                         probe.meta = {**(probe.meta or {}),
                                       "mathema.capped_by": ref_name}
-                else:
-                    probe.verdict = capped_to
-                    probe.note = (f"{probe.note}; rests on {ref_name}, whose "
-                                  f"own evidence is empirical (holds), capped "
-                                  f"to {capped_to}").lstrip("; ")
-                    probe.meta = {**(probe.meta or {}),
-                                  "mathema.capped_by": ref_name}
-            return _corrections.with_corrections(probe, cj, _adjudicate_correction)
-        if cj.route not in ("derive", "best", "probe", "examine"):
-            out.append(_stamped(Probe(
-                cj.name, statement, "skipped", route=None,
-                note=f"unknown route {cj.route!r}"), cj_record))
-            continue
-        _kept, call_pins, pin_problem = call_defaults(fn, cj)
-        if pin_problem is not None:
-            out.append(stamp(Probe(
-                cj.name, statement, "skipped:misspecified", route=None,
-                note=f"{ctx.note}; {pin_problem}")))
-            continue
-        sizes_conflict = _fixed_size_conflict(fn, facts, ctx.cj_domain)
-        if sizes_conflict is not None:
-            # the bindings fix one shared dimension to two sizes: no
-            # value satisfies the claim's own domain, on any route
-            out.append(stamp(Probe(
-                cj.name, statement, "skipped:misspecified", route=None,
-                note=f"{ctx.note}; {sizes_conflict}",
-                meta={"mathema.invalid_conjecture": True,
-                      "mathema.premise": "dimension-conflict"})))
-            continue
-        # the family is resolved for every concrete route: the derive
-        # stage reads its derive half, and the probe stage reads its
-        # probe:algorithmic half, a plain route="probe" claim on a
-        # family-owned name reaches the family's own empirical
-        # technique rather than the generic sampling loop
-        _raise_failed_load(cj)
-        ctx.family = _claim_family(cj, fn, facts)
-        from . import _premises
-        from .types import shapes_from_signature
-        not_read = _premises.pinned_container_words(
-            ctx.assumption, kinds, ctx.cj_domain,
-            frozenset(shapes_from_signature(fn)))
-        if not_read is not None:
-            out.append(stamp(Probe(cj.name, statement, "unknown", route=None,
-                                   note=not_read)))
-            continue
-        emptied = _empty_premise_parameter(ctx, facts)
-        clash = None if emptied is not None else _fixed_dim_clash(ctx)
-        if clash is not None:
-            # a literal dimension in the binding and a premise on the same
-            # dimension that refuses it: the same vacuous premise, naming
-            # both
-            emptied, premise_text, axis_words = clash
-            out.append(stamp(Probe(
-                cj.name, statement, "skipped", route=None,
-                note=f"{ctx.note}; the premise ({premise_text}) admits no "
-                     f"value of {emptied} in its declared domain "
-                     f"{_shapes.domain_text(ctx.cj_domain[emptied])}: "
-                     f"{emptied} {axis_words} by its binding, so the "
-                     f"claim quantifies over nothing and is vacuous; "
-                     f"state a premise the binding can satisfy",
-                meta={"mathema.empty_premise": emptied})))
-            continue
-        if emptied is not None:
-            out.append(stamp(Probe(
-                cj.name, statement, "skipped", route=None,
-                note=f"{ctx.note}; the premise ({ctx.assumption_display}) "
-                     f"admits no value of {emptied} in its declared "
-                     f"domain, so the claim quantifies over nothing and "
-                     f"is vacuous; state a premise the domain can "
-                     f"satisfy",
-                meta={"mathema.empty_premise": emptied})))
-            continue
-        if cj.relation == "=:=":
-            # function equivalence has its own ladder (form hash ->
-            # symbolic difference -> code-vs-code sampling); neither
-            # generic stage applies. A mathematics line derive decided
-            # comes with its computation row, `<name>[float]`
-            main, computation = _adjudicate_equivalence(ctx, fn, facts)
-            main = stamp(main)
-            out.append(main)
-            if computation is not None:
-                _emit_companion(out, _stamped(computation, cj_record,
-                                              written=cj.domain or {}),
-                                main.name)
-            continue
-        if families._attribute(ctx.family, "examined_only", False) and not (
-                cj.relation == families._attribute(ctx.family, "_base_name")
-                or (cj.relation == "==" and (cj.lhs or "").replace(" ", "")
-                    == (cj.rhs or "").replace(" ", ""))):
-            # a claim that shares the family's name and states something
-            # else is an ordinary claim
-            ctx.family = None
-        if families._attribute(ctx.family, "examined_only", False):
-            # decided by examining the source, on every route: nothing
-            # about this family runs the function
-            out.append(stamp(_adjudicate_examined(ctx, fn, facts),
-                             _cap=verdict_cap))
-            continue
-        # a pin the claim writes in every call to f is part of the call
-        # derive reads; only a pin no call writes (`let p be v`) is not
-        written = _pins_in_calls(cj)
-        unread_pins = {p: v for p, v in call_pins.items() if p not in written}
-        unresolved = _unresolved_bound_names(cj, ctx.family)
-        if unresolved:
-            out.append(stamp(_unresolved_bound_probe(ctx, fn, unresolved),
-                             _cap=verdict_cap))
-            continue
-        grounded = (None if unread_pins or ctx.family is not None
-                    or ctx.assumption else _ground_proof_of(ctx, fn, facts))
-        if grounded is not None and (grounded.status == "disproven"
-                                     or cj.route == "probe"):
-            # a ground claim is decided at its own call: a failure there
-            # is the falsification, its call the witness
-            out.append(stamp(_ground_probe(ctx, grounded, cj.route),
-                             _cap=verdict_cap))
-            continue
-        from .probing import LanguageDrawFailed
-        try:
-            if unread_pins:
-                # the derive route reads the call the claim writes, never a
-                # pinned parameter it does not pass, so a pinned claim is
-                # adjudicated by execution
-                ctx.derive_undecided = Probe(
-                    cj.name, statement, "unknown", route="derive",
-                    note=f"{ctx.note}; the derive route does not model the "
-                         f"pinned parameter(s) {', '.join(sorted(unread_pins))}",
-                    meta={"mathema.derive_status": "unsupported"})
-            elif cj.route in ("derive", "best", "examine"):
-                # route="best" IS the cascade: its derive attempt engages
-                # the extensive ladder inside the same try_prove call (the
-                # fast attempt runs once; the ladder only starts where it
-                # left off), so nothing is ever re-derived on the way down.
-                # "examine" cascades the same way: structural half first,
-                # empirical half when structure can't establish the fact.
-                derived = _adjudicate_derive(
-                    ctx, fn, facts,
-                    extensive or cj.route in ("best", "examine"))
-                if grounded is not None and (derived is None
-                                             or derived.verdict not in
-                                             ("proven", "falsified")):
-                    # a ground claim that holds at its own call and no
-                    # symbolic proof covers: the call decides it
-                    ctx.companion = None
-                    out.append(stamp(_ground_probe(ctx, grounded, cj.route),
-                                     _cap=verdict_cap))
-                    continue
-                if derived is not None:
-                    derived, lines = _with_empty_input_lines(
-                        derived, ctx, fn, facts, float_companions,
-                        conjectures)
-                    out.append(stamp(derived, _cap=verdict_cap))
-                    unavailable = _unavailable_runtime_types(facts,
-                                                             ctx.cj_domain)
-                    if ctx.companion is not None and unavailable:
-                        ctx.companion = _dc_replace(
-                            ctx.companion, verdict="skipped",
-                            counterexample=None,
-                            note=_not_run_words(unavailable),
-                            meta={**(ctx.companion.meta or {}),
-                                  "mathema.probe_gap": "input-synthesis"})
-                    if ctx.companion is not None:
-                        _emit_companion(out, _stamped(ctx.companion, cj_record,
-                                                      written=cj.domain or {}),
-                                        derived.name)
-                    if float_companions:
-                        out.extend(_stamped(line, cj, canonical=False) for line in lines)
-                    continue
-            # the derive stage couldn't settle it: fall through to the
-            # probe stage, same as an ordinary probe claim. On route
-            # "derive" the probe is a falsifier only: its executed
-            # counterexample falsifies, and anything else leaves the
-            # claim unknown with derive's reason (`_derive_alone`).
-            unavailable = _unavailable_runtime_types(facts, ctx.cj_domain)
-            if unavailable:
-                undecided = ctx.derive_undecided
-                reason = (undecided.note if undecided is not None
-                          else ctx.note) or ""
-                out.append(stamp(Probe(
-                    cj.name, ctx.statement, "skipped", route=None,
-                    note=f"{reason}; {_not_run_words(unavailable)}".lstrip("; "),
-                    meta={"mathema.probe_gap": "input-synthesis"}),
-                    _cap=verdict_cap))
+                return _corrections.with_corrections(probe, cj, _adjudicate_correction)
+            if cj.route not in ("derive", "best", "probe", "examine"):
+                out.append(_stamped(Probe(
+                    cj.name, statement, "skipped", route=None,
+                    note=f"unknown route {cj.route!r}"), cj_record))
                 continue
-            from .runtime_types._receivers import ReceiverRefused
-            import copy
-            stashed = copy.deepcopy(ctx.derive_undecided)
-            raw = None
+            _kept, call_pins, pin_problem = call_defaults(fn, cj)
+            if pin_problem is not None:
+                out.append(stamp(Probe(
+                    cj.name, statement, "skipped:misspecified", route=None,
+                    note=f"{ctx.note}; {pin_problem}")))
+                continue
+            sizes_conflict = _fixed_size_conflict(fn, facts, ctx.cj_domain)
+            if sizes_conflict is not None:
+                # the bindings fix one shared dimension to two sizes: no
+                # value satisfies the claim's own domain, on any route
+                out.append(stamp(Probe(
+                    cj.name, statement, "skipped:misspecified", route=None,
+                    note=f"{ctx.note}; {sizes_conflict}",
+                    meta={"mathema.invalid_conjecture": True,
+                          "mathema.premise": "dimension-conflict"})))
+                continue
+            # the family is resolved for every concrete route: the derive
+            # stage reads its derive half, and the probe stage reads its
+            # probe:algorithmic half, a plain route="probe" claim on a
+            # family-owned name reaches the family's own empirical
+            # technique rather than the generic sampling loop
+            _raise_failed_load(cj)
+            ctx.family = _claim_family(cj, fn, facts)
+            from . import _premises
+            from .types import shapes_from_signature
+            not_read = _premises.pinned_container_words(
+                ctx.assumption, kinds, ctx.cj_domain,
+                frozenset(shapes_from_signature(fn)))
+            if not_read is not None:
+                out.append(stamp(Probe(cj.name, statement, "unknown", route=None,
+                                       note=not_read)))
+                continue
+            emptied = _empty_premise_parameter(ctx, facts)
+            clash = None if emptied is not None else _fixed_dim_clash(ctx)
+            if clash is not None:
+                # a literal dimension in the binding and a premise on the same
+                # dimension that refuses it: the same vacuous premise, naming
+                # both
+                emptied, premise_text, axis_words = clash
+                out.append(stamp(Probe(
+                    cj.name, statement, "skipped", route=None,
+                    note=f"{ctx.note}; the premise ({premise_text}) admits no "
+                         f"value of {emptied} in its declared domain "
+                         f"{_shapes.domain_text(ctx.cj_domain[emptied])}: "
+                         f"{emptied} {axis_words} by its binding, so the "
+                         f"claim quantifies over nothing and is vacuous; "
+                         f"state a premise the binding can satisfy",
+                    meta={"mathema.empty_premise": emptied})))
+                continue
+            if emptied is not None:
+                out.append(stamp(Probe(
+                    cj.name, statement, "skipped", route=None,
+                    note=f"{ctx.note}; the premise ({ctx.assumption_display}) "
+                         f"admits no value of {emptied} in its declared "
+                         f"domain, so the claim quantifies over nothing and "
+                         f"is vacuous; state a premise the domain can "
+                         f"satisfy",
+                    meta={"mathema.empty_premise": emptied})))
+                continue
+            if cj.relation == "=:=":
+                # function equivalence has its own ladder (form hash ->
+                # symbolic difference -> code-vs-code sampling); neither
+                # generic stage applies. A mathematics line derive decided
+                # comes with its computation row, `<name>[float]`
+                main, computation = _adjudicate_equivalence(ctx, fn, facts)
+                main = stamp(main)
+                out.append(main)
+                if computation is not None:
+                    _emit_companion(out, _stamped(computation, cj_record,
+                                                  written=cj.domain or {}),
+                                    main.name)
+                continue
+            if families._attribute(ctx.family, "examined_only", False) and not (
+                    cj.relation == families._attribute(ctx.family, "_base_name")
+                    or (cj.relation == "==" and (cj.lhs or "").replace(" ", "")
+                        == (cj.rhs or "").replace(" ", ""))):
+                # a claim that shares the family's name and states something
+                # else is an ordinary claim
+                ctx.family = None
+            if families._attribute(ctx.family, "examined_only", False):
+                # decided by examining the source, on every route: nothing
+                # about this family runs the function
+                out.append(stamp(_adjudicate_examined(ctx, fn, facts),
+                                 _cap=verdict_cap))
+                continue
+            # a pin the claim writes in every call to f is part of the call
+            # derive reads; only a pin no call writes (`let p be v`) is not
+            written = _pins_in_calls(cj)
+            unread_pins = {p: v for p, v in call_pins.items() if p not in written}
+            unresolved = _unresolved_bound_names(cj, ctx.family)
+            if unresolved:
+                out.append(stamp(_unresolved_bound_probe(ctx, fn, unresolved),
+                                 _cap=verdict_cap))
+                continue
+            grounded = (None if unread_pins or ctx.family is not None
+                        or ctx.assumption else _ground_proof_of(ctx, fn, facts))
+            if grounded is not None and (grounded.status == "disproven"
+                                         or cj.route == "probe"):
+                # a ground claim is decided at its own call: a failure there
+                # is the falsification, its call the witness
+                out.append(stamp(_ground_probe(ctx, grounded, cj.route),
+                                 _cap=verdict_cap))
+                continue
+            from .probing import LanguageDrawFailed
             try:
-                raw = _adjudicate_probe(ctx, fn, facts, kinds, _sampling)
-                probed = _arbitrate_empirical_fallback(raw, ctx)
-            except ReceiverRefused as refused:
-                probed = Probe(cj.name, ctx.statement, "skipped", route="probe",
-                               note=f"{ctx.note}; no evaluable inputs: "
-                                    f"{refused}".lstrip("; "),
-                               meta={"mathema.probe_gap": "input-synthesis"})
-            # a miss of derive's reconstruction falsifies, on every route,
-            # only where the code run at its point fails the claim exactly
-            not_a_witness = (
-                _lifted_miss_unexecuted(ctx, fn, facts, probed)
-                if probed.verdict == "falsified"
-                and probed.route == "probe:lifted_numeric" else None)
-            # a negation proven at an executed point is a witness, as a
-            # falsification is
-            witnessed = probed.verdict == "falsified" or (
-                cj.negated and probed.verdict == "proven"
-                and (probed.route or "").startswith("probe"))
-            if not_a_witness is not None or (cj.route == "derive"
-                                             and not witnessed):
-                ctx.derive_undecided = stashed
-                probed = _derive_alone(ctx, raw if raw is not None else probed,
-                                       not_a_witness=not_a_witness)
+                if unread_pins:
+                    # the derive route reads the call the claim writes, never a
+                    # pinned parameter it does not pass, so a pinned claim is
+                    # adjudicated by execution
+                    ctx.derive_undecided = Probe(
+                        cj.name, statement, "unknown", route="derive",
+                        note=f"{ctx.note}; the derive route does not model the "
+                             f"pinned parameter(s) {', '.join(sorted(unread_pins))}",
+                        meta={"mathema.derive_status": "unsupported"})
+                elif cj.route in ("derive", "best", "examine"):
+                    # route="best" IS the cascade: its derive attempt engages
+                    # the extensive ladder inside the same try_prove call (the
+                    # fast attempt runs once; the ladder only starts where it
+                    # left off), so nothing is ever re-derived on the way down.
+                    # "examine" cascades the same way: structural half first,
+                    # empirical half when structure can't establish the fact.
+                    derived = _adjudicate_derive(
+                        ctx, fn, facts,
+                        extensive or cj.route in ("best", "examine"))
+                    if grounded is not None and (derived is None
+                                                 or derived.verdict not in
+                                                 ("proven", "falsified")):
+                        # a ground claim that holds at its own call and no
+                        # symbolic proof covers: the call decides it
+                        ctx.companion = None
+                        out.append(stamp(_ground_probe(ctx, grounded, cj.route),
+                                         _cap=verdict_cap))
+                        continue
+                    if derived is not None:
+                        derived, lines = _with_empty_input_lines(
+                            derived, ctx, fn, facts, float_companions,
+                            conjectures)
+                        out.append(stamp(derived, _cap=verdict_cap))
+                        unavailable = _unavailable_runtime_types(facts,
+                                                                 ctx.cj_domain)
+                        if ctx.companion is not None and unavailable:
+                            ctx.companion = _dc_replace(
+                                ctx.companion, verdict="skipped",
+                                counterexample=None,
+                                note=_not_run_words(unavailable),
+                                meta={**(ctx.companion.meta or {}),
+                                      "mathema.probe_gap": "input-synthesis"})
+                        if ctx.companion is not None:
+                            _emit_companion(out, _stamped(ctx.companion, cj_record,
+                                                          written=cj.domain or {}),
+                                            derived.name)
+                        if float_companions:
+                            out.extend(_stamped(line, cj, canonical=False) for line in lines)
+                        continue
+                # the derive stage couldn't settle it: fall through to the
+                # probe stage, same as an ordinary probe claim. On route
+                # "derive" the probe is a falsifier only: its executed
+                # counterexample falsifies, and anything else leaves the
+                # claim unknown with derive's reason (`_derive_alone`).
+                unavailable = _unavailable_runtime_types(facts, ctx.cj_domain)
+                if unavailable:
+                    undecided = ctx.derive_undecided
+                    reason = (undecided.note if undecided is not None
+                              else ctx.note) or ""
+                    out.append(stamp(Probe(
+                        cj.name, ctx.statement, "skipped", route=None,
+                        note=f"{reason}; {_not_run_words(unavailable)}".lstrip("; "),
+                        meta={"mathema.probe_gap": "input-synthesis"}),
+                        _cap=verdict_cap))
+                    continue
+                from .runtime_types._receivers import ReceiverRefused
+                import copy
+                stashed = copy.deepcopy(ctx.derive_undecided)
+                raw = None
+                try:
+                    raw = _adjudicate_probe(ctx, fn, facts, kinds, _sampling)
+                    probed = _arbitrate_empirical_fallback(raw, ctx)
+                except ReceiverRefused as refused:
+                    probed = Probe(cj.name, ctx.statement, "skipped", route="probe",
+                                   note=f"{ctx.note}; no evaluable inputs: "
+                                        f"{refused}".lstrip("; "),
+                                   meta={"mathema.probe_gap": "input-synthesis"})
+                # a miss of derive's reconstruction falsifies, on every route,
+                # only where the code run at its point fails the claim exactly
+                not_a_witness = (
+                    _lifted_miss_unexecuted(ctx, fn, facts, probed)
+                    if probed.verdict == "falsified"
+                    and probed.route == "probe:lifted_numeric" else None)
+                # a negation proven at an executed point is a witness, as a
+                # falsification is
+                witnessed = probed.verdict == "falsified" or (
+                    cj.negated and probed.verdict == "proven"
+                    and (probed.route or "").startswith("probe"))
+                if not_a_witness is not None or (cj.route == "derive"
+                                                 and not witnessed):
+                    ctx.derive_undecided = stashed
+                    probed = _derive_alone(ctx, raw if raw is not None else probed,
+                                           not_a_witness=not_a_witness)
 
-            def probed_with(bound, cj=cj):
-                # the claim on the probe route under `let |inf| be bound`:
-                # its one line is the computation
-                again = check_conjectures(
-                    fn, [_dc_replace(_with_infinity(cj, bound), route="probe")],
-                    domain=domain, trials=trials,
-                    trials_downscale=trials_scale, facts=facts,
-                    extensive=extensive, known_premises=known_premises)
-                return next((p.verdict for p in again if p.name == cj.name),
-                            None)
-            params = list(getattr(facts, "params", None) or ())
-            if probed.verdict == "falsified":
-                # the probe line itself: the claim's mathematics is not
-                # known at its witness beyond what the conditioning read
-                _settle_infinity_offer(probed, probed_with, params,
-                                       ctx.cj_domain)
-            if ctx.companion is not None \
-                    and ctx.companion.verdict == "falsified":
-                # no proof stands behind this line: only the B its
-                # conditioning gives is offered, never one found by search
-                _settle_infinity_offer(ctx.companion, probed_with, params,
-                                       ctx.cj_domain)
-            if ctx.companion is None and probed.verdict == "holds" \
-                    and _stands_in_for_derive(ctx):
-                # the probe stood in for derive on the mathematics: the
-                # computation line runs the corners a proof's companion
-                # would, and is kept where it falsifies (the stand-in's
-                # own draws already say where the computation held)
-                _spawn_float_companion(
-                    ctx, probed, fn, facts, _bound_funcs_of(cj),
-                    [(a.lhs, a.relation, a.rhs) for a in ctx.assumption or ()])
-                if ctx.companion is None \
-                        or ctx.companion.verdict != "falsified":
-                    ctx.companion = None
-                    probed.meta.pop("mathema.float_companion", None)
-            if ctx.guard_refused:
-                refused = (f"{ctx.guard_refused} draw"
-                           f"{'s' if ctx.guard_refused != 1 else ''} refused "
-                           f"by f's own guard, outside the working domain")
-                probed.note = f"{probed.note or ''}; {refused}".lstrip("; ")
-                probed.meta = {**(probed.meta or {}),
-                               "mathema.guard_refused": ctx.guard_refused}
-            if ctx.path_no_value:
-                outside = (f"{ctx.path_no_value} draw"
-                           f"{'s' if ctx.path_no_value != 1 else ''} outside "
-                           f"the binding: the path has no value")
-                probed.note = f"{probed.note or ''}; {outside}".lstrip("; ")
-                probed.meta = {**(probed.meta or {}),
-                               "mathema.path_no_value": ctx.path_no_value}
-            probed, lines = _with_empty_input_lines(probed, ctx, fn, facts,
-                                                    float_companions,
-                                                    conjectures)
-            out.append(stamp(probed, _cap=verdict_cap))
-            if ctx.companion is not None:
-                companion = _stamped(ctx.companion, cj_record,
-                                     written=cj.domain or {})
-                _fold_stand_in_draws(probed, companion)
-                _emit_companion(out, companion, probed.name)
-            if float_companions:
-                out.extend(_stamped(line, cj, canonical=False) for line in lines)
-        except LanguageDrawFailed as e:
-            # the language produced no member to evaluate the claim at
-            out.append(stamp(Probe(
-                cj.name, statement, "skipped", route=None,
-                note=f"{ctx.note}; {e}",
-                meta={"mathema.probe_gap": "input-synthesis"})))
+                def probed_with(bound, cj=cj):
+                    # the claim on the probe route under `let |inf| be bound`:
+                    # its one line is the computation
+                    again = check_conjectures(
+                        fn, [_dc_replace(_with_infinity(cj, bound), route="probe")],
+                        domain=domain, trials=trials,
+                        trials_downscale=trials_scale, facts=facts,
+                        extensive=extensive, known_premises=known_premises)
+                    return next((p.verdict for p in again if p.name == cj.name),
+                                None)
+                params = list(getattr(facts, "params", None) or ())
+                if probed.verdict == "falsified":
+                    # the probe line itself: the claim's mathematics is not
+                    # known at its witness beyond what the conditioning read
+                    _settle_infinity_offer(probed, probed_with, params,
+                                           ctx.cj_domain)
+                if ctx.companion is not None \
+                        and ctx.companion.verdict == "falsified":
+                    # no proof stands behind this line: only the B its
+                    # conditioning gives is offered, never one found by search
+                    _settle_infinity_offer(ctx.companion, probed_with, params,
+                                           ctx.cj_domain)
+                if ctx.companion is None and probed.verdict == "holds" \
+                        and _stands_in_for_derive(ctx):
+                    # the probe stood in for derive on the mathematics: the
+                    # computation line runs the corners a proof's companion
+                    # would, and is kept where it falsifies (the stand-in's
+                    # own draws already say where the computation held)
+                    _spawn_float_companion(
+                        ctx, probed, fn, facts, _bound_funcs_of(cj),
+                        [(a.lhs, a.relation, a.rhs) for a in ctx.assumption or ()])
+                    if ctx.companion is None \
+                            or ctx.companion.verdict != "falsified":
+                        ctx.companion = None
+                        probed.meta.pop("mathema.float_companion", None)
+                if ctx.guard_refused:
+                    refused = (f"{ctx.guard_refused} draw"
+                               f"{'s' if ctx.guard_refused != 1 else ''} refused "
+                               f"by f's own guard, outside the working domain")
+                    probed.note = f"{probed.note or ''}; {refused}".lstrip("; ")
+                    probed.meta = {**(probed.meta or {}),
+                                   "mathema.guard_refused": ctx.guard_refused}
+                if ctx.path_no_value:
+                    outside = (f"{ctx.path_no_value} draw"
+                               f"{'s' if ctx.path_no_value != 1 else ''} outside "
+                               f"the binding: the path has no value")
+                    probed.note = f"{probed.note or ''}; {outside}".lstrip("; ")
+                    probed.meta = {**(probed.meta or {}),
+                                   "mathema.path_no_value": ctx.path_no_value}
+                probed, lines = _with_empty_input_lines(probed, ctx, fn, facts,
+                                                        float_companions,
+                                                        conjectures)
+                out.append(stamp(probed, _cap=verdict_cap))
+                if ctx.companion is not None:
+                    companion = _stamped(ctx.companion, cj_record,
+                                         written=cj.domain or {})
+                    _fold_stand_in_draws(probed, companion)
+                    _emit_companion(out, companion, probed.name)
+                if float_companions:
+                    out.extend(_stamped(line, cj, canonical=False) for line in lines)
+            except LanguageDrawFailed as e:
+                # the language produced no member to evaluate the claim at
+                out.append(stamp(Probe(
+                    cj.name, statement, "skipped", route=None,
+                    note=f"{ctx.note}; {e}",
+                    meta={"mathema.probe_gap": "input-synthesis"})))
+        except TimeoutError:
+            raise
+        except families._PackageRaised as raised:
+            if not owns_boundary:
+                raise
+            rewind()
+            del out[kept:]
+            out.append(_package_raised_row(claimed, raised))
+        except Exception as exc:
+            hook = _language_hook_failure(exc) if owns_boundary else None
+            if hook is None:
+                raise
+            rewind()
+            del out[kept:]
+            out.append(_language_raised_row(claimed, hook, exc))
     out.sort(key=lambda p: _emit_position(p, conjectures, declared_order))
     return out
 
