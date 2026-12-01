@@ -309,15 +309,20 @@ def _explains_a_chain_move(triggers: list) -> bool:
                for t in triggers)
 
 
-def _only_newly_read(stored, fn, facts) -> bool:
+def _only_newly_read(entry: dict, fn, facts) -> bool:
     """Intent:
-        Whether the dependencies a record `stored` are exactly the ones
-        an earlier release reads for `fn` now
+        Whether a record `entry` was written before calls through a
+        receiver were read (it does not carry
+        `inventory.RECEIVER_READING`) and the dependencies it stores are
+        exactly the ones that reading gives for `fn` now
         (`inventory.dependencies_as_read_before`): every difference from
         the dependencies read now is one this release reads for the
         first time, and nothing stored was dropped or replaced.
     """
-    from .inventory import dependencies_as_read_before
+    from .inventory import RECEIVER_READING, dependencies_as_read_before
+    if (entry.get("meta") or {}).get(RECEIVER_READING):
+        return False
+    stored = entry.get("dependencies")
     try:
         before = dependencies_as_read_before(fn, facts)
     except Exception:
@@ -337,7 +342,9 @@ def _dependencies_read_now(entry: dict, deps_now) -> bool:
     if deps_now is None or _dependency_keys(entry.get("dependencies")) \
             == _dependency_keys(deps_now):
         return False
+    from .inventory import RECEIVER_READING
     entry["dependencies"] = list(deps_now)
+    entry.setdefault("meta", {})[RECEIVER_READING] = True
     return True
 
 
@@ -2289,6 +2296,9 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
     # premises after its record is written
     premise_rows = {key: _premise_rows(key, root, declared, verified)
                     for key in keys if key not in broken}
+    # a key's defining key is read again in each sweep
+    from .spec import _CANONICAL
+    _CANONICAL.clear()
     # a function is adjudicated after its callees, so its chain reads
     # their records from this run
     keys = call_order(keys, _call_edges(keys, root, broken, verified))
@@ -2745,8 +2755,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                 # a dependency dropped or replaced (a callee swapped behind
                 # the same name) is a change; dependencies this release
                 # reads for the first time, with nothing dropped, are not
-                newly_read = _only_newly_read(
-                    verified_entry.get("dependencies"), fn, facts_now)
+                newly_read = _only_newly_read(verified_entry, fn, facts_now)
                 dependency_changed = not newly_read
             if is_fresh and not dependency_changed:
                 # a module-level constant is compared by VALUE against this
@@ -2834,6 +2843,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                 grammar_changes[key] = grammar_moved
             rec.probes.append(dependencies_current_probe(rec.dependencies,
                                                          claimed=claimed_keys,
+                                                         own=key,
                                                          root=root))
             from .transitions import REVERIFY_CAUSE, predates_form_scheme
             # :draft
@@ -2890,7 +2900,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                 stored_deps = verified_entry.get("dependencies")
                 if not dependency_changed and _dependency_keys(stored_deps) \
                         != _dependency_keys(rec.dependencies) \
-                        and _only_newly_read(stored_deps, fn, facts_now):
+                        and _only_newly_read(verified_entry, fn, facts_now):
                     triggers.append("newly-read")
                 rec.meta["mathema.invalidated_by"] = triggers
                 if [t for t in triggers
@@ -2971,7 +2981,8 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
             if stored_dc is None:
                 continue
             dc_now = dependencies_current_probe(deps, root=root,
-                                                claimed=claimed_keys)
+                                                claimed=claimed_keys,
+                                                own=key)
             _, old_verdict, old_meta, _ = _claim_fields(stored_dc)
             from .spec import CHAIN_STATE
             state_now = (dc_now.meta or {}).get(CHAIN_STATE)

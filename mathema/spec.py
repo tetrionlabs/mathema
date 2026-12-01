@@ -1174,6 +1174,7 @@ def record(ex, key: str | None = None, root: str = ".",
     _relativize_record_paths(spec, root)
     _annotate_dependency_freshness(spec, root)
     _apply_verdict_history(spec, key, path)
+    _drop_cause_only_triggers(spec)
     from .acceptance import carry_acceptance, carry_intent_acceptance
     carry_acceptance(spec, key, path)
     carry_intent_acceptance(spec, key, path)
@@ -1407,7 +1408,8 @@ def canonical_key(key: str, root: str = ".") -> str:  # :draft
         The defining key of the function or class a dotted `key` names,
         `module.qualname` of the object it resolves to (`pkg.g`, a
         package's re-export of `pkg.core.g`, gives `pkg.core.g`), or
-        `key` itself when it does not resolve.
+        `key` itself when it does not resolve or that defining key now
+        names another object.
     """
     hit = _CANONICAL.get((root, key))
     if hit is not None:
@@ -1420,7 +1422,11 @@ def canonical_key(key: str, root: str = ".") -> str:  # :draft
         module = getattr(obj, "__module__", None)
         qual = getattr(obj, "__qualname__", None)
         if module and qual and "<" not in qual:
-            found = f"{module}.{qual}"
+            there = _resolve_func_ref(f"{module}.{qual}", root=root)
+            # an alias of a function its name was later bound away from
+            # (`g_v1 = g`, then `def g`) names another object there
+            if getattr(there, "__func__", there) is obj:
+                found = f"{module}.{qual}"
     except Exception:
         found = key
     _CANONICAL[(root, key)] = found
@@ -1439,12 +1445,17 @@ def _by_defining_key(verified: dict, root: str) -> dict:
     return out
 
 
-def _stale_through_chain(entry: dict, live_reach: list) -> bool:
+def _stale_through_chain(entry: dict, live_reach: list,
+                         cycle: "frozenset | set" = frozenset()) -> bool:
     """Intent:
         Whether a record whose own form is current rests on a chain that
         moved: a function its stored dependencies list, directly or in
         their reach, whose live form differs from the stored one, or a
-        `dependencies_current` line the record stores as changed.
+        `dependencies_current` line the record stores as changed. For a
+        record in a cycle with the function asking (`cycle`, the keys of
+        that cycle), the cycle's own keys are left out and its stored
+        line is not read: a cycle is settled as one unit, by its
+        members' own forms and the callees outside it.
     """
     from .identity import same_form
     stored: dict = {}
@@ -1456,9 +1467,13 @@ def _stale_through_chain(entry: dict, live_reach: list) -> bool:
                 stored.setdefault(r["key"], r.get("form"))
     for r in live_reach or []:
         k = r.get("key")
+        if k in cycle:
+            continue
         if k in stored and stored[k] and r.get("form") \
                 and not same_form(stored[k], r.get("form")):
             return True
+    if cycle:
+        return False
     line = next((c for c in entry.get("claims") or []
                  if c.get("name") == "dependencies_current"), None)
     return ((line or {}).get("meta") or {}).get(CHAIN_STATE) == "changed"
@@ -1485,7 +1500,8 @@ def _claimed_keys(root: str) -> set:
 
 
 def dependencies_current_probe(dependencies: list, root: str = ".",
-                               claimed: "set | None" = None):
+                               claimed: "set | None" = None,
+                               own: "str | None" = None):
     """Adjudicate the `dependencies_current` fact for one function: a
     machine-generated derive-route claim that every function along its
     dependency chain, the functions it calls and transitively the ones
@@ -1503,11 +1519,16 @@ def dependencies_current_probe(dependencies: list, root: str = ".",
     none to go out of date, and a change to it is caught through the
     chain the caller's record stores. The functions with no record are
     listed under `mathema.chain_unrecorded`. Freshness only: a callee's
-    regression without a change does not break the chain."""
+    regression without a change does not break the chain. `own` is the
+    key of the function asking: it is left out of its own chain, and the
+    functions in a cycle with it are judged by their own forms and the
+    callees outside the cycle, never by their stored lines."""
     from .records import Probe
 
     verified = _verified_view(root)
     chain = _chain_functions(dependencies)
+    # a function's own freshness is its record's to say, not its chain's
+    chain.pop(own, None)
     if chain and any(k not in verified for k in chain):
         verified = _by_defining_key(verified, root)
     states = {key: _dependency_state(dep, verified, root) for key, dep in chain.items()}
@@ -1516,10 +1537,18 @@ def dependencies_current_probe(dependencies: list, root: str = ".",
         if st != "current":
             continue
         entry = (verified.get(key) or {}).get("entry") or {}
-        if _stale_through_chain(entry, _live_reach(key, chain)):
+        reach = _live_reach(key, chain)
+        cycle: set = set()
+        if own is not None and own in {r.get("key") for r in reach}:
+            # `key` calls back into the function asking: they are one
+            # cycle, the keys along it are the ones that reach `own`
+            cycle = {own, key} | {
+                k for k in chain
+                if own in {r.get("key") for r in _live_reach(k, chain)}}
+        if _stale_through_chain(entry, reach, cycle):
             # a callee whose record stands on code that moved under it
             states[key] = "invalidated"
-        elif _pending_through_chain(entry):
+        elif not cycle and _pending_through_chain(entry):
             held_pending.append(key)
     checked = {k: st for k, st in states.items() if st is not None}
     note = "generated by mathema verify; checked against the verified store"
@@ -1621,6 +1650,24 @@ def _triggers(spec: dict, prior_entry: dict) -> list[str]:
     if chains(spec) != chains(prior_entry):
         out.append("dependency")
     return out
+
+
+#: triggers that name the cause of one run's moves and say nothing about
+#: the record afterwards
+_CAUSE_ONLY_TRIGGERS = ("reasoning-version", "newly-read")
+
+
+def _drop_cause_only_triggers(spec: dict) -> None:
+    """Intent:
+        Remove, in place, from a record's `mathema.invalidated_by` the
+        triggers that only name the cause of this run's moves
+        (`_CAUSE_ONLY_TRIGGERS`), once its history is written.
+    """
+    meta = spec.get("meta") or {}
+    stated = meta.get("mathema.invalidated_by")
+    if stated:
+        meta["mathema.invalidated_by"] = [
+            t for t in stated if t not in _CAUSE_ONLY_TRIGGERS]
 
 
 def _apply_verdict_history(spec: dict, key: str, path: str) -> None:
