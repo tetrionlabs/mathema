@@ -1601,6 +1601,42 @@ def _language_piece_contains(value, piece) -> bool:
     return False
 
 
+def _kept_before(v, out: list, seen: set) -> bool:
+    """Intent:
+        Whether `v` equals a member already in `out`, adding it to
+        `seen` when it is hashable. A hashable value is looked up in
+        `seen`, which holds every hashable member of `out`, after a
+        check that no unhashable member of `out` equals it; an
+        unhashable value is compared with each member of `out`.
+    """
+    try:
+        hash(v)
+    except TypeError:
+        return _safe_in(v, out)
+    if v in seen:
+        return True
+    if len(seen) != len(out) and any(
+            _unhashable(m) and _safe_equal(m, v) for m in out):
+        return True
+    seen.add(v)
+    return False
+
+
+def _unhashable(v) -> bool:
+    try:
+        hash(v)
+    except TypeError:
+        return True
+    return False
+
+
+def _safe_equal(a, b) -> bool:
+    try:
+        return bool(a == b)
+    except Exception:
+        return False
+
+
 def _language_members(dom: "Domain", limit: int):
     """Every member of a language domain when each piece is finite
     and the union has at most `limit` members, else `None`; a
@@ -1608,6 +1644,9 @@ def _language_members(dom: "Domain", limit: int):
     is read as infinite, never as a prefix to sweep."""
     from .languages import resolve_language
     out: list = []
+    # the hashable members already kept, so a repeat is found without
+    # comparing against every member before it
+    seen: set = set()
     for piece in dom.pieces:
         if isinstance(piece, frozenset):
             values = [v for v in piece if not isinstance(v, _Sentinel)]
@@ -1619,8 +1658,9 @@ def _language_members(dom: "Domain", limit: int):
         else:
             return None
         for v in values:
-            if not _safe_in(v, out):
-                out.append(v)
+            if _kept_before(v, out, seen):
+                continue
+            out.append(v)
         if len(out) > limit:
             return None
     out = [v for v in out if not _safe_in(v, dom.excluded)]
