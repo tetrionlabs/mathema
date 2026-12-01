@@ -258,3 +258,18 @@ def test_one_languages_unhashable_members_are_listed_without_comparing_them():
         assert _Counted.compared < 10 * 12_096, _Counted.compared
     finally:
         languages.unregister_language("counted_lists")
+
+
+def test_the_sweep_estimate_leaves_out_the_first_points_start_up():
+    from mathema._brute_force import _point_cost
+    import time
+    calls = []
+
+    def run(point):
+        if not calls:
+            time.sleep(0.5)
+        calls.append(point)
+
+    cost = _point_cost([1, 2, 3, 4, 5], run)
+    assert cost < 0.05, cost
+    assert calls[0] == 1 and sorted(set(calls)) == [1, 2, 3, 4, 5]
