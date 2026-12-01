@@ -230,3 +230,31 @@ def test_the_sweep_finds_a_bug_the_probe_misses(cases):
     assert "parts=('network', 'network'), expired=False, part='network'" \
         in swept.counterexample or "parts=('files', 'files'), expired=False, part='files'" \
         in swept.counterexample, swept.counterexample
+
+
+class _CountedList(_Counted):
+    """An unhashable member, as a record holding a list field is."""
+    __hash__ = None
+
+
+class _ManyLists(_Many):
+    def __init__(self):
+        self.name = "counted_lists"
+
+    def contains(self, v):
+        return isinstance(v, _CountedList)
+
+    def members(self, limit):
+        return tuple(_CountedList(n) for n in range(12_096))
+
+
+def test_one_languages_unhashable_members_are_listed_without_comparing_them():
+    languages.register_language("counted_lists", _ManyLists())
+    try:
+        _Counted.compared = 0
+        dom = Domain(base_type="L", pieces=(LanguageRef("counted_lists"),))
+        members = finite_members(dom, 100_000)
+        assert members is not None and len(members) == 12_096
+        assert _Counted.compared < 10 * 12_096, _Counted.compared
+    finally:
+        languages.unregister_language("counted_lists")

@@ -1657,10 +1657,14 @@ def _language_members(dom: "Domain", limit: int):
             values = list(members)
         else:
             return None
-        for v in values:
-            if _kept_before(v, out, seen):
-                continue
-            out.append(v)
+        if len(dom.pieces) == 1:
+            # one language lists each of its members once
+            out = values
+        else:
+            for v in values:
+                if _kept_before(v, out, seen):
+                    continue
+                out.append(v)
         if len(out) > limit:
             return None
     out = [v for v in out if not _safe_in(v, dom.excluded)]
