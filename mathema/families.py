@@ -348,11 +348,10 @@ def _at_boundary(obj, call: str, core_raises: bool, run: Callable, /, *args, **k
         raise _PackageRaised(_package_of(obj), call, error) from error
 
 
-def _raised_in_core(error: BaseException) -> bool:
+def _innermost_is_core(error: BaseException) -> bool:
     """Intent:
         Whether the innermost frame `error` was raised in is mathema's
-        own code, leaving out this module, where the package boundary
-        itself runs.
+        own code.
     """
     tb = error.__traceback__
     if tb is None:
@@ -360,22 +359,68 @@ def _raised_in_core(error: BaseException) -> bool:
     while tb.tb_next is not None:
         tb = tb.tb_next
     module = tb.tb_frame.f_globals.get("__name__", "") or ""
-    return (module == "mathema" or module.startswith("mathema.")) and module != __name__
+    return module == "mathema" or module.startswith("mathema.")
 
 
-def _contract(obj, check: Callable, result):
+def _raised_in_core(error: BaseException) -> bool:
     """Intent:
-        `check(result)`, `result` being what `obj` handed back. When
-        `obj` is a package's code, a result `check` refuses (by raising)
-        broke the contract its call has with mathema, and is raised as
-        `_PackageRaised` with the call `contract`; mathema's own code
-        breaking it raises as `check` does.
+        Whether the innermost frame `error` was raised in is mathema's
+        own code (`_innermost_is_core`).
+    """
+    return _innermost_is_core(error)
+
+
+class _ContractBroken(Exception):
+    """Intent:
+        Raised by a contract check (`_contract`) when the answer it reads
+        breaks the contract of the call that produced it. Raised as one
+        of `_BrokenType` and `_BrokenValue`, so a caller that catches
+        the `TypeError` or `ValueError` a check documents still does.
+    """
+
+    def plain(self) -> Exception:
+        """The same failure as the plain `TypeError` or `ValueError`."""
+        kind = TypeError if isinstance(self, TypeError) else ValueError
+        return kind(*self.args)
+
+
+class _BrokenType(_ContractBroken, TypeError):
+    """An answer of the wrong type for its call's contract."""
+
+
+class _BrokenValue(_ContractBroken, ValueError):
+    """An answer of the right type whose value breaks its call's contract."""
+
+
+def _contract(obj, check: Callable, result, call: str = "contract"):
+    """Intent:
+        `check(result)`, `result` being what `obj` handed back from
+        `call`. When `obj` is a package's code, an answer `check`
+        refuses as breaking the contract (`_ContractBroken`) is raised
+        as `_PackageRaised` with `call` (by default `contract`, a
+        route's answer), and so is an exception raised in code
+        that is not mathema's (a package object's own `__deepcopy__`,
+        say). Any other exception is a fault in the check, mathema's
+        own, and raises as it is. When `obj` is mathema's own code,
+        every exception raises as it is.
 
     Raises:
-        _PackageRaised: `obj` is a package's code and `check` raised.
-        Exception: `obj` is mathema's own and `check` raised.
+        _PackageRaised: `obj` is a package's code and its answer broke
+            the contract, or code that is not mathema's raised.
+        Exception: as `check` raises otherwise.
     """
-    return _at_boundary(obj, "contract", False, check, result)
+    if _is_core(obj):
+        return check(result)
+    try:
+        return check(result)
+    except _FATAL:
+        raise
+    except _ContractBroken as broken:
+        raise _PackageRaised(_package_of(obj), call, broken.plain()) from broken
+    except Exception as error:
+        if _raised_in_core(error):
+            raise
+        raise _PackageRaised(_package_of(obj), call, error) from error
 
 
 def _proof_or_none(result):
@@ -384,12 +429,12 @@ def _proof_or_none(result):
         None.
 
     Raises:
-        TypeError: it is neither.
+        TypeError: it is neither (`_BrokenType`).
     """
     from .symbolic import ProofResult
     if result is not None and not isinstance(result, ProofResult):
-        raise TypeError(f"a derive route returned {type(result).__name__}, "  # :draft
-                        f"not a ProofResult or None")
+        raise _BrokenType(f"a derive route returned {type(result).__name__}, "  # :draft
+                          f"not a ProofResult or None")
     return result
 
 
@@ -434,20 +479,56 @@ def _attribute(family, field: str, default=None):
 
 def _handles(family, fn, facts, claim_name) -> bool:
     """Intent:
-        `family.can_handle(fn, facts, claim_name)`, called at the
-        package boundary (`_guarded`).
+        `family.can_handle(fn, facts, claim_name)` as a bool, called at
+        the package boundary (`_guarded`) and its answer held to the
+        contract (`_truth`).
     """
-    return _guarded(family, "can_handle",
-                    lambda: bool(family.can_handle(fn, facts, claim_name)))
+    answer = _guarded(family, "can_handle",
+                      lambda: family.can_handle(fn, facts, claim_name))
+    return _contract(family, _truth, answer, "can_handle")
+
+
+def _truth(answer) -> bool:
+    """Intent:
+        `bool(answer)`.
+
+    Raises:
+        TypeError: the answer has no truth value (`_BrokenType`).
+    """
+    try:
+        return bool(answer)
+    except _FATAL:
+        raise
+    except Exception as error:
+        raise _BrokenType(f"an answer of type {type(answer).__name__} "  # :draft
+                          f"has no truth value: {error}") from error
 
 
 def _routes_of(family) -> dict:
     """Intent:
         `family.routes()` as a dict, none for a family that offers none,
-        called at the package boundary (`_guarded`); a value that is not
-        a mapping raises there as the package's.
+        called at the package boundary (`_guarded`) and its answer held
+        to the contract (`_route_map`).
     """
-    return _guarded(family, "routes", lambda: dict(family.routes() or {}))
+    return _contract(family, _route_map,
+                     _guarded(family, "routes", lambda: family.routes()), "routes")
+
+
+def _route_map(answer) -> dict:
+    """Intent:
+        `answer`, what a family's `routes()` handed back, as a dict:
+        none for None.
+
+    Raises:
+        TypeError: the answer is not a mapping (`_BrokenType`).
+    """
+    from collections.abc import Mapping
+    if answer is None:
+        return {}
+    if not isinstance(answer, Mapping):
+        raise _BrokenType(f"routes() returned {type(answer).__name__}, "  # :draft
+                          f"not a mapping")
+    return dict(answer)
 
 
 def call_route(route: Callable, /, *args, **kwargs):

@@ -6166,16 +6166,39 @@ def _family_probe_result(result, closed: bool = True) -> tuple:
 
     Raises:
         ValueError: the result has the wrong number of elements, or,
-            with `closed`, a verdict outside `_FAMILY_PROBE_VERDICTS`.
-        TypeError: the result, or its meta, cannot be read so.
+            with `closed`, a verdict outside `_FAMILY_PROBE_VERDICTS`,
+            or its meta cannot be copied (`families._BrokenValue`).
+        TypeError: the result cannot be read so.
     """
-    import copy
     from .claim_families import split_probe_result
     verdict, checked, cx, established, meta = split_probe_result(result)
-    if closed and verdict not in _FAMILY_PROBE_VERDICTS:
-        raise ValueError(f"a family probe returned verdict {verdict!r}, "  # :draft
-                         f"outside {sorted(_FAMILY_PROBE_VERDICTS)}")
-    return verdict, checked, cx, established, copy.deepcopy(meta) if meta else {}
+    if closed and (not isinstance(verdict, str)
+                   or verdict not in _FAMILY_PROBE_VERDICTS):
+        raise families._BrokenValue(f"a family probe returned verdict {verdict!r}, "  # :draft
+                                    f"outside {sorted(_FAMILY_PROBE_VERDICTS)}")
+    return verdict, checked, cx, established, _copied_meta(meta) if meta else {}
+
+
+def _copied_meta(meta: dict) -> dict:
+    """Intent:
+        A deep copy of a family probe's `meta`.
+
+    Raises:
+        ValueError: the copy failed in code that is not mathema's (a
+            value with no copy, or whose own `__deepcopy__` raises), as
+            `families._BrokenValue`.
+        Exception: the copy failed in mathema's own code.
+    """
+    import copy
+    try:
+        return copy.deepcopy(meta)
+    except families._FATAL:
+        raise
+    except Exception as error:
+        if families._innermost_is_core(error):
+            raise
+        raise families._BrokenValue(f"a family probe's meta cannot be "  # :draft
+                                    f"copied: {type(error).__name__}: {error}") from error
 
 
 def _package_raised_row(cj, raised) -> "Probe":

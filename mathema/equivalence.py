@@ -146,15 +146,20 @@ def _guarded_family_result(result: dict) -> dict:
     vocabulary, and a falsification must carry its witness. A
     violation raises; it is a family implementation bug, never a
     claim outcome."""
+    from collections.abc import Mapping
+    from .families import _BrokenType, _BrokenValue
+    if not isinstance(result, Mapping):
+        raise _BrokenType(f"equivalence family returned "  # :draft
+                          f"{type(result).__name__}, not a mapping")
     verdict = result.get("verdict")
-    if verdict not in _FAMILY_VERDICTS:
-        raise ValueError(f"equivalence family returned verdict "
-                         f"{verdict!r}, not in the closed vocabulary "
-                         f"{sorted(_FAMILY_VERDICTS)}")
+    if not isinstance(verdict, str) or verdict not in _FAMILY_VERDICTS:
+        raise _BrokenValue(f"equivalence family returned verdict "
+                           f"{verdict!r}, not in the closed vocabulary "
+                           f"{sorted(_FAMILY_VERDICTS)}")
     if verdict == "falsified" and not result.get("counterexample"):
-        raise ValueError("equivalence family falsified without a "
-                         "counterexample; a falsification must carry "
-                         "its witness")
+        raise _BrokenValue("equivalence family falsified without a "
+                           "counterexample; a falsification must carry "
+                           "its witness")
     return result
 
 

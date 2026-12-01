@@ -3322,13 +3322,13 @@ def _safety_proof(proof, complete: bool):
                    f"the claim's premises, so a falsification is left "
                    f"to execution at admitted points")
     if proof.status not in ("proven", "disproven", "undecided"):
-        raise ValueError(f"safety derive returned status "
-                         f"{proof.status!r}, not in the closed "
-                         f"proven/disproven/undecided vocabulary")
+        raise _families._BrokenValue(f"safety derive returned status "
+                                     f"{proof.status!r}, not in the closed "
+                                     f"proven/disproven/undecided vocabulary")
     if proof.status == "disproven" and not proof.counterexample:
-        raise ValueError("safety derive disproved without a concrete "
-                         "counterexample, a safety falsification "
-                         "must carry its witness")
+        raise _families._BrokenValue("safety derive disproved without a concrete "
+                                     "counterexample, a safety falsification "
+                                     "must carry its witness")
     return proof
 
 
@@ -3340,11 +3340,16 @@ def split_probe_result(result) -> tuple:
         followed by a mapping merged into the record's `meta`; a missing
         sketch or mapping comes back as `None`.
     Raises:
+        TypeError: the result is not a sequence of elements.
         ValueError: the result has neither three nor four elements
         before the optional mapping.
     """
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
+    if isinstance(result, (str, bytes, Mapping)) or not isinstance(result, Iterable):
+        raise _families._BrokenType(f"a family probe returned "  # :draft
+                                    f"{type(result).__name__}, not a tuple")
     items = tuple(result)
+    count = len(items)
     meta = None
     if len(items) in (4, 5) and isinstance(items[-1], Mapping):
         meta, items = dict(items[-1]), items[:-1]
@@ -3354,10 +3359,10 @@ def split_probe_result(result) -> tuple:
     elif len(items) == 4:
         verdict, checked, cx, established = items
     else:
-        raise ValueError(f"a family probe returned {len(tuple(result))} "
-                         f"elements; expected (verdict, checked, cx), "
-                         f"optionally with an established sketch, then "
-                         f"optionally a meta mapping")
+        raise _families._BrokenValue(f"a family probe returned {count} "
+                                     f"elements; expected (verdict, checked, cx), "
+                                     f"optionally with an established sketch, then "
+                                     f"optionally a meta mapping")
     return verdict, checked, cx, established, meta
 
 
@@ -3396,18 +3401,18 @@ def _safety_probe_result(result):
         return None
     verdict, checked, cx, established, meta = split_probe_result(result)
     if verdict == "proven" and not established:
-        raise ValueError("safety trials claimed proven without an "
-                         "established-coverage sketch, sampling "
-                         "alone never proves; only an exhaustive "
-                         "examination (stated as such) does")
-    if verdict not in ("proven", "falsified", "holds", "skipped",
-                       "unknown"):
-        raise ValueError(f"safety probe returned verdict {verdict!r}, "
-                         f"outside the closed vocabulary")
+        raise _families._BrokenValue("safety trials claimed proven without an "
+                                     "established-coverage sketch, sampling "
+                                     "alone never proves; only an exhaustive "
+                                     "examination (stated as such) does")
+    if not isinstance(verdict, str) or verdict not in (
+            "proven", "falsified", "holds", "skipped", "unknown"):
+        raise _families._BrokenValue(f"safety probe returned verdict {verdict!r}, "
+                                     f"outside the closed vocabulary")
     if verdict == "falsified" and not cx:
-        raise ValueError("safety probe falsified without a concrete "
-                         "counterexample, a safety falsification "
-                         "must carry its witness")
+        raise _families._BrokenValue("safety probe falsified without a concrete "
+                                     "counterexample, a safety falsification "
+                                     "must carry its witness")
     if meta is None:
         return (verdict, checked, cx, established)
     return (verdict, checked, cx, established, meta)
