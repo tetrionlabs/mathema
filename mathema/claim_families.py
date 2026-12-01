@@ -3457,10 +3457,14 @@ def _safety_probe_result(result):
         contract (`_guarded_safety_probe`): None, or the result with a
         verdict of the closed vocabulary, a proof only with its
         established-coverage sketch and a falsification only with its
-        witness.
+        witness. Inside a check (`families._checking`), a falsification
+        with no witness is `unknown`, marked uncorroborated with the
+        reason `corroboration.NO_WITNESS`, as a derive disproof with
+        none is (`_unwitnessed_family_disproof`).
 
     Raises:
-        ValueError: the answer breaks the contract.
+        ValueError: the answer breaks the contract, a falsification with
+            no witness outside a check included.
     """
     if result is None:
         return None
@@ -3474,6 +3478,11 @@ def _safety_probe_result(result):
             "proven", "falsified", "holds", "skipped", "unknown"):
         raise _families._BrokenValue(f"safety probe returned verdict {verdict!r}, "
                                      f"outside the closed vocabulary")
+    if verdict == "falsified" and not cx and _families._IN_CHECK.get():
+        from .corroboration import NO_WITNESS
+        return ("unknown", checked, None, None,
+                {**(meta or {}), "mathema.corroboration": "uncorroborated",
+                 "mathema.corroboration_reason": NO_WITNESS})
     if verdict == "falsified" and not cx:
         raise _families._BrokenValue("safety probe falsified without a concrete "
                                      "counterexample, a safety falsification "
