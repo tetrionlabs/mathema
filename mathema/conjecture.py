@@ -6105,7 +6105,9 @@ def _package_raised_row(cj, raised) -> "Probe":
     where = {"load": "loading its claim family",
              "can_handle": "its claim family's can_handle()",
              "routes": "its claim family's routes()",
-             "route": "a route of its claim family"}.get(raised.call, raised.call)
+             "suggest_targets": "its claim family's suggest_targets()",
+             "route": "a route of its claim family"}.get(
+                 raised.call, f"its claim family's {raised.call}")
     return Probe(
         cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
         "unknown" if raised.call == "route" else "skipped", route=None,
@@ -6635,8 +6637,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             continue
         if (cj.relation in routes.safety_predicates() and cj.lhs == "f"
                 and "f" not in facts.params
-                and not getattr(families.families().get(cj.relation),
-                                "whole_function", False)):
+                and not families._attribute(families.families().get(cj.relation),
+                                            "whole_function", False)):
             # the function-wide spelling: the predicate over f is the
             # conjunction of the predicate over every numeric parameter
             # (a family that examines the whole function at once, the
@@ -7008,14 +7010,14 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                                               written=cj.domain or {}),
                                 main.name)
             continue
-        if getattr(ctx.family, "examined_only", False) and not (
-                cj.relation == getattr(ctx.family, "_base_name", None)
+        if families._attribute(ctx.family, "examined_only", False) and not (
+                cj.relation == families._attribute(ctx.family, "_base_name")
                 or (cj.relation == "==" and (cj.lhs or "").replace(" ", "")
                     == (cj.rhs or "").replace(" ", ""))):
             # a claim that shares the family's name and states something
             # else is an ordinary claim
             ctx.family = None
-        if getattr(ctx.family, "examined_only", False):
+        if families._attribute(ctx.family, "examined_only", False):
             # decided by examining the source, on every route: nothing
             # about this family runs the function
             out.append(stamp(_adjudicate_examined(ctx, fn, facts),
@@ -12225,7 +12227,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             note=f"{note}; {overlong_reason}",
             meta={"mathema.derive_status": "undecided"})
         return None
-    reserved = getattr(family, "reserved", None)
+    reserved = families._attribute(family, "reserved")
     if reserved:
         # a family defined but not adjudicated in this release: the
         # derive half reports skipped with the reason, and the probe
@@ -13784,7 +13786,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         # may name a more specific mechanism to stamp (fuzz + shrink ->
         # "probe:minimal_example"); the stamped subroute has its own rung
         # on EVIDENCE_LADDER.
-        probe_route = getattr(algo_family, "probe_route", "probe:algorithmic")
+        probe_route = families._attribute(algo_family, "probe_route",
+                                          "probe:algorithmic")
         setup = sampling()
         from . import _premises
         from .runtime_types import calling

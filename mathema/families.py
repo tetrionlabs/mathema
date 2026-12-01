@@ -244,6 +244,15 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
         raise _PackageRaised(_package_of(obj), call, error) from error
 
 
+def _attribute(family, field: str, default=None):
+    """Intent:
+        `getattr(family, field, default)`, read at the package boundary
+        (`_guarded`), so a declaration that raises when read is the
+        package's.
+    """
+    return _guarded(family, field, getattr, family, field, default)
+
+
 def _handles(family, fn, facts, claim_name) -> bool:
     """Intent:
         `family.can_handle(fn, facts, claim_name)`, called at the

@@ -55,6 +55,7 @@ from .runtime_types import SEQUENCE_KINDS
 from .runtime_types import annotated_container as _annotated_container
 from .runtime_types import as_annotated as _as_annotated
 from . import _exits
+from . import families as _families
 from ._exits import exception_name
 from ._signatures import callable_signature
 
@@ -3289,8 +3290,9 @@ def _guarded_safety_derive(derive, outside_domain: bool = False):
                 else frozenset()
             domain, complete = narrowed_domain(
                 domain or {}, assumption, facts.param_kinds, keep=keep)
-        proof = derive(fn, facts, lhs_src, rhs_src, relation,
-                       domain=domain, tolerance=tolerance)
+        proof = _families._guarded(derive, "route", derive, fn, facts, lhs_src,
+                                   rhs_src, relation, domain=domain,
+                                   tolerance=tolerance)
         if proof is None:
             return None
         if proof.status == "disproven" and not complete:
@@ -3356,7 +3358,8 @@ def _guarded_safety_probe(probe):
     passes through untouched. A contract violation raises, same
     as the derive guard."""
     def run(fn, facts, cj, domain, rng, trials):
-        result = probe(fn, facts, cj, domain, rng, trials)
+        result = _families._guarded(probe, "route", probe, fn, facts, cj, domain,
+                                    rng, trials)
         if result is None:
             return None
         verdict, checked, cx, established, meta = split_probe_result(result)
@@ -3436,7 +3439,8 @@ class SafetyFamily(_NamedClaimFamily):
         the suggestion gate, empty when the member registers none."""
         if self._suggest_targets is None:
             return []
-        return sorted(self._suggest_targets(fn, facts))
+        return sorted(_families._guarded(self._suggest_targets, "suggest_targets",
+                                         self._suggest_targets, fn, facts))
 
     def suggested_route(self) -> str:
         """The route a suggestion for this member declares, read off
@@ -6166,7 +6170,8 @@ def _tree_children(fn, facts, cj, domain: dict, names) -> list:
                 out.append(claim(f"{name}(f)", name=f"{name}[f]",
                                  route="best"))
             continue
-        targets = list(family.suggest_targets(fn, facts))
+        targets = list(_families._guarded(family, "suggest_targets",
+                                          family.suggest_targets, fn, facts))
         if name == "is_overflow_safe" and "f" not in targets \
                 and _computes_numbers(facts):
             # an overflow can come from any arithmetic, not only the

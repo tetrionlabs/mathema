@@ -580,6 +580,33 @@ def _shift_binding(offsets, bounds) -> "tuple | None":
             (max(offsets[0], -quarter), min(offsets[1], quarter)))
 
 
+def _family_suggestions(family, fn, facts) -> tuple:
+    """Intent:
+        `(targets, route)`: the parameters `family`'s suggestion gate
+        names for `fn` and the route its suggestions declare, none for a
+        family with no gate. A package whose gate or route raises
+        suggests nothing, with a warning naming the package and the
+        exception.
+    """
+    try:
+        gate = _families._attribute(family, "suggest_targets")
+        if gate is None:
+            return [], None
+        targets = list(_families._guarded(family, "suggest_targets", gate, fn, facts))
+        if not targets:
+            return [], None
+        route = _families._guarded(family, "suggested_route",
+                                   lambda: family.suggested_route())
+    except _families._PackageRaised as raised:
+        import warnings
+        warnings.warn(f"mathema: {raised.package} raised "  # :draft
+                      f"{type(raised.error).__name__} in its claim family's "
+                      f"{raised.call}(): {raised.error}; its claims are not "
+                      f"suggested", stacklevel=2)
+        return [], None
+    return targets, route
+
+
 def suggest_claims(fn, facts=None, extensive: bool = False, write: bool = False,
                    key: str | None = None, root: str = ".") -> list:
     """Intent:
@@ -868,14 +895,11 @@ def suggest_claims(fn, facts=None, extensive: bool = False, write: bool = False,
     # exists (route="derive"). Registration order fixes the
     # suggestion order.
     for family_name, family in _families.families().items():
-        gate = getattr(family, "suggest_targets", None)
-        if gate is None:
-            continue
-        for p in gate(fn, facts):
+        targets, route = _family_suggestions(family, fn, facts)
+        for p in targets:
             out.append(_made(f"{family_name}({p})",
                              name=f"{family_name}[{p}]",
-                             source="mathema",
-                             route=family.suggested_route()))
+                             source="mathema", route=route))
 
     # Structure predicate from a shape marker: a square-matrix return
     # (`-> Mat("n", "n")`) makes `is_symmetric(f(...))` worth offering,
