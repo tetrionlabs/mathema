@@ -6056,10 +6056,10 @@ def _around_failing_languages(run, claims: list) -> list:
         raises while one claim is adjudicated (`families._PackageRaised`),
         that claim's row says so (`_package_raised_row`) and the other
         claims are adjudicated again without it, so one broken language
-        or package never ends the check. A package's claim row stands
-        where its claim was declared (`_in_declared_order`), and what
-        the aborted pass filed in the policy batch is forgotten
-        (`_batch_mark`) before the other claims run again.
+        or package never ends the check. That claim's row stands where
+        it was declared (`_in_declared_order`), and what the aborted
+        pass filed in the policy batch is forgotten (`_batch_mark`)
+        before the other claims run again.
 
     Raises:
         TimeoutError: as `run` does.
@@ -6068,7 +6068,6 @@ def _around_failing_languages(run, claims: list) -> list:
             when it was raised; for a package's raise with no claim of
             `claims` in hand, the package's own exception.
     """
-    failed: list = []
     faulted: list = []
     remaining = list(claims)
     while True:
@@ -6077,7 +6076,7 @@ def _around_failing_languages(run, claims: list) -> list:
         rewind = _batch_mark()
         try:
             rows = run(remaining) if remaining else []
-            return _in_declared_order(rows, faulted, claims) + failed
+            return _in_declared_order(rows, faulted, claims)
         except TimeoutError:
             raise
         except families._PackageRaised as raised:
@@ -6092,15 +6091,16 @@ def _around_failing_languages(run, claims: list) -> list:
             culprit = next((c for c in remaining if c is holder["cj"]), None)
             if hook is None or culprit is None:
                 raise
+            rewind()
             name, where = hook
-            failed.append(Probe(
+            faulted.append((culprit, Probe(
                 culprit.name,
                 statement_text(culprit.relation, culprit.lhs, culprit.rhs),
                 "skipped", route=None,
                 note=(f"L[{name}] raised {type(exc).__name__} in its "
                       f"{where}(): {exc}; the claim cannot be evaluated "
                       f"over that language"),
-                meta={"mathema.surface": culprit.source}))
+                meta={"mathema.surface": culprit.source})))
             remaining.remove(culprit)
         finally:
             _ADJUDICATING.reset(token)
@@ -6134,7 +6134,8 @@ def _in_declared_order(rows: list, faulted: list, claims: list) -> list:
     """Intent:
         `rows` with each `(claim, row)` of `faulted` placed before the
         first row of a claim declared after that claim, so a claim a
-        package's raise kept from a verdict keeps its place.
+        language's or package's raise kept from a verdict keeps its
+        place.
     """
     first = {}
     for i, c in enumerate(claims):
