@@ -68,6 +68,9 @@ class GateReport:
     # those this report covers (set by the sweep, not by the gate)
     invalidated: int = 0
     unknown: int = 0
+    # the dependencies_current lines unknown only because a callee has
+    # no record yet: shown, never failed
+    unrecorded_chain: int = 0
     owned: int = 0
     skipped: int = 0
     # of the skipped, the claims misspecified as stated
@@ -273,6 +276,32 @@ _GATE_LABELS = {"is_missing_safe": "gate", "is_absent_safe": "gate",
                 "is_empty_safe": "empty"}
 
 
+def _dependency_keys(deps) -> set:
+    """Intent:
+        The function and class keys a dependency list names, each with
+        the keys of its reach.
+    """
+    return {(d.get("key"), tuple(sorted(r.get("key") or "" for r in
+                                         d.get("reaches") or [])))
+            for d in deps or [] if d.get("kind") in ("function", "class")}
+
+
+def _dependencies_read_now(entry: dict, deps_now) -> bool:
+    """Intent:
+        Write, in place, the dependencies read now into a fresh record
+        `entry` whose stored ones name other functions, classes or
+        reaches (a record from a release that read fewer of them), and
+        say whether it did. Its claims are not run again: nothing it
+        stored has moved, and the dependencies first listed are the
+        forms a later change is compared against.
+    """
+    if deps_now is None or _dependency_keys(entry.get("dependencies")) \
+            == _dependency_keys(deps_now):
+        return False
+    entry["dependencies"] = list(deps_now)
+    return True
+
+
 def gate(claims, *, strict: bool,
          accepted_risk: frozenset = frozenset(),
          unresolved=(), key: "str | None" = None,
@@ -322,11 +351,20 @@ def gate(claims, *, strict: bool,
     mode = "strict" if strict else "lenient"
     today = today or _today()
     lapsed_risk = dict(lapsed_risk or {})
+    from .spec import CHAIN_STATE
     for c in claims:
         name, verdict, meta, note = _claim_fields(c)
         verdict, meta = read_invalidated_verdict(verdict, meta)
         if "mathema.foreign_grammar" in meta:
             r.foreign.append(c)
+            continue
+        if name == "dependencies_current" \
+                and meta.get(CHAIN_STATE) == "unrecorded" \
+                and classify_verdict(verdict) == "unknown":
+            # a callee with no record yet is a state of the chain, shown
+            # on this line, not a failure: the line is proven once every
+            # callee has a current record
+            r.unrecorded_chain += 1
             continue
         for t in open_transitions(meta, today):
             action = action_for(t, mode, transition_actions)
@@ -2519,7 +2557,8 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                     for d in deps_now or [] if d.get("kind") == "function")
             if is_fresh and not dependency_changed:
                 dependency_changed = chain_moved(
-                    verified_entry.get("dependencies") or [], deps_now or [])
+                    verified_entry.get("dependencies") or [], deps_now or [],
+                    first_listed_moves=False)
             if is_fresh and not dependency_changed:
                 # a callee's body provenance stored when this record was
                 # adjudicated against the callee's live one: a body that
@@ -2567,6 +2606,8 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                 if verified_info:
                     entry_now = verified_info["entry"]
                     healed = _namespace_python_forms(entry_now)
+                    if _dependencies_read_now(entry_now, deps_now):
+                        healed = True
                     if state == "held":
                         lk = locks.get(key) or {}
                         want = {k: lk[k] for k in ("form", "at", "by") if k in lk}
@@ -2744,19 +2785,25 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
             if stored_dc is None:
                 continue
             dc_now = dependencies_current_probe(deps, root=root)
-            _, old_verdict, _, _ = _claim_fields(stored_dc)
+            _, old_verdict, old_meta, _ = _claim_fields(stored_dc)
+            from .spec import CHAIN_STATE
+            state_now = (dc_now.meta or {}).get(CHAIN_STATE)
             target = (vinfo["entry"] if isinstance(stored_dc, dict) and vinfo
                       else (settled.get(key) or {}).get("entry"))
             stamps_moved = target is not None and _restamp_freshness(target, root)
-            if dc_now.verdict == old_verdict and not stamps_moved:
+            if dc_now.verdict == old_verdict and not stamps_moved \
+                    and (old_meta or {}).get(CHAIN_STATE) == state_now:
                 continue
+            # a callee with no record yet is no change along the chain
+            moved_by = (["dependency-unrecorded"] if state_now == "unrecorded"
+                        else ["dependency"])
             if isinstance(stored_dc, dict):
                 entry = vinfo["entry"] if vinfo else None
                 if dc_now.verdict != old_verdict:
                     # a function the sweep left as it was, whose rung moved
                     # with the store: the move is from its stored verdict
                     resettle_history(
-                        stored_dc, dc_now.verdict, ["dependency"],
+                        stored_dc, dc_now.verdict, moved_by,
                         before=old_verdict,
                         commit=((entry or {}).get("lineage") or {}).get("commit"),
                         at=today)

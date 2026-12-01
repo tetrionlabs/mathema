@@ -1363,7 +1363,8 @@ def _class_chain(dep: dict, partitions: tuple) -> dict:
 
 
 def chain_moved(stored: list, live: list,
-                partitions: tuple = ("code", "library")) -> "list[str]":
+                partitions: tuple = ("code", "library"),
+                first_listed_moves: bool = True) -> "list[str]":
     """The keys along a class or function dependency's chain whose form
     differs between the dependencies a record `stored` and the `live`
     ones: the dependency itself and every entry of its reach, a key that appeared or
@@ -1371,7 +1372,11 @@ def chain_moved(stored: list, live: list,
     a form, or a dependency stored without its reach (a record written
     before chains were stored), is moved once, and re-adjudicating
     writes them. Empty when every class
-    this record read is as it was, or one it did not list at all."""
+    this record read is as it was, or one it did not list at all. With
+    `first_listed_moves` False, a key first listed in the reach of a
+    dependency whose reach the record stored is not moved: its forms
+    are what the record takes from now on, and a later change to it
+    moves it."""
     from .identity import same_form
     kinds = ("class", "function")
     before = {d.get("key"): d for d in stored if d.get("kind") in kinds}
@@ -1381,8 +1386,11 @@ def chain_moved(stored: list, live: list,
         if dep.get("kind") not in kinds or not dep.get("form") or old is None:
             continue
         a, b = _class_chain(old, partitions), _class_chain(dep, partitions)
+        first = (set(b) - set(a) if not first_listed_moves
+                 and "reaches" in old else set())
         moved.extend(k for k in sorted(set(a) | set(b))
-                     if not same_form(a.get(k), b.get(k)) and k not in moved)
+                     if k not in first
+                     and not same_form(a.get(k), b.get(k)) and k not in moved)
     return moved
 
 

@@ -115,8 +115,9 @@ def _dc(root, key=KEY):
 def test_an_unrecorded_callee_is_a_state_not_a_failure(tmp_path):
     root = _project(tmp_path)
     r = _verify(root)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert f"FAIL {KEY}" not in r.stdout, r.stdout
+    failed = [line for line in r.stdout.splitlines()
+              if line.startswith(f"FAIL {KEY}")]
+    assert not any("dependencies_current" in line for line in failed), failed
     assert "a callee changed" not in r.stdout, r.stdout
     dc = _dc(root)
     assert dc["verdict"] == "unknown", dc

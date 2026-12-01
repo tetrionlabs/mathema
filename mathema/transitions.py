@@ -17,7 +17,8 @@ falsified):
 
 A claim never supported that becomes falsified is a finding, not a
 transition. Each transition names its cause: `this function changed`,
-`a callee changed`, or `nothing changed`, a regression with nothing
+`a callee changed`, `a callee has no record yet`, or `nothing
+changed`, a regression with nothing
 changed being a contradiction between two runs (engine, library
 version, seed or timeout). A transition after a code change also keeps
 the triggers that fired (`invalidated_by`) and, when a dependency
@@ -123,6 +124,8 @@ def cause_of(triggers) -> str:
         return "this function changed"
     if "dependency" in triggers:
         return "a callee changed"
+    if "dependency-unrecorded" in triggers:
+        return "a callee has no record yet"  # :draft
     return "nothing changed"
 
 

@@ -1390,6 +1390,12 @@ def _live_reach(key: str, known: dict) -> list[dict]:
     return dependency_reach(obj) if obj is not None else []
 
 
+#: the meta field of a `dependencies_current` line naming the state of
+#: its chain: "current", "changed" (a function along it changed since its
+#: record) or "unrecorded" (a function it calls has no record yet)
+CHAIN_STATE = "mathema.chain_state"  # :draft
+
+
 def dependencies_current_probe(dependencies: list, root: str = "."):
     """Adjudicate the `dependencies_current` fact for one function: a
     machine-generated derive-route claim that every function along its
@@ -1402,7 +1408,8 @@ def dependencies_current_probe(dependencies: list, root: str = "."):
     counterexample naming the chain's roots (the deepest functions that
     changed, `mathema.chain_roots`), where reverifying starts;
     `unknown` when none changed but a function it calls directly has no
-    record. A function reached only further down with no record is
+    record, a state of the chain (`CHAIN_STATE` "unrecorded") that the
+    gate does not fail. A function reached only further down with no record is
     listed as not checked (`mathema.chain_unrecorded`) and leaves the
     verdict as it is: it has no claims to go out of date, and a change
     to it is caught through the chain the caller's record stores.
@@ -1418,7 +1425,8 @@ def dependencies_current_probe(dependencies: list, root: str = "."):
     meta = {"mathema.surface": "builtin"}
     if not checked:
         return Probe("dependencies_current", "", "proven",
-                     route="derive", note=note, meta=meta,
+                     route="derive", note=note,
+                     meta={**meta, CHAIN_STATE: "current"},
                      sketch="no function dependencies, vacuously current")
     changed = sorted(k for k, st in checked.items() if st == "invalidated")
     if changed:
@@ -1430,7 +1438,8 @@ def dependencies_current_probe(dependencies: list, root: str = "."):
         return Probe("dependencies_current", "", "falsified",
                      route="derive", note=note,
                      meta={**meta, "mathema.chain_roots": roots,
-                           "mathema.chain_invalidated": changed},
+                           "mathema.chain_invalidated": changed,
+                           CHAIN_STATE: "changed"},
                      counterexample=cx,
                      sketch="a function this one rests on changed since its "
                             "verified record")
@@ -1440,6 +1449,7 @@ def dependencies_current_probe(dependencies: list, root: str = "."):
         meta["mathema.chain_unrecorded"] = unrecorded
     names = ", ".join(unrecorded)
     if any(k in direct for k in unrecorded):
+        meta[CHAIN_STATE] = "unrecorded"
         return Probe("dependencies_current", "", "unknown",
                      route="derive",
                      note=(f"not checked, no record: {names}; state claims "
@@ -1450,6 +1460,7 @@ def dependencies_current_probe(dependencies: list, root: str = "."):
     if unrecorded:
         sketch += (f"; not checked, no record: {names} (their changes are "
                    f"still caught through the chain this record stores)")
+    meta[CHAIN_STATE] = "current"
     return Probe("dependencies_current", "", "proven",
                  route="derive", note=note, meta=meta, sketch=sketch)
 
