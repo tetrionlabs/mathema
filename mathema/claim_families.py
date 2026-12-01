@@ -879,44 +879,6 @@ def _uncorroborated_family_disproof(sketch: str, why: str,
         meta=meta)
 
 
-def _offered_safety_witness(fn, facts, param: str, domain: dict, witness,
-                            sketch: "str | None"):
-    """Intent:
-        The disproof a safety family offered at `witness` (parameter to
-        value) without running it, run there: `disproven` with the
-        executed point as its counterexample when the real function
-        raises or returns a non-finite value there; None when it does
-        not, or the point does not name `param`. A point naming every
-        parameter is run as it is; one naming `param` alone is run with
-        the others drawn (`_executed_family_witness`).
-    """
-    from .symbolic import ProofResult
-    if not isinstance(witness, dict) or param not in witness:
-        return None
-    value = witness[param]
-    if all(p in witness for p in facts.params):
-        args = [witness[p] for p in facts.params]
-        try:
-            with _pinned_float_env():
-                out = _call_with_target(fn, facts, param, args, value)
-        except Exception as exc:
-            what = f"raised {exception_name(exc)}"
-        else:
-            what = _raise_or_nonfinite(out)
-        point = ", ".join(f"{p} = {witness[p]!r}" for p in facts.params)
-    else:
-        what, _executed = _executed_family_witness(
-            fn, facts, param, value, domain, failure=_raise_or_nonfinite)
-        point = f"{param} = {value!r}"
-    if what is None:
-        return None
-    return ProofResult(
-        "disproven", sketch=sketch or "the family disproved the claim",
-        counterexample=f"{point} {what}",
-        meta={"mathema.corroboration": "reproduced",
-              "mathema.witness_executed": True})
-
-
 def _unwitnessed_family_disproof(sketch: "str | None"):
     """Intent:
         A family's disproof that names no witness, as it may be
@@ -3343,26 +3305,19 @@ def _guarded_safety_derive(derive, outside_domain: bool = False):
         proof = _families._guarded(derive, "route", derive, fn, facts, lhs_src,
                                    rhs_src, relation, domain=domain,
                                    tolerance=tolerance)
-
-        def at_point(witness, sketch):
-            return _offered_safety_witness(fn, facts, lhs_src.strip(),
-                                           domain or {}, witness, sketch)
         return _families._contract(
-            derive, lambda p: _safety_proof(p, complete, at_point), proof)
+            derive, lambda p: _safety_proof(p, complete), proof)
     return run
 
 
-def _safety_proof(proof, complete: bool, at_point=None):
+def _safety_proof(proof, complete: bool):
     """Intent:
         A safety member's derive answer held to the family verdict
         contract: None, or a `ProofResult` with a status of the closed
         vocabulary whose disproof carries its witness. A disproof over a
         domain the premises did not fully narrow (`complete` false) is
         undecided. Inside a check (`families._checking`), a disproof
-        with no witness is run at the point it offers (`proof.witness`)
-        by `at_point(witness, sketch)`, when given, and is what that
-        run gives back (`_offered_safety_witness`); with no point, or a
-        run that reproduces nothing, it is the uncorroborated undecided
+        with no witness is the uncorroborated undecided
         (`_unwitnessed_family_disproof`).
 
     Raises:
@@ -3387,9 +3342,7 @@ def _safety_proof(proof, complete: bool, at_point=None):
                                      f"proven/disproven/undecided vocabulary")
     if proof.status == "disproven" and not proof.counterexample \
             and _families._IN_CHECK.get():
-        ran = (at_point(proof.witness, proof.sketch)
-               if at_point is not None and proof.witness else None)
-        return ran if ran is not None else _unwitnessed_family_disproof(proof.sketch)
+        return _unwitnessed_family_disproof(proof.sketch)
     if proof.status == "disproven" and not proof.counterexample:
         raise _families._BrokenValue("safety derive disproved without a concrete "
                                      "counterexample, a safety falsification "

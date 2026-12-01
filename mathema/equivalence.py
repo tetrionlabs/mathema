@@ -369,8 +369,7 @@ def _family_verdict(case: _Case) -> Probe | None:
         return None
     result = _contract(route_fn, _guarded_family_result, result)
     if result["verdict"] == "falsified" and not result.get("counterexample"):
-        return (_offered_point_row(case, result)
-                or _unwitnessed_family_row(case, result))
+        return _unwitnessed_family_row(case, result)
     note = case.note
     if result.get("note"):
         note = f"{note}; {result['note']}" if note else result["note"]
@@ -380,65 +379,6 @@ def _family_verdict(case: _Case) -> Probe | None:
                  sketch=result.get("sketch"), note=note,
                  stratum=result.get("stratum"),
                  meta={**case.annotations, **(result.get("meta") or {})})
-
-
-def _offered_point_row(case: _Case, result: dict) -> "Probe | None":
-    """Intent:
-        The row of a family's falsification that offers a point
-        (`witness`, parameter to value, naming every parameter of f)
-        but no run of it, run there: `falsified` with the executed point
-        as its counterexample when the two sides disagree there
-        (`_disagreement_at`); None when they agree, or no such point is
-        offered.
-    """
-    from collections.abc import Mapping
-    witness = result.get("witness")
-    params = list(case.facts.params)
-    if not isinstance(witness, Mapping) or not all(p in witness for p in params):
-        return None
-    cx = _disagreement_at(case, [witness[p] for p in params])
-    if cx is None:
-        return None
-    return Probe(case.cj.name, case.statement, "falsified",
-                 route=result.get("route") or "probe", n=1, counterexample=cx,
-                 sketch=result.get("sketch"),
-                 note=_joined(case.note, "the equivalence family's point, "  # :draft
-                                         "run on both sides"),
-                 meta={**case.annotations, **(result.get("meta") or {}),
-                       "mathema.corroboration": "reproduced"})
-
-
-def _disagreement_at(case: _Case, args: list) -> "str | None":
-    """Intent:
-        The counterexample text when f and the right-hand side, both
-        run at `args`, disagree there as `_sample_pair` reads a draw: a
-        raise against a value, two raises of different kinds, no value
-        against a value, or two values the tolerance does not cover;
-        None when they agree.
-    """
-    from .probing import (_fmt, _fmt_value, complex_is_a_raise, missing_class,
-                          same_infinity)
-    from .runtime_types import calling
-    names = tuple(case.facts.params)
-    fv, f_exc = _run_side(calling(case.fn, case.facts), args,
-                          complex_is_a_raise(case.fn, case.cj_domain))
-    gv, g_exc = _run_side(calling(case.gfn, case.gfacts), args,
-                          complex_is_a_raise(case.gfn, case.cj_domain))
-    one_sided = _one_sided_raise(args, names, fv, f_exc, gv, g_exc, case.rhs_name)
-    if one_sided is not None:
-        return one_sided
-    if fv is _RAISED and gv is _RAISED:
-        return _differing_raises(args, names, fv, f_exc, gv, g_exc, case.rhs_name)
-    shown = _fmt(tuple(args), names=names) + f": {_fmt_value(fv)} vs {_fmt_value(gv)}"
-    if "absent" in (missing_class(fv), missing_class(gv)):
-        return None if fv is None and gv is None else shown
-    if not (_numberlike(fv) and _numberlike(gv)):
-        return None
-    if not (_finite(fv) and _finite(gv)):
-        agree = same_infinity(fv, gv) or (missing_class(fv) == "hole"
-                                          and missing_class(gv) == "hole")
-        return None if agree else shown
-    return None if _values_agree(case, fv, gv) else shown
 
 
 def _unwitnessed_family_row(case: _Case, result: dict) -> Probe:
