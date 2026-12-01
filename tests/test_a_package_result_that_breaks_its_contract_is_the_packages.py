@@ -121,9 +121,8 @@ def _broken_and_ordinary(statement, name=None, route="best"):
 @pytest.mark.parametrize("probe", [
     ("bogus", 1, None),
     ("holds", 1),
-    ("falsified", 1, None),
     ("proven", 1, None),
-], ids=["verdict", "arity", "falsified-without-witness", "proven-without-sketch"])
+], ids=["verdict", "arity", "proven-without-sketch"])
 def test_a_safety_probe_answer_that_breaks_the_contract(register, probe):
     register("is_pkg_safe", SafetyFamily("is_pkg_safe", derive=_undecided,
                                          probe=_returning(probe)))
@@ -131,6 +130,19 @@ def test_a_safety_probe_answer_that_breaks_the_contract(register, probe):
                                             name="is_pkg_safe[x]")
     assert broken.verdict == "unknown", broken.note
     assert "brokenpkg" in broken.note and "ValueError" in broken.note, broken.note
+    assert ordinary.verdict == "proven", ordinary.note
+
+
+def test_a_safety_probe_falsification_without_a_witness_is_uncorroborated(register):
+    register("is_pkg_safe", SafetyFamily("is_pkg_safe", derive=_undecided,
+                                         probe=_returning(("falsified", 1, None))))
+    broken, ordinary = _broken_and_ordinary("for x in [1, 5], is_pkg_safe(x)",
+                                            name="is_pkg_safe[x]")
+    assert broken.verdict == "unknown", broken.note
+    assert broken.meta.get("mathema.corroboration") == "uncorroborated", broken.meta
+    assert broken.meta.get("mathema.corroboration_reason") == \
+        "the family gave no witness", broken.meta
+    assert "mathema.package_raised" not in broken.meta, broken.meta
     assert ordinary.verdict == "proven", ordinary.note
 
 
