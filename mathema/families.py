@@ -183,7 +183,9 @@ class _PackageRaised(BaseException):
         raised when mathema called it: `package` is the distribution (or
         top-level module) the code came from, `call` the call that
         raised (`load`, `can_handle`, `routes` or `route`) and `error`
-        the exception itself.
+        the exception itself. With `by_function`, the exception was
+        raised by the function under check while the package's code ran
+        it, not by the package's own code.
 
     Notes:
         A `BaseException`, as `_timeout._WallClockExpired` is, so that
@@ -192,9 +194,11 @@ class _PackageRaised(BaseException):
         goes on to a verdict.
     """
 
-    def __init__(self, package: str, call: str, error: BaseException):
+    def __init__(self, package: str, call: str, error: BaseException,
+                 by_function: bool = False):
         super().__init__(package, call, error)
         self.package, self.call, self.error = package, call, error
+        self.by_function = by_function
 
 
 @functools.lru_cache(maxsize=1)
@@ -316,25 +320,21 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
         `run(*args, **kwargs)`, where `run` calls into `obj`. When `obj`
         is a package's code, not mathema's (`_is_core`), an exception it
         raises is raised again as `_PackageRaised` naming the package and
-        `call`. `run` should consume whatever the package hands back (a
+        `call`, unless it came from mathema's own code (`_raised_by`),
+        when it is raised as it is: a fault in mathema even when a
+        package's code called it. One the function under check raised
+        while the package's code ran it is marked as the function's
+        (`by_function`). `run` should consume whatever the package hands back (a
         generator, say) before it returns, so a raise while it is read
         is the package's too.
 
     Raises:
         _PackageRaised: `obj` is a package's code and raised an
-            `Exception`.
+            `Exception` that mathema's own code did not.
+        Exception: as mathema's own code raised it.
         TimeoutError, MemoryError, RecursionError: as `run` does; the
             wall-clock expiry, a `BaseException`, passes through
             untouched too.
-    """
-    return _at_boundary(obj, call, True, run, *args, **kwargs)
-
-
-def _at_boundary(obj, call: str, core_raises: bool, run: Callable, /, *args, **kwargs):
-    """Intent:
-        `_guarded`, and with `core_raises` an exception whose innermost
-        frame is mathema's own code (`_raised_in_core`) raised as it is,
-        a fault in mathema even when a package's code called it.
     """
     if _is_core(obj):
         return run(*args, **kwargs)
@@ -343,9 +343,93 @@ def _at_boundary(obj, call: str, core_raises: bool, run: Callable, /, *args, **k
     except _FATAL:
         raise
     except Exception as error:
-        if core_raises and _raised_in_core(error):
+        culprit = _raised_by(error, obj)
+        if culprit == "core":
             raise
-        raise _PackageRaised(_package_of(obj), call, error) from error
+        raise _PackageRaised(_package_of(obj), call, error,
+                             by_function=culprit == "function") from error
+
+
+#: the code object of the function the running check is about, which a
+#: package's probe may call back into
+_UNDER_CHECK: contextvars.ContextVar = contextvars.ContextVar(
+    "mathema_under_check", default=None)
+
+
+@contextlib.contextmanager
+def _checking(fn):
+    """Intent:
+        Inside, `fn` is the function under check (`_raised_by`).
+    """
+    token = _UNDER_CHECK.set(_code_of(fn))
+    try:
+        yield
+    finally:
+        _UNDER_CHECK.reset(token)
+
+
+def _code_of(fn):
+    """The code object `fn`'s calls run (`_owner`), or None."""
+    owner = _owner(fn)
+    code = getattr(owner, "__code__", None)
+    if code is None:
+        call = getattr(type(owner), "__call__", None)
+        code = getattr(call, "__code__", None)
+    return code
+
+
+def _own_modules(obj) -> frozenset:
+    """Intent:
+        The top-level modules whose frames are `obj`'s package's own
+        code: the one `obj`'s code names (`_top_module`) and the ones
+        its functions run in, a class's or an instance's methods
+        included.
+    """
+    import inspect
+    owner = _owner(obj)
+    functions = [owner]
+    cls = owner if isinstance(owner, type) else (
+        None if inspect.isfunction(owner) else type(owner))
+    if cls is not None:
+        for klass in cls.__mro__:
+            if klass is not object:
+                functions.extend(_owner(v) for v in vars(klass).values())
+    names = {_top_module(obj)}
+    for function in functions:
+        scope = getattr(function, "__globals__", None)
+        if isinstance(scope, dict):
+            names.add(str(scope.get("__name__") or "").split(".", 1)[0])
+    return frozenset(names - {""})
+
+
+def _raised_by(error: BaseException, obj) -> str:
+    """Intent:
+        Whose code raised `error`, which escaped a call into `obj`,
+        read off its traceback below the frame that caught it:
+        `function` when a frame runs the function under check
+        (`_UNDER_CHECK`), what it called included; otherwise the
+        innermost frame that is mathema's (`core`) or `obj`'s package's
+        own (`package`, `_own_modules`), a library's frames between
+        them (sympy, json) saying nothing about whose fault it is;
+        `package` when there is neither.
+    """
+    frames = []
+    tb = error.__traceback__
+    tb = tb.tb_next if tb is not None else None
+    while tb is not None:
+        frames.append(tb.tb_frame)
+        tb = tb.tb_next
+    code = _UNDER_CHECK.get()
+    if code is not None and any(frame.f_code is code for frame in frames):
+        return "function"
+    own = _own_modules(obj)
+    for frame in reversed(frames):
+        top = str(frame.f_globals.get("__name__") or "").split(".", 1)[0]
+        if top == "mathema":
+            return "core"
+        if top in own:
+            return "package"
+    return "package"
 
 
 def _innermost_is_core(error: BaseException) -> bool:
@@ -360,14 +444,6 @@ def _innermost_is_core(error: BaseException) -> bool:
         tb = tb.tb_next
     module = tb.tb_frame.f_globals.get("__name__", "") or ""
     return module == "mathema" or module.startswith("mathema.")
-
-
-def _raised_in_core(error: BaseException) -> bool:
-    """Intent:
-        Whether the innermost frame `error` was raised in is mathema's
-        own code (`_innermost_is_core`).
-    """
-    return _innermost_is_core(error)
 
 
 class _ContractBroken(Exception):
@@ -398,10 +474,10 @@ def _contract(obj, check: Callable, result, call: str = "contract"):
         `call`. When `obj` is a package's code, an answer `check`
         refuses as breaking the contract (`_ContractBroken`) is raised
         as `_PackageRaised` with `call` (by default `contract`, a
-        route's answer), and so is an exception raised in code
-        that is not mathema's (a package object's own `__deepcopy__`,
-        say). Any other exception is a fault in the check, mathema's
-        own, and raises as it is. When `obj` is mathema's own code,
+        route's answer), and so is an exception that did not come from
+        mathema's own code (`_raised_by`; a package object's own
+        `__deepcopy__`, say). Any other exception is a fault in the
+        check, mathema's own, and raises as it is. When `obj` is mathema's own code,
         every exception raises as it is.
 
     Raises:
@@ -418,7 +494,7 @@ def _contract(obj, check: Callable, result, call: str = "contract"):
     except _ContractBroken as broken:
         raise _PackageRaised(_package_of(obj), call, broken.plain()) from broken
     except Exception as error:
-        if _raised_in_core(error):
+        if _raised_by(error, obj) == "core":
             raise
         raise _PackageRaised(_package_of(obj), call, error) from error
 

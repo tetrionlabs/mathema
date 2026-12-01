@@ -5939,7 +5939,8 @@ def _check_built(fn, built, values, stated, gates, scalar_empty, fn_mats,
                           matrices_in_view)
     with bars_over_matrices(fn_mats | _BAR_MATRICES.get()), \
             matrices_in_view(fn_mats | runtime_mats), _policy.batch(), \
-            _policy.exceptions_of(fn), complex_in_view(complex_parameters(fn)):
+            _policy.exceptions_of(fn), complex_in_view(complex_parameters(fn)), \
+            families._checking(fn):
         remit = _policy.OUTSIDE_REMIT.set(_policy.OUTSIDE_REMIT.get())
         decisions = _EXACT_DECISIONS.set({})
         try:
@@ -6219,9 +6220,20 @@ def _package_raised_row(cj, raised) -> "Probe":
         that raised: `unknown` when a route raised, `skipped` when the
         package's load, `can_handle` or `routes()` did, the note naming
         the package, the call and the exception, and never a verdict on
-        the claim itself.
+        the claim itself. When the function under check raised while the
+        package's code ran it (`by_function`), the row is `unknown` and
+        its note says the function raised.
     """
     error = raised.error
+    if raised.by_function:
+        return Probe(
+            cj.name, statement_text(cj.relation, cj.lhs, cj.rhs), "unknown", route=None,
+            note=(f"f raised {type(error).__name__} while {raised.package}'s "  # :draft
+                  f"claim family ran it: {error}; the claim is not adjudicated"),
+            meta={"mathema.surface": cj.source,
+                  "mathema.function_raised": {"package": raised.package,  # :draft
+                                              "call": raised.call,
+                                              "error": type(error).__name__}})
     where = {"load": "loading its claim family",
              "can_handle": "its claim family's can_handle()",
              "routes": "its claim family's routes()",
