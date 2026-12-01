@@ -17,6 +17,14 @@ value  what it changed
        path to the raise, the building of the exception, the wrappers
        around the function and the arguments of the claim's call are
        each read as unable to do anything else
+2      a parameter's annotation is read by the whole name of its type:
+       a type whose name only contains a container or scalar word
+       (`Settings`, `Offset`, `IntList`) states no kind by its name,
+       and an alias or a container subclass is read as the type it
+       resolves to (`IntList = list[int]` is a sequence)
+2      a claim that states None as a compared side (`f(x) == None`)
+       declares the absence, so a None f returns from present inputs
+       is the value claimed, whatever its return type says
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could
