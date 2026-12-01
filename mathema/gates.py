@@ -158,9 +158,14 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # every column
     seq_names |= {p for p, k in kinds.items()
                   if k != "table" and _shapes.dims_of(cj_domain.get(p))}
-    # a sequence parameter bound to a finite set of whole tuples is drawn
-    # as one of them, not as a sequence
-    seq_names = {p for p in seq_names if not _whole_tuples(cj_domain.get(p))}
+    # a sequence parameter the claim never reads takes its value from an
+    # expression (`f(c.parts)`, a literal), and one bound to a finite set
+    # of whole tuples is drawn as one of them: neither is drawn as a
+    # sequence
+    from .conjecture import _names_in_claim
+    claim_reads = _names_in_claim(cj)
+    seq_names = {p for p in seq_names
+                 if p in claim_reads and not _whole_tuples(cj_domain.get(p))}
     if seq_names and not sequences:
         return None
     # a table coordinate is a container too when list-valued points were
