@@ -42,8 +42,8 @@ _LAWS = [
 #: a set
 _POINTS = [('f("text", 1, "add") == f("text", 2, "add")',
             "f('text', 1, 'add'), f('text', 2, 'add'): "),
-           ('for k in {1, 2}, f("text", k, "add") == f("text", 3, "add")',
-            "literal = 'text', k = ")]
+           ('for literal in {"text"}, f(literal, 1, "add") == '
+            'f(literal, 2, "add")', "literal = 'text'")]
 
 
 @pytest.mark.parametrize("law, point", _POINTS)
