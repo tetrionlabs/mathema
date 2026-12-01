@@ -175,6 +175,92 @@ def declared_relations(family) -> frozenset:  # :draft
 _REGISTRY: dict[str, ClaimFamily] = {}
 
 
+class _PackageRaised(BaseException):
+    """Intent:
+        Raised in place of an exception that code a package contributed
+        raised when mathema called it: `package` is the distribution (or
+        top-level module) the code came from, `call` the call that
+        raised (`load`, `can_handle`, `routes` or `route`) and `error`
+        the exception itself.
+
+    Notes:
+        A `BaseException`, as `_timeout._WallClockExpired` is, so that
+        no `except Exception` between the package's code and the check
+        that adjudicates the claim reads it as an ordinary failure and
+        goes on to a verdict.
+    """
+
+    def __init__(self, package: str, call: str, error: BaseException):
+        super().__init__(package, call, error)
+        self.package, self.call, self.error = package, call, error
+
+
+@functools.lru_cache(maxsize=1)
+def _distributions() -> dict:
+    """The installed distributions providing each top-level module."""
+    from importlib.metadata import packages_distributions
+    try:
+        return packages_distributions()
+    except Exception:
+        return {}
+
+
+def _top_module(obj) -> str:
+    """The top-level module `obj` (a function, method or instance) was
+    defined in."""
+    module = getattr(obj, "__module__", None) or type(obj).__module__ or ""
+    return module.split(".", 1)[0]
+
+
+def _package_of(obj) -> str:
+    """Intent:
+        The package `obj` came from: the installed distribution that
+        provides its top-level module, else that module's name.
+    """
+    top = _top_module(obj)
+    found = _distributions().get(top)
+    return found[0] if found else top
+
+
+def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
+    """Intent:
+        `run(*args, **kwargs)`, where `run` calls into `obj`. When `obj`
+        is a package's code, not mathema's, an exception it raises is
+        raised again as `_PackageRaised` naming the package and `call`.
+
+    Raises:
+        _PackageRaised: `obj` is a package's code and raised an
+            `Exception`.
+        TimeoutError: as `run` does; the wall-clock expiry, a
+            `BaseException`, passes through untouched.
+    """
+    if _top_module(obj) == "mathema":
+        return run(*args, **kwargs)
+    try:
+        return run(*args, **kwargs)
+    except TimeoutError:
+        raise
+    except Exception as error:
+        raise _PackageRaised(_package_of(obj), call, error) from error
+
+
+def _handles(family, fn, facts, claim_name) -> bool:
+    """Intent:
+        `family.can_handle(fn, facts, claim_name)`, called at the
+        package boundary (`_guarded`).
+    """
+    return bool(_guarded(family, "can_handle", family.can_handle, fn, facts, claim_name))
+
+
+def _routes_of(family) -> dict:
+    """Intent:
+        `family.routes()` as a dict, none for a family that offers none,
+        called at the package boundary (`_guarded`); a value that is not
+        a mapping raises there as the package's.
+    """
+    return _guarded(family, "routes", lambda: dict(family.routes() or {}))
+
+
 def call_route(route: Callable, /, *args, **kwargs):
     """Call a family's route function, dropping any keyword argument its
     signature does not accept.
@@ -191,20 +277,22 @@ def call_route(route: Callable, /, *args, **kwargs):
     Notes:
         A route declaring `**kwargs` is handed everything. Positional
         arguments are never filtered: they are the part of the
-        signature the protocol documents as fixed.
+        signature the protocol documents as fixed. A route a package
+        contributed is called at the package boundary (`_guarded`).
     """
     import inspect
     try:
         sig = callable_signature(route)
     except (TypeError, ValueError):
-        return route(*args, **kwargs)
+        return _guarded(route, "route", route, *args, **kwargs)
     params = sig.parameters.values()
     if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
-        return route(*args, **kwargs)
+        return _guarded(route, "route", route, *args, **kwargs)
     accepted = {p.name for p in params
                 if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
                               inspect.Parameter.KEYWORD_ONLY)}
-    return route(*args, **{k: v for k, v in kwargs.items() if k in accepted})
+    return _guarded(route, "route", route, *args,
+                    **{k: v for k, v in kwargs.items() if k in accepted})
 
 
 def register(name: str, family: ClaimFamily) -> None:
@@ -227,6 +315,9 @@ def _entry_points() -> tuple:
 _LOADED: dict[str, ClaimFamily] = {}
 #: the entry points whose failed load has been warned about
 _WARNED: set = set()
+#: the external families whose last load raised, by entry-point name:
+#: (package, exception)
+_LOAD_FAILED: dict = {}
 
 
 def _discovered_external() -> dict[str, ClaimFamily]:
@@ -244,6 +335,7 @@ def _discovered_external() -> dict[str, ClaimFamily]:
         try:
             family = ep.load()
         except Exception as e:
+            _LOAD_FAILED[ep.name] = (_entry_point_package(ep), e)
             if (ep.name, ep.value) not in _WARNED:
                 _WARNED.add((ep.name, ep.value))
                 warnings.warn(f"mathema: claim family {ep.value!r} registered "
@@ -252,7 +344,33 @@ def _discovered_external() -> dict[str, ClaimFamily]:
             continue
         _declarations(family)
         _LOADED[ep.name] = family
+        _LOAD_FAILED.pop(ep.name, None)
     return dict(_LOADED)
+
+
+def _entry_point_package(ep) -> str:
+    """The distribution that registers the entry point `ep`, else the
+    top-level module its object is in."""
+    dist = getattr(ep, "dist", None)
+    name = getattr(dist, "name", None)
+    if not name:
+        try:
+            name = dist.metadata["Name"]
+        except Exception:
+            name = None
+    return name or str(getattr(ep, "value", "")).split(":", 1)[0].split(".", 1)[0]
+
+
+def _load_failures() -> dict:
+    """Intent:
+        The registered family names whose package failed to load, each
+        with `(package, exception)`, after trying every load again
+        (`_discovered_external`). A name a built-in family uses is never
+        one, since the built-in answers to it.
+    """
+    _discovered_external()
+    return {name: failed for name, failed in _LOAD_FAILED.items()
+            if name not in _REGISTRY}
 
 
 def _registered_names() -> frozenset:
@@ -268,6 +386,7 @@ def _reset_discovery() -> None:
     _entry_points.cache_clear()
     _LOADED.clear()
     _WARNED.clear()
+    _LOAD_FAILED.clear()
 
 
 def families() -> dict[str, ClaimFamily]:

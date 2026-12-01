@@ -351,13 +351,13 @@ def _family_verdict(case: _Case) -> Probe | None:
     statement=)`, `tolerance` the claim's as parsed (a bare number, a
     `_tolerance.ToleranceKind`, or None). The family returns a plain
     dict; this module owns Probe assembly."""
-    from .families import call_route, families
+    from .families import _handles, _routes_of, call_route, families
 
     family = families().get("equivalence")
-    if family is None or not family.can_handle(case.fn, case.facts,
-                                               case.cj.name):
+    if family is None or not _handles(family, case.fn, case.facts,
+                                      case.cj.name):
         return None
-    route_fn = (family.routes() or {}).get("equivalence")
+    route_fn = _routes_of(family).get("equivalence")
     if route_fn is None:
         return None
     result = call_route(route_fn, case.fn, case.facts, case.gfn,

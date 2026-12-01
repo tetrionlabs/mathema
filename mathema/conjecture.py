@@ -766,17 +766,43 @@ def _claim_family(cj, fn, facts):
     just keyed by claim name instead of function shape. A safety
     predicate additionally dispatches by its relation (the structured
     field the grammar parsed) when the display name doesn't match,
-    a renamed predicate claim still reaches its family."""
+    a renamed predicate claim still reaches its family.
+
+    A family is never offered a claim that binds, by `let` or `funcs=`,
+    the family's own name or a name it supplies
+    (`_binds_family_name`): what the claim binds means what the claim
+    binds it to, whatever the claim is named."""
     base = families.claim_base_name(cj.name)
     family = families.families().get(base)
-    if family is not None and family.can_handle(fn, facts, cj.name) \
+    if family is not None and not _binds_family_name(cj, base, family) \
+            and families._handles(family, fn, facts, cj.name) \
             and _statement_is_family_claim(cj, base, family, facts):
         return family
     if cj.relation in routes.examine_predicates():
         family = families.families().get(cj.relation)
-        if family is not None:
+        if family is not None and not _binds_family_name(cj, cj.relation, family):
             return family
     return None
+
+
+def _binds_family_name(cj, name: str, family) -> bool:
+    """Intent:
+        Whether the claim binds, by `let` or `funcs=`, the name `name`
+        the family is registered under or a name the family supplies
+        (`families.supplied_names`).
+    """
+    own = _own_bindings(cj)
+    return bool(own) and bool(own & ({name} | families.supplied_names(family)))
+
+
+def _own_bindings(cj) -> set:
+    """Intent:
+        The names the claim binds itself, by `let` or `funcs=`: every
+        name in `cj.funcs` but a called name left to be found in the
+        function's scope, which `claim` records as its own name.
+    """
+    return {n for n, v in (cj.funcs or {}).items()
+            if not (isinstance(v, str) and v == n)}
 
 
 #: the families whose routes read a claim's name rather than its text,
@@ -914,7 +940,7 @@ def _derivative_family_by_statement(cj, fn, facts) -> "tuple | None":
                 continue
             family = families.families().get(base)
             name = f"{base}[{param}]"
-            if family is not None and family.can_handle(fn, facts, name):
+            if family is not None and families._handles(family, fn, facts, name):
                 return family, name
     return None
 
@@ -6022,10 +6048,11 @@ def _language_hook_failure(exc: BaseException) -> "tuple | None":
 def _around_failing_languages(run, claims: list) -> list:
     """Intent:
         `run(claims)`, the rows of the claims; when a language one claim
-        ranges over raises from one of its hooks, that claim's row is
-        `skipped` with the language, the hook and the exception named,
-        and the other claims are adjudicated again without it, so one
-        broken language never ends the check.
+        ranges over raises from one of its hooks, or a package's code
+        raises while one claim is adjudicated (`families._PackageRaised`),
+        that claim's row says so (`_package_raised_row`) and the other
+        claims are adjudicated again without it, so one broken language
+        or package never ends the check.
 
     Raises:
         TimeoutError: as `run` does.
@@ -6042,6 +6069,11 @@ def _around_failing_languages(run, claims: list) -> list:
             return run(remaining) + failed if remaining else failed
         except TimeoutError:
             raise
+        except families._PackageRaised as raised:
+            culprit = next((c for c in remaining if c is holder["cj"]), None)
+            for c in [culprit] if culprit is not None else list(remaining):
+                failed.append(_package_raised_row(c, raised))
+                remaining.remove(c)
         except Exception as exc:
             hook = _language_hook_failure(exc)
             culprit = next((c for c in remaining if c is holder["cj"]), None)
@@ -6059,6 +6091,49 @@ def _around_failing_languages(run, claims: list) -> list:
             remaining.remove(culprit)
         finally:
             _ADJUDICATING.reset(token)
+
+
+def _package_raised_row(cj, raised) -> "Probe":
+    """Intent:
+        The row of a claim whose adjudication reached a package's code
+        that raised: `unknown` when a route raised, `skipped` when the
+        package's load, `can_handle` or `routes()` did, the note naming
+        the package, the call and the exception, and never a verdict on
+        the claim itself.
+    """
+    error = raised.error
+    where = {"load": "loading its claim family",
+             "can_handle": "its claim family's can_handle()",
+             "routes": "its claim family's routes()",
+             "route": "a route of its claim family"}.get(raised.call, raised.call)
+    return Probe(
+        cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
+        "unknown" if raised.call == "route" else "skipped", route=None,
+        note=(f"{raised.package} raised {type(error).__name__} in {where}: "  # :draft
+              f"{error}; the claim is not adjudicated"),
+        meta={"mathema.surface": cj.source,
+              "mathema.package_raised": {"package": raised.package,  # :draft
+                                         "call": raised.call,
+                                         "error": type(error).__name__}})
+
+
+def _raise_failed_load(cj) -> None:
+    """Intent:
+        Nothing, when no name the claim calls or states as its relation,
+        and does not bind itself, is a registered family whose package
+        failed to load (`families._load_failures`).
+
+    Raises:
+        families._PackageRaised: the first such name's package, with
+            the exception its load raised.
+    """
+    failed = families._load_failures()
+    if not failed:
+        return
+    used = (_called_names(cj) | {cj.relation}) - _own_bindings(cj)
+    for name in sorted(used & failed.keys()):
+        package, error = failed[name]
+        raise families._PackageRaised(package, "load", error)
 
 
 def _unrepeatable(row, witness: str):
@@ -6882,6 +6957,7 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         # probe:algorithmic half, a plain route="probe" claim on a
         # family-owned name reaches the family's own empirical
         # technique rather than the generic sampling loop
+        _raise_failed_load(cj)
         ctx.family = _claim_family(cj, fn, facts)
         from . import _premises
         from .types import shapes_from_signature
@@ -10590,7 +10666,7 @@ def _adjudicate_examined(ctx: "_ClaimContext", fn, facts) -> "Probe":
         what could not be read, on the examine route.
     """
     cj, statement, note = ctx.cj, ctx.statement, ctx.note
-    derive = ctx.family.routes()["derive"]
+    derive = families._routes_of(ctx.family)["derive"]
     try:
         from ._tolerance import bare as _bare_tolerance
         proof = families.call_route(derive, fn, facts, cj.lhs, cj.rhs,
@@ -12133,7 +12209,8 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                   f"the body reads as a sequence").lstrip("; "),
             meta={"mathema.derive_status": "undecided"})
         return None
-    family_derive = family.routes().get("derive") if family is not None else None
+    family_derive = (families._routes_of(family).get("derive")
+                     if family is not None else None)
     # literals a double does not read exactly reach only the ordinary
     # prover exactly (`exact_literal_text`); every other derive route
     # reads the parsed doubles, so it does not decide such a claim
@@ -13700,7 +13777,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         if by_statement is not None:
             algo_family = by_statement[0]
             family_cj = _dc_replace(cj, name=by_statement[1])
-    algo_route = (algo_family.routes().get("probe:algorithmic")
+    algo_route = (families._routes_of(algo_family).get("probe:algorithmic")
                   if algo_family is not None else None)
     if algo_route is not None:
         # the probe is registered under "probe:algorithmic", but a member
@@ -13719,7 +13796,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                               f"on the probe route: {e}")
         family_fn = calling(fn, facts, _declared_elements(cj_domain))
         with _premises.active(guard):
-            algo_result = algo_route(
+            algo_result = families._guarded(
+                algo_route, "route", algo_route,
                 guard.wrap(family_fn) if guard is not None else family_fn,
                 facts, family_cj, {**cj_domain, **ctx.receiver}, setup.rng,
                 setup.budget)

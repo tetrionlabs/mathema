@@ -4126,8 +4126,8 @@ def _try_prove(fn, facts, lhs_src: str, rhs_src: str, relation: str,
 
         def _loop_shape_dispatch():
             fold_family = families.families().get("linear_fold")
-            if fold_family is not None and fold_family.can_handle(fn, facts, ""):
-                derive_route = fold_family.routes().get("derive")
+            if fold_family is not None and families._handles(fold_family, fn, facts, ""):
+                derive_route = families._routes_of(fold_family).get("derive")
                 if derive_route is not None:
                     return families.call_route(
                         derive_route, fn, facts, lhs_src, rhs_src, relation,
@@ -4138,8 +4138,8 @@ def _try_prove(fn, facts, lhs_src: str, rhs_src: str, relation: str,
                                       domain=domain, tolerance=tolerance,
                                       assumption=assumption)
             sum_family = families.families().get("general_sum")
-            if sum_family is not None and sum_family.can_handle(fn, facts, ""):
-                derive_route = sum_family.routes().get("derive")
+            if sum_family is not None and families._handles(sum_family, fn, facts, ""):
+                derive_route = families._routes_of(sum_family).get("derive")
                 if derive_route is not None:
                     return families.call_route(
                         derive_route, fn, facts, lhs_src, rhs_src, relation,
@@ -4187,8 +4187,8 @@ def _try_prove(fn, facts, lhs_src: str, rhs_src: str, relation: str,
         # replacement family takes over automatically; try_prove_dot
         # itself is the safety-net default if nothing is registered.
         dot_family = families.families().get("dot_product")
-        if dot_family is not None and dot_family.can_handle(fn, facts, ""):
-            derive_route = dot_family.routes().get("derive")
+        if dot_family is not None and families._handles(dot_family, fn, facts, ""):
+            derive_route = families._routes_of(dot_family).get("derive")
             if derive_route is not None:
                 return families.call_route(
                     derive_route, fn, facts, lhs_src, rhs_src, relation,
