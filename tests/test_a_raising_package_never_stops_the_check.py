@@ -171,11 +171,12 @@ def test_a_family_that_fails_to_load_skips_the_claims_that_call_it(broken_entry_
     assert rows["ordinary"].verdict in ("proven", "holds"), rows["ordinary"].note
 
 
-def test_a_claim_named_for_a_family_that_fails_to_load_but_not_calling_it_is_checked(
-        broken_entry_point):
+def test_a_claim_named_for_a_family_that_fails_to_load_is_skipped(broken_entry_point):
     with pytest.warns(UserWarning, match="failed to load"):
         rows = _rows(claim(ORDINARY, name="cost"))
-    assert rows["cost"].verdict in ("proven", "holds"), rows["cost"].note
+    assert rows["cost"].verdict == "skipped", rows["cost"].note
+    assert "brokenpkg" in rows["cost"].note and "ImportError" in rows["cost"].note, \
+        rows["cost"].note
 
 
 @pytest.mark.parametrize("error", [_timeout._WallClockExpired("expired"),
