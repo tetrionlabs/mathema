@@ -41,7 +41,7 @@ def failing(monkeypatch):
 
 
 def test_a_failed_load_is_tried_once_in_a_check(failing):
-    claims = [claim(f"for x in [1, 5], cost(f(x)) >= {i}", name=f"cost_{i}") for i in range(4)]
+    claims = [claim(f"for x in [1, 5], cost(f(x)) >= {i}", name=f"cost[{i}]") for i in range(4)]
     with pytest.warns(UserWarning, match="failed to load"):
         rows = check_conjectures(gain, claims)
     assert all(p.verdict == "skipped" for p in rows), [p.note for p in rows]
