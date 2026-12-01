@@ -108,3 +108,34 @@ def test_a_plain_family_probe_falsification_without_a_witness_is_uncorroborated(
     assert p.meta.get("mathema.corroboration_reason") == "the family gave no witness", p.meta
     assert "mathema.package_raised" not in p.meta, p.meta
     assert rows["ordinary"].verdict == "proven", rows["ordinary"].note
+
+
+class _BuiltInFalsifiesWithoutAWitness(_CostFalsifiesWithoutAWitness):
+    """The same family, as mathema's own code."""
+
+
+_BuiltInFalsifiesWithoutAWitness.__module__ = "mathema.claim_families"
+_BuiltInFalsifiesWithoutAWitness.probe = _from_core = (
+    lambda self, fn, facts, cj, domain, rng, trials: ("falsified", 5, None))
+_from_core.__module__ = "mathema.claim_families"
+_BuiltInFalsifiesWithoutAWitness.routes = _core_routes = (
+    lambda self: {"probe:algorithmic": self.probe})
+_core_routes.__module__ = "mathema.claim_families"
+_BuiltInFalsifiesWithoutAWitness.can_handle = _core_handles = (
+    lambda self, fn, facts, claim_name: str(claim_name).split("[", 1)[0] == "cost")
+_core_handles.__module__ = "mathema.claim_families"
+
+
+def test_a_built_in_family_probe_falsification_without_a_witness_is_uncorroborated():
+    families.register("cost", _BuiltInFalsifiesWithoutAWitness())
+    try:
+        rows = {p.name: p for p in check_conjectures(reciprocal, [
+            claim("for x in [3, 5], cost(f(x)) >= 0", name="cost", route="probe"),
+            claim("for x in [1, 2], x >= 1", name="ordinary")])}
+    finally:
+        families._REGISTRY.pop("cost", None)
+    p = rows["cost"]
+    assert p.verdict == "unknown", p.note
+    assert p.meta.get("mathema.corroboration") == "uncorroborated", p.meta
+    assert p.meta.get("mathema.corroboration_reason") == "the family gave no witness", p.meta
+    assert rows["ordinary"].verdict == "proven", rows["ordinary"].note
