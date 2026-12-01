@@ -2843,7 +2843,6 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                 grammar_changes[key] = grammar_moved
             rec.probes.append(dependencies_current_probe(rec.dependencies,
                                                          claimed=claimed_keys,
-                                                         own=key,
                                                          root=root))
             from .transitions import REVERIFY_CAUSE, predates_form_scheme
             # :draft
@@ -2981,8 +2980,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
             if stored_dc is None:
                 continue
             dc_now = dependencies_current_probe(deps, root=root,
-                                                claimed=claimed_keys,
-                                                own=key)
+                                                claimed=claimed_keys)
             _, old_verdict, old_meta, _ = _claim_fields(stored_dc)
             from .spec import CHAIN_STATE
             state_now = (dc_now.meta or {}).get(CHAIN_STATE)

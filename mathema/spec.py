@@ -1445,48 +1445,24 @@ def _by_defining_key(verified: dict, root: str) -> dict:
     return out
 
 
-def _stale_through_chain(entry: dict, live_reach: list,
-                         cycle: "frozenset | set" = frozenset()) -> bool:
+def _stale_through_chain(entry: dict, live: dict) -> bool:
     """Intent:
         Whether a record whose own form is current rests on a chain that
         moved: a function its stored dependencies list, directly or in
-        their reach, whose live form differs from the stored one, or a
-        `dependencies_current` line the record stores as changed. For a
-        record in a cycle with the function asking (`cycle`, the keys of
-        that cycle), the cycle's own keys are left out and its stored
-        line is not read: a cycle is settled as one unit, by its
-        members' own forms and the callees outside it.
+        their reach, whose live form (`live`, key to the dependency entry
+        of the chain being checked, which holds every function the
+        record's own chain reaches) differs from the stored one.
     """
     from .identity import same_form
-    stored: dict = {}
     for d in entry.get("dependencies") or []:
-        if d.get("kind", "function") == "function" and d.get("key"):
-            stored[d["key"]] = d.get("form")
-        for r in d.get("reaches") or []:
-            if r.get("kind") == "function" and r.get("key"):
-                stored.setdefault(r["key"], r.get("form"))
-    for r in live_reach or []:
-        k = r.get("key")
-        if k in cycle:
-            continue
-        if k in stored and stored[k] and r.get("form") \
-                and not same_form(stored[k], r.get("form")):
-            return True
-    if cycle:
-        return False
-    line = next((c for c in entry.get("claims") or []
-                 if c.get("name") == "dependencies_current"), None)
-    return ((line or {}).get("meta") or {}).get(CHAIN_STATE) == "changed"
-
-
-def _pending_through_chain(entry: dict) -> bool:
-    """Intent:
-        Whether a record stores its own `dependencies_current` line as
-        pending.
-    """
-    line = next((c for c in entry.get("claims") or []
-                 if c.get("name") == "dependencies_current"), None)
-    return ((line or {}).get("meta") or {}).get(CHAIN_STATE) == "pending"
+        for e in [d, *(d.get("reaches") or [])]:
+            k = e.get("key")
+            if e.get("kind", "function") != "function" or k not in live:
+                continue
+            now = live[k].get("form")
+            if e.get("form") and now and not same_form(e.get("form"), now):
+                return True
+    return False
 
 
 def _claimed_keys(root: str) -> set:
@@ -1500,8 +1476,7 @@ def _claimed_keys(root: str) -> set:
 
 
 def dependencies_current_probe(dependencies: list, root: str = ".",
-                               claimed: "set | None" = None,
-                               own: "str | None" = None):
+                               claimed: "set | None" = None):
     """Adjudicate the `dependencies_current` fact for one function: a
     machine-generated derive-route claim that every function along its
     dependency chain, the functions it calls and transitively the ones
@@ -1519,37 +1494,21 @@ def dependencies_current_probe(dependencies: list, root: str = ".",
     none to go out of date, and a change to it is caught through the
     chain the caller's record stores. The functions with no record are
     listed under `mathema.chain_unrecorded`. Freshness only: a callee's
-    regression without a change does not break the chain. `own` is the
-    key of the function asking: it is left out of its own chain, and the
-    functions in a cycle with it are judged by their own forms and the
-    callees outside the cycle, never by their stored lines."""
+    regression without a change does not break the chain."""
     from .records import Probe
 
     verified = _verified_view(root)
     chain = _chain_functions(dependencies)
-    # a function's own freshness is its record's to say, not its chain's
-    chain.pop(own, None)
     if chain and any(k not in verified for k in chain):
         verified = _by_defining_key(verified, root)
     states = {key: _dependency_state(dep, verified, root) for key, dep in chain.items()}
-    held_pending: list = []
     for key, st in list(states.items()):
         if st != "current":
             continue
         entry = (verified.get(key) or {}).get("entry") or {}
-        reach = _live_reach(key, chain)
-        cycle: set = set()
-        if own is not None and own in {r.get("key") for r in reach}:
-            # `key` calls back into the function asking: they are one
-            # cycle, the keys along it are the ones that reach `own`
-            cycle = {own, key} | {
-                k for k in chain
-                if own in {r.get("key") for r in _live_reach(k, chain)}}
-        if _stale_through_chain(entry, reach, cycle):
+        if _stale_through_chain(entry, chain):
             # a callee whose record stands on code that moved under it
             states[key] = "invalidated"
-        elif not cycle and _pending_through_chain(entry):
-            held_pending.append(key)
     checked = {k: st for k, st in states.items() if st is not None}
     note = "generated by mathema verify; checked against the verified store"
     meta = {"mathema.surface": "builtin"}
@@ -1580,8 +1539,7 @@ def dependencies_current_probe(dependencies: list, root: str = ".",
         claimed = _claimed_keys(root)
     if unrecorded and claimed:
         claimed = set(claimed) | {canonical_key(k, root) for k in claimed}
-    pending = sorted({k for k in unrecorded if k in (claimed or set())}
-                     | set(held_pending))
+    pending = sorted(k for k in unrecorded if k in (claimed or set()))
     if pending:
         names = ", ".join(pending)
         meta[CHAIN_STATE] = "pending"
