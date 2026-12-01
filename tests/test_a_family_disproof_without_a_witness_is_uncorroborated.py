@@ -70,3 +70,41 @@ def test_a_safety_probe_falsification_without_a_witness_is_uncorroborated():
     assert p.meta.get("mathema.corroboration_reason") == "the family gave no witness", p.meta
     assert "mathema.package_raised" not in p.meta, p.meta
     assert rows["ordinary"].verdict == "proven", rows["ordinary"].note
+
+
+class _CostFalsifiesWithoutAWitness:
+    """A plain family from `brokenpkg` registered as `cost` whose probe
+    falsifies every claim and names no witness."""
+
+    supplied_names = frozenset({"cost"})
+
+    def can_handle(self, fn, facts, claim_name):
+        return str(claim_name).split("[", 1)[0] == "cost"
+
+    def routes(self):
+        return {"probe:algorithmic": self.probe}
+
+    def probe(self, fn, facts, cj, domain, rng, trials):
+        return "falsified", 5, None
+
+
+_CostFalsifiesWithoutAWitness.__module__ = "brokenpkg.family"
+for _value in vars(_CostFalsifiesWithoutAWitness).values():
+    if callable(_value):
+        _value.__module__ = "brokenpkg.family"
+
+
+def test_a_plain_family_probe_falsification_without_a_witness_is_uncorroborated():
+    families.register("cost", _CostFalsifiesWithoutAWitness())
+    try:
+        rows = {p.name: p for p in check_conjectures(reciprocal, [
+            claim("for x in [3, 5], cost(f(x)) >= 0", name="cost", route="probe"),
+            claim("for x in [1, 2], x >= 1", name="ordinary")])}
+    finally:
+        families._REGISTRY.pop("cost", None)
+    p = rows["cost"]
+    assert p.verdict == "unknown", p.note
+    assert p.meta.get("mathema.corroboration") == "uncorroborated", p.meta
+    assert p.meta.get("mathema.corroboration_reason") == "the family gave no witness", p.meta
+    assert "mathema.package_raised" not in p.meta, p.meta
+    assert rows["ordinary"].verdict == "proven", rows["ordinary"].note
