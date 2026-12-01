@@ -310,9 +310,28 @@ def _distribution_with_file(module: str, names) -> "str | None":
     return None
 
 
-#: exceptions from a package that end the check as they would anywhere:
-#: the process is out of memory or stack, which no row can report
+#: exceptions that may end the check as they would anywhere: the process
+#: is out of memory or stack, which no row can report, or mathema's own
+#: wall-clock cap expired (`_ends_the_check`)
 _FATAL = (TimeoutError, MemoryError, RecursionError)
+
+
+def _ends_the_check(error: BaseException, obj) -> bool:
+    """Intent:
+        Whether `error`, one of `_FATAL` escaping a call into `obj`,
+        ends the check: always for running out of memory or stack; for
+        a `TimeoutError`, only when it is mathema's own expiry (the
+        `_timeout` cap's, converted from `_WallClockExpired`) or came
+        from mathema's own code (`_raised_by`). A package's own
+        timeout (a socket that did not answer, say) is the package's.
+    """
+    if not isinstance(error, TimeoutError):
+        return True
+    from . import _timeout
+    if str(error) == _timeout._EXPIRED \
+            or isinstance(error.__context__, _timeout._WallClockExpired):
+        return True
+    return _raised_by(error, obj) == "core"
 
 
 def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
@@ -332,17 +351,18 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
         _PackageRaised: `obj` is a package's code and raised an
             `Exception` that mathema's own code did not.
         Exception: as mathema's own code raised it.
-        TimeoutError, MemoryError, RecursionError: as `run` does; the
-            wall-clock expiry, a `BaseException`, passes through
-            untouched too.
+        MemoryError, RecursionError: as `run` does.
+        TimeoutError: mathema's own expiry or mathema's own code's
+            (`_ends_the_check`); the wall-clock expiry, a
+            `BaseException`, passes through untouched too.
     """
     if _is_core(obj):
         return run(*args, **kwargs)
     try:
         return run(*args, **kwargs)
-    except _FATAL:
-        raise
     except Exception as error:
+        if isinstance(error, _FATAL) and _ends_the_check(error, obj):
+            raise
         culprit = _raised_by(error, obj)
         if culprit == "core":
             raise
@@ -501,13 +521,13 @@ def _contract(obj, check: Callable, result, call: str = "contract"):
         return check(result)
     try:
         return check(result)
-    except _FATAL:
-        raise
     except _ContractBroken as broken:
         if call == "contract" and not _IN_CHECK.get():
             raise broken.plain() from None
         raise _PackageRaised(_package_of(obj), call, broken.plain()) from broken
     except Exception as error:
+        if isinstance(error, _FATAL) and _ends_the_check(error, obj):
+            raise
         if _raised_by(error, obj) == "core":
             raise
         raise _PackageRaised(_package_of(obj), call, error) from error
