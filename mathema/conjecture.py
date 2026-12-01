@@ -6070,8 +6070,13 @@ def _around_failing_languages(run, claims: list) -> list:
         Exception: any exception `run` raises that no language hook
             raised, or that no claim of `claims` was being adjudicated
             when it was raised; for a package's raise with no claim of
-            `claims` in hand, the package's own exception.
+            `claims` in hand, the package's own exception when no outer
+            check is adjudicating a claim.
+        families._PackageRaised: a package's raise with no claim of
+            `claims` in hand, inside an outer check, whose claim in hand
+            takes the row.
     """
+    outer = _ADJUDICATING.get()
     faulted: list = []
     remaining = list(claims)
     while True:
@@ -6086,6 +6091,8 @@ def _around_failing_languages(run, claims: list) -> list:
         except families._PackageRaised as raised:
             culprit = next((c for c in remaining if c is holder["cj"]), None)
             if culprit is None:
+                if outer is not None:
+                    raise
                 raise raised.error from None
             rewind()
             faulted.append((culprit, _package_raised_row(culprit, raised)))
