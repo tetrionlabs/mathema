@@ -65,6 +65,7 @@ def _as_written_before(root):
     """The record as an earlier release wrote it: no dependencies."""
     entry = _entry(root)
     entry["dependencies"] = []
+    (entry.get("meta") or {}).pop("mathema.reads_receiver_calls", None)
     entry.setdefault("identity", {})["integrity"] = integrity_checksum(entry)
     form = entry["identity"].get("form")
     write_yaml(str(_record_path(root)), {KEY: entry},
