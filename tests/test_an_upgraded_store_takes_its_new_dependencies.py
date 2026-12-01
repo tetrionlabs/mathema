@@ -7,12 +7,14 @@ into the record, without running the claims again: a dependency first
 listed is not a change. From then on a change down that chain makes
 the record stale, as a change down any chain does.
 
-A callee with no record of its own is a state of the caller's
-`dependencies_current` line, not a failure of verify: the line is
-unknown, names the callees with no record and is marked unrecorded
-(`mathema.chain_state`), apart from a callee that changed, which
-breaks the chain and fails as before. It is proven once every callee
-has a current record. The same holds for a module function's callees.
+A callee with no claims of its own is tracked by its fingerprint
+through the caller's record: the caller's `dependencies_current` line
+is proven, marked unclaimed (`mathema.chain_state`), and verify does
+not fail on it. A callee that has claims but no record yet is pending,
+and fails verify until it is verified; verify verifies callees before
+their callers, so a callee left pending is one this run did not
+verify. A callee that changed breaks the chain as before. The same
+holds for a module function's callees.
 """
 from __future__ import annotations
 
@@ -120,9 +122,8 @@ def test_an_unrecorded_callee_is_a_state_not_a_failure(tmp_path):
     assert not any("dependencies_current" in line for line in failed), failed
     assert "a callee changed" not in r.stdout, r.stdout
     dc = _dc(root)
-    assert dc["verdict"] == "unknown", dc
-    assert dc["meta"]["mathema.chain_state"] == "unrecorded", dc["meta"]
-    assert "rc_up.A._g" in dc["note"], dc["note"]
+    assert dc["verdict"] == "proven", dc
+    assert dc["meta"]["mathema.chain_state"] == "unclaimed", dc["meta"]
 
 
 _MODULE = '''\
@@ -148,15 +149,48 @@ def _claim_file(root, key, statement):
         f'      statement: "{statement}"\n      route: probe\n')
 
 
-def test_a_module_function_with_an_unrecorded_callee_passes(tmp_path):
+def test_a_module_function_with_an_unclaimed_callee_passes(tmp_path):
     _module_project(tmp_path, "1.0")
     _claim_file(tmp_path, "mf_up.top", "for x in [0, 100], f(x) >= x")
     for _ in range(2):
         r = _verify(tmp_path)
         assert r.returncode == 0, r.stdout + r.stderr
     dc = _dc(tmp_path, "mf_up.top")
-    assert dc["meta"]["mathema.chain_state"] == "unrecorded", dc["meta"]
+    assert dc["verdict"] == "proven", dc
+    assert dc["meta"]["mathema.chain_state"] == "unclaimed", dc["meta"]
+
+
+def _verify_only(root, key):
+    script = ("import sys; from mathema.cli import main; "
+              f"sys.exit(main(['verify', '--root', '.', '--lenient', {key!r}]))")
+    return subprocess.run([sys.executable, "-c", script], cwd=str(root),
+                          capture_output=True, text=True)
+
+
+def test_a_claimed_callee_this_run_did_not_verify_is_pending(tmp_path):
+    _module_project(tmp_path, "1.0")
+    _claim_file(tmp_path, "mf_up.top", "for x in [0, 100], f(x) >= x")
+    _claim_file(tmp_path, "mf_up.helper", "for x in [0, 100], f(x) >= x")
+    r = _verify_only(tmp_path, "mf_up.top")
+    assert r.returncode != 0, r.stdout + r.stderr
+    failed = [line for line in r.stdout.splitlines()
+              if line.startswith("FAIL mf_up.top")]
+    assert any("dependencies_current" in line for line in failed), r.stdout
+    dc = _dc(tmp_path, "mf_up.top")
+    assert dc["verdict"] == "unknown", dc
+    assert dc["meta"]["mathema.chain_state"] == "pending", dc["meta"]
     assert "mf_up.helper" in dc["note"], dc["note"]
+
+
+def test_a_claimed_callee_verified_in_the_same_run_is_current(tmp_path):
+    _module_project(tmp_path, "1.0")
+    _claim_file(tmp_path, "mf_up.top", "for x in [0, 100], f(x) >= x")
+    _claim_file(tmp_path, "mf_up.helper", "for x in [0, 100], f(x) >= x")
+    r = _verify(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    dc = _dc(tmp_path, "mf_up.top")
+    assert dc["verdict"] == "proven", dc
+    assert dc["meta"]["mathema.chain_state"] == "current", dc["meta"]
 
 
 def test_the_line_is_proven_once_the_callee_has_a_record(tmp_path):
