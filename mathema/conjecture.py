@@ -2256,6 +2256,8 @@ def _claim(law: str, name: str | None, source: str, route: str,
     prime_problem = unexpanded_prime_message(text)
     if prime_problem is not None:
         raise InvalidConjecture(prime_problem)
+    from .grammar import fold_none_spellings
+    text = fold_none_spellings(text)
     from . import domain_relations
     try:
         between = domain_relations.parse(
@@ -9669,9 +9671,11 @@ def _fill_value(bound):
     elif math.isinf(lo):
         point = hi - 1.0
     else:
-        # halves added, so two ends near the largest float give their
-        # middle, never the overflow of their sum
-        point = lo / 2.0 + hi / 2.0
+        # the halves are added only where the sum of the ends
+        # overflows, since halving a subnormal end rounds it
+        point = (lo + hi) / 2.0
+        if math.isinf(point):
+            point = lo / 2.0 + hi / 2.0
     if integral:
         point = float(math.floor(point))
         for candidate in (point, point + 1.0, lo, hi):
@@ -12972,30 +12976,51 @@ def _names_in_words(names: list) -> str:
     return ", ".join(names[:-1]) + " and " + names[-1]
 
 
+#: what `_bound_value` gives for a path that names nothing, a function
+#: or a module
+_NO_VALUE = object()
+
+
 def _bound_value(ref: str):
     """Intent:
         The module value a dotted `ref` names when it names one that is
-        not a function (`pkg.mod.RULES`, a tuple), else None.
+        not a function (`pkg.mod.RULES`, a tuple; None itself; a class
+        method as the class holds it), else `_NO_VALUE`.
     """
-    from .targets import _prefix_walk
-    try:
-        walked = _prefix_walk(ref, ".")
-    except Exception:
-        return None
-    if walked is None or walked[2] is None or callable(walked[2]) \
-            or inspect.ismodule(walked[2]):
-        return None
-    return walked[2]
+    from .targets import _import_module
+    parts = ref.split(".")
+    for cut in range(len(parts) - 1, 0, -1):
+        try:
+            obj: object = _import_module(".".join(parts[:cut]), ".")
+        except Exception:
+            continue
+        for attr in parts[cut:]:
+            obj = inspect.getattr_static(obj, attr, _NO_VALUE)
+            if obj is _NO_VALUE:
+                return _NO_VALUE
+        if callable(obj) or inspect.ismodule(obj):
+            return _NO_VALUE
+        return obj
+    return _NO_VALUE
 
 
 def _bound_value_words(ref: str) -> "str | None":
     """Intent:
-        `pkg.mod.RULES, a tuple value, not a function` when `ref` names
-        a module value that is not a function, else None.
+        What a binding's `ref` names when it is a module value and not a
+        function (`pkg.mod.RULES, a tuple value, not a function`;
+        `pkg.mod.NONE, which is None, not a function`;
+        `pkg.mod.Cls.make, a class method, not a plain function`), else
+        None.
     """
     value = _bound_value(ref)
-    if value is None:
+    if value is _NO_VALUE:
         return None
+    if value is None:
+        return f"{ref}, which is None, not a function"  # :draft
+    if isinstance(value, classmethod):
+        return f"{ref}, a class method, not a plain function"  # :draft
+    if isinstance(value, property):
+        return f"{ref}, a property, not a function"  # :draft
     return f"{ref}, a {type(value).__name__} value, not a function"  # :draft
 
 
@@ -13009,10 +13034,15 @@ def _binding_failure(name: str, ref: str, called: bool,
     import importlib
     value = _bound_value_words(ref)
     if value is not None:
-        fix = ("A binding names a function: write the value into the "
-               "claim, or bind a function that gives it." if called or used
-               else f"Fix the path, or remove the binding (the statement "
-                    f"does not use {name}).")  # :draft
+        if not (called or used):
+            fix = (f"Fix the path, or remove the binding (the statement "
+                   f"does not use {name}).")
+        elif isinstance(_bound_value(ref), classmethod):
+            fix = ("A binding names a plain function or a static method: "
+                   "bind one that calls the class method.")  # :draft
+        else:
+            fix = ("A binding names a function: write the value into the "
+                   "claim, or bind a function that gives it.")  # :draft
         return f"{name} is bound to {value}. {fix}"
     module, _, attr = ref.rpartition(".")
     try:
