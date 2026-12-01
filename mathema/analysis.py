@@ -420,6 +420,28 @@ def _top_level_split(text: str, sep: str) -> list[str]:
     return parts
 
 
+def _resolved_hint(fn, param: str):
+    """Intent:
+        The type `fn`'s annotation of `param` names at run time, resolved
+        against `fn`'s module as `typing.get_type_hints` resolves it, or
+        None when it has none or it cannot be resolved.
+    """
+    import typing
+    body = inspect.unwrap(getattr(fn, "__func__", fn))
+    raw = (getattr(body, "__annotations__", None) or {}).get(param)
+    if raw is None:
+        return None
+
+    def holder():
+        pass
+    holder.__annotations__ = {param: raw}
+    try:
+        return typing.get_type_hints(
+            holder, globalns=getattr(body, "__globals__", None)).get(param)
+    except Exception:
+        return None
+
+
 def _resolved_annotations(fn, params: list[str]) -> dict[str, str]:
     """Intent:
         `{param: text}` for each parameter whose annotation resolves at
@@ -433,13 +455,9 @@ def _resolved_annotations(fn, params: list[str]) -> dict[str, str]:
     import typing
 
     from ._annotation_text import annotation_text
-    try:
-        hints = typing.get_type_hints(fn)
-    except Exception:
-        return {}
     out: dict[str, str] = {}
     for p in params:
-        hint = hints.get(p)
+        hint = _resolved_hint(fn, p)
         if hint is None:
             continue
         if inspect.isclass(hint) and issubclass(
@@ -549,10 +567,11 @@ def _param_kinds(fdef: ast.FunctionDef, params: list[str],
 
 
 #: the scalar kinds a type's own name states, each as the whole name:
-#: `int`, `int64`, `integer`; `float32`, `floating`, `real`, `number`
+#: `int`, `int64`, `integer`, `integral`, `intenum`, `intflag`; `float32`,
+#: `floating`, `real`, `number`
 _SCALAR_NAMES = (("string", re.compile(r"str(ing)?_?")),
                  ("bool", re.compile(r"bool(ean)?_?")),
-                 ("int", re.compile(r"int(\d+|eger)?_?")),
+                 ("int", re.compile(r"int(\d+|eger|egral|enum|flag)?_?")),
                  ("complex", re.compile(r"complex(\d+)?_?")),
                  ("scalar", re.compile(r"float(\d+|ing)?_?|real|number")))
 
@@ -567,6 +586,8 @@ def _scalar_kind(a: str) -> "str | None":
     """
     m = re.match(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*", a)
     name = m.group(0) if m else ""
+    if name in ("numbers.integral", "enum.intenum", "enum.intflag"):
+        return "int"
     if name.startswith("numbers."):
         return "scalar"
     for kind, pattern in _SCALAR_NAMES:
