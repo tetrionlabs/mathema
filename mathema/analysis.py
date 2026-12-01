@@ -420,6 +420,21 @@ def _top_level_split(text: str, sep: str) -> list[str]:
     return parts
 
 
+def _annotation_as_reference(body, param: str):
+    """Intent:
+        `body`'s annotation of `param` with the names that do not resolve
+        left as references (`annotationlib.Format.FORWARDREF`, Python
+        3.14 on), or None when it cannot be read or does not resolve.
+    """
+    try:
+        import annotationlib
+        found = annotationlib.get_annotations(
+            body, format=annotationlib.Format.FORWARDREF).get(param)
+    except Exception:
+        return None
+    return None if isinstance(found, annotationlib.ForwardRef) else found
+
+
 def _resolved_hint(fn, param: str):
     """Intent:
         The type `fn`'s annotation of `param` names at run time, resolved
@@ -427,8 +442,17 @@ def _resolved_hint(fn, param: str):
         None when it has none or it cannot be resolved.
     """
     import typing
-    body = inspect.unwrap(getattr(fn, "__func__", fn))
-    raw = (getattr(body, "__annotations__", None) or {}).get(param)
+    try:
+        body = inspect.unwrap(getattr(fn, "__func__", fn))
+    except Exception:
+        return None
+    try:
+        raw = (getattr(body, "__annotations__", None) or {}).get(param)
+    except Exception:
+        # on Python 3.14 reading the annotations evaluates them, and one
+        # name that does not resolve raises for all of them: each is read
+        # on its own, a name that does not resolve as a reference
+        raw = _annotation_as_reference(body, param)
     if raw is None:
         return None
 
