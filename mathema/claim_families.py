@@ -879,6 +879,18 @@ def _uncorroborated_family_disproof(sketch: str, why: str,
         meta=meta)
 
 
+def _unwitnessed_family_disproof(sketch: "str | None"):
+    """Intent:
+        A family's disproof that names no witness, as it may be
+        reported: the uncorroborated `undecided`
+        (`_uncorroborated_family_disproof`), its reason
+        `corroboration.NO_WITNESS`.
+    """
+    from .corroboration import NO_WITNESS
+    return _uncorroborated_family_disproof(
+        sketch or "the family disproved the claim", NO_WITNESS, reason=NO_WITNESS)
+
+
 def _pole_exclusion_proof(fn, facts, domain: dict, params,
                           proven_sketch: str):
     """Intent:
@@ -3304,11 +3316,14 @@ def _safety_proof(proof, complete: bool):
         contract: None, or a `ProofResult` with a status of the closed
         vocabulary whose disproof carries its witness. A disproof over a
         domain the premises did not fully narrow (`complete` false) is
-        undecided.
+        undecided. Inside a check (`families._checking`), a disproof
+        with no witness is the uncorroborated undecided
+        (`_unwitnessed_family_disproof`).
 
     Raises:
         TypeError: the answer is neither None nor a `ProofResult`.
-        ValueError: the answer breaks the contract.
+        ValueError: the answer breaks the contract, a disproof with no
+            witness outside a check included.
     """
     _families._proof_or_none(proof)
     if proof is None:
@@ -3325,6 +3340,9 @@ def _safety_proof(proof, complete: bool):
         raise _families._BrokenValue(f"safety derive returned status "
                                      f"{proof.status!r}, not in the closed "
                                      f"proven/disproven/undecided vocabulary")
+    if proof.status == "disproven" and not proof.counterexample \
+            and _families._IN_CHECK.get():
+        return _unwitnessed_family_disproof(proof.sketch)
     if proof.status == "disproven" and not proof.counterexample:
         raise _families._BrokenValue("safety derive disproved without a concrete "
                                      "counterexample, a safety falsification "
