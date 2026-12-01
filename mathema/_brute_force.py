@@ -1617,16 +1617,34 @@ def _examination_obstacle(fn):
     return None
 
 
+def _point_cost(trial: list, run) -> float:
+    """Intent:
+        The seconds one point of a sweep takes once the sweep is under
+        way: `run` is called on the first point of `trial` untimed,
+        since the first call of a run pays for what is read and built
+        once (the exact reading of the body, an import), and then on
+        every point of `trial`, timed, the mean of those calls.
+    """
+    import time
+    if not trial:
+        return 0.0
+    run(trial[0])
+    started = time.perf_counter()
+    for pt in trial:
+        run(pt)
+    return (time.perf_counter() - started) / len(trial)
+
+
 def _sweep_plan(cj, fn, facts, names, grid, deps):
     """Intent:
         None when every point of the grid fits `_SWEEP_SECONDS` by a
-        timed estimate of one point; otherwise the partial plan
+        timed estimate of one point once the sweep is under way
+        (`_point_cost`); otherwise the partial plan
         (`gates._FinitePlan`): every point at a discontinuity
         (`_discontinuities`), then a seeded sample of `_PARTIAL_SAMPLE`
         admitted points.
     """
     import random
-    import time
 
     from . import _discontinuities as D
     from ._sampling import _RNG_SEED
@@ -1636,15 +1654,15 @@ def _sweep_plan(cj, fn, facts, names, grid, deps):
     if not points:
         return None
     trial = points[::max(1, len(points) // 5)][:5]
-    started = time.perf_counter()
-    for pt in trial:
+
+    def run(pt):
         # a point's cost is its float evaluation and its exact one
         try:
             deps["evaluate"](pt)
         except Exception:
             pass
         _exactly_at(cj, deps["evaluate"], pt)
-    per_point = (time.perf_counter() - started) / max(1, len(trial))
+    per_point = _point_cost(trial, run)
     if per_point * len(points) <= _SWEEP_SECONDS:
         return None
     found = D.discontinuities(cj, fn, facts)
