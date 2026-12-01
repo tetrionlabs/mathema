@@ -1297,7 +1297,8 @@ def _function_rests_on(fn) -> list[object]:
     """What a function rests on one level down: the classes and
     functions its definition names (callees, classes it reads, those
     reached through a module it references, and those in its
-    annotations), resolved against its module."""
+    annotations), resolved against its module, and the methods a
+    method calls through its receiver (`_receiver_callees`)."""
     from .analysis import foreign_body
     g = module_scope(fn)
     if foreign_body(fn):
@@ -1306,7 +1307,9 @@ def _function_rests_on(fn) -> list[object]:
         return [o for o in (g.get(n) for n in names)
                 if inspect.isclass(o) or inspect.isfunction(o)]
     paths = _kept_from_source(fn, "function_names", _function_name_paths)
-    return _paths_resolved(paths, g)
+    named = _paths_resolved(paths, g)
+    return named + [o for _name, o in _receiver_callees(fn)
+                    if not any(o is n for n in named)]
 
 
 def _function_name_paths(fn) -> list[tuple]:
@@ -1483,6 +1486,11 @@ def _receiver_callees(fn) -> list[tuple[str, object]]:
         A call through the receiver dispatches at run time, so a
         subclass that overrides the method changes what runs; the
         method named is the one the defining class resolves the name to.
+        Calls this reading does not follow, and so gives no dependency
+        for: a name-mangled method (`self.__h()`), a call through
+        `super()`, a property read, a method whose decorator leaves no
+        plain function on the class, and a method bound to a name first
+        (`h = self._g; h(x)`).
     """
     from .analysis import foreign_body, get_tree
     if foreign_body(fn):
