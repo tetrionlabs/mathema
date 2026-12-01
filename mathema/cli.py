@@ -251,6 +251,34 @@ def _check_rows(args) -> list[dict]:
     return rows
 
 
+def _witness_json(value):
+    """Intent:
+        `value` with every part JSON has no spelling for (an instance of
+        a dataclass or any other class) written as its repr, the text
+        the plain report shows; mappings, lists and tuples recurse.
+    """
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _witness_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_witness_json(v) for v in value]
+    return repr(value)
+
+
+def _claims_json(claims):
+    """Intent:
+        A row's claims with the values in each claim's `meta`, where a
+        witness's own values are kept, made writable as JSON
+        (`_witness_json`); the rest of each claim as it is.
+    """
+    if not isinstance(claims, list):
+        return claims
+    return [{**c, "meta": _witness_json(c["meta"])}
+            if isinstance(c, dict) and isinstance(c.get("meta"), dict) else c
+            for c in claims]
+
+
 def _format_check(rows: list[dict], fmt: str) -> str:
     from . import SPEC_VERSION, __version__
     from .analysis import tier_word
@@ -259,25 +287,26 @@ def _format_check(rows: list[dict], fmt: str) -> str:
     if fmt == "compact":
         # the adjudication agent shape: stance/source/gates per row,
         # counterexample present iff refuted, blocked_by iff blocked; a
-        # witness value JSON has no spelling for is written as its text
+        # value JSON has no spelling for is written as the plain report
+        # shows it, its repr
         import json
         payload = [{"key": r["name"], "passed": not r["problems"],
                     "problems": r["problems"], "claims": r["claim_rows"]}
                    for r in rows]
-        return json.dumps(payload, separators=(",", ":"), default=str)
+        return json.dumps(payload, separators=(",", ":"), default=repr)
     if fmt == "json":
         import json
         totals = {"functions": len(rows),
                   "verified": sum(r["verified"] for r in rows),
                   "total": sum(r["total"] for r in rows),
                   "failed": sum(1 for r in rows if r["problems"])}
-        slim = [{k: v for k, v in r.items()
+        slim = [{k: (_claims_json(v) if k == "claims" else v)
+                 for k, v in r.items()
                  if k not in ("claim_rows", "effects", "authoring_errors")}
                 for r in rows]
         return json.dumps({"tool": "mathema", "version": __version__,
                            "CDD_spec_version": SPEC_VERSION,
-                           "functions": slim, "totals": totals}, indent=1,
-                          default=str)
+                           "functions": slim, "totals": totals}, indent=1)
     if fmt == "junit":
         import xml.sax.saxutils as sx
         cases = []
