@@ -283,12 +283,54 @@ def _dependency_keys(deps) -> set:
             for d in deps or [] if d.get("kind") in ("function", "class")}
 
 
+#: the meta fields a `dependencies_current` line states its chain in,
+#: replaced together on each write
+_CHAIN_FIELDS = ("mathema.chain_state", "mathema.chain_unrecorded",
+                 "mathema.chain_invalidated", "mathema.chain_roots")
+
+
+def _with_chain_fields(stored: "dict | None", now: "dict | None") -> dict:
+    """Intent:
+        A `dependencies_current` line's stored meta with its chain fields
+        (`_CHAIN_FIELDS`) replaced by the ones read now, a field the
+        reading now leaves out dropped, every other field kept.
+    """
+    kept = {k: v for k, v in (stored or {}).items() if k not in _CHAIN_FIELDS}
+    return {**kept, **(now or {})}
+
+
+def _explains_a_chain_move(triggers: list) -> bool:
+    """Intent:
+        Whether a function's own triggers account for its chain line
+        moving: its own code, or a callee, changed.
+    """
+    from .transitions import OWN_TRIGGERS
+    return any(t in OWN_TRIGGERS or t in ("dependency", "newly-read")
+               for t in triggers)
+
+
+def _only_newly_read(stored, fn, facts) -> bool:
+    """Intent:
+        Whether the dependencies a record `stored` are exactly the ones
+        an earlier release reads for `fn` now
+        (`inventory.dependencies_as_read_before`): every difference from
+        the dependencies read now is one this release reads for the
+        first time, and nothing stored was dropped or replaced.
+    """
+    from .inventory import dependencies_as_read_before
+    try:
+        before = dependencies_as_read_before(fn, facts)
+    except Exception:
+        return False
+    return _dependency_keys(stored) == _dependency_keys(before)
+
+
 def _dependencies_read_now(entry: dict, deps_now) -> bool:
     """Intent:
         Write, in place, the dependencies read now into a fresh record
         `entry` whose stored ones name other functions, classes or
-        reaches (a record from a release that read fewer of them), and
-        say whether it did. Its claims are not run again: nothing it
+        reaches, called only for a record from a release that read fewer
+        of them (`_only_newly_read`), and say whether it did. Its claims are not run again: nothing it
         stored has moved, and the dependencies first listed are the
         forms a later change is compared against.
     """
@@ -1920,35 +1962,75 @@ def call_order(keys: list, edges: dict) -> list:  # :draft
     return order
 
 
-def _call_edges(keys: list, root: str, skip=()) -> dict:
+def _call_edges(keys: list, root: str, skip=(),
+                verified: "dict | None" = None) -> dict:
     """Intent:
-        `{key: callee keys}` for the swept `keys`, read from each one's
-        dependency edges (`inventory.dependency_edges`): a function it
-        calls, and every swept method of a class it reads. A key that
-        does not resolve has none.
+        `{key: callee keys}` for the swept `keys`: the swept functions
+        each one calls, directly or through functions that are not swept
+        themselves, and every swept method of a class it reads. A key
+        with a record is read from the dependencies the record stores,
+        their reach included, so nothing is resolved for it; a key with
+        none is read from its dependency edges
+        (`inventory.dependency_edges`), followed through each callee that
+        is not swept and sits in a swept key's package, each function read
+        once. A key that does not
+        resolve has none.
+
+    Notes:
+        The order only decides which records a run writes first; the
+        chain lines are settled against the completed store after every
+        record is written, so a stored edge that is out of date costs
+        order, never a verdict.
     """
     from .conjecture import _resolve_func_ref
     from .inventory import dependency_edges
-    out: dict = {}
     swept = set(keys)
+    # a callee is followed only inside the swept keys' own packages
+    packages = {k.split(".")[0] for k in keys}
+    read_edges: dict = {}
+
+    def edges_of(key: str) -> list:
+        if key not in read_edges:
+            read_edges[key] = []
+            try:
+                fn = _resolve_func_ref(key, root=root)
+                read_edges[key] = dependency_edges(fn) if fn is not None else []
+            except Exception:
+                read_edges[key] = []
+        return read_edges[key]
+
+    def swept_of(callee: str, kind: str) -> set:
+        if kind == "class":
+            return {k for k in swept if k.startswith(callee + ".")}
+        return {callee} if callee in swept else set()
+
+    out: dict = {}
     for key in keys:
         if key in skip:
             continue
-        try:
-            fn = _resolve_func_ref(key, root=root)
-            found = dependency_edges(fn) if fn is not None else []
-        except Exception:
+        stored = (verified or {}).get(key)
+        if stored is not None:
+            found: set = set()
+            for d in (stored.get("entry") or {}).get("dependencies") or []:
+                for e in [d, *(d.get("reaches") or [])]:
+                    if e.get("key") and e.get("kind") in ("function", "class"):
+                        found |= swept_of(e["key"], e["kind"])
+            out[key] = found - {key}
             continue
-        callees: set = set()
-        for callee, kind in found:
-            if not callee:
-                continue
-            if kind == "function" and callee in swept:
-                callees.add(callee)
-            elif kind == "class":
-                callees.update(k for k in swept
-                               if k.startswith(callee + "."))
-        out[key] = callees
+        found = set()
+        seen = {key}
+        todo = [key]
+        while todo:
+            for callee, kind in edges_of(todo.pop()):
+                if not callee or callee in seen:
+                    continue
+                seen.add(callee)
+                hit = swept_of(callee, kind or "")
+                found |= hit
+                if kind == "function" and not hit \
+                        and callee.split(".")[0] in packages:
+                    todo.append(callee)
+        out[key] = found - {key}
     return out
 
 
@@ -2209,7 +2291,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                     for key in keys if key not in broken}
     # a function is adjudicated after its callees, so its chain reads
     # their records from this run
-    keys = call_order(keys, _call_edges(keys, root, broken))
+    keys = call_order(keys, _call_edges(keys, root, broken, verified))
     keys, premise_cycles = _premise_order(keys, premise_rows)
     claimed_keys = set(declared) | set(library)
     prerequisite_keys = {ref.rpartition(".")[0]
@@ -2656,6 +2738,16 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                     and provenance_change(d.get("provenance"),
                                           stored_bodies[d.get("key")]) is not None
                     for d in deps_now or [] if d.get("kind") == "function")
+            newly_read = False
+            if is_fresh and not dependency_changed \
+                    and _dependency_keys(verified_entry.get("dependencies")) \
+                    != _dependency_keys(deps_now):
+                # a dependency dropped or replaced (a callee swapped behind
+                # the same name) is a change; dependencies this release
+                # reads for the first time, with nothing dropped, are not
+                newly_read = _only_newly_read(
+                    verified_entry.get("dependencies"), fn, facts_now)
+                dependency_changed = not newly_read
             if is_fresh and not dependency_changed:
                 # a module-level constant is compared by VALUE against this
                 # record's own stored dependency entry, the form hash
@@ -2690,7 +2782,8 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                 if verified_info:
                     entry_now = verified_info["entry"]
                     healed = _namespace_python_forms(entry_now)
-                    if _dependencies_read_now(entry_now, deps_now):
+                    if newly_read and _dependencies_read_now(entry_now,
+                                                             deps_now):
                         healed = True
                     if state == "held":
                         lk = locks.get(key) or {}
@@ -2792,8 +2885,16 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                     if premise_now or recorded_premises else False,
                     dependency=dependency_changed,
                     language_definition=language_moved)
+                if reasoning_moved:
+                    triggers.append("reasoning-version")
+                stored_deps = verified_entry.get("dependencies")
+                if not dependency_changed and _dependency_keys(stored_deps) \
+                        != _dependency_keys(rec.dependencies) \
+                        and _only_newly_read(stored_deps, fn, facts_now):
+                    triggers.append("newly-read")
                 rec.meta["mathema.invalidated_by"] = triggers
-                if triggers:
+                if [t for t in triggers
+                        if t not in ("reasoning-version", "newly-read")]:
                     invalidated_keys.add(key)
                 roots = chain_moved(verified_entry.get("dependencies") or [],
                                     deps_now or []) if dependency_changed else []
@@ -2897,7 +2998,8 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                 stored_dc["note"] = dc_now.note
                 stored_dc["sketch"] = dc_now.sketch
                 stored_dc["counterexample"] = dc_now.counterexample
-                stored_dc["meta"] = {**(stored_dc.get("meta") or {}), **(dc_now.meta or {})}
+                stored_dc["meta"] = _with_chain_fields(stored_dc.get("meta"),
+                                                       dc_now.meta)
                 if entry is not None:
                     recorded_form = (entry.get("identity") or {}).get("form")
                     if key not in integrity_warned:
@@ -2921,9 +3023,12 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                                 # the record this sweep wrote holds the
                                 # rung's provisional move; the move is
                                 # from the verdict before the run
+                                stated = list((rec.meta or {}).get(
+                                    "mathema.invalidated_by") or [])
                                 resettle_history(
                                     c, dc_now.verdict,
-                                    (rec.meta or {}).get("mathema.invalidated_by"),
+                                    stated if _explains_a_chain_move(stated)
+                                    else moved_by,
                                     chain_moved=(rec.meta or {}).get("mathema.chain_moved"),
                                     before=(c.get("meta") or {}).get(
                                         "mathema.previous_verdict") or old_verdict,
@@ -2939,7 +3044,8 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                             c["note"] = dc_now.note
                             c["sketch"] = dc_now.sketch
                             c["counterexample"] = dc_now.counterexample
-                            c["meta"] = {**(c.get("meta") or {}), **(dc_now.meta or {})}
+                            c["meta"] = _with_chain_fields(c.get("meta"),
+                                                           dc_now.meta)
                     recorded_form = (entry["entry"].get("identity") or {}).get("form")
                     entry["entry"].setdefault("identity", {})["integrity"] = \
                         integrity_checksum(entry["entry"])

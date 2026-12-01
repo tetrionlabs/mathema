@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from ._signatures import module_scope
 import ast
+import contextvars
 import functools
 import inspect
 import os
@@ -1479,6 +1480,26 @@ def _defining_class(fn) -> "type | None":
     return obj if own is getattr(fn, "__func__", fn) else None
 
 
+#: whether `_receiver_callees` reads calls through a receiver; off while
+#: `dependencies_as_read_before` reads the dependencies an earlier
+#: release read
+_READ_RECEIVERS = contextvars.ContextVar("mathema_read_receivers",
+                                         default=True)
+
+
+def dependencies_as_read_before(fn, facts=None) -> list[dict]:  # :draft
+    """Intent:
+        `function_dependencies(fn, facts)` as a release that did not read
+        calls through a receiver read them: the same entries, forms and
+        reaches, less every method reached only through a receiver.
+    """
+    token = _READ_RECEIVERS.set(False)
+    try:
+        return function_dependencies(fn, facts)
+    finally:
+        _READ_RECEIVERS.reset(token)
+
+
 def _receiver_callees(fn) -> list[tuple[str, object]]:
     """Intent:
         The methods a method `fn` calls through its receiver, its first
@@ -1501,7 +1522,7 @@ def _receiver_callees(fn) -> list[tuple[str, object]]:
         (`h = self._g; h(x)`).
     """
     from .analysis import foreign_body, get_tree
-    if foreign_body(fn):
+    if not _READ_RECEIVERS.get() or foreign_body(fn):
         return []
     cls = _defining_class(fn)
     if cls is None or isinstance(
