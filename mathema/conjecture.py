@@ -6182,10 +6182,10 @@ def _family_probe_result(result, closed: bool = True) -> tuple:
         A family probe's result as `(verdict, checked, cx, established,
         meta)` (`claim_families.split_probe_result`), its meta a copy,
         empty when it has none. With `closed`, the verdict must be one of
-        `_FAMILY_PROBE_VERDICTS`; any other is read as skipped, and
-        inside a check (`families._checking`) a falsification with no
-        witness is `unknown`, marked uncorroborated with the reason
-        `corroboration.NO_WITNESS`.
+        `_FAMILY_PROBE_VERDICTS`; any other is read as skipped. Inside
+        a check (`families._checking`) a falsification with no witness,
+        from any family, is `unknown`, marked uncorroborated with the
+        reason `corroboration.NO_WITNESS`.
 
     Raises:
         ValueError: the result has the wrong number of elements, or,
@@ -6200,7 +6200,7 @@ def _family_probe_result(result, closed: bool = True) -> tuple:
         raise families._BrokenValue(f"a family probe returned verdict {verdict!r}, "  # :draft
                                     f"outside {sorted(_FAMILY_PROBE_VERDICTS)}")
     copied = _copied_meta(meta) if meta else {}
-    if closed and verdict == "falsified" and not cx and families._IN_CHECK.get():
+    if verdict == "falsified" and not cx and families._IN_CHECK.get():
         from .corroboration import NO_WITNESS
         return ("unknown", checked, None, None,
                 {**copied, "mathema.corroboration": "uncorroborated",
