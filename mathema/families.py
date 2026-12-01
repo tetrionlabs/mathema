@@ -27,7 +27,9 @@ as absent.
 from __future__ import annotations
 
 import functools
+import os
 import re
+import sys
 import warnings
 from importlib.metadata import entry_points
 from typing import Callable, Protocol, runtime_checkable
@@ -46,7 +48,23 @@ class ClaimFamily(Protocol):
     `try_prove()` itself receives (a claim is unpacked into these
     before it reaches this layer; there is no `Conjecture` object
     down here), extended with whatever a probe-tier route additionally
-    needs (a seeded RNG, a trial budget) to actually sample `fn`."""
+    needs (a seeded RNG, a trial budget) to actually sample `fn`.
+
+    A family may also hold `supplied_names`, the names its claims call
+    that the family gives their meaning (a quantity such as `steps` in
+    `steps(f(x)) == Order(1)`, or the `Order` it is measured in). A
+    claim the family takes may call those names unbound; every other
+    name it calls must be bound. A family with no `supplied_names`
+    supplies no name. A family should declare only names that are its
+    own vocabulary, since a claim calling a declared name is never
+    refused as calling an undefined function. It may also hold
+    `relations`, the relations outside the comparisons its claims are
+    stated with (`in` in `steps(f(x)) in Order(1)`); a claim named for
+    the family and stated with one of them reaches it. Both are read
+    once, when the family is registered or first asked, as sets of
+    names (`supplied_names`, `declared_relations`), a dict declaring
+    its keys; a declaration that is not one, or that raises when read,
+    supplies nothing, with a warning."""  # :draft
 
     def can_handle(self, fn, facts, claim_name: str) -> bool:
         """Whether this family recognizes `fn`'s body shape, the
@@ -65,6 +83,93 @@ class ClaimFamily(Protocol):
         though `can_handle` matched, leaving the caller to fall back
         further, the same way `try_adjudicate` used to."""
         ...
+
+
+#: each family's declarations as read: id -> (family, names, relations)
+_DECLARED: dict = {}
+
+
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def _caller_stacklevel() -> int:
+    """Intent:
+        The `stacklevel` that attributes a warning, issued by the
+        function calling this one, to the first frame outside mathema;
+        the immediate caller when every frame is inside it.
+    """
+    frame, level = sys._getframe(1), 1
+    while frame is not None:
+        if not os.path.abspath(frame.f_code.co_filename).startswith(_PACKAGE_DIR):
+            return level
+        frame, level = frame.f_back, level + 1
+    return 2
+
+
+def _set_of_names(family, field: str) -> frozenset:
+    """Intent:
+        `family`'s declaration `field` as a set of names: none for no
+        declaration, one for a single name, its keys for a dict, and
+        none, with a warning, for a value that is not names or that
+        raises when read.
+    """
+    try:
+        value = getattr(family, field, None)
+        if value is None:
+            return frozenset()
+        if isinstance(value, str):
+            return frozenset({value})
+        try:
+            items = list(value)
+        except TypeError:
+            items = None
+    except Exception as e:
+        warnings.warn(f"mathema: claim family {family!r} raised {e!r} when its {field} "  # :draft
+                      "was read, so it supplies none", stacklevel=_caller_stacklevel())
+        return frozenset()
+    bad = [n for n in items if not isinstance(n, str)] if items is not None else None
+    if bad is None or bad:
+        shown = items if items is not None and iter(value) is value else value
+        which = f" ({bad[0]!r} is not a name)" if bad else ""
+        warnings.warn(f"mathema: claim family {family!r} declares {field} {shown!r}, "  # :draft
+                      f"which is not a set of names{which}, so it supplies none",
+                      stacklevel=_caller_stacklevel())
+        return frozenset()
+    return frozenset(items)
+
+
+def _declarations(family) -> tuple:
+    """Intent:
+        `(supplied names, declared relations)` of `family`, read from its
+        `supplied_names` and `relations` the first time and kept, so a
+        declaration read from an iterator gives the same sets every time,
+        however often the family is registered or asked.
+    """
+    if family is None:
+        return frozenset(), frozenset()
+    kept = _DECLARED.get(id(family))
+    if kept is None or kept[0] is not family:
+        kept = (family, _set_of_names(family, "supplied_names"), _set_of_names(family, "relations"))
+        _DECLARED[id(family)] = kept
+    return kept[1], kept[2]
+
+
+def supplied_names(family) -> frozenset:  # :draft
+    """Intent:
+        The names `family`'s claims may call unbound because the family
+        gives them their meaning: its `supplied_names`, as a set of
+        names, and none for a family that holds none or for no family.
+    """
+    return _declarations(family)[0]
+
+
+def declared_relations(family) -> frozenset:  # :draft
+    """Intent:
+        The relations outside the comparisons that `family`'s claims are
+        stated with: its `relations`, as a set of names, and none for a
+        family that holds none or for no family.
+    """
+    return _declarations(family)[1]
 
 
 _REGISTRY: dict[str, ClaimFamily] = {}
@@ -105,7 +210,9 @@ def call_route(route: Callable, /, *args, **kwargs):
 def register(name: str, family: ClaimFamily) -> None:
     """Register a built-in family under `name`, internal to mathema
     itself. Re-registering the same name replaces the previous entry
-    (used by tests to substitute a family for the duration of a test)."""
+    (used by tests to substitute a family for the duration of a test).
+    The family's declarations are read here (`_declarations`)."""
+    _declarations(family)
     _REGISTRY[name] = family
 
 
@@ -135,13 +242,16 @@ def _discovered_external() -> dict[str, ClaimFamily]:
         if ep.name in _LOADED:
             continue
         try:
-            _LOADED[ep.name] = ep.load()
+            family = ep.load()
         except Exception as e:
             if (ep.name, ep.value) not in _WARNED:
                 _WARNED.add((ep.name, ep.value))
                 warnings.warn(f"mathema: claim family {ep.value!r} registered "
                               f"under {ep.name!r} failed to load ({e!r}), "
                               "skipping it until it loads", stacklevel=2)
+            continue
+        _declarations(family)
+        _LOADED[ep.name] = family
     return dict(_LOADED)
 
 
