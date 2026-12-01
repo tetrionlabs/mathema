@@ -1480,6 +1480,10 @@ def _defining_class(fn) -> "type | None":
     return obj if own is getattr(fn, "__func__", fn) else None
 
 
+#: the record meta field of a method whose dependencies were read with
+#: its calls through a receiver
+RECEIVER_READING = "mathema.reads_receiver_calls"  # :draft
+
 #: whether `_receiver_callees` reads calls through a receiver; off while
 #: `dependencies_as_read_before` reads the dependencies an earlier
 #: release read
