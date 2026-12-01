@@ -39,7 +39,7 @@ CLARITY_ALGO = "entropy-dimensions@1.4"
 #: `repo_clarity_aspects` rolls each aspect up by. Until then repo
 #: clarity is a centrality-weighted mean of function scores, so the five
 #: rolled-up aspects do not roll up exactly into it.
-POOLED_REPO_CLARITY_BY = date(2026, 11, 30)
+POOLED_REPO_CLARITY_BY = date(2027, 1, 31)
 
 # The @1 constants, one labelled set so a recalibration is a new set plus a
 # version bump and past scores stay reproducible. Every number is the a-
