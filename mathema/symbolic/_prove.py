@@ -4129,7 +4129,7 @@ def _try_prove(fn, facts, lhs_src: str, rhs_src: str, relation: str,
             if fold_family is not None and families._handles(fold_family, fn, facts, ""):
                 derive_route = families._routes_of(fold_family).get("derive")
                 if derive_route is not None:
-                    return families.call_route(
+                    return families._call_derive(
                         derive_route, fn, facts, lhs_src, rhs_src, relation,
                         domain=domain, tolerance=tolerance,
                         assumption=assumption)
@@ -4141,7 +4141,7 @@ def _try_prove(fn, facts, lhs_src: str, rhs_src: str, relation: str,
             if sum_family is not None and families._handles(sum_family, fn, facts, ""):
                 derive_route = families._routes_of(sum_family).get("derive")
                 if derive_route is not None:
-                    return families.call_route(
+                    return families._call_derive(
                         derive_route, fn, facts, lhs_src, rhs_src, relation,
                         domain=domain, tolerance=tolerance,
                         assumption=assumption)
@@ -4190,7 +4190,7 @@ def _try_prove(fn, facts, lhs_src: str, rhs_src: str, relation: str,
         if dot_family is not None and families._handles(dot_family, fn, facts, ""):
             derive_route = families._routes_of(dot_family).get("derive")
             if derive_route is not None:
-                return families.call_route(
+                return families._call_derive(
                     derive_route, fn, facts, lhs_src, rhs_src, relation,
                     domain=domain, tolerance=tolerance,
                     assumption=assumption)

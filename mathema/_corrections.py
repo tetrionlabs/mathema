@@ -235,9 +235,10 @@ def with_corrections(probe, cj, adjudicate_claim: Callable) -> object:
     def adjudicate(text: str) -> tuple:
         token = _ADJUDICATING.set(True)
         forget_miss()
+        from .families import _PackageRaised
         try:
             return adjudicate_claim(text), last_miss()
-        except Exception:
+        except (Exception, _PackageRaised):
             return None, None
         finally:
             _ADJUDICATING.reset(token)

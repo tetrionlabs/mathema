@@ -31,6 +31,7 @@ from __future__ import annotations
 from ._signatures import module_scope
 import ast
 import contextvars
+import functools
 import cmath as _cmath
 import inspect
 import math
@@ -799,10 +800,12 @@ def _own_bindings(cj) -> set:
     """Intent:
         The names the claim binds itself, by `let` or `funcs=`: every
         name in `cj.funcs` but a called name left to be found in the
-        function's scope, which `claim` records as its own name.
+        function's scope, which `claim` records as its own name, and one
+        found there (`cj.scope_bound`).
     """
+    scope = cj.scope_bound or frozenset()
     return {n for n, v in (cj.funcs or {}).items()
-            if not (isinstance(v, str) and v == n)}
+            if n not in scope and not (isinstance(v, str) and v == n)}
 
 
 #: the families whose routes read a claim's name rather than its text,
@@ -5727,10 +5730,11 @@ def check_conjectures(fn, conjectures: list[Conjecture],
     # read; a nested check (a chain's links) keeps the outer ones too
     stated_token = STATED.set((*STATED.get(), *built))
     try:
-        out = _check_built(fn, built, values, stated, gates, scalar_empty,
-                           fn_mats, runtime_mats, domain, trials,
-                           trials_scale, facts, extensive, known_premises,
-                           float_companions, pseudo_infinity)
+        with families._loads_tried_once():
+            out = _check_built(fn, built, values, stated, gates, scalar_empty,
+                               fn_mats, runtime_mats, domain, trials,
+                               trials_scale, facts, extensive, known_premises,
+                               float_companions, pseudo_infinity)
         return _stamp_language_definitions(
             out + [_adjudicate_domain_relation(c, fn) for c in between], built, fn)
     finally:
@@ -6052,28 +6056,37 @@ def _around_failing_languages(run, claims: list) -> list:
         raises while one claim is adjudicated (`families._PackageRaised`),
         that claim's row says so (`_package_raised_row`) and the other
         claims are adjudicated again without it, so one broken language
-        or package never ends the check.
+        or package never ends the check. A package's claim row stands
+        where its claim was declared (`_in_declared_order`), and what
+        the aborted pass filed in the policy batch is forgotten
+        (`_batch_mark`) before the other claims run again.
 
     Raises:
         TimeoutError: as `run` does.
         Exception: any exception `run` raises that no language hook
             raised, or that no claim of `claims` was being adjudicated
-            when it was raised.
+            when it was raised; for a package's raise with no claim of
+            `claims` in hand, the package's own exception.
     """
     failed: list = []
+    faulted: list = []
     remaining = list(claims)
     while True:
         holder: dict = {"cj": None}
         token = _ADJUDICATING.set(holder)
+        rewind = _batch_mark()
         try:
-            return run(remaining) + failed if remaining else failed
+            rows = run(remaining) if remaining else []
+            return _in_declared_order(rows, faulted, claims) + failed
         except TimeoutError:
             raise
         except families._PackageRaised as raised:
             culprit = next((c for c in remaining if c is holder["cj"]), None)
-            for c in [culprit] if culprit is not None else list(remaining):
-                failed.append(_package_raised_row(c, raised))
-                remaining.remove(c)
+            if culprit is None:
+                raise raised.error from None
+            rewind()
+            faulted.append((culprit, _package_raised_row(culprit, raised)))
+            remaining.remove(culprit)
         except Exception as exc:
             hook = _language_hook_failure(exc)
             culprit = next((c for c in remaining if c is holder["cj"]), None)
@@ -6093,6 +6106,78 @@ def _around_failing_languages(run, claims: list) -> list:
             _ADJUDICATING.reset(token)
 
 
+def _batch_mark():
+    """Intent:
+        A function that puts the active policy batch back as it is now:
+        every call, draw and finding filed after this mark forgotten.
+        A no-op with no batch active.
+    """
+    from . import policy as _policy
+    current = _policy.active_batch()
+    if current is None:
+        return lambda: None
+    lists = {name: len(getattr(current, name))
+             for name in ("calls", "introduced", "unrepeatable", "undecided")}
+    maps = {name: dict(getattr(current, name)) for name in ("draws", "origins")}
+
+    def rewind() -> None:
+        for name, n in lists.items():
+            del getattr(current, name)[n:]
+        for name, kept in maps.items():
+            held = getattr(current, name)
+            held.clear()
+            held.update(kept)
+    return rewind
+
+
+def _in_declared_order(rows: list, faulted: list, claims: list) -> list:
+    """Intent:
+        `rows` with each `(claim, row)` of `faulted` placed before the
+        first row of a claim declared after that claim, so a claim a
+        package's raise kept from a verdict keeps its place.
+    """
+    first = {}
+    for i, c in enumerate(claims):
+        first.setdefault(c.name, i)
+    index = {id(c): i for i, c in enumerate(claims)}
+    waiting = sorted(((index.get(id(c), len(claims)), row) for c, row in faulted),
+                     key=lambda pair: pair[0])
+    out: list = []
+    for row in rows:
+        at = first.get(row.name)
+        while waiting and at is not None and waiting[0][0] < at:
+            out.append(waiting.pop(0)[1])
+        out.append(row)
+    out.extend(row for _, row in waiting)
+    return out
+
+
+#: the verdicts a family's probe may return
+_FAMILY_PROBE_VERDICTS = frozenset({"proven", "falsified", "holds", "unknown",
+                                    "skipped"})
+
+
+def _family_probe_result(result, closed: bool = True) -> tuple:
+    """Intent:
+        A family probe's result as `(verdict, checked, cx, established,
+        meta)` (`claim_families.split_probe_result`), its meta a copy,
+        empty when it has none. With `closed`, the verdict must be one of
+        `_FAMILY_PROBE_VERDICTS`; any other is read as skipped.
+
+    Raises:
+        ValueError: the result has the wrong number of elements, or,
+            with `closed`, a verdict outside `_FAMILY_PROBE_VERDICTS`.
+        TypeError: the result, or its meta, cannot be read so.
+    """
+    import copy
+    from .claim_families import split_probe_result
+    verdict, checked, cx, established, meta = split_probe_result(result)
+    if closed and verdict not in _FAMILY_PROBE_VERDICTS:
+        raise ValueError(f"a family probe returned verdict {verdict!r}, "  # :draft
+                         f"outside {sorted(_FAMILY_PROBE_VERDICTS)}")
+    return verdict, checked, cx, established, copy.deepcopy(meta) if meta else {}
+
+
 def _package_raised_row(cj, raised) -> "Probe":
     """Intent:
         The row of a claim whose adjudication reached a package's code
@@ -6106,11 +6191,12 @@ def _package_raised_row(cj, raised) -> "Probe":
              "can_handle": "its claim family's can_handle()",
              "routes": "its claim family's routes()",
              "suggest_targets": "its claim family's suggest_targets()",
-             "route": "a route of its claim family"}.get(
+             "route": "a route of its claim family",
+             "contract": "what a route of its claim family returned"}.get(
                  raised.call, f"its claim family's {raised.call}")
     return Probe(
         cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
-        "unknown" if raised.call == "route" else "skipped", route=None,
+        "unknown" if raised.call in ("route", "contract") else "skipped", route=None,
         note=(f"{raised.package} raised {type(error).__name__} in {where}: "  # :draft
               f"{error}; the claim is not adjudicated"),
         meta={"mathema.surface": cj.source,
@@ -6893,9 +6979,17 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         def _adjudicate_correction(text, cj=cj):
             offered = claim(text, name=cj.name, route=cj.route, funcs=cj.funcs,
                             tolerance=cj.tolerance)
-            rows = _check_conjectures(fn, [offered], domain=domain,
-                                      trials=trials, trials_scale=trials_scale,
-                                      facts=facts)
+            # the correction is adjudicated as its own claim; the claim in
+            # hand is still the one a package's raise is laid on after it
+            holder = _ADJUDICATING.get()
+            in_hand = holder["cj"] if holder is not None else None
+            try:
+                rows = _check_conjectures(fn, [offered], domain=domain,
+                                          trials=trials, trials_scale=trials_scale,
+                                          facts=facts)
+            finally:
+                if holder is not None:
+                    holder["cj"] = in_hand
             return next(p.verdict for p in rows if p.name == offered.name)
 
         def stamp(probe, _cap=None):
@@ -10671,7 +10765,7 @@ def _adjudicate_examined(ctx: "_ClaimContext", fn, facts) -> "Probe":
     derive = families._routes_of(ctx.family)["derive"]
     try:
         from ._tolerance import bare as _bare_tolerance
-        proof = families.call_route(derive, fn, facts, cj.lhs, cj.rhs,
+        proof = families._call_derive(derive, fn, facts, cj.lhs, cj.rhs,
                                     cj.relation, domain=ctx.cj_domain,
                                     tolerance=_bare_tolerance(
                                         cj.tolerance, "an examined family"))
@@ -11959,7 +12053,7 @@ def _chained_definedness_proof(family_derive, fn, facts, cj, cj_domain,
     matched: list = []
     total = None
     for lhs, rel, rhs in cj.links:
-        proof = families.call_route(family_derive, fn, facts, lhs, rhs, rel,
+        proof = families._call_derive(family_derive, fn, facts, lhs, rhs, rel,
                                     domain=cj_domain,
                                     tolerance=cj.tolerance,
                                     assumption=assumption)
@@ -12253,7 +12347,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             family_derive, fn, facts, cj, cj_domain, assumption)
     else:
         with _lengths_scope(cj, family, facts):
-            family_proof = (families.call_route(family_derive, fn, facts,
+            family_proof = (families._call_derive(family_derive, fn, facts,
                                                 cj.lhs, cj.rhs, cj.relation,
                                                 domain=cj_domain,
                                                 tolerance=cj.tolerance,
@@ -13811,12 +13905,10 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
             # sketch, and then the family's own record meta, copied onto
             # the record, whose `mathema.sampled` text (what was sampled)
             # joins the note
-            import copy
-
-            from .claim_families import split_probe_result
-            verdict, checked, cx, established, algo_meta = \
-                split_probe_result(algo_result)
-            algo_meta = copy.deepcopy(algo_meta) if algo_meta else {}
+            verdict, checked, cx, established, algo_meta = families._contract(
+                algo_route, functools.partial(
+                    _family_probe_result,
+                    closed=not families._is_core(algo_route)), algo_result)
             if by_statement is not None:
                 note = f"{note}; {_how_the_family_checks(by_statement[1])}".lstrip("; ")
             if algo_meta.get("mathema.sampled"):

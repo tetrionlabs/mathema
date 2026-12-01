@@ -3293,26 +3293,43 @@ def _guarded_safety_derive(derive, outside_domain: bool = False):
         proof = _families._guarded(derive, "route", derive, fn, facts, lhs_src,
                                    rhs_src, relation, domain=domain,
                                    tolerance=tolerance)
-        if proof is None:
-            return None
-        if proof.status == "disproven" and not complete:
-            from .symbolic import ProofResult
-            return ProofResult(
-                "undecided",
-                sketch=f"{proof.sketch}; the witness "
-                       f"({proof.counterexample}) is not known to satisfy "
-                       f"the claim's premises, so a falsification is left "
-                       f"to execution at admitted points")
-        if proof.status not in ("proven", "disproven", "undecided"):
-            raise ValueError(f"safety derive returned status "
-                             f"{proof.status!r}, not in the closed "
-                             f"proven/disproven/undecided vocabulary")
-        if proof.status == "disproven" and not proof.counterexample:
-            raise ValueError("safety derive disproved without a concrete "
-                             "counterexample, a safety falsification "
-                             "must carry its witness")
-        return proof
+        return _families._contract(
+            derive, lambda p: _safety_proof(p, complete), proof)
     return run
+
+
+def _safety_proof(proof, complete: bool):
+    """Intent:
+        A safety member's derive answer held to the family verdict
+        contract: None, or a `ProofResult` with a status of the closed
+        vocabulary whose disproof carries its witness. A disproof over a
+        domain the premises did not fully narrow (`complete` false) is
+        undecided.
+
+    Raises:
+        TypeError: the answer is neither None nor a `ProofResult`.
+        ValueError: the answer breaks the contract.
+    """
+    _families._proof_or_none(proof)
+    if proof is None:
+        return None
+    if proof.status == "disproven" and not complete:
+        from .symbolic import ProofResult
+        return ProofResult(
+            "undecided",
+            sketch=f"{proof.sketch}; the witness "
+                   f"({proof.counterexample}) is not known to satisfy "
+                   f"the claim's premises, so a falsification is left "
+                   f"to execution at admitted points")
+    if proof.status not in ("proven", "disproven", "undecided"):
+        raise ValueError(f"safety derive returned status "
+                         f"{proof.status!r}, not in the closed "
+                         f"proven/disproven/undecided vocabulary")
+    if proof.status == "disproven" and not proof.counterexample:
+        raise ValueError("safety derive disproved without a concrete "
+                         "counterexample, a safety falsification "
+                         "must carry its witness")
+    return proof
 
 
 def split_probe_result(result) -> tuple:
@@ -3360,26 +3377,40 @@ def _guarded_safety_probe(probe):
     def run(fn, facts, cj, domain, rng, trials):
         result = _families._guarded(probe, "route", probe, fn, facts, cj, domain,
                                     rng, trials)
-        if result is None:
-            return None
-        verdict, checked, cx, established, meta = split_probe_result(result)
-        if verdict == "proven" and not established:
-            raise ValueError("safety trials claimed proven without an "
-                             "established-coverage sketch, sampling "
-                             "alone never proves; only an exhaustive "
-                             "examination (stated as such) does")
-        if verdict not in ("proven", "falsified", "holds", "skipped",
-                           "unknown"):
-            raise ValueError(f"safety probe returned verdict {verdict!r}, "
-                             f"outside the closed vocabulary")
-        if verdict == "falsified" and not cx:
-            raise ValueError("safety probe falsified without a concrete "
-                             "counterexample, a safety falsification "
-                             "must carry its witness")
-        if meta is None:
-            return (verdict, checked, cx, established)
-        return (verdict, checked, cx, established, meta)
+        return _families._contract(probe, _safety_probe_result, result)
     return run
+
+
+def _safety_probe_result(result):
+    """Intent:
+        A safety member's probe answer held to the family verdict
+        contract (`_guarded_safety_probe`): None, or the result with a
+        verdict of the closed vocabulary, a proof only with its
+        established-coverage sketch and a falsification only with its
+        witness.
+
+    Raises:
+        ValueError: the answer breaks the contract.
+    """
+    if result is None:
+        return None
+    verdict, checked, cx, established, meta = split_probe_result(result)
+    if verdict == "proven" and not established:
+        raise ValueError("safety trials claimed proven without an "
+                         "established-coverage sketch, sampling "
+                         "alone never proves; only an exhaustive "
+                         "examination (stated as such) does")
+    if verdict not in ("proven", "falsified", "holds", "skipped",
+                       "unknown"):
+        raise ValueError(f"safety probe returned verdict {verdict!r}, "
+                         f"outside the closed vocabulary")
+    if verdict == "falsified" and not cx:
+        raise ValueError("safety probe falsified without a concrete "
+                         "counterexample, a safety falsification "
+                         "must carry its witness")
+    if meta is None:
+        return (verdict, checked, cx, established)
+    return (verdict, checked, cx, established, meta)
 
 
 #: the safety families whose trials set their own parameter outside the
@@ -3439,8 +3470,8 @@ class SafetyFamily(_NamedClaimFamily):
         the suggestion gate, empty when the member registers none."""
         if self._suggest_targets is None:
             return []
-        return sorted(_families._guarded(self._suggest_targets, "suggest_targets",
-                                         self._suggest_targets, fn, facts))
+        return _families._guarded(self._suggest_targets, "suggest_targets",
+                                  lambda: sorted(self._suggest_targets(fn, facts)))
 
     def suggested_route(self) -> str:
         """The route a suggestion for this member declares, read off
@@ -6170,8 +6201,8 @@ def _tree_children(fn, facts, cj, domain: dict, names) -> list:
                 out.append(claim(f"{name}(f)", name=f"{name}[f]",
                                  route="best"))
             continue
-        targets = list(_families._guarded(family, "suggest_targets",
-                                          family.suggest_targets, fn, facts))
+        targets = _families._guarded(family, "suggest_targets",
+                                     lambda: list(family.suggest_targets(fn, facts)))
         if name == "is_overflow_safe" and "f" not in targets \
                 and _computes_numbers(facts):
             # an overflow can come from any arithmetic, not only the
