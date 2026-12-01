@@ -131,8 +131,8 @@ def test_the_other_claims_and_families_keep_their_verdicts(register, where, rout
             (alone[name].verdict, alone[name].route), rows[name].note
 
 
-@pytest.mark.parametrize("error", [_timeout._WallClockExpired("expired"),
-                                   TimeoutError("expired")],
+@pytest.mark.parametrize("error", [_timeout._WallClockExpired(_timeout._EXPIRED),
+                                   TimeoutError(_timeout._EXPIRED)],
                          ids=["wall-clock", "timeout"])
 @pytest.mark.parametrize("where, route", [("derive", "derive"), ("probe", "probe")])
 def test_the_wall_clock_expiry_still_ends_the_check(register, error, where, route):
