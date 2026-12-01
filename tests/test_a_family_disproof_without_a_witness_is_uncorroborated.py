@@ -42,3 +42,31 @@ def test_a_safety_disproof_without_a_witness_is_uncorroborated(disproving_family
     assert p.meta.get("mathema.corroboration_reason") == "the family gave no witness", p.meta
     assert "mathema.package_raised" not in p.meta, p.meta
     assert rows["ordinary"].verdict == "proven", rows["ordinary"].note
+
+
+def _undecided(fn, facts, lhs, rhs, rel, domain=None, tolerance=None):
+    return ProofResult("undecided", sketch="the stand-in could not decide it")
+
+
+def _falsifies_without_a_witness(fn, facts, cj, domain, rng, trials):
+    return "falsified", 5, None
+
+
+_undecided.__module__ = _falsifies_without_a_witness.__module__ = "brokenpkg.family"
+
+
+def test_a_safety_probe_falsification_without_a_witness_is_uncorroborated():
+    families.register("is_pkg_safe", SafetyFamily(
+        "is_pkg_safe", derive=_undecided, probe=_falsifies_without_a_witness))
+    try:
+        rows = {p.name: p for p in check_conjectures(reciprocal, [
+            claim("for x in [1, 5], is_pkg_safe(x)", name="is_pkg_safe[x]", route="best"),
+            claim("for x in [1, 2], x >= 1", name="ordinary")])}
+    finally:
+        families._REGISTRY.pop("is_pkg_safe", None)
+    p = rows["is_pkg_safe[x]"]
+    assert p.verdict == "unknown", p.note
+    assert p.meta.get("mathema.corroboration") == "uncorroborated", p.meta
+    assert p.meta.get("mathema.corroboration_reason") == "the family gave no witness", p.meta
+    assert "mathema.package_raised" not in p.meta, p.meta
+    assert rows["ordinary"].verdict == "proven", rows["ordinary"].note
