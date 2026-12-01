@@ -6207,21 +6207,24 @@ def _package_raised_row(cj, raised) -> "Probe":
 
 def _raise_failed_load(cj) -> None:
     """Intent:
-        Nothing, when no name the claim calls or states as its relation,
-        and does not bind itself, is a registered family whose package
-        failed to load (`families._load_failures`).
+        Nothing, unless a family whose package failed to load
+        (`families._load_failures`) would have been offered the claim
+        had it loaded: the claim's base name or its relation names it,
+        as `_claim_family` dispatches, and the claim does not bind that
+        name itself.
 
     Raises:
-        families._PackageRaised: the first such name's package, with
-            the exception its load raised.
+        families._PackageRaised: that family's package, with the
+            exception its load raised.
     """
     failed = families._load_failures()
     if not failed:
         return
-    used = (_called_names(cj) | {cj.relation}) - _own_bindings(cj)
-    for name in sorted(used & failed.keys()):
-        package, error = failed[name]
-        raise families._PackageRaised(package, "load", error)
+    own = _own_bindings(cj)
+    for name in (families.claim_base_name(cj.name), cj.relation):
+        if name in failed and name not in own:
+            package, error = failed[name]
+            raise families._PackageRaised(package, "load", error)
 
 
 def _unrepeatable(row, witness: str):
