@@ -75,6 +75,26 @@ def _integer_bound(bound) -> bool:
         return False
 
 
+def _whole_tuples(bound) -> bool:
+    """Intent:
+        Whether `bound` is a finite set listing whole tuples (`{(),
+        ("network",)}`), sentinels beside them allowed: a choice among
+        those values, with no space of elements to draw from.
+    """
+    from .domain import Domain, _Sentinel
+    if isinstance(bound, Domain):
+        if bound.dims or not bound.pieces \
+                or not all(isinstance(p, frozenset) for p in bound.pieces):
+            return False
+        members = [v for p in bound.pieces for v in p]
+    elif isinstance(bound, frozenset):
+        members = list(bound)
+    else:
+        return False
+    values = [v for v in members if not isinstance(v, _Sentinel) and v is not None]
+    return bool(values) and all(isinstance(v, tuple) for v in values)
+
+
 def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                      cap=None, reach=None, sequences=False,
                      exact=False, holes=None, exact_premises=False):
@@ -138,6 +158,9 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # every column
     seq_names |= {p for p, k in kinds.items()
                   if k != "table" and _shapes.dims_of(cj_domain.get(p))}
+    # a sequence parameter bound to a finite set of whole tuples is drawn
+    # as one of them, not as a sequence
+    seq_names = {p for p in seq_names if not _whole_tuples(cj_domain.get(p))}
     if seq_names and not sequences:
         return None
     # a table coordinate is a container too when list-valued points were
