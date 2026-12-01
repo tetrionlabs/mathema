@@ -1476,7 +1476,8 @@ def _claimed_keys(root: str) -> set:
 
 
 def dependencies_current_probe(dependencies: list, root: str = ".",
-                               claimed: "set | None" = None):
+                               claimed: "set | None" = None,
+                               own: "str | None" = None):
     """Adjudicate the `dependencies_current` fact for one function: a
     machine-generated derive-route claim that every function along its
     dependency chain, the functions it calls and transitively the ones
@@ -1494,7 +1495,9 @@ def dependencies_current_probe(dependencies: list, root: str = ".",
     none to go out of date, and a change to it is caught through the
     chain the caller's record stores. The functions with no record are
     listed under `mathema.chain_unrecorded`. Freshness only: a callee's
-    regression without a change does not break the chain."""
+    regression without a change does not break the chain. `own`, the
+    key of the function asking, is never named as a changed callee: its
+    own change is its record's to say."""
     from .records import Probe
 
     verified = _verified_view(root)
@@ -1517,9 +1520,13 @@ def dependencies_current_probe(dependencies: list, root: str = ".",
                      route="derive", note=note,
                      meta={**meta, CHAIN_STATE: "current"},
                      sketch="no function dependencies, vacuously current")
-    changed = sorted(k for k, st in checked.items() if st == "invalidated")
+    changed = sorted(k for k, st in checked.items()
+                     if st == "invalidated" and k != own)
     if changed:
-        roots = _chain_roots(changed, {k: _live_reach(k, chain) for k in changed})
+        # inside a cycle every changed function reaches another, and the
+        # chain broke at all of them
+        roots = (_chain_roots(changed, {k: _live_reach(k, chain) for k in changed})
+                 or changed)
         rest = [k for k in changed if k not in roots]
         cx = "chain broken at " + ", ".join(roots) + ": changed since its record"
         if rest:

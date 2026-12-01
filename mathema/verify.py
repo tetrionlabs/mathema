@@ -2794,6 +2794,13 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                     if newly_read and _dependencies_read_now(entry_now,
                                                              deps_now):
                         healed = True
+                    from .inventory import RECEIVER_READING
+                    if not (entry_now.get("meta") or {}).get(RECEIVER_READING):
+                        # a record from an earlier release whose
+                        # dependencies are the ones read now: from this
+                        # pass on it is compared as this release writes
+                        entry_now.setdefault("meta", {})[RECEIVER_READING] = True
+                        healed = True
                     if state == "held":
                         lk = locks.get(key) or {}
                         want = {k: lk[k] for k in ("form", "at", "by") if k in lk}
@@ -2843,6 +2850,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                 grammar_changes[key] = grammar_moved
             rec.probes.append(dependencies_current_probe(rec.dependencies,
                                                          claimed=claimed_keys,
+                                                         own=key,
                                                          root=root))
             from .transitions import REVERIFY_CAUSE, predates_form_scheme
             # :draft
@@ -2980,7 +2988,8 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
             if stored_dc is None:
                 continue
             dc_now = dependencies_current_probe(deps, root=root,
-                                                claimed=claimed_keys)
+                                                claimed=claimed_keys,
+                                                own=key)
             _, old_verdict, old_meta, _ = _claim_fields(stored_dc)
             from .spec import CHAIN_STATE
             state_now = (dc_now.meta or {}).get(CHAIN_STATE)
