@@ -355,16 +355,23 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
 _UNDER_CHECK: contextvars.ContextVar = contextvars.ContextVar(
     "mathema_under_check", default=None)
 
+#: set while a check runs, whose claims take the rows of a package's raise
+_IN_CHECK: contextvars.ContextVar = contextvars.ContextVar(
+    "mathema_in_check", default=False)
+
 
 @contextlib.contextmanager
 def _checking(fn):
     """Intent:
-        Inside, `fn` is the function under check (`_raised_by`).
+        Inside, a check is running and `fn` is the function under check
+        (`_raised_by`).
     """
     token = _UNDER_CHECK.set(_code_of(fn))
+    running = _IN_CHECK.set(True)
     try:
         yield
     finally:
+        _IN_CHECK.reset(running)
         _UNDER_CHECK.reset(token)
 
 
@@ -477,12 +484,17 @@ def _contract(obj, check: Callable, result, call: str = "contract"):
         route's answer), and so is an exception that did not come from
         mathema's own code (`_raised_by`; a package object's own
         `__deepcopy__`, say). Any other exception is a fault in the
-        check, mathema's own, and raises as it is. When `obj` is mathema's own code,
-        every exception raises as it is.
+        check, mathema's own, and raises as it is. When `obj` is
+        mathema's own code, every exception raises as it is. A route's
+        answer (`call` is `contract`) that breaks the contract outside a
+        check (`_checking`), a route called directly, raises the plain
+        `TypeError` or `ValueError`: there is no claim to take the row.
 
     Raises:
         _PackageRaised: `obj` is a package's code and its answer broke
             the contract, or code that is not mathema's raised.
+        TypeError, ValueError: a route's answer broke the contract with
+            no check running.
         Exception: as `check` raises otherwise.
     """
     if _is_core(obj):
@@ -492,6 +504,8 @@ def _contract(obj, check: Callable, result, call: str = "contract"):
     except _FATAL:
         raise
     except _ContractBroken as broken:
+        if call == "contract" and not _IN_CHECK.get():
+            raise broken.plain() from None
         raise _PackageRaised(_package_of(obj), call, broken.plain()) from broken
     except Exception as error:
         if _raised_by(error, obj) == "core":
