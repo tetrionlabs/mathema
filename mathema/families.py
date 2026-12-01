@@ -504,6 +504,37 @@ def _truth(answer) -> bool:
                           f"has no truth value: {error}") from error
 
 
+def _read_all(answer):
+    """Intent:
+        `answer` with an iterator (a generator, say) read in full into a
+        list, so code it runs raises while it is read here; any other
+        answer as it is.
+    """
+    from collections.abc import Iterator
+    return list(answer) if isinstance(answer, Iterator) else answer
+
+
+def _target_names(answer) -> list:
+    """Intent:
+        `answer`, what a suggestion gate handed back, as a list of the
+        parameter names it holds.
+
+    Raises:
+        TypeError: the answer is not a collection of names
+            (`_BrokenType`).
+    """
+    from collections.abc import Iterable
+    if isinstance(answer, (str, bytes)) or not isinstance(answer, Iterable):
+        raise _BrokenType(f"a suggestion gate returned {type(answer).__name__}, "  # :draft
+                          f"not a collection of parameter names")
+    names = list(answer)
+    others = [n for n in names if not isinstance(n, str)]
+    if others:
+        raise _BrokenType(f"a suggestion gate returned {others[0]!r}, "  # :draft
+                          f"not a parameter name")
+    return names
+
+
 def _routes_of(family) -> dict:
     """Intent:
         `family.routes()` as a dict, none for a family that offers none,

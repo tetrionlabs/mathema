@@ -3475,8 +3475,11 @@ class SafetyFamily(_NamedClaimFamily):
         the suggestion gate, empty when the member registers none."""
         if self._suggest_targets is None:
             return []
-        return _families._guarded(self._suggest_targets, "suggest_targets",
-                                  lambda: sorted(self._suggest_targets(fn, facts)))
+        gate = self._suggest_targets
+        answer = _families._guarded(gate, "suggest_targets",
+                                    lambda: _families._read_all(gate(fn, facts)))
+        return sorted(_families._contract(gate, _families._target_names, answer,
+                                          "suggest_targets"))
 
     def suggested_route(self) -> str:
         """The route a suggestion for this member declares, read off
@@ -6206,8 +6209,11 @@ def _tree_children(fn, facts, cj, domain: dict, names) -> list:
                 out.append(claim(f"{name}(f)", name=f"{name}[f]",
                                  route="best"))
             continue
-        targets = _families._guarded(family, "suggest_targets",
-                                     lambda: list(family.suggest_targets(fn, facts)))
+        answer = _families._guarded(
+            family, "suggest_targets",
+            lambda: _families._read_all(family.suggest_targets(fn, facts)))
+        targets = _families._contract(family, _families._target_names, answer,
+                                      "suggest_targets")
         if name == "is_overflow_safe" and "f" not in targets \
                 and _computes_numbers(facts):
             # an overflow can come from any arithmetic, not only the

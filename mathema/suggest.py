@@ -592,8 +592,10 @@ def _family_suggestions(family, fn, facts) -> tuple:
         gate = _families._attribute(family, "suggest_targets")
         if gate is None:
             return [], None
-        targets = _families._guarded(family, "suggest_targets",
-                                     lambda: list(gate(fn, facts)))
+        answer = _families._guarded(family, "suggest_targets",
+                                    lambda: _families._read_all(gate(fn, facts)))
+        targets = _families._contract(family, _families._target_names, answer,
+                                      "suggest_targets")
         if not targets:
             return [], None
         route = _families._guarded(family, "suggested_route",
