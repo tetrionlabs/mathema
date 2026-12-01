@@ -112,9 +112,10 @@ def test_a_claimed_callee_verified_in_the_run_leaves_the_chain_current(shapes):
     entry = yaml.safe_load((shapes / ".mathema" / "verified" /
                             "shapes.total.yaml").read_text())["shapes.total"]
     dc = next(c for c in entry["claims"] if c["name"] == "dependencies_current")
-    # Shape.area has no claims (unclaimed), Shape._side has a record
+    # total reads the class Shape, whose form its record tracks; the
+    # method with claims, Shape._side, has its record from this run
     assert dc["verdict"] == "proven", dc
-    assert dc["meta"]["mathema.chain_state"] == "unclaimed", dc["meta"]
+    assert dc["meta"]["mathema.chain_state"] == "current", dc["meta"]
 
 
 def test_the_four_states_of_the_chain_line(tmp_path):

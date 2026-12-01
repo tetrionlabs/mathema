@@ -68,9 +68,6 @@ class GateReport:
     # those this report covers (set by the sweep, not by the gate)
     invalidated: int = 0
     unknown: int = 0
-    # the dependencies_current lines unknown only because a callee has
-    # no record yet: shown, never failed
-    unrecorded_chain: int = 0
     owned: int = 0
     skipped: int = 0
     # of the skipped, the claims misspecified as stated
@@ -351,20 +348,11 @@ def gate(claims, *, strict: bool,
     mode = "strict" if strict else "lenient"
     today = today or _today()
     lapsed_risk = dict(lapsed_risk or {})
-    from .spec import CHAIN_STATE
     for c in claims:
         name, verdict, meta, note = _claim_fields(c)
         verdict, meta = read_invalidated_verdict(verdict, meta)
         if "mathema.foreign_grammar" in meta:
             r.foreign.append(c)
-            continue
-        if name == "dependencies_current" \
-                and meta.get(CHAIN_STATE) == "unrecorded" \
-                and classify_verdict(verdict) == "unknown":
-            # a callee with no record yet is a state of the chain, shown
-            # on this line, not a failure: the line is proven once every
-            # callee has a current record
-            r.unrecorded_chain += 1
             continue
         for t in open_transitions(meta, today):
             action = action_for(t, mode, transition_actions)
@@ -1872,6 +1860,98 @@ def _reach_of(node: tuple, edges: dict) -> set:
     return reach
 
 
+def call_order(keys: list, edges: dict) -> list:  # :draft
+    """Intent:
+        `keys` with each key after the keys it calls (`edges` maps a key
+        to the keys it calls; a callee outside `keys`, and a key calling
+        itself, order nothing). Keys that call each other, a strongly
+        connected component, come together, each once, in the order
+        they were given; any other key keeps its place unless a callee
+        has to move ahead of it.
+
+    Notes:
+        Tarjan's algorithm, iterative, over the keys in their given
+        order and each key's callees in the same order: every key and
+        edge is visited once, and a component is placed when it is
+        finished, after every component it reaches.
+    """
+    index_of = {k: i for i, k in enumerate(keys)}
+    succ = {k: sorted((c for c in edges.get(k) or () if c in index_of
+                       and c != k), key=index_of.__getitem__)
+            for k in keys}
+    index: dict = {}
+    low: dict = {}
+    stack: list = []
+    on_stack: set = set()
+    order: list = []
+    counter = 0
+    for root in keys:
+        if root in index:
+            continue
+        work = [(root, 0)]
+        while work:
+            node, i = work.pop()
+            if i == 0:
+                index[node] = low[node] = counter
+                counter += 1
+                stack.append(node)
+                on_stack.add(node)
+            callees = succ[node]
+            if i < len(callees):
+                work.append((node, i + 1))
+                nxt = callees[i]
+                if nxt not in index:
+                    work.append((nxt, 0))
+                elif nxt in on_stack:
+                    low[node] = min(low[node], index[nxt])
+                continue
+            if low[node] == index[node]:
+                component = []
+                while True:
+                    k = stack.pop()
+                    on_stack.discard(k)
+                    component.append(k)
+                    if k == node:
+                        break
+                order.extend(sorted(component, key=index_of.__getitem__))
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+    return order
+
+
+def _call_edges(keys: list, root: str, skip=()) -> dict:
+    """Intent:
+        `{key: callee keys}` for the swept `keys`, read from each one's
+        dependency edges (`inventory.dependency_edges`): a function it
+        calls, and every swept method of a class it reads. A key that
+        does not resolve has none.
+    """
+    from .conjecture import _resolve_func_ref
+    from .inventory import dependency_edges
+    out: dict = {}
+    swept = set(keys)
+    for key in keys:
+        if key in skip:
+            continue
+        try:
+            fn = _resolve_func_ref(key, root=root)
+            found = dependency_edges(fn) if fn is not None else []
+        except Exception:
+            continue
+        callees: set = set()
+        for callee, kind in found:
+            if not callee:
+                continue
+            if kind == "function" and callee in swept:
+                callees.add(callee)
+            elif kind == "class":
+                callees.update(k for k in swept
+                               if k.startswith(callee + "."))
+        out[key] = callees
+    return out
+
+
 def _premise_order(keys: list, premise_rows: dict) -> tuple:
     """Intent:
         `(order, cycles)`: `keys` arranged so a function is adjudicated
@@ -2127,7 +2207,11 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
     # premises after its record is written
     premise_rows = {key: _premise_rows(key, root, declared, verified)
                     for key in keys if key not in broken}
+    # a function is adjudicated after its callees, so its chain reads
+    # their records from this run
+    keys = call_order(keys, _call_edges(keys, root, broken))
     keys, premise_cycles = _premise_order(keys, premise_rows)
+    claimed_keys = set(declared) | set(library)
     prerequisite_keys = {ref.rpartition(".")[0]
                          for rows in premise_rows.values()
                          for _name, refs in rows for ref in refs}
@@ -2656,6 +2740,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
             if grammar_moved:
                 grammar_changes[key] = grammar_moved
             rec.probes.append(dependencies_current_probe(rec.dependencies,
+                                                         claimed=claimed_keys,
                                                          root=root))
             from .transitions import REVERIFY_CAUSE, predates_form_scheme
             # :draft
@@ -2784,7 +2869,8 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                  if _claim_fields(c)[0] == "dependencies_current"), None)
             if stored_dc is None:
                 continue
-            dc_now = dependencies_current_probe(deps, root=root)
+            dc_now = dependencies_current_probe(deps, root=root,
+                                                claimed=claimed_keys)
             _, old_verdict, old_meta, _ = _claim_fields(stored_dc)
             from .spec import CHAIN_STATE
             state_now = (dc_now.meta or {}).get(CHAIN_STATE)
@@ -2795,7 +2881,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                     and (old_meta or {}).get(CHAIN_STATE) == state_now:
                 continue
             # a callee with no record yet is no change along the chain
-            moved_by = (["dependency-unrecorded"] if state_now == "unrecorded"
+            moved_by = (["dependency-unrecorded"] if state_now == "pending"
                         else ["dependency"])
             if isinstance(stored_dc, dict):
                 entry = vinfo["entry"] if vinfo else None

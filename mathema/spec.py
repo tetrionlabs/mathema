@@ -1391,30 +1391,43 @@ def _live_reach(key: str, known: dict) -> list[dict]:
 
 
 #: the meta field of a `dependencies_current` line naming the state of
-#: its chain: "current", "changed" (a function along it changed since its
-#: record) or "unrecorded" (a function it calls has no record yet)
+#: its chain: "current" (every function along it matches a verified
+#: record), "changed" (one changed since its record), "pending" (one has
+#: claims and no record yet) or "unclaimed" (one has no claims, and its
+#: fingerprint is tracked through the caller's record)
 CHAIN_STATE = "mathema.chain_state"  # :draft
 
 
-def dependencies_current_probe(dependencies: list, root: str = "."):
+def _claimed_keys(root: str) -> set:
+    """Intent:
+        The keys the project declares claims for (`load_declared`).
+    """
+    try:
+        return set(load_declared(root))
+    except Exception:
+        return set()
+
+
+def dependencies_current_probe(dependencies: list, root: str = ".",
+                               claimed: "set | None" = None):
     """Adjudicate the `dependencies_current` fact for one function: a
     machine-generated derive-route claim that every function along its
     dependency chain, the functions it calls and transitively the ones
     they and the classes it reads call, is current against its own
-    verified record.
+    verified record. Its state is `CHAIN_STATE`.
 
     Verdicts: `proven` when every one is current (vacuously, when there
-    are none); `falsified` when any changed since its record, the
-    counterexample naming the chain's roots (the deepest functions that
-    changed, `mathema.chain_roots`), where reverifying starts;
-    `unknown` when none changed but a function it calls directly has no
-    record, a state of the chain (`CHAIN_STATE` "unrecorded") that the
-    gate does not fail. A function reached only further down with no record is
-    listed as not checked (`mathema.chain_unrecorded`) and leaves the
-    verdict as it is: it has no claims to go out of date, and a change
-    to it is caught through the chain the caller's record stores.
-    Freshness only: a callee's regression without a change does not
-    break the chain."""
+    are none), state "current"; `falsified` when any changed since its
+    record, state "changed", the counterexample naming the chain's roots
+    (the deepest functions that changed, `mathema.chain_roots`), where
+    reverifying starts; `unknown` when none changed but one that has
+    claims (`claimed`, the declared keys when None) has no record yet,
+    state "pending"; `proven` when the only functions with no record
+    have no claims, state "unclaimed": a function with no claims has
+    none to go out of date, and a change to it is caught through the
+    chain the caller's record stores. The functions with no record are
+    listed under `mathema.chain_unrecorded`. Freshness only: a callee's
+    regression without a change does not break the chain."""
     from .records import Probe
 
     verified = _verified_view(root)
@@ -1443,26 +1456,38 @@ def dependencies_current_probe(dependencies: list, root: str = "."):
                      counterexample=cx,
                      sketch="a function this one rests on changed since its "
                             "verified record")
-    direct = {d.get("key") for d in dependencies or []}
     unrecorded = sorted(k for k, st in checked.items() if st == "unverified")
     if unrecorded:
         meta["mathema.chain_unrecorded"] = unrecorded
-    names = ", ".join(unrecorded)
-    if any(k in direct for k in unrecorded):
-        meta[CHAIN_STATE] = "unrecorded"
+    if unrecorded and claimed is None:
+        claimed = _claimed_keys(root)
+    pending = [k for k in unrecorded if k in (claimed or set())]
+    if pending:
+        names = ", ".join(pending)
+        meta[CHAIN_STATE] = "pending"
+        said = (f"pending: {names} {'has' if len(pending) == 1 else 'have'} "
+                f"claims and no record yet; verify "
+                f"{'it' if len(pending) == 1 else 'them'} with "
+                f"mathema verify")  # :draft
         return Probe("dependencies_current", "", "unknown",
-                     route="derive",
-                     note=(f"not checked, no record: {names}; state claims "
-                           f"about it and run mathema verify"),
-                     meta=meta, sketch=f"not checked, no record: {names}")
-    sketch = ("every function along the dependency chain matches its "
-              "verified record")
+                     route="derive", note=said, meta=meta, sketch=said)
     if unrecorded:
-        sketch += (f"; not checked, no record: {names} (their changes are "
-                   f"still caught through the chain this record stores)")
+        names = ", ".join(unrecorded)
+        meta[CHAIN_STATE] = "unclaimed"
+        said = (f"current over the code of {names}, which "
+                f"{'has' if len(unrecorded) == 1 else 'have'} no claims; "
+                f"{'its' if len(unrecorded) == 1 else 'their'} fingerprint "
+                f"is tracked through this record")  # :draft
+        return Probe("dependencies_current", "", "proven",
+                     route="derive", note=said, meta=meta,
+                     sketch=("every function along the dependency chain "
+                             "with claims matches its verified record; "
+                             + said))
     meta[CHAIN_STATE] = "current"
     return Probe("dependencies_current", "", "proven",
-                 route="derive", note=note, meta=meta, sketch=sketch)
+                 route="derive", note=note, meta=meta,
+                 sketch=("every function along the dependency chain matches "
+                         "its verified record"))
 
 
 def _annotate_dependency_freshness(spec: dict, root: str) -> None:
