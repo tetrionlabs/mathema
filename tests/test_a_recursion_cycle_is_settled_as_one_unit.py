@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
-"""Functions that call each other (a cycle in the call graph) are
-settled as one unit. A function's chain line never reads its own stored
-line, or the stored line of a function in its cycle, so a pending or
-changed state cannot feed itself from one run to the next. A cycle is
-changed only when a member's code moved since its record, or a callee
-outside the cycle is changed or pending; once its claims are run again
-and hold, the next run passes.
+"""Functions that call each other (a cycle in the call graph) settle
+like any other chain. A function's chain line is read from the forms
+along its chain against their records, never from a callee's stored
+chain line, so a pending or changed state cannot feed itself from one
+run to the next. After an edit inside a cycle the claims are run again,
+and once they hold the next run passes.
 """
 from __future__ import annotations
 
