@@ -268,15 +268,13 @@ def _witness_json(value):
 
 def _claims_json(claims):
     """Intent:
-        A row's claims with the values in each claim's `meta`, where a
-        witness's own values are kept, made writable as JSON
-        (`_witness_json`); the rest of each claim as it is.
+        A row's claim records made writable as JSON (`_witness_json`):
+        a witness's own values, a domain over complex numbers, any value
+        a claim record holds that JSON has no spelling for, as its repr.
     """
     if not isinstance(claims, list):
         return claims
-    return [{**c, "meta": _witness_json(c["meta"])}
-            if isinstance(c, dict) and isinstance(c.get("meta"), dict) else c
-            for c in claims]
+    return [_witness_json(c) for c in claims]
 
 
 def _format_check(rows: list[dict], fmt: str) -> str:
