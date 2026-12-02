@@ -11955,14 +11955,17 @@ def _named_point_refused(ctx: "_ClaimContext", fn, facts,
     return None
 
 
-def _listed_missing_members(bound) -> tuple:
+def _listed_missing_members(bound, defaults=None) -> tuple:
     """Intent:
         The missing values a parameter's binding lists, as written: a
         member that is None, nan or a sentinel (`missing`, `absent`) of
         a finite set, and `absent` for a domain joined with it
-        (`[0, 1] | absent`). Empty for a binding that lists none.
+        (`[0, 1] | absent`). Only values the claim names count
+        (`domain.named_missing`, `defaults` the parameter's
+        `MissingDefaults`): a value a type clause admits is the
+        parameter's policy. Empty for a binding that lists none.
     """
-    from .domain import ABSENT, _as_domain, is_sentinel
+    from .domain import ABSENT, _as_domain, is_sentinel, named_missing
 
     def missing(v) -> bool:
         return (v is None or is_sentinel(v)
@@ -11978,9 +11981,13 @@ def _listed_missing_members(bound) -> tuple:
         return ()
     if dom.dims or dom.base_type == "L":
         return ()
+    named = named_missing(dom, defaults)
+    absent_named = ABSENT in named
+    hole_named = any(s != ABSENT for s in named)
     found = [v for piece in dom.pieces if isinstance(piece, frozenset)
-             for v in piece if missing(v)]
-    if getattr(dom, "absent", False):
+             for v in piece if missing(v)
+             and (absent_named if (v is None or v == ABSENT) else hole_named)]
+    if getattr(dom, "absent", False) and absent_named:
         found.append(ABSENT)
     return tuple(found)
 
@@ -12052,7 +12059,8 @@ def _listed_missing_point_fails(ctx: "_ClaimContext", fn, facts,
     domain = dict(ctx.cj_domain or {})
     if not domain or any(p not in domain for p in facts.params):
         return None
-    listing = {p: _listed_missing_members(b) for p, b in domain.items()}
+    listing = {p: _listed_missing_members(b, ctx.missing.get(p))
+               for p, b in domain.items()}
     if not any(listing.values()):
         return None
     written = [p for p in facts.params if p in (cj.domain or {})]
@@ -12129,9 +12137,10 @@ def _missing_point_sweeps(ctx: "_ClaimContext", fn, facts, statement: str,
             continue
         return Probe(
             cj.name, statement, "falsified", route="probe",
-            counterexample=(f"{swept.counterexample}, at a missing value "  # :draft
-                            f"the claim's domain lists"),
-            sketch=swept.sketch, note=ctx.note,
+            counterexample=swept.counterexample,
+            sketch=(f"{swept.sketch}; the point is at a missing value "  # :draft
+                    f"the claim's domain lists").lstrip("; "),
+            note=ctx.note,
             meta={"mathema.corroboration": "reproduced",
                   "mathema.witness_executed": True})
     return None
