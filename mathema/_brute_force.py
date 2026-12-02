@@ -237,6 +237,35 @@ def _orders_no_elements(cj, sides) -> bool:
     return orders_nothing(*sides)
 
 
+def _literal_arguments(cj, params, names: list) -> dict:
+    """`{parameter: value}` for each parameter the claim's call of f
+    fills with a literal (`f([1, 2], k)` fills the first with `[1,
+    2]`), positional or by keyword, leaving out the point's own
+    coordinates `names`."""
+    import ast
+    params = list(params or ())
+    out: dict = {}
+    for text in (getattr(cj, "lhs", None), getattr(cj, "rhs", None)):
+        try:
+            tree = ast.parse(str(text), mode="eval") if text else None
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree) if tree is not None else ():
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "f"):
+                continue
+            given = list(zip(params, node.args)) + [
+                (k.arg, k.value) for k in node.keywords if k.arg in params]
+            for param, arg in given:
+                if param in names or param in out:
+                    continue
+                try:
+                    out[param] = ast.literal_eval(arg)
+                except (ValueError, SyntaxError, TypeError):
+                    continue
+    return out
+
+
 def _witness_at(point: dict, names: list, sides,
                 no_value: "str | None" = None) -> str:
     """The witness of a failed point: the point, with why a side has no
@@ -1181,9 +1210,11 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                     if exact_miss is not None else {})
             if evaluate.sides() is not None:
                 _corrections.record_miss(evaluate.sides(), point)
+            literal = _literal_arguments(cj, facts.params, names)
+            shown_point, shown_names = {**point, **literal}, [*names, *literal]
             return ProofResult(
                 "disproven",
-                sketch=f"the claim fails at {_fmt_point(point, names)}"
+                sketch=f"the claim fails at {_fmt_point(shown_point, shown_names)}"
                        + (f", where the function raised {raised}" if raised else "")
                        + (_rounded_miss_words(evaluate.sides(),
                                               evaluate.decimal_rounded())
@@ -1192,7 +1223,7 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                           if plan is None else
                           f", found among the points run "
                           f"{plan.coverage.words(checked + 1)}"),
-                counterexample=_witness_at(point, names, evaluate.sides(),
+                counterexample=_witness_at(shown_point, shown_names, evaluate.sides(),
                                            evaluate.no_value()),
                 witness=dict(point),
                 # the witness is a call of the real function at a point
@@ -1617,16 +1648,34 @@ def _examination_obstacle(fn):
     return None
 
 
+def _point_cost(trial: list, run) -> float:
+    """Intent:
+        The seconds one point of a sweep takes once the sweep is under
+        way: `run` is called on the first point of `trial` untimed,
+        since the first call of a run pays for what is read and built
+        once (the exact reading of the body, an import), and then on
+        every point of `trial`, timed, the mean of those calls.
+    """
+    import time
+    if not trial:
+        return 0.0
+    run(trial[0])
+    started = time.perf_counter()
+    for pt in trial:
+        run(pt)
+    return (time.perf_counter() - started) / len(trial)
+
+
 def _sweep_plan(cj, fn, facts, names, grid, deps):
     """Intent:
         None when every point of the grid fits `_SWEEP_SECONDS` by a
-        timed estimate of one point; otherwise the partial plan
+        timed estimate of one point once the sweep is under way
+        (`_point_cost`); otherwise the partial plan
         (`gates._FinitePlan`): every point at a discontinuity
         (`_discontinuities`), then a seeded sample of `_PARTIAL_SAMPLE`
         admitted points.
     """
     import random
-    import time
 
     from . import _discontinuities as D
     from ._sampling import _RNG_SEED
@@ -1636,15 +1685,15 @@ def _sweep_plan(cj, fn, facts, names, grid, deps):
     if not points:
         return None
     trial = points[::max(1, len(points) // 5)][:5]
-    started = time.perf_counter()
-    for pt in trial:
+
+    def run(pt):
         # a point's cost is its float evaluation and its exact one
         try:
             deps["evaluate"](pt)
         except Exception:
             pass
         _exactly_at(cj, deps["evaluate"], pt)
-    per_point = (time.perf_counter() - started) / max(1, len(trial))
+    per_point = _point_cost(trial, run)
     if per_point * len(points) <= _SWEEP_SECONDS:
         return None
     found = D.discontinuities(cj, fn, facts)
