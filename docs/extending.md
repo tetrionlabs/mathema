@@ -516,6 +516,10 @@ Everything a provider may import lives in
 | `sampling` | `sample_bound`, `shrink` |
 | `body_scope` | `sibling_scope` |
 | `body_equivalence` | `prove_bodies_equal`, `BodyEquivalence` |
+| `language_terms` | `Found`, `InvalidTerm`, `KIND`, `VERSION`, `alphabet_of`, `atoms`, `bounds`, `canonical`, `canonical_text`, `MatchBudget`, `contains`, `matcher`, `shortest_member`, `find_member`, `is_definition`, `term_hash`, `validate` |
+
+The `language_terms` names are the regular-language term algebra of
+`mathema.regular`, and are draft.
 
 `evidence_rank` ranks a route or an intent class, strongest lowest. A
 compendium definition row's route, `axiom`, ranks with trusted testimony,
