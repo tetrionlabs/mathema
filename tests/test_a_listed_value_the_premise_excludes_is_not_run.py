@@ -74,3 +74,19 @@ def test_a_result_the_return_type_does_not_admit_is_not_judged_where_excluded(sp
     (row,) = check_conjectures(none_under_bool, [claim(
         f"for x in {spelling}, assuming x != None, f(x) >= 0")])
     assert row.verdict != "falsified", (row.verdict, row.counterexample, row.note)
+
+
+_OR_VALUE = "for x in {1, 2, None}, k in %s, assuming x != None or k > 5, f(x, k) >= 2"
+_OR_RAISES = ("for x in {1, 2, None}, k in %s, assuming x != None or k > 5, "
+              "raises(f(x, k), ValueError)")
+
+
+@pytest.mark.parametrize("route", ["derive", "probe", "best"])
+@pytest.mark.parametrize("fn, text", [(f, _OR_VALUE), (r, _OR_RAISES)], ids=["value", "raises"])
+def test_a_premise_joined_by_or_is_read_at_the_listed_value(fn, text, route):
+    excluded = _row(fn, text % "{1, 2}", route)
+    assert excluded.verdict != "falsified", (excluded.verdict, excluded.counterexample)
+    admitted = _row(fn, text % "{1, 6}", route)
+    assert admitted.verdict == "falsified", (admitted.verdict, admitted.note)
+    assert (admitted.counterexample or "").startswith("x = None, k = 6"), \
+        admitted.counterexample
