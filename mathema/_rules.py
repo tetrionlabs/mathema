@@ -25,6 +25,11 @@ value  what it changed
 2      a claim that states None as a compared side (`f(x) == None`)
        declares the absence, so a None f returns from present inputs
        is the value claimed, whatever its return type says
+2      a sequence parameter the claim fills from an expression over its
+       own variables (`f(c.parts)`) is not drawn, so the sweep decides
+       the claim; a claim with no variable of its own keeps its call
+2      a tuple in a set binding a parameter that takes one value is
+       refused, where it was compared with the function's result
 2      an `assuming` clause reads `and` and `or` as Python does: only
        a top-level `and` splits it into conjuncts, an `or` holds where
        any of its parts holds, and a clause whose outermost operator is

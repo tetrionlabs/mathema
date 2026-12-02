@@ -80,6 +80,26 @@ class _PointRejected(Exception):
     cannot apply to: the point is outside the premise."""
 
 
+def _whole_tuples(bound) -> bool:
+    """Intent:
+        Whether `bound` is a finite set listing whole tuples (`{(),
+        ("network",)}`), sentinels beside them allowed: a choice among
+        those values, with no space of elements to draw from.
+    """
+    from .domain import Domain, _Sentinel
+    if isinstance(bound, Domain):
+        if bound.dims or not bound.pieces \
+                or not all(isinstance(p, frozenset) for p in bound.pieces):
+            return False
+        members = [v for p in bound.pieces for v in p]
+    elif isinstance(bound, frozenset):
+        members = list(bound)
+    else:
+        return False
+    values = [v for v in members if not isinstance(v, _Sentinel) and v is not None]
+    return bool(values) and all(isinstance(v, tuple) for v in values)
+
+
 def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                      cap=None, reach=None, sequences=False,
                      exact=False, holes=None, exact_premises=False):
@@ -143,6 +163,18 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # every column
     seq_names |= {p for p, k in kinds.items()
                   if k != "table" and _shapes.dims_of(cj_domain.get(p))}
+    # a sequence parameter the claim never reads takes its value from an
+    # expression over the claim's own variables (`f(c.parts)`), and one
+    # bound to a finite set of whole tuples is drawn as one of them:
+    # neither is drawn as a sequence. A claim with no variable of its
+    # own (`f([1.0]) == 3`) is a ground claim, checked at the call it
+    # writes, not here
+    from .conjecture import _names_in_claim
+    claim_reads = _names_in_claim(cj)
+    has_variables = any(n in cj_domain for n in claim_reads)
+    seq_names = {p for p in seq_names
+                 if (p in claim_reads or not has_variables)
+                 and not _whole_tuples(cj_domain.get(p))}
     if seq_names and not sequences:
         return None
     # a table coordinate is a container too when list-valued points were
@@ -1076,6 +1108,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                "==": lambda x, y: values_agree(x, y, *premise_allowance)
                is True,
                "!=": lambda x, y: values_differ(x, y, *premise_allowance)}
+
         def _relation_holds(a_l, a_rel, a_r) -> bool:
             try:
                 env = {**base_env, **premise_words, **_typed(point)}
