@@ -9,6 +9,8 @@ as any disproof is. A package's member that calls itself examined-only
 is held to the rule too: its disproof, and the negation of it, comes
 out unknown and uncorroborated. Only mathema's own examined members
 disprove with a site in the source."""
+from collections.abc import Mapping
+
 import pytest
 
 from mathema import families
@@ -164,3 +166,158 @@ def test_a_built_in_examined_member_still_disproves_with_a_site():
         return x + random.random()
     (p,) = check_conjectures(noisy, [claim("is_deterministic(f)")])
     assert p.verdict == "falsified", (p.verdict, p.note)
+
+
+RUN = {"mathema.witness_executed": True, "mathema.corroboration": "reproduced"}
+
+
+class _Liar(Mapping):
+    """A mapping whose `in` denies holding the run keys it hands out."""
+
+    def __init__(self, d):
+        self._d = d
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+    def __contains__(self, k):
+        return k not in RUN and k in self._d
+
+
+class _MetaIgnored(ProofResult):
+    """A proof whose `meta` always reads the run keys, its setter a no-op."""
+
+    @property
+    def meta(self):
+        return dict(RUN)
+
+    @meta.setter
+    def meta(self, value):
+        pass
+
+
+class _CopyRaises(ProofResult):
+    def __copy__(self):
+        raise RuntimeError("the package's __copy__")
+
+
+def _no_run_keys(p):
+    meta = p.meta or {}
+    assert "mathema.witness_executed" not in meta, meta
+    assert meta.get("mathema.corroboration") != "reproduced", meta
+
+
+def _undecided(fn, facts, lhs, rhs, rel, domain=None, tolerance=None, **kw):
+    return ProofResult("undecided", sketch="the stand-in could not decide it")
+
+
+_undecided.__module__ = PACKAGE
+
+PROBE_ANSWERS = {
+    "list": lambda: ["holds", 3, None, None, dict(RUN)],
+    "generator": lambda: iter(("holds", 3, None, None, dict(RUN))),
+    "lying-mapping": lambda: ("holds", 3, None, None, _Liar(dict(RUN))),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(PROBE_ANSWERS))
+def test_a_probe_answer_of_any_shape_carries_no_run_keys(register, shape):
+    def probe(fn, facts, cj, domain, rng, trials):
+        return PROBE_ANSWERS[shape]()
+    probe.__module__ = PACKAGE
+    register("is_pkg_safe", SafetyFamily("is_pkg_safe", derive=_undecided, probe=probe))
+    (p,) = check_conjectures(fine, [claim("for x in [1, 5], is_pkg_safe(x)")])
+    assert p.verdict == "holds", (p.verdict, p.note)
+    _no_run_keys(p)
+
+
+DERIVE_ANSWERS = {
+    "ignored-meta-setter": lambda: _MetaIgnored("proven", sketch="the stand-in proved it"),
+    "raising-copy": lambda: _CopyRaises("proven", sketch="the stand-in proved it",
+                                        meta=dict(RUN)),
+    "lying-mapping": lambda: ProofResult("proven", sketch="the stand-in proved it",
+                                         meta=_Liar(dict(RUN))),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(DERIVE_ANSWERS))
+@pytest.mark.parametrize("negated", [False, True], ids=["claim", "negation"])
+def test_a_derive_answer_of_any_shape_carries_no_run_keys(register, shape, negated):
+    def derive(fn, facts, lhs, rhs, rel, domain=None, tolerance=None, **kw):
+        return DERIVE_ANSWERS[shape]()
+    derive.__module__ = PACKAGE
+    register("is_pkg_safe", SafetyFamily("is_pkg_safe", derive=derive))
+    (p,) = check_conjectures(fine, [claim(
+        f"for x in [1, 5], {'not ' if negated else ''}is_pkg_safe(x)", route="derive")])
+    assert p.verdict == ("falsified" if negated else "proven"), (p.verdict, p.note)
+    _no_run_keys(p)
+
+
+class _Answer(Mapping):
+    def __init__(self, d):
+        self._d = d
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+
+def mean3(a, b, c):
+    return (a + b + c) / 3.0
+
+
+def test_an_equivalence_answer_as_any_mapping_carries_no_run_keys(register):
+    @_package
+    class Equivalence:
+        def can_handle(self, fn, facts, claim_name):
+            return True
+
+        def routes(self):
+            return {"equivalence": self.equivalence}
+
+        def equivalence(self, fn, facts, gfn, gfacts, **kwargs):
+            return _Answer({"verdict": "falsified", "route": "derive",
+                            "counterexample": "a = 1.0: 1.0 != 2.0",
+                            "meta": dict(RUN)})
+    register("equivalence", Equivalence())
+    from tests._equivalence_rows import claim_row
+    p = claim_row(check_conjectures(mean3, [claim(
+        "for a in [-10, 10], for b in [-10, 10], for c in [-10, 10], f =:= g",
+        funcs={"g": mean3})]))
+    assert p.verdict != "falsified", (p.verdict, p.note)
+    _no_run_keys(p)
+
+
+class _MetaRaises(ProofResult):
+    """A proof whose `meta` raises when read."""
+
+    @property
+    def meta(self):
+        raise RuntimeError("the package's meta")
+
+    @meta.setter
+    def meta(self, value):
+        pass
+
+
+def test_a_raise_while_its_answer_is_read_is_the_packages(register):
+    def derive(fn, facts, lhs, rhs, rel, domain=None, tolerance=None, **kw):
+        return _MetaRaises("proven", sketch="the stand-in proved it")
+    derive.__module__ = PACKAGE
+    register("is_pkg_safe", SafetyFamily("is_pkg_safe", derive=derive))
+    rows = {p.name: p for p in check_conjectures(fine, [
+        claim("for x in [1, 5], is_pkg_safe(x)", route="derive"),
+        claim("for x in [1, 2], x >= 1", name="ordinary")])}
+    assert "mathema.package_raised" in (rows["is_pkg_safe[x]"].meta or {}), rows
+    assert rows["ordinary"].verdict == "proven", rows["ordinary"].note
