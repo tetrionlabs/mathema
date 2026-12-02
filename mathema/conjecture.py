@@ -5978,6 +5978,14 @@ def check_conjectures(fn, conjectures: list[Conjecture],
         STATED.reset(stated_token)
 
 
+def _tuple_members(bound) -> list:
+    """The tuple members a finite set binding lists, in its order."""
+    from .domain import Domain
+    pieces = bound.pieces if isinstance(bound, Domain) else (bound,)
+    return sorted((v for piece in pieces if isinstance(piece, frozenset)
+                   for v in piece if isinstance(v, tuple)), key=repr)
+
+
 def language_definition_stamp(cj, fn=None) -> dict:
     """Intent:
         The hash of the regular-language definition each language a
@@ -9934,6 +9942,14 @@ def _validate_claim(cj, statement: str, note: str, facts,
                      note=f"{note}; domain key(s) {unknown_keys} don't match "
                           f"any real parameter (real parameters: "
                           f"{list(facts.params)})")
+    for p, kind in (facts.param_kinds or {}).items():
+        listed = _tuple_members(cj_domain.get(p))
+        if listed and kind in ("scalar", "int", "complex", "bool", "string"):
+            return Probe(  # :draft
+                cj.name, statement, "skipped:misspecified", route=None,
+                note=(f"{note}; {p} takes one value ({kind}), and its set lists "
+                      f"the tuple {listed[0]!r}: a tuple is a member only for a "
+                      f"parameter that takes a tuple"))
     undeclared = _undeclared_names(cj, _declared_names(cj, cj_domain, facts, fn))
     if undeclared:
         name = undeclared[0]

@@ -525,6 +525,10 @@ def _discovered_refinements() -> dict:
 
 _GENERATION = [0]
 
+#: the language an adaptor made for each dotted name, with what it was
+#: made from: `{name: (object, adaptors, generation, language, source)}`
+_ADAPTED: dict = {}
+
 
 def _changed() -> None:
     """Note that a registration changed, so anything resolved before
@@ -1238,7 +1242,12 @@ def resolve(ref) -> tuple:
         else:
             if not language_problems(obj):
                 return obj, "object"
-            for adaptor_name, adapt in _loaded_adaptors():
+            adaptors = _loaded_adaptors()
+            made = _ADAPTED.get(name)
+            if made is not None and made[0] is obj and made[1] is adaptors \
+                    and made[2] == _GENERATION[0]:
+                return made[3], made[4]
+            for adaptor_name, adapt in adaptors:
                 try:
                     adapted = adapt(obj)
                 except Exception as e:
@@ -1250,7 +1259,9 @@ def resolve(ref) -> tuple:
                                   stacklevel=2)
                     continue
                 if adapted is not None and not language_problems(adapted):
-                    return adapted, f"adaptor {adaptor_name}"
+                    source = f"adaptor {adaptor_name}"
+                    _ADAPTED[name] = (obj, adaptors, _GENERATION[0], adapted, source)
+                    return adapted, source
             if _UNLOADED_ADAPTORS:
                 raise LibraryNotInstalled(
                     name, *_UNLOADED_ADAPTORS[sorted(_UNLOADED_ADAPTORS)[0]])
