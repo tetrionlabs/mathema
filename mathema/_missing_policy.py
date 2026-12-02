@@ -351,7 +351,8 @@ def keys_of(inputs: dict, paths: "dict | None" = None) -> list:
         for sl in no_value_slots(v).slots:
             if fields is not None and sl.position:
                 path = f"{p}.{sl.position[0]}"
-                if any(b != path and b.startswith(path) for b in bound):
+                if any(b.startswith((path + ".", path + "["))
+                       for b in bound):
                     continue
                 add((path, sl.kind, "null" if sl.kind == ABSENT else sl.member))
             else:

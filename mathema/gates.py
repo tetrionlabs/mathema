@@ -198,6 +198,9 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # the last point evaluated is the first to show it does
     touches_decimal = [may_touch_decimal(fn, *(bound_funcs or {}).values())]
     learned: list = [False]
+    # why the last point evaluated has no value to compare, when a side
+    # is a None the return type does not declare (`undeclared_none_words`)
+    no_value: list = [None]
 
     def _within(lv, rv, input_scaled: float = 0.0, point=None):
         side = claim_side
@@ -253,6 +256,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     tally = DrawTally()
     from ._missing_words import declared_optional_return
     declared_return = declared_optional_return(fn)
+    # a claim stating None as a side declares the absence, as the return
+    # type would
+    from ._missing_words import claim_states_none
+    states_none = claim_states_none(cj)
 
     def _tag(callee, label):
         # a complex result under a real claim counts as a raise too
@@ -501,6 +508,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
 
     def evaluate(point):
         learned[0] = False
+        no_value[0] = None
         _reset()
         precision[0] = None
         rounded[0] = None
@@ -580,7 +588,12 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             if absence_agrees(lv, rv, cj.relation):
                 # both sides absent agree, unless f's own None is one the
                 # return type does not declare, which is no value
-                return not (not declared_return and _f_returned_none())
+                if not declared_return and not states_none \
+                        and _f_returned_none():
+                    from ._missing_words import undeclared_none_words
+                    no_value[0] = undeclared_none_words(fn)  # :draft
+                    return False
+                return True
             if declared_return and (lv is None or rv is None):
                 return None
             return False
@@ -722,7 +735,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                                          undeclared_none_words)
             _record_returned_none(point, lv, rv)
             if absence_agrees(lv, rv, cj.relation) and not declared_return \
-                    and _f_returned_none():
+                    and not states_none and _f_returned_none():
                 return undeclared_none_words(fn)
             if absence_agrees(lv, rv, cj.relation) or declared_return:
                 return None
@@ -1385,6 +1398,8 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # and the claim's two sides there
     evaluate.calls = lambda: list(point_calls)  # type: ignore[attr-defined]
     evaluate.sides = lambda: last_sides[0]  # type: ignore[attr-defined]
+    # why the last point evaluated has no value to compare, or None
+    evaluate.no_value = lambda: no_value[0]  # type: ignore[attr-defined]
     # the joint points at a tied dimension's least size, `_small_points`
     evaluate.small_points = _small_points  # type: ignore[attr-defined]
     return dict(evaluate=evaluate, probe_finite=probe_finite, admits=admits,
