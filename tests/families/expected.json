@@ -361,33 +361,33 @@
  },
  "raises.argument.01": {
   "issue": null,
-  "status": "right",
-  "verdict": "proven"
+  "status": "undecided",
+  "verdict": "holds"
  },
  "raises.argument.02": {
   "issue": null,
-  "status": "right",
-  "verdict": "proven"
+  "status": "undecided",
+  "verdict": "unknown"
  },
  "raises.argument.03": {
   "issue": 123,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.argument.04": {
   "issue": 123,
-  "status": "crash",
-  "verdict": "crash"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.argument.05": {
   "issue": 123,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.argument.06": {
   "issue": null,
-  "status": "right",
-  "verdict": "proven"
+  "status": "undecided",
+  "verdict": "holds"
  },
  "raises.argument.07": {
   "issue": null,
@@ -396,13 +396,13 @@
  },
  "raises.argument.08": {
   "issue": 123,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.argument.09": {
   "issue": 123,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "undecided",
+  "verdict": "unknown"
  },
  "raises.argument.10": {
   "issue": null,
@@ -421,13 +421,13 @@
  },
  "raises.argument.13": {
   "issue": null,
-  "status": "right",
-  "verdict": "proven"
+  "status": "undecided",
+  "verdict": "holds"
  },
  "raises.argument.14": {
   "issue": 123,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.argument.15": {
   "issue": null,
@@ -436,13 +436,13 @@
  },
  "raises.argument.16": {
   "issue": 123,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.argument.17": {
   "issue": 123,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.argument.18": {
   "issue": null,
@@ -476,13 +476,13 @@
  },
  "raises.guard.refuses_nan": {
   "issue": 124,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.guard.refuses_none": {
   "issue": 124,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.guard.structure_finite": {
   "issue": null,
@@ -491,8 +491,8 @@
  },
  "raises.guard.structure_infinite": {
   "issue": 125,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.guard.structure_value": {
   "issue": 130,
@@ -506,8 +506,8 @@
  },
  "raises.message.chain_short_circuits": {
   "issue": null,
-  "status": "undecided",
-  "verdict": "holds"
+  "status": "right",
+  "verdict": "proven"
  },
  "raises.message.chain_with_zero": {
   "issue": null,
@@ -526,13 +526,13 @@
  },
  "raises.unnamed.read_in_branch": {
   "issue": null,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.unnamed.swapped_call": {
   "issue": null,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.wrapper.cached.(-5, -1]": {
   "issue": null,
@@ -556,8 +556,8 @@
  },
  "raises.wrapper.negated.[-5, -1]": {
   "issue": null,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.wrapper.negated.[-5, -1] \u222a [1, 5]": {
   "issue": null,
@@ -571,13 +571,13 @@
  },
  "raises.wrapper.overflow_caught": {
   "issue": 126,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.wrapper.swallowed.[-5, -1]": {
   "issue": null,
-  "status": "WRONG",
-  "verdict": "proven"
+  "status": "right",
+  "verdict": "falsified"
  },
  "raises.wrapper.swallowed.[-5, -1] \u222a [1, 5]": {
   "issue": null,
