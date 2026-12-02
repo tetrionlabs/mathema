@@ -86,11 +86,20 @@ def test_a_propagated_nan_under_a_float_return_is_left_out_of_the_domain():
 
 @pytest.mark.parametrize("domain, restated", [
     ("[0, 1] | {None}", "for x in [0.0, 1.0] : float|absent|missing, f(x) >= 0"),
-    ("{0.5, 1, None}", "for x in {0.5, 1}, f(x) >= 0"),
-    ("[0, 1] : float|absent", "for x in [0.0, 1.0] : float, f(x) >= 0")])
+    ("{0.5, 1, None}", "for x in {0.5, 1}, f(x) >= 0")])
 def test_a_nan_returned_at_a_named_none_is_left_out_of_the_domain(domain, restated):
     row = _row(nan_at_none, f"for x in {domain}, f(x) >= 0")
     assert row.verdict in ("proven", "holds"), (row.verdict, row.route, row.note)
     assert row.statement == restated, row.statement
     assert "x = None is left out of the domain: f returned nan there" in (row.note or ""), \
         row.note
+
+
+def test_a_nan_returned_at_a_none_a_type_clause_admits_is_on_the_policy_row():
+    import mathema
+    rows = {r.name: r for r in mathema.check(
+        nan_at_none, ["for x in [0, 1] : float|absent, f(x) >= 0"]).probes}
+    row = next(iter(rows.values()))
+    assert row.verdict in ("proven", "holds"), (row.verdict, row.route, row.note)
+    assert row.statement == "for x in [0.0, 1.0] : float|absent, f(x) >= 0", row.statement
+    assert "at None: returns nan" in (rows["absent[x]"].note or ""), rows["absent[x]"].note

@@ -1469,16 +1469,18 @@ def named_missing(bound, defaults=None) -> tuple:  # :draft
         claim, in the order absence, the hole class, then members: a
         sentinel a set lists (`{1, None}`, `{0.5, nan}`), one written
         beside an interval or a named type (`[0, 1] | {None}`,
-        `R | {nan}`, `[0, 1]|absent`), and what a type clause admits
-        (`: float|absent`) unless the clause restates the default of
+        `R | {nan}`, `[0, 1]|absent`). What a type clause admits
+        (`: float|absent`, `: float|nan`) is the parameter's
+        missing-value policy, not a point of the claim
+        (`clause_admitted`), and a set that restates the default of
         `defaults` (the parameter's `MissingDefaults`) or of a parameter
-        with no annotation (`restates_missing_defaults`). Empty for a
-        plain interval or type, a language or text domain, a vector or
-        matrix space, and a value excluded. A completed domain answers
-        with what its text named before `complete()` filled the rest.
-        Every judgement of whether a claim names a missing value reads
-        this, so the printed text of a claim, read back, names what the
-        claim named.
+        with no annotation names nothing (`restates_missing_defaults`).
+        Empty for a plain interval or type, a language or text domain, a
+        vector or matrix space, and a value excluded. A completed domain
+        answers with what its text named before `complete()` filled the
+        rest. Every judgement of whether a claim names a missing value
+        reads this, so the printed text of a claim, read back, names what
+        the claim named.
     """
     if bound is None:
         return ()
@@ -1492,10 +1494,38 @@ def named_missing(bound, defaults=None) -> tuple:  # :draft
         listed = _set_sentinels(dom)
         return tuple(s for s in dom.named
                      if (dom.absent if s == ABSENT else s in listed))
+    if dom.clause:
+        return tuple(sorted((s for s in dom.listed if s not in dom.excluded),
+                            key=_member_sort_key))
     if restates_missing_defaults(dom, (NO_ANNOTATION, defaults)):
         return ()
     named = set(_set_sentinels(dom)) | ({ABSENT} if dom.absent else set())
     return tuple(sorted((s for s in named if s not in dom.excluded),
+                        key=_member_sort_key))
+
+
+def clause_admitted(bound) -> tuple:  # :draft
+    """Intent:
+        The missing values a binding's type clause admits and the claim
+        does not name (`[-5, -1] : float|nan`, `[0, 1] : float|absent`),
+        in the order absence, the hole class, then members: the
+        parameter's missing-value policy governs them, and its policy
+        row reports what f does there. Empty for a binding with no type
+        clause.
+    """
+    if bound is None:
+        return ()
+    try:
+        dom = _as_domain(bound)
+    except Exception:
+        return ()
+    if not dom.clause or dom.policy is not None or dom.dims \
+            or dom.base_type in ("L", "S"):
+        return ()
+    named = set(named_missing(dom))
+    admitted = set(_set_sentinels(dom)) | ({ABSENT} if dom.absent else set())
+    return tuple(sorted((s for s in admitted
+                         if s not in named and s not in dom.excluded),
                         key=_member_sort_key))
 
 

@@ -40,7 +40,6 @@ def right(x: Optional[float], y: Optional[float]) -> float:
 
 FLOAT_TEXTS = [
     "for x in [0, 1] | {None}, y in [0, 1] | {None}, f(x, y) >= 0",
-    "for x in [0, 1] : float|absent, y in [0, 1] : float|absent, f(x, y) >= 0",
     "for x in [0, 1] : float|absent, y in [0, 1] | {None}, f(x, y) >= 0",
     "for x in {0.5, None}, y in [0, 1] | {None}, f(x, y) >= 0",
 ]
@@ -58,6 +57,17 @@ def test_a_wrong_value_at_y_none_falsifies(text, route):
     assert row.verdict == "falsified", (row.verdict, row.route, row.note)
     assert "y = None" in (row.counterexample or ""), row.counterexample
     assert "x = None" not in (row.counterexample or ""), row.counterexample
+
+
+@pytest.mark.parametrize("route", [None, "probe"])
+def test_a_wrong_value_at_a_none_a_type_clause_admits_is_on_the_policy_row(route):
+    text = "for x in [0, 1] : float|absent, y in [0, 1] : float|absent, f(x, y) >= 0"
+    rows = {r.name: r for r in mathema.check(
+        f, claims=[claim(text, name="c", **_route(route))]).probes}
+    assert rows["c"].verdict != "falsified", (rows["c"].verdict, rows["c"].note)
+    assert "at None: raises ValueError" in (rows["absent[x]"].note or ""), \
+        rows["absent[x]"].note
+    assert "at None: returns -1.0" in (rows["absent[y]"].note or ""), rows["absent[y]"].note
 
 
 @pytest.mark.parametrize("route", [None, "probe", "derive"])

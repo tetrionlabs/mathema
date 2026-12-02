@@ -279,14 +279,15 @@ def _judged(row):
 
 
 # what the author wrote, whether the claim is falsified by a function
-# negative only at None, and by one negative only at nan
+# negative only at None, and by one negative only at nan; a value a type
+# clause admits is the parameter's policy, which the claim does not judge
 JUDGED = [
     ("[0, 1] | {None}", True, False),
     ("[0, 1] | {nan}", False, True),
     ("[0, 1] | {None, nan}", True, True),
     ("[0, 1] | {missing}", False, True),
-    ("[0, 1] : float|absent", True, False),
-    ("[0, 1] : float|nan", False, True),
+    ("[0, 1] : float|absent", False, False),
+    ("[0, 1] : float|nan", False, False),
     ("{0.5, None}", True, False),
     ("{0.5, nan}", False, True),
 ]

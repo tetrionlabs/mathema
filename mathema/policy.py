@@ -173,6 +173,10 @@ class Batch:
     # the calls whose raise stayed with every missing input present
     # (`Call.others`), which decide nothing
     undecided: list = field(default_factory=list)
+    # what f did at a missing value a claim's type clause admits, run at
+    # the claim's points: `{(param, kind): {word: [outcome, ...]}}`, said
+    # on the parameter's policy row (`at nan: returns 0.0`)
+    observed: dict = field(default_factory=dict)
 
 
 _BATCH: contextvars.ContextVar = contextvars.ContextVar("mathema_policy_batch",
@@ -231,6 +235,29 @@ def record_call(point: dict, output=None, raised: "str | None" = None,
                 indifferent, dict(origin) if origin is not None else None,
                 present, tuple(others) if others is not None else None)
     (current.undecided if others is not None else current.calls).append(made)
+
+
+def record_observed(param: str, kind: str, word: str, outcome: str) -> None:
+    """File what f did (`returns 0.0`, `raises ValueError`) at the missing
+    value `word` of `param` that a claim's type clause admits, for the
+    parameter's policy row of `kind` to report."""
+    current = _BATCH.get()
+    if current is None or OUTSIDE_REMIT.get():
+        return
+    seen = current.observed.setdefault((param, kind), {}).setdefault(word, [])
+    if outcome not in seen:
+        seen.append(outcome)
+
+
+def observed_words(current: "Batch | None", param: str, kind: str) -> str:
+    """`at nan: returns 0.0`, one clause per missing value of `param`'s
+    `kind` that a claim's type clause admits and f was run at, each
+    outcome it gave there; empty where none was run."""
+    if current is None:
+        return ""
+    seen = current.observed.get((param, kind)) or {}
+    return "; ".join(f"at {word}: {' or '.join(outcomes)}"  # :draft
+                     for word, outcomes in seen.items() if outcomes)
 
 
 def record_unrepeatable(point: dict, first: tuple, second: tuple) -> None:
@@ -1945,7 +1972,10 @@ def _default_row(fn, p, kind, member, calls, origin, sig, guards, current,
             meta_policy["sentence"] = sentence
         if said:
             meta_policy["said"] = said
-        note = ". ".join(t for t in (sentence or bracket, said, nxt) if t)
+        observed = observed_words(current, p, kind)
+        if observed:
+            meta_policy["observed"] = observed
+        note = ". ".join(t for t in (sentence or bracket, said, observed, nxt) if t)
         return Probe(name_of(stated), policy_text(shown), verdict, n=len(calls),
                      route=route, counterexample=cx, note=note, meta=meta)
 

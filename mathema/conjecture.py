@@ -9675,8 +9675,8 @@ def _listed_sentinels_fail(ctx, fn, facts, cj_domain: dict, bound_funcs,
         point, its note then saying the listed value is judged by its
         policy row. None when the claim lists none.
     """
-    from .domain import (ABSENT, NO_ANNOTATION, _as_domain, named_missing,
-                         realise_sentinel)
+    from .domain import (ABSENT, NO_ANNOTATION, _as_domain, clause_admitted,
+                         named_missing, realise_sentinel)
 
     from . import _brute_force
     from .domain import _sentinel_word
@@ -9684,16 +9684,33 @@ def _listed_sentinels_fail(ctx, fn, facts, cj_domain: dict, bound_funcs,
     from .probing import _N_BASE
     from .runtime_types import calling
     listed: dict = {}
+    on_policy: dict = {}
     for p, bound in (cj_domain or {}).items():
         dom = _as_domain(bound)
         if not p.isidentifier() or dom.base_type == "L" or dom.dims:
             continue
         policy = ctx.missing.get(p, NO_ANNOTATION)
+        pinned = [s for s in clause_admitted(dom)
+                  if _premise_names_value(assumption, p, s)]
+        if pinned:
+            # a value the type clause admits that a premise names
+            # (`assuming x == None`) is a point of the claim
+            dom = _dc_replace(dom, listed=tuple(dom.listed) + tuple(pinned))
+            cj_domain = {**cj_domain, p: dom}
         sentinels = list(named_missing(dom, policy))
+        for s in clause_admitted(dom):
+            # a value the type clause admits is the policy's
+            on_policy.setdefault(p, []).append(s)
+        if p in on_policy:
+            on_policy[p] = [(s, v) for s in on_policy[p]
+                            for v in realise_sentinel(s, policy.members, policy.absence)]
         if not sentinels:
             continue
         listed[p] = [(s, v) for s in sentinels
                      for v in realise_sentinel(s, policy.members, policy.absence)]
+    if on_policy:
+        _run_for_policy_rows(ctx, fn, facts, cj_domain, bound_funcs, assumption,
+                             on_policy)
     if not listed:
         return None
     deps = _point_evaluator(ctx.cj, calling(fn, facts, _declared_elements(cj_domain)),
@@ -10245,6 +10262,86 @@ def _listed_value_judged(fn, facts, p: str, sentinel, shown: str,
         ([f"{shown} is left out of the domain: " + returned[0]]  # :draft
          if returned else []) + raised_parts)
     return _ListedOutcome(text, left_out=True)
+
+
+def _premise_names_value(assumption, p: str, sentinel) -> bool:
+    """Intent:
+        Whether a premise pins `p` to the missing value `sentinel` itself
+        (`x == None`, `None == x`, `x == nan`), making that value a point
+        of the claim.
+    """
+    from .domain import ABSENT
+    word = "None" if sentinel == ABSENT else str(getattr(sentinel, "member", None) or "")
+    if not word:
+        return False
+    for lhs, relation, rhs in assumption or ():
+        sides = {str(lhs).strip(), str(rhs).strip()}
+        if relation == "==" and sides == {p, word}:
+            return True
+    return False
+
+
+def _run_for_policy_rows(ctx, fn, facts, cj_domain: dict, bound_funcs, assumption,
+                         on_policy: dict) -> None:
+    """Intent:
+        Run each missing value a type clause admits (`on_policy`, `{param:
+        [(sentinel, value), ...]}`) at the claim's points the premises
+        admit: every combination of the other parameters when each is
+        finite and they fit the brute-force budget, else one point inside
+        their domains. What f does there is filed for the parameter's
+        policy row (`policy.record_observed`), never judged against the
+        claim.
+    """
+    from ._missing_words import value_shown
+    from .domain import ABSENT
+    from ._missing_policy import classify_call, keys_of, unseen_kinds
+    from .policy import record_call, record_observed
+    from .symbolic._prove import _call_parameters
+    called = _call_parameters(fn, list(facts.params))
+    admits = _premise_admits(ctx.cj, fn, facts, cj_domain, bound_funcs, assumption,
+                             called)
+    if admits is None:
+        return
+    for p, values in on_policy.items():
+        if p not in called:
+            continue
+        others = [q for q in called if q != p]
+        base = {q: _listed_value_inside((cj_domain or {}).get(q)) for q in others}
+        grid = _raises_grid(others, cj_domain, {})
+        for sentinel, value in values:
+            plan = ([{**dict(zip(others, combo)), p: value} for combo in grid]
+                    if grid is not None else [{**base, p: value}])
+            kind = "absent" if sentinel == ABSENT else "missing"
+            word = "None" if value is None else value_shown(value)
+            for point in plan:
+                if not admits(point):
+                    continue
+                out, raised = _called_at(fn, point)
+                record_observed(p, kind, word,
+                                f"raises {raised}" if raised else  # :draft
+                                f"returns {value_shown(out)}")  # :draft
+                present = None
+                if raised:
+                    # a raise is f's answer to the missing value only
+                    # where the same call with it present does not raise
+                    at = {**point, p: _listed_value_inside((cj_domain or {}).get(p))}
+                    present_out, present_raised = _called_at(fn, at)
+                    if present_raised:
+                        continue
+                    present = (at, present_out, None)
+                keys = keys_of(point)
+                record_call(point, out, raised, keys=keys, present=present,
+                            behaviour=classify_call(point, out, raised,
+                                                    unseen_kinds(point, keys)))
+
+
+def _called_at(fn, point: dict) -> tuple:
+    """`(output, raised)`: f called at `point` by name, `raised` the name
+    of the exception it raised, None when it returned."""
+    try:
+        return _call_by_name(fn, point), None
+    except Exception as exc:
+        return None, type(exc).__name__
 
 
 def _premise_admits(cj, fn, facts, cj_domain: dict, bound_funcs, assumption,

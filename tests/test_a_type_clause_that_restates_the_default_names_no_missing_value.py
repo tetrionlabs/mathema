@@ -6,9 +6,11 @@ over an interval or a named type writes that default out in full
 (`[1.0, 5.0] : float|absent|missing` for a claim read without its
 function, `[1.0, 5.0] : float|missing` beside a `float` parameter), so
 reading a statement or a canonical text back gives the claim that was
-rendered, with the same verdict. A value the text adds to the default
-or names in a set (`{1, None}`, `[0, 1] | {None}`, `: float|absent`
-beside a `float` parameter) is named, and the claim is judged at it."""
+rendered, with the same verdict. A value the text names in a set or a
+union (`{1, None}`, `[0, 1] | {None}`) is named, and the claim is judged
+at it. A value a type clause adds to the default (`: float|absent`
+beside a `float` parameter) is the parameter's policy, and its policy
+row reports what f does there."""
 from typing import Optional
 
 import pytest
@@ -95,11 +97,16 @@ NAMED = [
     (minus_one_when_absent, "for x in {1, absent}, f(x) >= 0", "x = None"),
     (minus_one_when_absent, "for x in [0, 1] | {None}, f(x) >= 0", "x = None"),
     (minus_one_when_absent_float, "for x in [0, 1] | {None}, f(x) >= 0", "x = None"),
-    (minus_one_when_absent_float, "for x in [0, 1] : float|absent, f(x) >= 0",
-     "x = None"),
-    (minus_one_when_absent, "for x in [0, 1] : float|absent, f(x) >= 0", "x = None"),
     (minus_one_when_nan, "for x in [0, 1] | {nan}, f(x) >= 0", "x = nan"),
-    (minus_one_when_nan, "for x in [0, 1] : float|nan, f(x) >= 0", "x = nan"),
+]
+
+CLAUSE = [
+    (minus_one_when_absent_float, "for x in [0, 1] : float|absent, f(x) >= 0",
+     "absent[x]", "at None: returns -1.0"),
+    (minus_one_when_absent, "for x in [0, 1] : float|absent, f(x) >= 0",
+     "absent[x]", "at None: returns -1.0"),
+    (minus_one_when_nan, "for x in [0, 1] : float|nan, f(x) >= 0",
+     "missing[x]", "at nan: returns -1.0"),
 ]
 
 
@@ -109,6 +116,17 @@ def test_a_named_missing_value_is_still_judged(fn, text, witness):
     row = _row(fn, claim(text))
     assert row.verdict == "falsified", (row.verdict, row.route, row.note)
     assert row.counterexample == witness, row.counterexample
+
+
+@pytest.mark.parametrize("fn, text, policy_row, reported", CLAUSE,
+                         ids=[f"{fn.__name__}: {t}" for fn, t, _r, _w in CLAUSE])
+def test_a_type_clause_value_is_reported_on_its_policy_row(fn, text, policy_row,
+                                                           reported):
+    import mathema
+    rows = {r.name: r for r in mathema.check(fn, [text]).probes}
+    row = next(iter(rows.values()))
+    assert row.verdict == "proven", (row.verdict, row.route, row.note)
+    assert reported in (rows[policy_row].note or ""), rows[policy_row].note
 
 
 def test_a_set_that_lists_none_is_judged_when_read_back():

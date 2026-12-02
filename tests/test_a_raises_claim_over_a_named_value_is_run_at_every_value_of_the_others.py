@@ -2,8 +2,9 @@
 # Copyright 2026 Tetrion Ltd
 """A raises claim over a named missing value is run at every value of
 the other parameters when each is finite, and at each of their own named
-values: a value f returns at one of them falsifies the claim, whatever
-the spelling of the named value. A true raises claim over `{0, None}` or
+values: a value f returns at one of them falsifies the claim, in a set
+or a union. A None a type clause admits is run the same way and
+reported on its policy row. A true raises claim over `{0, None}` or
 `{None}` is proven, with the class raised a subclass of the one claimed
 or the class itself."""
 from typing import Optional
@@ -34,7 +35,15 @@ def lookup(x: Optional[float]) -> float:
     raise LookupError("never")
 
 
-@pytest.mark.parametrize("spelling", ["{1, None}", "[0, 1] | {None}", "[0, 1] : float|absent"])
+def test_a_value_at_one_point_of_a_none_a_type_clause_admits_is_on_the_policy_row():
+    text = ("for x in [0, 1] : float|absent, y in {0, 0.123456, 1}, "
+            "raises(f(x, y), ValueError)")
+    rows = {p.name: p for p in mathema.check(two_rare, claims=[claim(text, name="c")]).probes}
+    assert rows["c"].verdict != "falsified", (rows["c"].verdict, rows["c"].note)
+    assert "returns 1.0" in (rows["absent[x]"].note or ""), rows["absent[x]"].note
+
+
+@pytest.mark.parametrize("spelling", ["{1, None}", "[0, 1] | {None}"])
 def test_a_value_at_one_point_of_a_finite_other_falsifies(spelling):
     text = f"for x in {spelling}, y in {{0, 0.123456, 1}}, raises(f(x, y), ValueError)"
     rec = mathema.check(two_rare, claims=[claim(text, name="c")])

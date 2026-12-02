@@ -14,10 +14,11 @@ value  what it changed
 1      canonical statement text: each string literal respelled from
        its value, and a negated relation in its parentheses
 2      the named missing value reading: a None or nan the claim
-       names, in any spelling, is judged at that point; where the
+       names in a set or a union is judged at that point; where the
        function returns None or nan there its return annotation
        judges it, and a listed value is run at every value of the
-       other parameters
+       other parameters the premises admit. A value a type clause
+       admits is run there too and reported on its policy row
 2      the canonical text reading: a missing value named beside an
        interval or a named type stays in the canonical text
 2      the raise reading: a `raises` claim is proven only where the
