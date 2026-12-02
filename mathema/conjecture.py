@@ -2868,6 +2868,28 @@ def _parse_assuming_relation(part: str):
     return None
 
 
+def _unbracketed(part: str) -> str:
+    """Intent:
+        An assuming conjunct with the brackets that enclose all of it
+        removed, while what they enclose reads as one relation as
+        Python reads it: `(k >= 2)` is `k >= 2`. A bracketed `and` or
+        `or` keeps its brackets.
+    """
+    text = part.strip()
+    while text.startswith("(") and text.endswith(")"):
+        masked = mask_strings(text)[0]
+        depth = 0
+        for i, ch in enumerate(masked):
+            depth += (ch in "([{") - (ch in ")]}")
+            if depth == 0 and i < len(masked) - 1:
+                return text
+        inner = text[1:-1].strip()
+        if not _reads_as_one_relation(normalize(inner)):
+            return text
+        text = inner
+    return text
+
+
 def _parse_assuming_links(part: str):
     """Intent:
         One assuming conjunct as its list of plain relations: a single
@@ -2885,6 +2907,7 @@ def _parse_assuming_links(part: str):
     from types import SimpleNamespace
 
     from .grammar import normalize as _normalize
+    part = _unbracketed(part)
     text = _normalize(part.strip())
     try:
         node = ast.parse(text, mode="eval").body
