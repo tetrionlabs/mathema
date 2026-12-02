@@ -115,32 +115,45 @@ def _unrun(p):
     assert p.meta.get("mathema.corroboration_reason") == NOT_RUN, p.meta
 
 
-@pytest.mark.parametrize("name", ["is_pkg_pure", "is_deterministic"])
-@pytest.mark.parametrize("negated", [False, True], ids=["claim", "negation"])
+#: (registered name, statement, claim name): a name of the package's own
+#: is reached by naming the claim; a built-in predicate's name also takes
+#: its negation
+EXAMINED = [("is_pkg_pure", "f(x) == f(x)", "is_pkg_pure"),
+            ("is_deterministic", "is_deterministic(f)", None),
+            ("is_deterministic", "not is_deterministic(f)", None)]
+
+
+@pytest.mark.parametrize("name, statement, claim_name", EXAMINED,
+                         ids=[row[1] for row in EXAMINED])
 def test_a_package_safety_member_calling_itself_examined_is_held_to_the_rule(
-        register, name, negated):
+        register, name, statement, claim_name):
     register(name, SafetyFamily(name, derive=_site_derive, whole_function=True,
                                 examined_only=True))
-    (p,) = check_conjectures(fine, [claim(f"{'not ' if negated else ''}{name}(f)")])
+    (p,) = check_conjectures(fine, [claim(statement, name=claim_name)])
+    if claim_name is not None:
+        # a value claim: with the family's disproof set aside, the
+        # ordinary route decides it, and f(x) == f(x) holds of `fine`
+        assert p.verdict == "proven" and p.route == "derive", (p.verdict, p.note)
+        return
     _unrun(p)
 
 
-@pytest.mark.parametrize("negated", [False, True], ids=["claim", "negation"])
+@pytest.mark.parametrize("name, statement, claim_name", EXAMINED,
+                         ids=[row[1] for row in EXAMINED])
 def test_a_package_family_with_an_examined_attribute_is_held_to_the_rule(
-        register, negated):
+        register, name, statement, claim_name):
     @_package
     class Examined:
         examined_only = True
-        _base_name = "is_pkg_pure"
+        _base_name = name
 
         def can_handle(self, fn, facts, claim_name):
             return True
 
         def routes(self):
             return {"derive": _site_derive}
-    register("is_pkg_pure", Examined())
-    (p,) = check_conjectures(fine, [claim(
-        f"{'not ' if negated else ''}is_pkg_pure(f)")])
+    register(name, Examined())
+    (p,) = check_conjectures(fine, [claim(statement, name=claim_name)])
     _unrun(p)
 
 
