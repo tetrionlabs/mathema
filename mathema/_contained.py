@@ -470,6 +470,10 @@ def _object(value, kind, mro, read, inner, items, gaps) -> tuple:
     through the descriptor its type defines. A type it extends that
     adds state none of these read is said in `gaps`."""
     import types
+    if _is(kind, types.GeneratorType, types.CoroutineType,
+           types.AsyncGeneratorType):
+        # a suspended frame holds its state, which no descriptor reads
+        raise NotCompared(f"{_object_called(kind)} {_UNREAD}")  # :draft
     read_as, contents = read
     own_vars = [_TYPE_DICT.__get__(cls) for cls in mro]
     listed = [_is(cls, *_LISTED_KINDS) or cls is object for cls in mro]
