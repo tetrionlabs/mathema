@@ -48,6 +48,9 @@ EXACT_ARITHMETIC_ONLY_NOTE = ("the difference exists in exact arithmetic "
 #: why a family's disproof is uncorroborated when it named no point a
 #: run of the code fails at
 NO_WITNESS = "the family gave no witness"  # :draft
+#: why a family's disproof is uncorroborated when its counterexample is
+#: text that no run of the code by mathema stands behind
+WITNESS_NOT_RUN = "the family's counterexample was not run"  # :draft
 _PERTURBATIONS = (1e-6, -1e-6, 1e-3, -1e-3, 1e-9, -1e-9)
 
 
@@ -78,6 +81,30 @@ class StabilitySweep:
     undecided: int = 0
     undecided_point: dict | None = None
     undecided_detail: str = ""
+
+
+def witness_was_run(meta: "dict | None", by_core: bool) -> bool:
+    """Intent:
+        Whether a family's disproof carries a witness mathema executed:
+        the route that returned it is mathema's own (`by_core`) and its
+        meta records the run, `mathema.witness_executed` or a
+        `reproduced` corroboration. A package's meta saying so is the
+        package's word, not a run.
+    """
+    meta = meta or {}
+    return by_core and bool(meta.get("mathema.witness_executed")
+                            or meta.get("mathema.corroboration") == "reproduced")
+
+
+def unrun_witness_meta(meta: "dict | None") -> dict:
+    """Intent:
+        `meta` with the uncorroborated flag and `WITNESS_NOT_RUN` as its
+        reason, its own claims of a run removed.
+    """
+    kept = {k: v for k, v in (meta or {}).items()
+            if k not in ("mathema.witness_executed", "mathema.corroboration")}
+    return {**kept, "mathema.corroboration": "uncorroborated",
+            "mathema.corroboration_reason": WITNESS_NOT_RUN}
 
 
 def _is_truth_value(v) -> bool:

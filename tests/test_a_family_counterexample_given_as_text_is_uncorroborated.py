@@ -76,6 +76,7 @@ def _uncorroborated(p):
     assert p.meta.get("mathema.corroboration") == "uncorroborated", p.meta
     assert p.meta.get("mathema.corroboration_reason") == NOT_RUN, p.meta
     assert "mathema.package_raised" not in (p.meta or {}), p.meta
+    assert "mathema bug" not in (p.note or ""), p.note
 
 
 @pytest.mark.parametrize("mode", ["derive", "probe"])

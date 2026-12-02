@@ -64,6 +64,7 @@ from ._allowance import (ABSOLUTE, exact_side_at, float_miss, largest_miss,
                          reference_side, relation_within)
 from . import _corrections
 from ._exact_side import F_CALL, exact_sides, f_slot
+from .corroboration import unrun_witness_meta, witness_was_run
 from ._tolerance import ToleranceKind, written_tolerance
 from ._tolerance import number_text as _number_text
 from .probing import (ComplexResult, _close, _fmt, _fmt_coordinate,
@@ -6181,7 +6182,8 @@ _FAMILY_PROBE_VERDICTS = frozenset({"proven", "falsified", "holds", "unknown",
                                     "skipped"})
 
 
-def _family_probe_result(result, closed: bool = True) -> tuple:
+def _family_probe_result(result, closed: bool = True,
+                         by_core: bool = True) -> tuple:
     """Intent:
         A family probe's result as `(verdict, checked, cx, established,
         meta)` (`claim_families.split_probe_result`), its meta a copy,
@@ -6189,7 +6191,10 @@ def _family_probe_result(result, closed: bool = True) -> tuple:
         `_FAMILY_PROBE_VERDICTS`; any other is read as skipped. Inside
         a check (`families._checking`) a falsification with no witness,
         from any family, is `unknown`, marked uncorroborated with the
-        reason `corroboration.NO_WITNESS`.
+        reason `corroboration.NO_WITNESS`; one whose witness mathema did
+        not execute (`corroboration.witness_was_run`; the probe is
+        mathema's own when `by_core`) is the same `unknown`, its reason
+        `corroboration.WITNESS_NOT_RUN`.
 
     Raises:
         ValueError: the result has the wrong number of elements, or,
@@ -6209,6 +6214,12 @@ def _family_probe_result(result, closed: bool = True) -> tuple:
         return ("unknown", checked, None, None,
                 {**copied, "mathema.corroboration": "uncorroborated",
                  "mathema.corroboration_reason": NO_WITNESS})
+    if verdict == "falsified" and families._IN_CHECK.get():
+        from .corroboration import unrun_witness_meta, witness_was_run
+        if not witness_was_run(copied, by_core):
+            said = (f"the family's counterexample ({cx}) was not run, and a "  # :draft
+                    f"falsification needs a run of the code that shows it")
+            return ("unknown", checked, said, None, unrun_witness_meta(copied))
     return verdict, checked, cx, established, copied
 
 
@@ -8827,8 +8838,14 @@ def _arbitrate_empirical_fallback(probed: "Probe", ctx: "_ClaimContext") -> "Pro
         # form with no point evaluation had no reproduction attempted,
         # so that note names the missing witness instead.
         from .corroboration import (EXACT_ARITHMETIC_ONLY,
-                                    EXACT_ARITHMETIC_ONLY_NOTE)
-        if (fallback.meta or {}).get("mathema.corroboration_unexecutable"):
+                                    EXACT_ARITHMETIC_ONLY_NOTE,
+                                    WITNESS_NOT_RUN)
+        if ((fallback.meta or {}).get("mathema.corroboration_reason")
+                == WITNESS_NOT_RUN):
+            # a family's counterexample mathema did not run: the row's
+            # own note says so, and nothing points at mathema's engines
+            pass
+        elif (fallback.meta or {}).get("mathema.corroboration_unexecutable"):
             winner.note = (f"{winner.note}; derive found a disproof it could "
                            f"not check by running the code, since this claim "
                            f"has no single point to evaluate")
@@ -12426,6 +12443,24 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                                                 tolerance=cj.tolerance,
                                                 assumption=assumption)
                             if family_derive is not None else None)
+    by_core = family_derive is not None and families._is_core(family_derive)
+    if (family_proof is not None and family_proof.status == "disproven"
+            and (cj.negated or cj.relation not in _COMPARISON_RELATIONS)
+            and not (by_core and family_proof.meta.get("mathema.witness_certified"))
+            and not witness_was_run(family_proof.meta, by_core)):
+        # a disproof whose counterexample mathema did not execute decides
+        # neither the claim nor its negation: the claim's own verdict is
+        # unknown, and the probe stage decides
+        ctx.derive_undecided = Probe(
+            cj.name, statement, "unknown", route="derive",
+            sketch=family_proof.sketch,
+            note=(f"{note}; derive found a disproof but the family's "  # :draft
+                  f"counterexample ({family_proof.counterexample}) was not "
+                  f"run, and a falsification needs a run of the code that "
+                  f"shows it").lstrip("; "),
+            meta={"mathema.derive_status": "undecided",
+                  **unrun_witness_meta(_provenance_meta(family_proof))})
+        return None
     if family_proof is not None and cj.negated:
         # the not-form: a decided positive claim decides its negation
         # the other way (the falsifying witness IS the proof); an
@@ -14046,7 +14081,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
             verdict, checked, cx, established, algo_meta = families._contract(
                 algo_route, functools.partial(
                     _family_probe_result,
-                    closed=not families._is_core(algo_route)), algo_result)
+                    closed=not families._is_core(algo_route),
+                    by_core=families._is_core(algo_route)), algo_result)
             if by_statement is not None:
                 note = f"{note}; {_how_the_family_checks(by_statement[1])}".lstrip("; ")
             if algo_meta.get("mathema.sampled"):
