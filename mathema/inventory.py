@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from ._signatures import module_scope
 import ast
+import contextvars
 import functools
 import inspect
 import os
@@ -1297,7 +1298,8 @@ def _function_rests_on(fn) -> list[object]:
     """What a function rests on one level down: the classes and
     functions its definition names (callees, classes it reads, those
     reached through a module it references, and those in its
-    annotations), resolved against its module."""
+    annotations), resolved against its module, and the methods a
+    method calls through its receiver (`_receiver_callees`)."""
     from .analysis import foreign_body
     g = module_scope(fn)
     if foreign_body(fn):
@@ -1306,7 +1308,9 @@ def _function_rests_on(fn) -> list[object]:
         return [o for o in (g.get(n) for n in names)
                 if inspect.isclass(o) or inspect.isfunction(o)]
     paths = _kept_from_source(fn, "function_names", _function_name_paths)
-    return _paths_resolved(paths, g)
+    named = _paths_resolved(paths, g)
+    return named + [o for _name, o in _receiver_callees(fn)
+                    if not any(o is n for n in named)]
 
 
 def _function_name_paths(fn) -> list[tuple]:
@@ -1360,7 +1364,8 @@ def _class_chain(dep: dict, partitions: tuple) -> dict:
 
 
 def chain_moved(stored: list, live: list,
-                partitions: tuple = ("code", "library")) -> "list[str]":
+                partitions: tuple = ("code", "library"),
+                first_listed_moves: bool = True) -> "list[str]":
     """The keys along a class or function dependency's chain whose form
     differs between the dependencies a record `stored` and the `live`
     ones: the dependency itself and every entry of its reach, a key that appeared or
@@ -1368,7 +1373,11 @@ def chain_moved(stored: list, live: list,
     a form, or a dependency stored without its reach (a record written
     before chains were stored), is moved once, and re-adjudicating
     writes them. Empty when every class
-    this record read is as it was, or one it did not list at all."""
+    this record read is as it was, or one it did not list at all. With
+    `first_listed_moves` False, a key first listed in the reach of a
+    dependency whose reach the record stored is not moved: its forms
+    are what the record takes from now on, and a later change to it
+    moves it."""
     from .identity import same_form
     kinds = ("class", "function")
     before = {d.get("key"): d for d in stored if d.get("kind") in kinds}
@@ -1378,8 +1387,11 @@ def chain_moved(stored: list, live: list,
         if dep.get("kind") not in kinds or not dep.get("form") or old is None:
             continue
         a, b = _class_chain(old, partitions), _class_chain(dep, partitions)
+        first = (set(b) - set(a) if not first_listed_moves
+                 and "reaches" in old else set())
         moved.extend(k for k in sorted(set(a) | set(b))
-                     if not same_form(a.get(k), b.get(k)) and k not in moved)
+                     if k not in first
+                     and not same_form(a.get(k), b.get(k)) and k not in moved)
     return moved
 
 
@@ -1429,6 +1441,128 @@ def _locate(dep: dict, obj: object, kind: str) -> None:
         dep["line"] = line
 
 
+def _add_function_form(dep: dict, obj) -> None:
+    """Intent:
+        Set, in place, the callee function `obj`'s current `form`, its
+        `reaches`, its `chain` and, for a body that arrived as KOINE,
+        its `provenance` on its dependency entry `dep`, when its facts
+        can be read.
+    """
+    callee_facts = quiet_facts(obj)
+    if callee_facts is None:
+        return
+    dep["form"] = callee_facts.form
+    dep["reaches"] = dependency_reach(obj)
+    dep["chain"] = chain_summary(dep)
+    from .koine.facts import provenance
+    body = provenance(callee_facts)
+    if body:
+        dep["provenance"] = body
+
+
+def _defining_class(fn) -> "type | None":
+    """Intent:
+        The class whose body defines the method `fn`, found by walking
+        its qualified name from its module (`A.f` to `A`, `A.B.f` to
+        `A.B`), or None for a function defined at module level or
+        inside another function, or one the walk does not lead back to.
+    """
+    parts = (getattr(fn, "__qualname__", "") or "").split(".")[:-1]
+    if not parts or "<locals>" in parts:
+        return None
+    obj: object = module_scope(fn).get(parts[0])
+    for part in parts[1:]:
+        obj = inspect.getattr_static(obj, part, None)
+    if not inspect.isclass(obj):
+        return None
+    own = inspect.getattr_static(obj, getattr(fn, "__name__", ""), None)
+    own = getattr(own, "__func__", own)
+    return obj if own is getattr(fn, "__func__", fn) else None
+
+
+#: the record meta field of a record whose dependencies were read with
+#: the calls made through a receiver
+RECEIVER_READING = "mathema.reads_receiver_calls"  # :draft
+
+#: whether `_receiver_callees` reads calls through a receiver; off while
+#: `dependencies_as_read_before` reads the dependencies an earlier
+#: release read
+_READ_RECEIVERS = contextvars.ContextVar("mathema_read_receivers",
+                                         default=True)
+
+
+def dependencies_as_read_before(fn, facts=None) -> list[dict]:  # :draft
+    """Intent:
+        `function_dependencies(fn, facts)` as a release that did not read
+        calls through a receiver read them: the same entries, forms and
+        reaches, less every method reached only through a receiver.
+    """
+    token = _READ_RECEIVERS.set(False)
+    try:
+        return function_dependencies(fn, facts)
+    finally:
+        _READ_RECEIVERS.reset(token)
+
+
+def _receiver_callees(fn) -> list[tuple[str, object]]:
+    """Intent:
+        The methods a method `fn` calls through its receiver, its first
+        parameter (`self._g(x)`, `cls._make(x)` in a classmethod), as
+        `(spelling, function)` pairs sorted by spelling: each attribute
+        called on the receiver that its defining class resolves
+        statically to a function (its own, or one it inherits), a
+        static or class method read as its function. Empty for a
+        static method, a function that is no method, a receiver the
+        body rebinds or shadows, and a body that cannot be read.
+
+    Notes:
+        A call through the receiver dispatches at run time, so a
+        subclass that overrides the method changes what runs; the
+        method named is the one the defining class resolves the name to.
+        Calls this reading does not follow, and so gives no dependency
+        for: a name-mangled method (`self.__h()`), a call through
+        `super()`, a property read, a method whose decorator leaves no
+        plain function on the class, and a method bound to a name first
+        (`h = self._g; h(x)`).
+    """
+    from .analysis import foreign_body, get_tree
+    if not _READ_RECEIVERS.get() or foreign_body(fn):
+        return []
+    cls = _defining_class(fn)
+    if cls is None or isinstance(
+            inspect.getattr_static(cls, fn.__name__, None), staticmethod):
+        return []
+    try:
+        _src, fdef = get_tree(fn)
+    except Exception:
+        return []
+    params = [*fdef.args.posonlyargs, *fdef.args.args]
+    if not params:
+        return []
+    receiver = params[0].arg
+    for node in ast.walk(fdef):
+        if isinstance(node, ast.Name) and node.id == receiver \
+                and not isinstance(node.ctx, ast.Load):
+            return []
+        if isinstance(node, ast.arg) and node is not params[0] \
+                and node.arg == receiver:
+            return []
+    found: dict = {}
+    for node in ast.walk(fdef):
+        if not (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == receiver
+                and not node.func.attr.startswith("__")):
+            continue
+        target = inspect.getattr_static(cls, node.func.attr, None)
+        if isinstance(target, (staticmethod, classmethod)):
+            target = target.__func__
+        if inspect.isfunction(target):
+            found.setdefault(f"{receiver}.{node.func.attr}", target)
+    return sorted(found.items())
+
+
 def function_dependencies(fn: Callable[..., Any], facts: Facts | None = None) -> list[dict]:
     """One-deep dependency records for the verified spec: every callee
     this function references (sibling functions, classes, modules,
@@ -1441,7 +1575,10 @@ def function_dependencies(fn: Callable[..., Any], facts: Facts | None = None) ->
     this function was adjudicated, and, for a callee whose body arrived
     as KOINE, its body `provenance`. A function reached through a
     referenced module (`lib.g(x)`) is recorded as its own callee beside
-    the module. One level deep is enough by
+    the module. A method's call through its receiver (`self._g(x)`,
+    `cls._make(x)`) is recorded as the method its defining class
+    resolves the name to statically; a subclass override may change
+    what runs. One level deep is enough by
     design: freshness composes, an unchanged callee form means that
     callee's own claims still stand."""
     return _dependencies(fn, facts, chains=True)
@@ -1510,18 +1647,21 @@ def _dependencies(fn: Callable[..., Any], facts: Facts | None,
                 dep["reaches"] = class_reach(obj)
                 dep["chain"] = chain_summary(dep)
         if chains and kind == "function":
-            callee_facts = quiet_facts(obj)
-            if callee_facts is not None:
-                dep["form"] = callee_facts.form
-                dep["reaches"] = dependency_reach(obj)
-                dep["chain"] = chain_summary(dep)
-                from .koine.facts import provenance
-                body = provenance(callee_facts)
-                if body:
-                    dep["provenance"] = body
+            _add_function_form(dep, obj)
         out.append(dep)
         if kind == "module":
             out.extend(_module_attribute_callees(fn, name, obj, chains))
+    listed_keys = {d.get("key") for d in out}
+    for name, obj in _receiver_callees(fn):
+        key = f"{obj.__module__}.{obj.__qualname__}"
+        if key in listed_keys:
+            continue
+        listed_keys.add(key)
+        dep = {"name": name, "kind": "function", "key": key}
+        if chains:
+            _locate(dep, obj, "function")
+            _add_function_form(dep, obj)
+        out.append(dep)
     try:
         sig = callable_signature(fn)
     except (TypeError, ValueError):
