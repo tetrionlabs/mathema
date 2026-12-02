@@ -25,6 +25,11 @@ value  what it changed
 2      a claim that states None as a compared side (`f(x) == None`)
        declares the absence, so a None f returns from present inputs
        is the value claimed, whatever its return type says
+2      an `assuming` clause reads `and` and `or` as Python does: only
+       a top-level `and` splits it into conjuncts, an `or` holds where
+       any of its parts holds, and a clause whose outermost operator is
+       not a comparison is not read as a relation (`k == 2 or k == 1`
+       is not `k == (2 or k == 1)`)
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could
