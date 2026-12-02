@@ -1,22 +1,22 @@
 claims.verdict_families_support.classify_code:
   claims:
     - name: the_class_is_the_first_stated_condition_a_row_meets
-      statement: 'let stated = claims.verdict_families_support.stated_class, for base in {0, 1, 2, 3, 4}, base_wrong in {0, 1}, head in {0, 1, 2, 3, 4}, head_wrong in {0, 1}, truth in {0, 1, 2}, f(base, base_wrong, head, head_wrong, truth) == stated(base, base_wrong, head, head_wrong, truth)'
-claims.verdict_families_support.is_fixed:
+      statement: 'let stated = claims.verdict_families_support.stated_class, for base in {0, 1, 2, 3, 4}, base_contradicted in {0, 1}, head in {0, 1, 2, 3, 4}, head_contradicted in {0, 1}, truth in {0, 1, 2}, f(base, base_contradicted, head, head_contradicted, truth) == stated(base, base_contradicted, head, head_contradicted, truth)'
+claims.verdict_families_support.agrees_now:
   claims:
-    - name: fixed_exactly_when_wrong_only_on_base
-      statement: 'for base in {0, 1, 2, 3, 4}, base_wrong in {0, 1}, head in {0, 1, 2, 3, 4}, head_wrong in {0, 1}, truth in {0, 1, 2}, f(base, base_wrong, head, head_wrong, truth) == (base_wrong == 1 and head_wrong == 0)'
-claims.verdict_families_support.is_newly_wrong:
+    - name: agrees_now_exactly_when_contradicted_only_on_base
+      statement: 'for base in {0, 1, 2, 3, 4}, base_contradicted in {0, 1}, head in {0, 1, 2, 3, 4}, head_contradicted in {0, 1}, truth in {0, 1, 2}, f(base, base_contradicted, head, head_contradicted, truth) == (base_contradicted == 1 and head_contradicted == 0)'
+claims.verdict_families_support.is_newly_contradicted:
   claims:
-    - name: newly_wrong_exactly_when_wrong_only_on_head
-      statement: 'for base in {0, 1, 2, 3, 4}, base_wrong in {0, 1}, head in {0, 1, 2, 3, 4}, head_wrong in {0, 1}, truth in {0, 1, 2}, f(base, base_wrong, head, head_wrong, truth) == (head_wrong == 1 and base_wrong == 0)'
+    - name: newly_contradicted_exactly_when_contradicted_only_on_head
+      statement: 'for base in {0, 1, 2, 3, 4}, base_contradicted in {0, 1}, head in {0, 1, 2, 3, 4}, head_contradicted in {0, 1}, truth in {0, 1, 2}, f(base, base_contradicted, head, head_contradicted, truth) == (head_contradicted == 1 and base_contradicted == 0)'
 claims.verdict_families_support.is_lost:
   claims:
     - name: a_proof_of_a_claim_known_false_is_never_lost
-      statement: 'for base_wrong in {0, 1}, head in {1, 2, 3, 4}, head_wrong in {0, 1}, f(0, base_wrong, head, head_wrong, 2) == False'
+      statement: 'for base_contradicted in {0, 1}, head in {1, 2, 3, 4}, head_contradicted in {0, 1}, f(0, base_contradicted, head, head_contradicted, 2) == False'
     - name: a_proof_kept_is_never_lost
-      statement: 'for base_wrong in {0, 1}, head_wrong in {0, 1}, truth in {0, 1, 2}, f(0, base_wrong, 0, head_wrong, truth) == False'
-    - name: a_true_proof_that_weakens_without_a_wrong_row_is_lost
+      statement: 'for base_contradicted in {0, 1}, head_contradicted in {0, 1}, truth in {0, 1, 2}, f(0, base_contradicted, 0, head_contradicted, truth) == False'
+    - name: a_true_proof_that_weakens_without_a_contradicted_row_is_lost
       statement: 'for head in {1, 2, 3, 4}, truth in {0, 1}, f(0, 0, head, 0, truth) == True'
 claims.verdict_families_support.tried_points_inside:
   claims:

@@ -20,22 +20,22 @@ VERDICTS = ("proven", "holds", "unknown", "skipped", "falsified")
 TRUTHS = (None, True, False)
 
 
-def classify_code(base: int, base_wrong: int, head: int, head_wrong: int, truth: int) -> int:
+def classify_code(base: int, base_contradicted: int, head: int, head_contradicted: int, truth: int) -> int:
     """The index in `V.CLASSES` of the runner's class for one row."""
-    cls = V.classify(VERDICTS[base], bool(base_wrong), VERDICTS[head], bool(head_wrong),
+    cls = V.classify(VERDICTS[base], bool(base_contradicted), VERDICTS[head], bool(head_contradicted),
                      TRUTHS[truth])
     return V.CLASSES.index(cls)
 
 
-def stated_class(base: int, base_wrong: int, head: int, head_wrong: int, truth: int) -> int:
+def stated_class(base: int, base_contradicted: int, head: int, head_contradicted: int, truth: int) -> int:
     """The class the runner's documentation states, as the first
     condition of an ordered list that a row meets."""
     b, h, t = VERDICTS[base], VERDICTS[head], TRUTHS[truth]
     rules = [
-        (base_wrong == 1 and head_wrong == 0, "fixed"),
-        (head_wrong == 1 and base_wrong == 0, "newly wrong"),
+        (base_contradicted == 1 and head_contradicted == 0, "agrees now"),
+        (head_contradicted == 1 and base_contradicted == 0, "newly contradicted"),
         (b == h, "unchanged"),
-        (base_wrong == 1, "still wrong"),
+        (base_contradicted == 1, "still contradicted"),
         (b == "proven" and t in (None, True), "lost"),
         (b == "falsified" and t in (None, False), "lost"),
         (h in ("proven", "falsified"), "gained"),
@@ -45,16 +45,16 @@ def stated_class(base: int, base_wrong: int, head: int, head_wrong: int, truth: 
     return V.CLASSES.index(next(name for met, name in rules if met))
 
 
-def is_fixed(base: int, base_wrong: int, head: int, head_wrong: int, truth: int) -> bool:
-    return classify_code(base, base_wrong, head, head_wrong, truth) == V.CLASSES.index(V.FIXED)
+def agrees_now(base: int, base_contradicted: int, head: int, head_contradicted: int, truth: int) -> bool:
+    return classify_code(base, base_contradicted, head, head_contradicted, truth) == V.CLASSES.index(V.AGREES_NOW)
 
 
-def is_newly_wrong(base: int, base_wrong: int, head: int, head_wrong: int, truth: int) -> bool:
-    return classify_code(base, base_wrong, head, head_wrong, truth) == V.CLASSES.index(V.NEWLY_WRONG)
+def is_newly_contradicted(base: int, base_contradicted: int, head: int, head_contradicted: int, truth: int) -> bool:
+    return classify_code(base, base_contradicted, head, head_contradicted, truth) == V.CLASSES.index(V.NEWLY_CONTRADICTED)
 
 
-def is_lost(base: int, base_wrong: int, head: int, head_wrong: int, truth: int) -> bool:
-    return classify_code(base, base_wrong, head, head_wrong, truth) == V.CLASSES.index(V.LOST)
+def is_lost(base: int, base_contradicted: int, head: int, head_contradicted: int, truth: int) -> bool:
+    return classify_code(base, base_contradicted, head, head_contradicted, truth) == V.CLASSES.index(V.LOST)
 
 
 # the tiny cases
