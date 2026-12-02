@@ -6,6 +6,8 @@ premises admit it. With `assuming x != None`, the None that
 neither falsifies the claim nor leaves it short of a proof, on every
 route and for a claim that cannot be evaluated at a point (a raises
 claim) as for a value claim."""
+from typing import Optional
+
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
@@ -59,3 +61,16 @@ def test_a_raises_claim_is_not_falsified_at_the_excluded_value(text, route):
     assert row.verdict != "falsified", (row.verdict, row.route, row.counterexample,
                                         row.note)
     assert "None" not in (row.counterexample or ""), row.counterexample
+
+
+def none_under_bool(x: Optional[float]) -> bool:
+    if x is None:
+        return None  # type: ignore[return-value]
+    return True
+
+
+@pytest.mark.parametrize("spelling", ["{0, 1, None}", "[0, 1] | {None}"])
+def test_a_result_the_return_type_does_not_admit_is_not_judged_where_excluded(spelling):
+    (row,) = check_conjectures(none_under_bool, [claim(
+        f"for x in {spelling}, assuming x != None, f(x) >= 0")])
+    assert row.verdict != "falsified", (row.verdict, row.counterexample, row.note)

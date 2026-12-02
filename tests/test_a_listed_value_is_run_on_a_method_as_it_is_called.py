@@ -5,6 +5,8 @@ writes: a method bound to an instance or a class already holds its
 receiver, so `f(x, y)` passes only `x` and `y`. A raise the method makes
 at every point is then the claimed raise, never a TypeError of a call
 that passed the receiver again."""
+from typing import Optional
+
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
@@ -43,3 +45,17 @@ def test_a_method_raising_at_every_point_is_not_falsified_by_its_receiver(fn, te
     assert row.verdict != "falsified", (row.verdict, row.note)
     assert "TypeError" not in (row.note or ""), row.note
 
+
+
+class _Undecided:
+    def none_under_bool(self, x: Optional[float]) -> bool:
+        if x is None:
+            return None  # type: ignore[return-value]
+        return True
+
+
+def test_a_method_result_its_return_type_does_not_admit_falsifies_at_the_listed_value():
+    (row,) = check_conjectures(_Undecided().none_under_bool, [claim(
+        "for x in {0, 1, None}, f(x) >= 0")])
+    assert row.verdict == "falsified", (row.verdict, row.note)
+    assert row.counterexample == "x = None", row.counterexample
