@@ -1680,7 +1680,8 @@ def _import_failure(key: str, root: str) -> "str | None":
             importlib.import_module(module)
             return None
         except ModuleNotFoundError as e:
-            if e.name and module.startswith(e.name):
+            if e.name and (module == e.name
+                           or module.startswith(e.name + ".")):
                 continue
             return f"importing {module} raises ModuleNotFoundError: {e}"
         except Exception as e:
