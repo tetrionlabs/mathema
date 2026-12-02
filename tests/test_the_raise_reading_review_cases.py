@@ -663,6 +663,7 @@ THIRD_EXPECTED = {
     'cases3[5]': 'falsified',
     'cases3[6]': 'falsified',
     'cases3[7]': 'proven',
+    'cases3[8]': 'falsified',
     'cases3[10]': 'proven',
     'cases3[11]': 'falsified',
     'cases3[12]': 'proven',
@@ -699,7 +700,6 @@ THIRD_EXPECTED = {
 #: so f(None, 0.5) == 1.0 is never seen. Each is expected not proven, and
 #: fails strictly until that is so
 THIRD_KNOWN_WRONG = {
-    'cases3[8]': "a missing value a finite set lists is run only at the other parameter's corners",
     'cases3[9]': "a missing value a finite set lists is run only at the other parameter's corners",
     'cases4[2]': "a missing value a finite set lists is run only at the other parameter's corners",
     'cases4[3]': "a missing value a finite set lists is run only at the other parameter's corners",
