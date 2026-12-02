@@ -5,7 +5,7 @@ refuses it: an infinite member of a finite set (`{0, inf}`), or an
 infinite closed end written in the claim (`[0, oo]`). The guard's raise
 there falsifies a value claim, with the point as the witness and the
 exception named. An open end (`[0, oo)`) names no point. A `raises`
-claim about the same point is read as before."""
+claim naming the guard's own exception at that point is not falsified."""
 import math
 from typing import Annotated
 

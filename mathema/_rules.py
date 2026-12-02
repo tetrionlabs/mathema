@@ -46,7 +46,8 @@ value  what it changed
        carries
 2      the named point reading: an infinite point the claim names,
        where the function's own guard refuses, falsifies a value
-       claim
+       claim; a `raises` claim is run there too, and a return or
+       another exception falsifies it
 2      the let argument: a `let`-bound function passed as an
        argument is the function itself
 2      the raise reading: a `raises` claim is proven only where the

@@ -10562,9 +10562,12 @@ def _named_point_refused(ctx: "_ClaimContext", fn, facts,
     from .gates import _fmt_point
     from .runtime_types import calling
     cj = ctx.cj
-    if (ctx.family is not None or cj.relation not in _COMPARISON_RELATIONS
-            or cj.negated or cj.links or ctx.extra or ctx.assumption
-            or ctx.assume_defined):
+    if (ctx.family is not None or cj.negated or cj.links or ctx.extra
+            or ctx.assumption or ctx.assume_defined):
+        return None
+    if cj.relation == "raises":
+        return _named_point_raise_missed(ctx, fn, facts, statement)
+    if cj.relation not in _COMPARISON_RELATIONS:
         return None
     named = _named_infinite_points(cj)
     params = list(facts.params)
@@ -10614,6 +10617,76 @@ def _named_point_refused(ctx: "_ClaimContext", fn, facts,
                 note=ctx.note,
                 meta={"mathema.corroboration": "reproduced",
                       "mathema.witness_executed": True})
+    return None
+
+
+def _named_point_raise_missed(ctx: "_ClaimContext", fn, facts,
+                              statement: str) -> "Probe | None":
+    """Intent:
+        The falsified row of a `raises(...)` claim at an infinite point
+        its domain lists (`_named_infinite_points`), or None. The point
+        is called as itself, each other variable of the claim taking an
+        ordinary value of its bound: a call of f there that returns, or
+        raises an exception other than the one claimed, is the witness.
+
+    Notes:
+        A call that raises the claimed exception, or an evaluation that
+        fails before f is called, leaves the claim to its ordinary
+        reading.
+    """
+    from .gates import _fmt_point
+    from .runtime_types import calling
+    cj = ctx.cj
+    named = _named_infinite_points(cj)
+    if not named:
+        return None
+    wanted = _resolve_exception_type(cj.rhs, fn) if cj.rhs else None
+    if cj.rhs and wanted is None:
+        return None
+    try:
+        code = compile(cj.lhs, "<raises>", "eval")
+    except SyntaxError:
+        return None
+    order = {q: i for i, q in enumerate(facts.params)}
+    variables = sorted((ctx.cj_domain or {}).keys(),
+                       key=lambda q: order.get(q, len(order)))
+    run = calling(fn, facts, _declared_elements(ctx.cj_domain))
+    for p, value in named:
+        point = {q: value if q == p
+                 else _an_ordinary_value((ctx.cj_domain or {}).get(q))
+                 for q in variables}
+        if any(v is _NO_VALUE for v in point.values()):
+            continue
+        raised: list = []
+
+        def tagged(*args, **kwargs):
+            try:
+                return run(*args, **kwargs)
+            except Exception as exc:
+                raised.append(exc)
+                raise
+
+        env = {**_SAFE_FUNCS, **MATH_CONSTANTS,
+               **_bound_funcs_of(cj), "f": tagged, **point}
+        where = _fmt_point(point, variables)
+        try:
+            returned = eval(code, {"__builtins__": {}}, env)
+        except Exception:
+            if not raised or wanted is None \
+                    or isinstance(raised[0], wanted):
+                continue
+            outcome = (f"raised {_exits.exception_name(raised[0])}, "
+                       f"claimed {cj.rhs}")
+        else:
+            if raised:
+                continue
+            outcome = f"returned {returned!r} instead of raising"
+        return Probe(
+            cj.name, statement, "falsified", route="probe",
+            counterexample=f"{where}: {outcome}, at a point the claim names",  # :draft
+            note=ctx.note,
+            meta={"mathema.corroboration": "reproduced",
+                  "mathema.witness_executed": True})
     return None
 
 
