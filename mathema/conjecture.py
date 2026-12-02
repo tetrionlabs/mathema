@@ -10854,7 +10854,10 @@ def _adjudicate_examined(ctx: "_ClaimContext", fn, facts) -> "Probe":
     """Intent:
         The row for a family decided by examination alone: proven,
         falsified with the examined site as the witness, or unknown with
-        what could not be read, on the examine route.
+        what could not be read, on the examine route. A disproof from a
+        package's examination is unknown and uncorroborated, its reason
+        `corroboration.WITNESS_NOT_RUN`, and so is its negation: only
+        mathema's own examinations disprove with a site in the source.
     """
     cj, statement, note = ctx.cj, ctx.statement, ctx.note
     derive = families._routes_of(ctx.family)["derive"]
@@ -10870,6 +10873,18 @@ def _adjudicate_examined(ctx: "_ClaimContext", fn, facts) -> "Probe":
         return Probe(cj.name, statement, "unknown", route="examine",
                      note=f"{note}; the examination failed: "
                           f"{type(exc).__name__}: {exc}".lstrip("; "))
+    if proof is not None and proof.status == "disproven" \
+            and not families._is_core(derive):
+        # a package's examination is held to the rule every family is:
+        # its witness is not a run, so it decides neither the claim nor
+        # its negation
+        return Probe(cj.name, statement, "unknown", route="examine",
+                     sketch=proof.sketch,
+                     note=(f"{note}; the family's counterexample "  # :draft
+                           f"({proof.counterexample}) was not run, and a "
+                           f"falsification needs a run of the code that "
+                           f"shows it").lstrip("; "),
+                     meta=unrun_witness_meta(proof.meta))
     if proof is not None and cj.negated:
         if proof.status == "proven":
             proof = replace_proof(proof, "disproven",
@@ -12519,7 +12534,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                      meta=_provenance_meta(family_proof))
     if family_proof is not None and family_proof.status == "disproven" \
             and cj.relation in _COMPARISON_RELATIONS \
-            and not family_proof.meta.get("mathema.witness_executed"):
+            and not witness_was_run(family_proof.meta, by_core):
         # a value claim's disproof needs an executed witness whatever
         # the claim is named: it is decided as the same claim under any
         # other name is, by the ordinary derive route and its

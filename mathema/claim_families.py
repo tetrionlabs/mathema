@@ -2546,7 +2546,12 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
     (TypeError/IndexError/UnicodeError/RecursionError/AttributeError/
     KeyError/OverflowError) raised with NO validating guard is a crash:
     the minimal triggering string is found by shrinking and returned as
-    the witness."""
+    the witness.
+
+    Whether or not a check is running, a shrunk witness fails the way
+    the string it came from did (the same exception), and its text
+    names what the shrunk string's own call did, run again; when that
+    run does not fail, the unshrunk string is the witness (`_rerun`)."""
     from ._sampling import _STRING_SPECIALS, _synth_string
     from ._shrink import shrink
     from .analysis import _guards
@@ -2770,9 +2775,11 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
 
 def _type_guard_raise_lines(fn, facts, param: str) -> frozenset:
     """Intent:
-        The file lines of the `raise` statements inside an `if` whose
-        test reads `param`'s type (`isinstance(param, ...)` or
-        `type(param)`), the raises a type guard on `param` makes. Empty
+        The file lines of the `raise` statements a type guard on
+        `param` makes: those standing directly in a branch, the body or
+        the `else`, of an `if` whose test reads `param`'s type
+        (`isinstance(param, ...)` or `type(param)`). A raise nested
+        under a further test (a value check) is not the guard's. Empty
         when `fn` has no code object or no source tree.
     """
     import ast as _ast
@@ -2791,10 +2798,9 @@ def _type_guard_raise_lines(fn, facts, param: str) -> frozenset:
     lines = set()
     for node in _ast.walk(facts.tree):
         if isinstance(node, _ast.If) and reads_type(node.test):
-            for stmt in node.body:
-                for sub in _ast.walk(stmt):
-                    if isinstance(sub, _ast.Raise):
-                        lines.add(code.co_firstlineno + sub.lineno - 1)
+            for stmt in (*node.body, *node.orelse):
+                if isinstance(stmt, _ast.Raise):
+                    lines.add(code.co_firstlineno + stmt.lineno - 1)
     return frozenset(lines)
 
 
@@ -2826,7 +2832,8 @@ def _is_representation_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
         corroborating real call as witness, when a recognized guard
         raises on a spelling the policy admits: a call's raise counts
         only when it comes from a `raise` of that guard, whose line the
-        witness names. Everything else is
+        witness names, whether or not a check is running. Everything
+        else is
         undecided (None): the cross-spelling probe settles it.
 
     Notes:
@@ -3365,7 +3372,8 @@ def _guarded_safety_derive(derive, outside_domain: bool = False,
     member whose trials set its own parameter outside the domain
     (`outside_domain`) keeps that parameter's declared bound. A member
     decided by examining the source (`examined`) disproves with a site
-    in the source, not a point to run the code at."""
+    in the source, not a point to run the code at; only mathema's own
+    members are read so."""
     def run(fn, facts, lhs_src, rhs_src, relation, domain=None,
             tolerance=None, assumption=None):
         complete = True
@@ -3599,7 +3607,7 @@ class SafetyFamily(_NamedClaimFamily):
                  examined_only: bool = False):
         family_routes = {"derive": _guarded_safety_derive(
             derive, outside_domain=base_name in _OUTSIDE_DOMAIN_FAMILIES,
-            examined=examined_only)}
+            examined=examined_only and _families._is_core(derive))}
         if probe is not None:
             family_routes["probe:algorithmic"] = _guarded_safety_probe(probe)
         super().__init__(base_name, family_routes)

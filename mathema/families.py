@@ -345,7 +345,9 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
         while the package's code ran it is marked as the function's
         (`by_function`). `run` should consume whatever the package hands back (a
         generator, say) before it returns, so a raise while it is read
-        is the package's too.
+        is the package's too. A route's answer (`call` is `route`) comes
+        back without the keys that say mathema ran its witness
+        (`_without_run_claims`).
 
     Raises:
         _PackageRaised: `obj` is a package's code and raised an
@@ -359,7 +361,7 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
     if _is_core(obj):
         return run(*args, **kwargs)
     try:
-        return run(*args, **kwargs)
+        result = run(*args, **kwargs)
     except Exception as error:
         if isinstance(error, _FATAL) and _ends_the_check(error, obj):
             raise
@@ -368,6 +370,41 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
             raise
         raise _PackageRaised(_package_of(obj), call, error,
                              by_function=culprit == "function") from error
+    return _without_run_claims(result) if call == "route" else result
+
+
+#: the meta keys that say mathema ran a witness, which only mathema's
+#: own code may set
+_RUN_KEYS = ("mathema.witness_executed", "mathema.corroboration")
+
+
+def _without_run_claims(result):
+    """Intent:
+        A package route's answer with the meta keys that say mathema
+        ran its witness (`_RUN_KEYS`) removed: from a derive answer's
+        `meta`, a probe answer's trailing mapping, or an equivalence
+        answer's `meta`. A package's word is not a run. Any other
+        answer comes back as it is, for its contract check to read.
+    """
+    from collections.abc import Mapping
+
+    def kept(meta):
+        return {k: v for k, v in meta.items() if k not in _RUN_KEYS}
+
+    from .symbolic import ProofResult
+    if isinstance(result, ProofResult) and isinstance(result.meta, Mapping) \
+            and any(k in result.meta for k in _RUN_KEYS):
+        import copy
+        stripped = copy.copy(result)
+        stripped.meta = kept(result.meta)
+        return stripped
+    if isinstance(result, tuple) and result and isinstance(result[-1], Mapping) \
+            and any(k in result[-1] for k in _RUN_KEYS):
+        return (*result[:-1], kept(result[-1]))
+    if isinstance(result, dict) and isinstance(result.get("meta"), Mapping) \
+            and any(k in result["meta"] for k in _RUN_KEYS):
+        return {**result, "meta": kept(result["meta"])}
+    return result
 
 
 #: the code object of the function the running check is about, which a
