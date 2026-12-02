@@ -362,6 +362,8 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
         return run(*args, **kwargs)
     try:
         result = run(*args, **kwargs)
+        if call == "route":
+            result = _without_run_claims(result)
     except Exception as error:
         if isinstance(error, _FATAL) and _ends_the_check(error, obj):
             raise
@@ -370,7 +372,7 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
             raise
         raise _PackageRaised(_package_of(obj), call, error,
                              by_function=culprit == "function") from error
-    return _without_run_claims(result) if call == "route" else result
+    return result
 
 
 #: the meta keys that say mathema ran a witness, which only mathema's
@@ -380,30 +382,43 @@ _RUN_KEYS = ("mathema.witness_executed", "mathema.corroboration")
 
 def _without_run_claims(result):
     """Intent:
-        A package route's answer with the meta keys that say mathema
-        ran its witness (`_RUN_KEYS`) removed: from a derive answer's
-        `meta`, a probe answer's trailing mapping, or an equivalence
-        answer's `meta`. A package's word is not a run. Any other
-        answer comes back as it is, for its contract check to read.
+        A package route's answer in plain form, without the meta keys
+        that say mathema ran its witness (`_RUN_KEYS`). A derive answer
+        (a `ProofResult`, a subclass included) is rebuilt as a plain
+        `ProofResult` from its fields; a mapping (an equivalence answer)
+        becomes a plain dict; any other iterable but a string (a probe
+        answer) becomes a tuple. Every mapping read along the way, the
+        answer's `meta` and a probe answer's trailing mapping, becomes a
+        plain dict of its `items()` without those keys. A package's word
+        is not a run. Anything else comes back as it is, for its
+        contract check to read. Reading the answer runs the package's
+        code, so `_guarded` calls this inside its guard.
     """
-    from collections.abc import Mapping
-
-    def kept(meta):
-        return {k: v for k, v in meta.items() if k not in _RUN_KEYS}
+    import dataclasses
+    from collections.abc import Iterable, Mapping
 
     from .symbolic import ProofResult
-    if isinstance(result, ProofResult) and isinstance(result.meta, Mapping) \
-            and any(k in result.meta for k in _RUN_KEYS):
-        import copy
-        stripped = copy.copy(result)
-        stripped.meta = kept(result.meta)
-        return stripped
-    if isinstance(result, tuple) and result and isinstance(result[-1], Mapping) \
-            and any(k in result[-1] for k in _RUN_KEYS):
-        return (*result[:-1], kept(result[-1]))
-    if isinstance(result, dict) and isinstance(result.get("meta"), Mapping) \
-            and any(k in result["meta"] for k in _RUN_KEYS):
-        return {**result, "meta": kept(result["meta"])}
+
+    def kept(value):
+        if not isinstance(value, Mapping):
+            return value
+        return {k: v for k, v in value.items() if k not in _RUN_KEYS}
+
+    if isinstance(result, ProofResult):
+        fields = {f.name: getattr(result, f.name)
+                  for f in dataclasses.fields(ProofResult) if f.init}
+        fields["meta"] = kept(fields.get("meta"))
+        return ProofResult(**fields)
+    if isinstance(result, Mapping):
+        plain = dict(result.items())
+        if "meta" in plain:
+            plain["meta"] = kept(plain["meta"])
+        return plain
+    if isinstance(result, Iterable) and not isinstance(result, (str, bytes)):
+        items = tuple(result)
+        if items and isinstance(items[-1], Mapping):
+            items = (*items[:-1], kept(items[-1]))
+        return items
     return result
 
 
