@@ -7283,7 +7283,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                         probed = _probe_with_listed_sentinels(
                             probed, _listed_sentinels_fail(
                                 ctx, fn, facts, ctx.cj_domain, _bound_callables(ctx.cj),
-                                ctx.assumption or [], ctx.statement, ctx.note))
+                                [(a.lhs, a.relation, a.rhs) for a in ctx.assumption or []],
+                                ctx.statement, ctx.note))
                 except ReceiverRefused as refused:
                     probed = Probe(cj.name, ctx.statement, "skipped", route="probe",
                                    note=f"{ctx.note}; no evaluable inputs: "
@@ -9699,7 +9700,8 @@ def _listed_sentinels_fail(ctx, fn, facts, cj_domain: dict, bound_funcs,
                             facts, cj_domain,
                             bound_funcs, assumption)
     if deps is None:
-        return _listed_values_not_run(ctx, fn, facts, cj_domain, listed, statement)
+        return _listed_values_not_run(ctx, fn, facts, cj_domain, listed, statement,
+                                      bound_funcs, assumption)
     names = list(deps["names"])
     tried: dict = {}
     failures: list = []
@@ -9716,6 +9718,9 @@ def _listed_sentinels_fail(ctx, fn, facts, cj_domain: dict, bound_funcs,
         axes = _listed_value_axes(others, cj_domain, listed)
         of_others = f" of {', '.join(others)}" if others else ""  # :draft
         for sentinel, value in values:
+            if _excluded_by_premise(ctx.cj, fn, facts, cj_domain, bound_funcs,
+                                    assumption, names, p, value):
+                continue
             tried.setdefault(p, []).append(repr(value))
             points, combinations, over, corners = _listed_value_points(
                 deps, names, p, value, others, axes, listed)
@@ -10230,8 +10235,62 @@ def _listed_value_judged(fn, facts, p: str, sentinel, shown: str,
     return _ListedOutcome(text, left_out=True)
 
 
+def _premise_admits(cj, fn, facts, cj_domain: dict, bound_funcs, assumption,
+                    params: list):
+    """Intent:
+        `admits(point)`: whether the claim's domain and its premises
+        (`assumption`, `(lhs, relation, rhs)` triples) admit `point`, a
+        mapping of the parameters `params` the call fills, read as the
+        point evaluator reads them for a value claim. Every point is
+        admitted when there is no premise; None when there is one and
+        the evaluator cannot be built for this claim.
+    """
+    if not assumption:
+        return lambda point: True
+    from .gates import _point_evaluator
+    from .runtime_types import calling
+    call = f"f({', '.join(params)})"
+    stand_in = _dc_replace(cj, relation="==", lhs=call, rhs=call, links=None)
+    try:
+        deps = _point_evaluator(stand_in, calling(fn, facts, _declared_elements(cj_domain)),
+                                facts, cj_domain, bound_funcs, list(assumption))
+    except Exception:
+        return None
+    return None if deps is None else deps["admits"]
+
+
+def _premise_parameters(premise, params) -> set:
+    """Intent:
+        The parameters among `params` a premise triple names on either
+        side; every one of them when a side does not parse.
+    """
+    import ast
+    named: set = set()
+    for side in (premise[0], premise[2]):
+        try:
+            tree = ast.parse(str(side), mode="eval")
+        except SyntaxError:
+            return set(params)
+        named |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    return named & set(params)
+
+
+def _excluded_by_premise(cj, fn, facts, cj_domain: dict, bound_funcs, assumption,
+                         params: list, p: str, value) -> bool:
+    """Intent:
+        Whether the premises that name no parameter but `p` refuse `p`
+        at `value` (`assuming x != None` refuses x = None), so the value
+        is no point of the claim whatever the other parameters are.
+    """
+    only = [a for a in assumption or () if _premise_parameters(a, params) <= {p}]
+    if not only:
+        return False
+    admits = _premise_admits(cj, fn, facts, cj_domain, bound_funcs, only, params)
+    return admits is not None and not admits({p: value})
+
+
 def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
-                           statement: str) -> "Probe":
+                           statement: str, bound_funcs=(), assumption=()) -> "Probe":
     """Intent:
         The outcome at the named missing values of a claim that cannot
         be evaluated at a point (a derivative, a raises claim): the
@@ -10271,6 +10330,8 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
         with call_keywords(ctx.cj.lhs):
             unread = _unread_parameters(fn, facts, cj_domain, missing=ctx.missing)
     expected = _resolve_exception_type(ctx.cj.rhs, fn) if raises and ctx.cj.rhs else None
+    admits = _premise_admits(ctx.cj, fn, facts, cj_domain, bound_funcs, assumption,
+                             called)
     left_out: dict = {}
     notes: list = []
     lowered = False
@@ -10282,16 +10343,28 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
         others = [q for q in called if q != p]
         grid = _raises_grid(others, cj_domain, listed) if raises else None
         for sentinel, value in values:
+            if _excluded_by_premise(ctx.cj, fn, facts, cj_domain, bound_funcs,
+                                    assumption, called, p, value):
+                continue
             shown = _fmt_point({p: value}, [p])
             if raises:
                 # a raises claim is run at every combination of the
                 # other parameters when each is finite, else at one
-                # point of them and at each of their own named values
+                # point of them and at each of their own named values;
+                # only the points the premises admit are the claim's
                 plan = ([{**dict(zip(others, combo)), p: value} for combo in grid]
                         if grid is not None else
                         [{**base, p: value}] + [{**base, q: v, p: value}
                                                 for q, named in listed.items()
                                                 if q in base for _s, v in named])
+                plan = [pt for pt in plan if admits is not None and admits(pt)]
+                if not plan:
+                    lowered = True
+                    # :draft
+                    notes.append(f"the listed value {shown} was not run: the "
+                                 f"premise is not read as admitting a point "
+                                 f"it was to be run at")
+                    continue
                 failed = None
                 for point in plan:
                     raised = None
@@ -10327,6 +10400,13 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
                              meta={"mathema.corroboration": "reproduced",
                                    "mathema.witness_executed": True})
             point = {**base, p: value}
+            if admits is None or not admits(point):
+                lowered = True
+                # :draft
+                notes.append(f"the listed value {shown} was not run: the premise "
+                             f"is not read as admitting the point it was to be "
+                             f"run at")
+                continue
             raised = None
             try:
                 result = _call_by_name(fn, point)
