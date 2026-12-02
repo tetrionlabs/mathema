@@ -55,6 +55,7 @@ from .runtime_types import SEQUENCE_KINDS
 from .runtime_types import annotated_container as _annotated_container
 from .runtime_types import as_annotated as _as_annotated
 from . import _exits
+from . import families as _families
 from ._exits import exception_name
 from ._signatures import callable_signature
 
@@ -876,6 +877,18 @@ def _uncorroborated_family_disproof(sketch: str, why: str,
         sketch=f"{sketch}; derive found a disproof but {why}, and a "
                f"falsification needs a run of the code that shows it",
         meta=meta)
+
+
+def _unwitnessed_family_disproof(sketch: "str | None"):
+    """Intent:
+        A family's disproof that names no witness, as it may be
+        reported: the uncorroborated `undecided`
+        (`_uncorroborated_family_disproof`), its reason
+        `corroboration.NO_WITNESS`.
+    """
+    from .corroboration import NO_WITNESS
+    return _uncorroborated_family_disproof(
+        sketch or "the family disproved the claim", NO_WITNESS, reason=NO_WITNESS)
 
 
 def _pole_exclusion_proof(fn, facts, domain: dict, params,
@@ -3289,28 +3302,52 @@ def _guarded_safety_derive(derive, outside_domain: bool = False):
                 else frozenset()
             domain, complete = narrowed_domain(
                 domain or {}, assumption, facts.param_kinds, keep=keep)
-        proof = derive(fn, facts, lhs_src, rhs_src, relation,
-                       domain=domain, tolerance=tolerance)
-        if proof is None:
-            return None
-        if proof.status == "disproven" and not complete:
-            from .symbolic import ProofResult
-            return ProofResult(
-                "undecided",
-                sketch=f"{proof.sketch}; the witness "
-                       f"({proof.counterexample}) is not known to satisfy "
-                       f"the claim's premises, so a falsification is left "
-                       f"to execution at admitted points")
-        if proof.status not in ("proven", "disproven", "undecided"):
-            raise ValueError(f"safety derive returned status "
-                             f"{proof.status!r}, not in the closed "
-                             f"proven/disproven/undecided vocabulary")
-        if proof.status == "disproven" and not proof.counterexample:
-            raise ValueError("safety derive disproved without a concrete "
-                             "counterexample, a safety falsification "
-                             "must carry its witness")
-        return proof
+        proof = _families._guarded(derive, "route", derive, fn, facts, lhs_src,
+                                   rhs_src, relation, domain=domain,
+                                   tolerance=tolerance)
+        return _families._contract(
+            derive, lambda p: _safety_proof(p, complete), proof)
     return run
+
+
+def _safety_proof(proof, complete: bool):
+    """Intent:
+        A safety member's derive answer held to the family verdict
+        contract: None, or a `ProofResult` with a status of the closed
+        vocabulary whose disproof carries its witness. A disproof over a
+        domain the premises did not fully narrow (`complete` false) is
+        undecided. Inside a check (`families._checking`), a disproof
+        with no witness is the uncorroborated undecided
+        (`_unwitnessed_family_disproof`).
+
+    Raises:
+        TypeError: the answer is neither None nor a `ProofResult`.
+        ValueError: the answer breaks the contract, a disproof with no
+            witness outside a check included.
+    """
+    _families._proof_or_none(proof)
+    if proof is None:
+        return None
+    if proof.status == "disproven" and not complete:
+        from .symbolic import ProofResult
+        return ProofResult(
+            "undecided",
+            sketch=f"{proof.sketch}; the witness "
+                   f"({proof.counterexample}) is not known to satisfy "
+                   f"the claim's premises, so a falsification is left "
+                   f"to execution at admitted points")
+    if proof.status not in ("proven", "disproven", "undecided"):
+        raise _families._BrokenValue(f"safety derive returned status "
+                                     f"{proof.status!r}, not in the closed "
+                                     f"proven/disproven/undecided vocabulary")
+    if proof.status == "disproven" and not proof.counterexample \
+            and _families._IN_CHECK.get():
+        return _unwitnessed_family_disproof(proof.sketch)
+    if proof.status == "disproven" and not proof.counterexample:
+        raise _families._BrokenValue("safety derive disproved without a concrete "
+                                     "counterexample, a safety falsification "
+                                     "must carry its witness")
+    return proof
 
 
 def split_probe_result(result) -> tuple:
@@ -3321,11 +3358,16 @@ def split_probe_result(result) -> tuple:
         followed by a mapping merged into the record's `meta`; a missing
         sketch or mapping comes back as `None`.
     Raises:
+        TypeError: the result is not a sequence of elements.
         ValueError: the result has neither three nor four elements
         before the optional mapping.
     """
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
+    if isinstance(result, (str, bytes, Mapping)) or not isinstance(result, Iterable):
+        raise _families._BrokenType(f"a family probe returned "  # :draft
+                                    f"{type(result).__name__}, not a tuple")
     items = tuple(result)
+    count = len(items)
     meta = None
     if len(items) in (4, 5) and isinstance(items[-1], Mapping):
         meta, items = dict(items[-1]), items[:-1]
@@ -3335,10 +3377,10 @@ def split_probe_result(result) -> tuple:
     elif len(items) == 4:
         verdict, checked, cx, established = items
     else:
-        raise ValueError(f"a family probe returned {len(tuple(result))} "
-                         f"elements; expected (verdict, checked, cx), "
-                         f"optionally with an established sketch, then "
-                         f"optionally a meta mapping")
+        raise _families._BrokenValue(f"a family probe returned {count} "
+                                     f"elements; expected (verdict, checked, cx), "
+                                     f"optionally with an established sketch, then "
+                                     f"optionally a meta mapping")
     return verdict, checked, cx, established, meta
 
 
@@ -3356,27 +3398,51 @@ def _guarded_safety_probe(probe):
     passes through untouched. A contract violation raises, same
     as the derive guard."""
     def run(fn, facts, cj, domain, rng, trials):
-        result = probe(fn, facts, cj, domain, rng, trials)
-        if result is None:
-            return None
-        verdict, checked, cx, established, meta = split_probe_result(result)
-        if verdict == "proven" and not established:
-            raise ValueError("safety trials claimed proven without an "
-                             "established-coverage sketch, sampling "
-                             "alone never proves; only an exhaustive "
-                             "examination (stated as such) does")
-        if verdict not in ("proven", "falsified", "holds", "skipped",
-                           "unknown"):
-            raise ValueError(f"safety probe returned verdict {verdict!r}, "
-                             f"outside the closed vocabulary")
-        if verdict == "falsified" and not cx:
-            raise ValueError("safety probe falsified without a concrete "
-                             "counterexample, a safety falsification "
-                             "must carry its witness")
-        if meta is None:
-            return (verdict, checked, cx, established)
-        return (verdict, checked, cx, established, meta)
+        result = _families._guarded(probe, "route", probe, fn, facts, cj, domain,
+                                    rng, trials)
+        return _families._contract(probe, _safety_probe_result, result)
     return run
+
+
+def _safety_probe_result(result):
+    """Intent:
+        A safety member's probe answer held to the family verdict
+        contract (`_guarded_safety_probe`): None, or the result with a
+        verdict of the closed vocabulary, a proof only with its
+        established-coverage sketch and a falsification only with its
+        witness. Inside a check (`families._checking`), a falsification
+        with no witness is `unknown`, marked uncorroborated with the
+        reason `corroboration.NO_WITNESS`, as a derive disproof with
+        none is (`_unwitnessed_family_disproof`).
+
+    Raises:
+        ValueError: the answer breaks the contract, a falsification with
+            no witness outside a check included.
+    """
+    if result is None:
+        return None
+    verdict, checked, cx, established, meta = split_probe_result(result)
+    if verdict == "proven" and not established:
+        raise _families._BrokenValue("safety trials claimed proven without an "
+                                     "established-coverage sketch, sampling "
+                                     "alone never proves; only an exhaustive "
+                                     "examination (stated as such) does")
+    if not isinstance(verdict, str) or verdict not in (
+            "proven", "falsified", "holds", "skipped", "unknown"):
+        raise _families._BrokenValue(f"safety probe returned verdict {verdict!r}, "
+                                     f"outside the closed vocabulary")
+    if verdict == "falsified" and not cx and _families._IN_CHECK.get():
+        from .corroboration import NO_WITNESS
+        return ("unknown", checked, None, None,
+                {**(meta or {}), "mathema.corroboration": "uncorroborated",
+                 "mathema.corroboration_reason": NO_WITNESS})
+    if verdict == "falsified" and not cx:
+        raise _families._BrokenValue("safety probe falsified without a concrete "
+                                     "counterexample, a safety falsification "
+                                     "must carry its witness")
+    if meta is None:
+        return (verdict, checked, cx, established)
+    return (verdict, checked, cx, established, meta)
 
 
 #: the safety families whose trials set their own parameter outside the
@@ -3436,7 +3502,11 @@ class SafetyFamily(_NamedClaimFamily):
         the suggestion gate, empty when the member registers none."""
         if self._suggest_targets is None:
             return []
-        return sorted(self._suggest_targets(fn, facts))
+        gate = self._suggest_targets
+        answer = _families._guarded(gate, "suggest_targets",
+                                    lambda: _families._read_all(gate(fn, facts)))
+        return sorted(_families._contract(gate, _families._target_names, answer,
+                                          "suggest_targets"))
 
     def suggested_route(self) -> str:
         """The route a suggestion for this member declares, read off
@@ -6166,7 +6236,11 @@ def _tree_children(fn, facts, cj, domain: dict, names) -> list:
                 out.append(claim(f"{name}(f)", name=f"{name}[f]",
                                  route="best"))
             continue
-        targets = list(family.suggest_targets(fn, facts))
+        answer = _families._guarded(
+            family, "suggest_targets",
+            lambda: _families._read_all(family.suggest_targets(fn, facts)))
+        targets = _families._contract(family, _families._target_names, answer,
+                                      "suggest_targets")
         if name == "is_overflow_safe" and "f" not in targets \
                 and _computes_numbers(facts):
             # an overflow can come from any arithmetic, not only the

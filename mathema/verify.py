@@ -1298,7 +1298,13 @@ def verify_project(root: str = ".", *, all: bool = False,
         has written its records, so a caller adjudicated before its
         callee in the same run still reads the callee's fresh record;
         the sweep's outcome does not depend on key order.
+
+    Raises:
+        ImportError: a registered claim family's package fails to load
+            (`families._require_every_family`), before any key is swept.
     """
+    from . import families
+    families._require_every_family()
     from .probing import resolve_trials_downscale
     trials_scale = resolve_trials_downscale(trials_downscale, trials_scale)
     import warnings

@@ -26,6 +26,8 @@ as absent.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import os
 import re
@@ -175,6 +177,479 @@ def declared_relations(family) -> frozenset:  # :draft
 _REGISTRY: dict[str, ClaimFamily] = {}
 
 
+class _PackageRaised(BaseException):
+    """Intent:
+        Raised in place of an exception that code a package contributed
+        raised when mathema called it: `package` is the distribution (or
+        top-level module) the code came from, `call` the call that
+        raised (`can_handle`, `routes` or `route`, say) and `error`
+        the exception itself. With `by_function`, the exception was
+        raised by the function under check while the package's code ran
+        it, not by the package's own code.
+
+    Notes:
+        A `BaseException`, as `_timeout._WallClockExpired` is, so that
+        no `except Exception` between the package's code and the check
+        that adjudicates the claim reads it as an ordinary failure and
+        goes on to a verdict.
+    """
+
+    def __init__(self, package: str, call: str, error: BaseException,
+                 by_function: bool = False):
+        super().__init__(package, call, error)
+        self.package, self.call, self.error = package, call, error
+        self.by_function = by_function
+
+
+@functools.lru_cache(maxsize=1)
+def _distributions() -> dict:
+    """The installed distributions providing each top-level module."""
+    from importlib.metadata import packages_distributions
+    try:
+        return dict(packages_distributions())
+    except Exception:
+        return {}
+
+
+#: the distribution of each loaded entry point's package, by the dotted
+#: package its object's module is in: `tetrion_engine.cost` for
+#: `tetrion_engine.cost._family:FAMILY`
+_ENTRY_POINT_PACKAGES: dict = {}
+
+
+def _owner(obj):
+    """Intent:
+        The function or object whose module says whose code `obj` is:
+        a `functools.partial`'s function, a bound method's function and
+        a decorated function's innermost `__wrapped__`, followed in turn.
+    """
+    import inspect
+    import types
+    for _ in range(16):
+        if isinstance(obj, (functools.partial, functools.partialmethod)):
+            obj = obj.func
+        elif isinstance(obj, types.MethodType):
+            obj = obj.__func__
+        elif inspect.isfunction(obj) and hasattr(obj, "__wrapped__"):
+            obj = inspect.unwrap(obj)
+            if hasattr(obj, "__wrapped__"):
+                break
+        else:
+            break
+    return obj
+
+
+def _module_of(obj) -> str:
+    """The dotted module `obj`'s code (`_owner`) was defined in."""
+    owner = _owner(obj)
+    module = getattr(owner, "__module__", None)
+    if not isinstance(module, str):
+        module = type(owner).__module__ or ""
+    return module
+
+
+def _top_module(obj) -> str:
+    """The top-level module `obj`'s code (`_owner`) was defined in."""
+    return _module_of(obj).split(".", 1)[0]
+
+
+def _is_core(obj) -> bool:
+    """Whether `obj`'s code (`_owner`) is mathema's own."""
+    return _top_module(obj) == "mathema"
+
+
+def _package_of(obj) -> str:
+    """Intent:
+        The package `obj`'s code came from, named as its distribution:
+        the distribution of the loaded entry point whose package holds
+        the code's module, else the one installed distribution that
+        provides its top-level module, else the distribution whose files
+        hold the module, else the top-level module's name.
+
+    Notes:
+        An editable install provides no top-level module to the
+        installed metadata, and a namespace package is provided by
+        several distributions; the entry point's own distribution names
+        both.
+    """
+    module = _module_of(obj)
+    held = [pkg for pkg in _ENTRY_POINT_PACKAGES
+            if module == pkg or module.startswith(pkg + ".")]
+    if held:
+        return _ENTRY_POINT_PACKAGES[max(held, key=len)]
+    top = module.split(".", 1)[0]
+    found = _distributions().get(top) or []
+    if len(found) == 1:
+        return found[0]
+    if found:
+        named = _distribution_with_file(module, found)
+        if named:
+            return named
+    return top
+
+
+def _distribution_with_file(module: str, names) -> "str | None":
+    """Intent:
+        Of the distributions `names`, the one whose installed files hold
+        the source of `module`, or None.
+    """
+    from importlib.metadata import distribution
+    loaded = sys.modules.get(module)
+    path = getattr(loaded, "__file__", None)
+    if not path:
+        return None
+    path = os.path.realpath(path)
+    for name in names:
+        try:
+            dist = distribution(name)
+            if any(os.path.realpath(str(dist.locate_file(f))) == path
+                   for f in dist.files or ()):
+                return name
+        except Exception:
+            continue
+    return None
+
+
+#: exceptions that may end the check as they would anywhere: the process
+#: is out of memory or stack, which no row can report, or mathema's own
+#: wall-clock cap expired (`_ends_the_check`)
+_FATAL = (TimeoutError, MemoryError, RecursionError)
+
+
+def _ends_the_check(error: BaseException, obj) -> bool:
+    """Intent:
+        Whether `error`, one of `_FATAL` escaping a call into `obj`,
+        ends the check: always for running out of memory or stack; for
+        a `TimeoutError`, only when it is mathema's own expiry (the
+        `_timeout` cap's, converted from `_WallClockExpired`) or came
+        from mathema's own code (`_raised_by`). A package's own
+        timeout (a socket that did not answer, say) is the package's.
+    """
+    if not isinstance(error, TimeoutError):
+        return True
+    from . import _timeout
+    if str(error) == _timeout._EXPIRED \
+            or isinstance(error.__context__, _timeout._WallClockExpired):
+        return True
+    return _raised_by(error, obj) == "core"
+
+
+def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
+    """Intent:
+        `run(*args, **kwargs)`, where `run` calls into `obj`. When `obj`
+        is a package's code, not mathema's (`_is_core`), an exception it
+        raises is raised again as `_PackageRaised` naming the package and
+        `call`, unless it came from mathema's own code (`_raised_by`),
+        when it is raised as it is: a fault in mathema even when a
+        package's code called it. One the function under check raised
+        while the package's code ran it is marked as the function's
+        (`by_function`). `run` should consume whatever the package hands back (a
+        generator, say) before it returns, so a raise while it is read
+        is the package's too.
+
+    Raises:
+        _PackageRaised: `obj` is a package's code and raised an
+            `Exception` that mathema's own code did not.
+        Exception: as mathema's own code raised it.
+        MemoryError, RecursionError: as `run` does.
+        TimeoutError: mathema's own expiry or mathema's own code's
+            (`_ends_the_check`); the wall-clock expiry, a
+            `BaseException`, passes through untouched too.
+    """
+    if _is_core(obj):
+        return run(*args, **kwargs)
+    try:
+        return run(*args, **kwargs)
+    except Exception as error:
+        if isinstance(error, _FATAL) and _ends_the_check(error, obj):
+            raise
+        culprit = _raised_by(error, obj)
+        if culprit == "core":
+            raise
+        raise _PackageRaised(_package_of(obj), call, error,
+                             by_function=culprit == "function") from error
+
+
+#: the code object of the function the running check is about, which a
+#: package's probe may call back into
+_UNDER_CHECK: contextvars.ContextVar = contextvars.ContextVar(
+    "mathema_under_check", default=None)
+
+#: set while a check runs, whose claims take the rows of a package's raise
+_IN_CHECK: contextvars.ContextVar = contextvars.ContextVar(
+    "mathema_in_check", default=False)
+
+
+@contextlib.contextmanager
+def _checking(fn):
+    """Intent:
+        Inside, a check is running and `fn` is the function under check
+        (`_raised_by`).
+    """
+    token = _UNDER_CHECK.set(_code_of(fn))
+    running = _IN_CHECK.set(True)
+    try:
+        yield
+    finally:
+        _IN_CHECK.reset(running)
+        _UNDER_CHECK.reset(token)
+
+
+def _code_of(fn):
+    """The code object `fn`'s calls run (`_owner`), or None."""
+    owner = _owner(fn)
+    code = getattr(owner, "__code__", None)
+    if code is None:
+        call = getattr(type(owner), "__call__", None)
+        code = getattr(call, "__code__", None)
+    return code
+
+
+def _own_modules(obj) -> frozenset:
+    """Intent:
+        The top-level modules whose frames are `obj`'s package's own
+        code: the one `obj`'s code names (`_top_module`) and the ones
+        its functions run in, a class's or an instance's methods
+        included.
+    """
+    import inspect
+    owner = _owner(obj)
+    functions = [owner]
+    cls = owner if isinstance(owner, type) else (
+        None if inspect.isfunction(owner) else type(owner))
+    if cls is not None:
+        for klass in cls.__mro__:
+            if klass is not object:
+                functions.extend(_owner(v) for v in vars(klass).values())
+    names = {_top_module(obj)}
+    for function in functions:
+        scope = getattr(function, "__globals__", None)
+        if isinstance(scope, dict):
+            names.add(str(scope.get("__name__") or "").split(".", 1)[0])
+    return frozenset(names - {""})
+
+
+def _raised_by(error: BaseException, obj) -> str:
+    """Intent:
+        Whose code raised `error`, which escaped a call into `obj`,
+        read off its traceback below the frame that caught it:
+        `function` when a frame runs the function under check
+        (`_UNDER_CHECK`), what it called included; otherwise the
+        innermost frame that is mathema's (`core`) or `obj`'s package's
+        own (`package`, `_own_modules`), a library's frames between
+        them (sympy, json) saying nothing about whose fault it is;
+        `package` when there is neither.
+    """
+    frames = []
+    tb = error.__traceback__
+    tb = tb.tb_next if tb is not None else None
+    while tb is not None:
+        frames.append(tb.tb_frame)
+        tb = tb.tb_next
+    code = _UNDER_CHECK.get()
+    if code is not None and any(frame.f_code is code for frame in frames):
+        return "function"
+    own = _own_modules(obj)
+    for frame in reversed(frames):
+        top = str(frame.f_globals.get("__name__") or "").split(".", 1)[0]
+        if top == "mathema":
+            return "core"
+        if top in own:
+            return "package"
+    return "package"
+
+
+def _innermost_is_core(error: BaseException) -> bool:
+    """Intent:
+        Whether the innermost frame `error` was raised in is mathema's
+        own code.
+    """
+    tb = error.__traceback__
+    if tb is None:
+        return False
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    module = tb.tb_frame.f_globals.get("__name__", "") or ""
+    return module == "mathema" or module.startswith("mathema.")
+
+
+class _ContractBroken(Exception):
+    """Intent:
+        Raised by a contract check (`_contract`) when the answer it reads
+        breaks the contract of the call that produced it. Raised as one
+        of `_BrokenType` and `_BrokenValue`, so a caller that catches
+        the `TypeError` or `ValueError` a check documents still does.
+    """
+
+    def plain(self) -> Exception:
+        """The same failure as the plain `TypeError` or `ValueError`."""
+        kind = TypeError if isinstance(self, TypeError) else ValueError
+        return kind(*self.args)
+
+
+class _BrokenType(_ContractBroken, TypeError):
+    """An answer of the wrong type for its call's contract."""
+
+
+class _BrokenValue(_ContractBroken, ValueError):
+    """An answer of the right type whose value breaks its call's contract."""
+
+
+def _contract(obj, check: Callable, result, call: str = "contract"):
+    """Intent:
+        `check(result)`, `result` being what `obj` handed back from
+        `call`. When `obj` is a package's code, an answer `check`
+        refuses as breaking the contract (`_ContractBroken`) is raised
+        as `_PackageRaised` with `call` (by default `contract`, a
+        route's answer), and so is an exception that did not come from
+        mathema's own code (`_raised_by`; a package object's own
+        `__deepcopy__`, say). Any other exception is a fault in the
+        check, mathema's own, and raises as it is. When `obj` is
+        mathema's own code, every exception raises as it is. A route's
+        answer (`call` is `contract`) that breaks the contract outside a
+        check (`_checking`), a route called directly, raises the plain
+        `TypeError` or `ValueError`: there is no claim to take the row.
+
+    Raises:
+        _PackageRaised: `obj` is a package's code and its answer broke
+            the contract, or code that is not mathema's raised.
+        TypeError, ValueError: a route's answer broke the contract with
+            no check running.
+        Exception: as `check` raises otherwise.
+    """
+    if _is_core(obj):
+        return check(result)
+    try:
+        return check(result)
+    except _ContractBroken as broken:
+        if call == "contract" and not _IN_CHECK.get():
+            raise broken.plain() from None
+        raise _PackageRaised(_package_of(obj), call, broken.plain()) from broken
+    except Exception as error:
+        if isinstance(error, _FATAL) and _ends_the_check(error, obj):
+            raise
+        if _raised_by(error, obj) == "core":
+            raise
+        raise _PackageRaised(_package_of(obj), call, error) from error
+
+
+def _proof_or_none(result):
+    """Intent:
+        `result`, a derive route's answer, when it is a `ProofResult` or
+        None.
+
+    Raises:
+        TypeError: it is neither (`_BrokenType`).
+    """
+    from .symbolic import ProofResult
+    if result is not None and not isinstance(result, ProofResult):
+        raise _BrokenType(f"a derive route returned {type(result).__name__}, "  # :draft
+                          f"not a ProofResult or None")
+    return result
+
+
+def _call_derive(route: Callable, /, *args, **kwargs):
+    """Intent:
+        `call_route(route, ...)` for a derive route, its answer held to
+        the derive contract (`_proof_or_none`).
+    """
+    return _contract(route, _proof_or_none, call_route(route, *args, **kwargs))
+
+
+def _attribute(family, field: str, default=None):
+    """Intent:
+        `getattr(family, field, default)`, read at the package boundary
+        (`_guarded`), so a declaration that raises when read is the
+        package's.
+    """
+    return _guarded(family, field, getattr, family, field, default)
+
+
+def _handles(family, fn, facts, claim_name) -> bool:
+    """Intent:
+        `family.can_handle(fn, facts, claim_name)` as a bool, called at
+        the package boundary (`_guarded`) and its answer held to the
+        contract (`_truth`).
+    """
+    answer = _guarded(family, "can_handle",
+                      lambda: family.can_handle(fn, facts, claim_name))
+    return _contract(family, _truth, answer, "can_handle")
+
+
+def _truth(answer) -> bool:
+    """Intent:
+        `bool(answer)`.
+
+    Raises:
+        TypeError: the answer has no truth value (`_BrokenType`).
+    """
+    try:
+        return bool(answer)
+    except _FATAL:
+        raise
+    except Exception as error:
+        raise _BrokenType(f"an answer of type {type(answer).__name__} "  # :draft
+                          f"has no truth value: {error}") from error
+
+
+def _read_all(answer):
+    """Intent:
+        `answer` with an iterator (a generator, say) read in full into a
+        list, so code it runs raises while it is read here; any other
+        answer as it is.
+    """
+    from collections.abc import Iterator
+    return list(answer) if isinstance(answer, Iterator) else answer
+
+
+def _target_names(answer) -> list:
+    """Intent:
+        `answer`, what a suggestion gate handed back, as a list of the
+        parameter names it holds.
+
+    Raises:
+        TypeError: the answer is not a collection of names
+            (`_BrokenType`).
+    """
+    from collections.abc import Iterable
+    if isinstance(answer, (str, bytes)) or not isinstance(answer, Iterable):
+        raise _BrokenType(f"a suggestion gate returned {type(answer).__name__}, "  # :draft
+                          f"not a collection of parameter names")
+    names = list(answer)
+    others = [n for n in names if not isinstance(n, str)]
+    if others:
+        raise _BrokenType(f"a suggestion gate returned {others[0]!r}, "  # :draft
+                          f"not a parameter name")
+    return names
+
+
+def _routes_of(family) -> dict:
+    """Intent:
+        `family.routes()` as a dict, none for a family that offers none,
+        called at the package boundary (`_guarded`) and its answer held
+        to the contract (`_route_map`).
+    """
+    return _contract(family, _route_map,
+                     _guarded(family, "routes", lambda: family.routes()), "routes")
+
+
+def _route_map(answer) -> dict:
+    """Intent:
+        `answer`, what a family's `routes()` handed back, as a dict:
+        none for None.
+
+    Raises:
+        TypeError: the answer is not a mapping (`_BrokenType`).
+    """
+    from collections.abc import Mapping
+    if answer is None:
+        return {}
+    if not isinstance(answer, Mapping):
+        raise _BrokenType(f"routes() returned {type(answer).__name__}, "  # :draft
+                          f"not a mapping")
+    return dict(answer)
+
+
 def call_route(route: Callable, /, *args, **kwargs):
     """Call a family's route function, dropping any keyword argument its
     signature does not accept.
@@ -191,20 +666,22 @@ def call_route(route: Callable, /, *args, **kwargs):
     Notes:
         A route declaring `**kwargs` is handed everything. Positional
         arguments are never filtered: they are the part of the
-        signature the protocol documents as fixed.
+        signature the protocol documents as fixed. A route a package
+        contributed is called at the package boundary (`_guarded`).
     """
     import inspect
     try:
         sig = callable_signature(route)
     except (TypeError, ValueError):
-        return route(*args, **kwargs)
+        return _guarded(route, "route", route, *args, **kwargs)
     params = sig.parameters.values()
     if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
-        return route(*args, **kwargs)
+        return _guarded(route, "route", route, *args, **kwargs)
     accepted = {p.name for p in params
                 if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
                               inspect.Parameter.KEYWORD_ONLY)}
-    return route(*args, **{k: v for k, v in kwargs.items() if k in accepted})
+    return _guarded(route, "route", route, *args,
+                    **{k: v for k, v in kwargs.items() if k in accepted})
 
 
 def register(name: str, family: ClaimFamily) -> None:
@@ -227,6 +704,14 @@ def _entry_points() -> tuple:
 _LOADED: dict[str, ClaimFamily] = {}
 #: the entry points whose failed load has been warned about
 _WARNED: set = set()
+#: the external families whose last load raised, by entry-point name:
+#: (package, entry point value, exception)
+_LOAD_FAILED: dict = {}
+
+
+#: set while a check loads every family up front, which reports a failed
+#: load as one error instead of warning about it
+_LOADING_FOR_CHECK = contextvars.ContextVar("_LOADING_FOR_CHECK", default=False)
 
 
 def _discovered_external() -> dict[str, ClaimFamily]:
@@ -237,14 +722,19 @@ def _discovered_external() -> dict[str, ClaimFamily]:
         warning (once per entry point) and tried again on the next, so a
         family that could not import yet, because the module importing
         it was still being imported, is read as soon as it can be.
+        While a check loads every family up front
+        (`_LOADING_FOR_CHECK`), a failed load is recorded and not warned
+        about.
     """
+    warn = not _LOADING_FOR_CHECK.get()
     for ep in _entry_points():
         if ep.name in _LOADED:
             continue
         try:
             family = ep.load()
         except Exception as e:
-            if (ep.name, ep.value) not in _WARNED:
+            _LOAD_FAILED[ep.name] = (_entry_point_package(ep), ep.value, e)
+            if warn and (ep.name, ep.value) not in _WARNED:
                 _WARNED.add((ep.name, ep.value))
                 warnings.warn(f"mathema: claim family {ep.value!r} registered "
                               f"under {ep.name!r} failed to load ({e!r}), "
@@ -252,7 +742,67 @@ def _discovered_external() -> dict[str, ClaimFamily]:
             continue
         _declarations(family)
         _LOADED[ep.name] = family
+        _LOAD_FAILED.pop(ep.name, None)
+        module = str(getattr(ep, "value", "")).split(":", 1)[0]
+        if module:
+            _ENTRY_POINT_PACKAGES[module.rsplit(".", 1)[0] if "." in module
+                                  else module] = _entry_point_package(ep)
     return dict(_LOADED)
+
+
+def _entry_point_package(ep) -> str:
+    """The distribution that registers the entry point `ep`, else the
+    top-level module its object is in."""
+    dist = getattr(ep, "dist", None)
+    name = getattr(dist, "name", None)
+    if not isinstance(name, str) or not name:
+        try:
+            name = dist.metadata["Name"]
+        except Exception:
+            name = None
+    if isinstance(name, str) and name:
+        return name
+    return str(getattr(ep, "value", "")).split(":", 1)[0].split(".", 1)[0]
+
+
+class _FamilyLoadError(ImportError):
+    """Intent:
+        Raised before a check runs any claim when a registered claim
+        family's package failed to load (`_require_every_family`): a
+        fault in the environment the check runs in, not in a claim.
+    """
+
+
+def _require_every_family() -> None:
+    """Intent:
+        Nothing, once every registered claim family has loaded: each
+        entry point not loaded yet is loaded now, once
+        (`_discovered_external`). A name a built-in family uses never
+        fails, since the built-in answers to it.
+
+    Raises:
+        ImportError: a family's package failed to load
+            (`_FamilyLoadError`); the message names, for each, the
+            package, the entry point, the exception and its message,
+            and how to resolve it.
+    """
+    token = _LOADING_FOR_CHECK.set(True)
+    try:
+        _discovered_external()
+    finally:
+        _LOADING_FOR_CHECK.reset(token)
+    failed = sorted((name, held) for name, held in _LOAD_FAILED.items()
+                    if name not in _REGISTRY)
+    if not failed:
+        return
+    said = "; ".join(
+        f"the claim family {value!r} that {package} registers under the "  # :draft
+        f"entry point {name!r} failed to load: {type(error).__name__}: {error}"
+        for name, (package, value, error) in failed)
+    raise _FamilyLoadError(
+        f"{said}. Fix that package's environment (its dependencies, its "  # :draft
+        f"install, the Python version it supports) or uninstall it, then "
+        f"run again; no claim was checked")
 
 
 def _registered_names() -> frozenset:
@@ -268,6 +818,8 @@ def _reset_discovery() -> None:
     _entry_points.cache_clear()
     _LOADED.clear()
     _WARNED.clear()
+    _LOAD_FAILED.clear()
+    _ENTRY_POINT_PACKAGES.clear()
 
 
 def families() -> dict[str, ClaimFamily]:
