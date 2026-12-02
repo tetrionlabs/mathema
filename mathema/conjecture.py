@@ -10240,7 +10240,10 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
         where the call returns, or raises another exception than the one
         claimed; a raise of the claimed one keeps the value in the
         domain, the proof lowered to holds when other parameters were
-        fixed at one point. Otherwise a None or nan result its return
+        fixed at one point, unless nothing reads the listed parameter
+        (`_unread_parameters`), so its values change nothing the proof
+        covers. A method bound to an instance or a class is called
+        without its receiver. Otherwise a None or nan result its return
         type does not admit falsifies at that value; where the function
         returns an ordinary number, on a branch derive did not read, the
         value leaves the printed domain and the proof over the real
@@ -10252,11 +10255,21 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
     from ._missing_words import value_shown
     from .domain import _sentinel_word
     from .gates import _fmt_point
-    from .symbolic._prove import _call_parameters
+    from .symbolic._prove import _call_parameters, _unread_parameters
     # a method bound to an instance or a class holds its receiver, so the
     # call fills the parameters after it
     called = _call_parameters(fn, list(facts.params))
     raises = ctx.cj.relation == "raises"
+    # a parameter the body never reads, past wrappers (read for the call
+    # the claim writes) and domain guards that let each of its listed
+    # values through, does not change what the call does: the proof over
+    # the real points covers its listed values at every point of the
+    # others
+    unread: frozenset = frozenset()
+    if raises:
+        from .symbolic._base import call_keywords
+        with call_keywords(ctx.cj.lhs):
+            unread = _unread_parameters(fn, facts, cj_domain, missing=ctx.missing)
     expected = _resolve_exception_type(ctx.cj.rhs, fn) if raises and ctx.cj.rhs else None
     left_out: dict = {}
     notes: list = []
@@ -10292,7 +10305,8 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
                     failed = point, raised
                     break
                 if failed is None:
-                    lowered = lowered or (bool(base) and grid is None)
+                    lowered = lowered or (bool(base) and grid is None
+                                          and p not in unread)
                     continue
                 point, raised = failed
                 result = None
