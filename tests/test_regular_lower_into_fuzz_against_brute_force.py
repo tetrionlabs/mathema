@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
-"""A seeded search for a question `regular.lower_into` answers wrongly.
+"""A seeded search for a question `regular._lower_into` answers wrongly.
 
 Several random nodes over a few characters are lowered together into
 z3 over an alphabet whose ranges may differ from, overlap or miss the
@@ -110,7 +110,7 @@ def _one_case(seed):
     chosen = rng.sample(pool, rng.randint(1, len(pool)))
     split = rng.randint(0, len(chosen))
     inside, outside = chosen[:split], chosen[split:]
-    lowered = regular.lower_into(pool, z3, alphabet)
+    lowered = regular._lower_into(pool, z3, alphabet)
     status, text = _lowered_member(lowered, inside, outside)
     characters = _characters(alphabet)
     short = _brute(characters, inside, outside)

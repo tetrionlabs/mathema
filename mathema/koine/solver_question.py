@@ -213,7 +213,7 @@ class _Reading:
             _texts_in(value, texts)
         # the surrogate ranges are always told apart, so that a text
         # holding a pair can be asked about
-        self.texts = regular.lower_into([*texts, _PAIR], z3, _EVERY_CODE_POINT)
+        self.texts = regular._lower_into([*texts, _PAIR], z3, _EVERY_CODE_POINT)
         self.root = _Place(z3, "value")
         #: each "no key other than" read: its variable, place and names
         self._closed: list = []

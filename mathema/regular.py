@@ -31,9 +31,9 @@ Membership needs no solver: `contains` and `matcher` read a definition by
 derivatives over its own alphabet, within a budget, and read a bare node
 (an object with an `op`) over all characters. `validate`, `contains`,
 `matcher`, `atoms`, `shortest_member` and `find_member` are the public
-calls of the term algebra. `lower_into`, the lowering of one
-question's text nodes into z3 for a caller that asks its own question,
-is a draft call.
+calls of the term algebra. `_lower_into`, the lowering of one
+question's text nodes into z3 for a caller in core that asks its own
+question, is private.
 """
 from __future__ import annotations
 
@@ -946,7 +946,7 @@ class _Lowering:
         return "".join(out)
 
 
-def lower_into(nodes, z3, alphabet=None):  # :draft
+def _lower_into(nodes, z3, alphabet=None):  # :draft
     """Intent:
         The text nodes of one question lowered into z3 over one set of
         atoms, the atoms of `alphabet` (every code point when None)

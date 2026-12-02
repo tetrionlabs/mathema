@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
-"""`regular.lower_into` lowers the text nodes of one question into z3
+"""`regular._lower_into` lowers the text nodes of one question into z3
 over one shared set of atoms, and what it lowers agrees with regular's
 own decisions: a node has a text inside it, and one outside it, under
 the lowering exactly when `find_member` says so, and each text the
@@ -50,7 +50,7 @@ def _found(lowered, node, inside: bool):
 @pytest.mark.parametrize("index", range(len(NODES)))
 def test_a_lowered_node_agrees_with_regulars_own_decisions(index):
     node = NODES[index]
-    lowered = regular.lower_into(NODES, z3)
+    lowered = regular._lower_into(NODES, z3)
     for inside in (True, False):
         text = _found(lowered, node, inside)
         expected = regular.find_member(ALL, [node], []) if inside else \
@@ -60,5 +60,6 @@ def test_a_lowered_node_agrees_with_regulars_own_decisions(index):
             assert regular.contains(node, text) is inside, (node, inside, text)
 
 
-def test_lower_into_is_a_public_call_of_the_term_algebra():
-    assert "lower_into" in regular.__all__ and callable(regular.lower_into)
+def test_lower_into_is_a_private_call_of_the_term_algebra():
+    assert "lower_into" not in regular.__all__ and "_lower_into" not in regular.__all__
+    assert not hasattr(regular, "lower_into") and callable(regular._lower_into)
