@@ -254,6 +254,9 @@ def walk_refusal(path: str, root: str = ".") -> "str | None":
                 return None
             if isinstance(obj, (staticmethod, classmethod)):
                 obj = obj.__func__
+            if isinstance(obj, property) and obj.fget is not None:
+                # a property is judged by its getter, the code it runs
+                obj = obj.fget
             if _plain_data(obj):
                 # a dict, list, string or number is judged by the module
                 # or class holding it, which the walk just judged; its

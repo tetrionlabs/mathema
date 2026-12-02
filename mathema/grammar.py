@@ -2671,6 +2671,35 @@ def _split_top_level(text: str, tokens: tuple) -> "tuple | None":
     return None
 
 
+_IS_NONE = re.compile(r"\s+is\s+None\s*$")
+
+
+def fold_none_spellings(law: str) -> str:  # :draft
+    """Intent:
+        A claim body's `X is None` and `None == X` as `X == None`, the
+        one spelling the claim has: the same statement, parts and
+        fingerprint whichever was written. Only the body's own relation
+        is read: `is None` inside a string or a call's argument, and
+        `is not None`, are left as written.
+    """
+    text = law.strip()
+    masked, literals = mask_strings(text)
+    hit = _IS_NONE.search(masked)
+    if hit is not None and not re.search(r"\bnot\s+None\s*$", masked):
+        before = masked[:hit.start()]
+        depth = sum(before.count(c) for c in "([{") - sum(
+            before.count(c) for c in ")]}")
+        if depth == 0 and _split_top_level(before, RELATIONS) is None \
+                and _split_top_level(before, ("=",)) is None:
+            return f"{unmask_strings(before, literals).rstrip()} == None"
+    split = _split_top_level(text, ("==",))
+    if split is not None and split[0].strip() == "None" \
+            and split[2].strip() and split[2].strip() != "None" \
+            and _split_top_level(split[2], RELATIONS) is None:
+        return f"{split[2].strip()} == None"
+    return law
+
+
 def split_relation(law: str) -> tuple[str, str, str]:
     """Split a normalized law into (lhs, relation, rhs), at the first
     relation OUTSIDE every bracket pair. A single `=` reads as `==`.
@@ -2929,9 +2958,14 @@ def _node_to_sympy(node: ast.AST, funcs: frozenset = frozenset({"f"}),
                          _operand(node.right, node, funcs, matrix_names),
                          node)
     if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
-        return _BINOPS[type(node.op)](
-            _operand(node.left, node, funcs, matrix_names),
-            _operand(node.right, node, funcs, matrix_names))
+        left = _operand(node.left, node, funcs, matrix_names)
+        right = _operand(node.right, node, funcs, matrix_names)
+        try:
+            return _BINOPS[type(node.op)](left, right)
+        except ZeroDivisionError:
+            # a remainder of numbers by zero (`1 % 0`) has no value to
+            # print: the operation is one atom, rendered as written
+            return _verbatim_atom(node)  # :draft
     if isinstance(node, ast.Call):
         fname = node.func.id if isinstance(node.func, ast.Name) else None
         arg_nodes = node.args

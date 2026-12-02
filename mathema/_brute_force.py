@@ -237,13 +237,18 @@ def _orders_no_elements(cj, sides) -> bool:
     return orders_nothing(*sides)
 
 
-def _witness_at(point: dict, names: list, sides) -> str:
-    """The witness of a failed point: the point, with the two sides it
-    failed with when one of them is a vector of one element, since the
-    point alone does not show the mismatch."""
+def _witness_at(point: dict, names: list, sides,
+                no_value: "str | None" = None) -> str:
+    """The witness of a failed point: the point, with why a side has no
+    value there when one has none (`no_value`, a None the return type
+    does not declare), else with the two sides it failed with when one
+    of them is a vector of one element, since the point alone does not
+    show the mismatch."""
     from .gates import _fmt_point
     from ._corrections import element_spellings
     at = _fmt_point(point, names)
+    if no_value:
+        return f"{at}: {no_value}"  # :draft
     if sides is not None and element_spellings("f == 0", *sides):
         return f"{at}: {sides[0]!r} vs {sides[1]!r}"
     return at
@@ -1187,7 +1192,8 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                           if plan is None else
                           f", found among the points run "
                           f"{plan.coverage.words(checked + 1)}"),
-                counterexample=_witness_at(point, names, evaluate.sides()),
+                counterexample=_witness_at(point, names, evaluate.sides(),
+                                           evaluate.no_value()),
                 witness=dict(point),
                 # the witness is a call of the real function at a point
                 # the domain admits: an executed witness, which the
@@ -1408,8 +1414,10 @@ def _ground_witness(fn, facts, calls: list, named: bool = True) -> str:
 def _ground_failure(deps, point: dict) -> str:
     """Intent:
         What the evaluation at `point` just run by `deps["evaluate"]`
-        saw fail: the raise of its last raising call, else the two sides
-        it compared (`3 vs -3`, noting a nan), else what the point's
+        saw fail: the raise of its last raising call, else why a side
+        has no value (a None the return type does not declare), else
+        the two sides it compared (`3 vs -3`, noting a nan), else what
+        the point's
         finite check reports.
     """
     evaluate = deps["evaluate"]
@@ -1417,6 +1425,8 @@ def _ground_failure(deps, point: dict) -> str:
     sides = evaluate.sides()
     if raised:
         return f"raised {raised[-1][1]}"
+    if evaluate.no_value():
+        return evaluate.no_value()  # :draft
     if sides is not None:
         from .probing import holds_nan
         return f"{sides[0]!r} vs {sides[1]!r}" + (
