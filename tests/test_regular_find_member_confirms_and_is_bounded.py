@@ -4,7 +4,7 @@
 is held by every inside node and by no outside node, as `contains`
 reads them; a string that fails that check is unknown with a reason.
 Each call asks its question in its own z3 context. A deterministic
-resource budget (`rlimit`) bounds the solver's work, and a wall-clock
+budget, counted in z3's resource units, bounds the solver's work, and a wall-clock
 backstop stops it on any machine; the two give different reasons, and
 the backstop firing under a budget also warns, naming the question and
 the budget."""
@@ -74,27 +74,40 @@ def test_each_call_asks_in_its_own_context(monkeypatch):
 
 
 def test_a_budget_that_runs_out_is_unknown_with_the_budget_named():
-    first = regular.find_member(ALL, [WORDS], [WIDE], rlimit=300)
-    again = regular.find_member(ALL, [WORDS], [WIDE], rlimit=300)
+    first = regular.find_member(ALL, [WORDS], [WIDE], budget=300)
+    again = regular.find_member(ALL, [WORDS], [WIDE], budget=300)
     assert first == again
     assert first.status == "unknown" and first.member is None
-    assert "budget" in first.reason and "rlimit 300" in first.reason
+    assert "budget of 300 resource units" in first.reason
     assert "backstop" not in first.reason
 
 
+#: (?:[a-z]{1,12}-){1,12}[a-z]{1,12} inside (?:[a-z-]{2,24}){1,13}[a-z]?: a
+#: proof that spends about 40,000 resource units
+NESTED = _cat(_rep(_cat(_rep(LOWER, 1, 12), DASH), 1, 12), _rep(LOWER, 1, 12))
+NESTED_WIDE = _cat(_rep(_rep({"op": "union", "args": [LOWER, DASH]}, 2, 24), 1, 13), _rep(LOWER, 0, 1))
+
+
+def test_a_budget_spent_partway_through_real_work_stops_at_the_same_place_each_time():
+    answers = {regular.find_member(ALL, [NESTED], [NESTED_WIDE], budget=10_000) for _ in range(3)}
+    assert len(answers) == 1
+    (found,) = answers
+    assert found.status == "unknown" and "budget of 10000 resource units" in found.reason
+
+
 def test_a_budget_large_enough_answers_as_without_one():
-    found = regular.find_member(ALL, [WORDS], [WIDE], rlimit=10_000_000)
+    found = regular.find_member(ALL, [WORDS], [WIDE], budget=10_000_000)
     assert found.status == "member" and regular.contains(WORDS, found.member)
 
 
 def test_the_backstop_firing_under_a_budget_names_the_backstop_and_warns():
     with pytest.warns(RuntimeWarning) as caught:
-        found = regular.find_member(ALL, [WORDS], [WIDE], rlimit=10_000_000, timeout_ms=1)
+        found = regular.find_member(ALL, [WORDS], [WIDE], budget=10_000_000, timeout_ms=1)
     assert found.status == "unknown" and found.member is None
     assert "backstop" in found.reason and "1 ms" in found.reason
     assert "budget" not in found.reason
     message = str(caught[0].message)
-    assert "find_member" in message and "rlimit 10000000" in message
+    assert "find_member" in message and "budget of 10000000 resource units" in message
     assert "question sha256:" in message
 
 

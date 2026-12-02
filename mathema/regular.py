@@ -975,19 +975,19 @@ def _lower_into(nodes, z3, alphabet=None):  # :draft
 
 
 def find_member(alphabet: list, inside: list, outside: list, *, timeout_ms: "int | None" = None,
-                rlimit: "int | None" = None) -> Found:
+                budget: "int | None" = None) -> Found:
     """Intent:
         A string over `alphabet` (code point ranges) that every node in
         `inside` holds and no node in `outside` holds: `member` with
         the string, `none` when no such string exists, or `unknown`
         with the reason. A string the solver gives is returned only
         when each of its characters is in `alphabet` and the matcher
-        (`_places`) puts it in every inside node and no outside node; otherwise the answer
-        is `unknown`, naming the string.
+        (`_places`) puts it in every inside node and no outside node;
+        otherwise the answer is `unknown`, naming the string.
 
-        `rlimit` (:draft) is a budget of z3's deterministic resource
-        count: a question that spends it is `unknown`, the same on
-        every machine. `timeout_ms` is the wall-clock backstop, by
+        `budget` (:draft) is the most work the solver may do, in z3's
+        resource units (its `rlimit` count): a question that spends it
+        is `unknown`, at the same point on every machine. `timeout_ms` is the wall-clock backstop, by
         default the active proof tier's cap (`_timeout.lowering_cap`)
         without a budget and the extensive cap
         (`_timeout.EXTENSIVE_TIMEOUT_SECONDS`) with one. A question the
@@ -1007,13 +1007,16 @@ def find_member(alphabet: list, inside: list, outside: list, *, timeout_ms: "int
     Notes:
         A complement is taken over `alphabet`. `none` is a proof: the
         question over atoms has the answer of the question over the
-        whole alphabet. z3's resource count does not grow evenly with
-        time in its sequence and regular-expression theory, so a budget
-        does not bound the time a text question takes.
+        whole alphabet. In z3's regular-expression theory a resource
+        unit is mostly one automaton state built, and a state of a
+        larger automaton costs more time: a unit takes microseconds on a
+        small question and tens of milliseconds on a large one. So the
+        budget bounds the work counted, and only the backstop bounds the
+        time.
     """
     from ._timeout import EXTENSIVE_TIMEOUT_SECONDS, lowering_cap
     if timeout_ms is None:
-        timeout_ms = 1000 * (lowering_cap() if rlimit is None else EXTENSIVE_TIMEOUT_SECONDS)
+        timeout_ms = 1000 * (lowering_cap() if budget is None else EXTENSIVE_TIMEOUT_SECONDS)
     alphabet = _ranges(alphabet, "alphabet")
     inside = [canonical(n) for n in inside]
     outside = [canonical(n) for n in outside]
@@ -1026,8 +1029,8 @@ def find_member(alphabet: list, inside: list, outside: list, *, timeout_ms: "int
     x = z3.String("member", ctx)
     solver = z3.Solver(ctx=ctx)
     solver.set("timeout", int(timeout_ms))
-    if rlimit is not None:
-        solver.set("rlimit", int(rlimit))
+    if budget is not None:
+        solver.set("rlimit", int(budget))
     solver.add(z3.InRe(x, lowering.everything))
     for node in inside:
         solver.add(z3.InRe(x, lowering.regex(node)))
@@ -1053,15 +1056,15 @@ def find_member(alphabet: list, inside: list, outside: list, *, timeout_ms: "int
         return Found("none")
     if outcome != z3.sat:
         why = solver.reason_unknown()
-        if rlimit is not None and not interrupted.is_set() and why != "timeout":
-            return Found("unknown", reason=f"the solver's budget ran out (rlimit {rlimit}) "
-                                           f"before it answered ({why})")
+        if budget is not None and not interrupted.is_set() and why != "timeout":
+            return Found("unknown", reason=f"the solver spent its budget of {budget} resource "
+                                           f"units before it answered ({why})")
         reason = (f"the wall-clock backstop of {timeout_ms} ms stopped the solver before it "
                   f"answered ({why}); where it stops depends on the machine")
-        if rlimit is not None:
+        if budget is not None:
             import warnings
             warnings.warn(f"find_member: the wall-clock backstop of {timeout_ms} ms fired "
-                          f"before the budget of rlimit {rlimit} ran out, for question "
+                          f"before the budget of {budget} resource units was spent, for question "
                           f"sha256:{_question_hash(alphabet, inside, outside)}; the budget is "
                           f"too large for the backstop, or the solver did not keep to it",
                           RuntimeWarning, stacklevel=2)
@@ -1070,10 +1073,8 @@ def find_member(alphabet: list, inside: list, outside: list, *, timeout_ms: "int
     member = lowering.decode(value.as_string())
     if not (all(_holds(alphabet, ord(ch)) for ch in member)
             and _places(member, inside, outside)):
-        return Found("unknown", reason=f"the solver's string {member!r} did not confirm: "
-                                       f"the matcher does not place it over the alphabet "
-                                       f"inside every inside node and outside every "
-                                       f"outside node")
+        return Found("unknown", reason=f"the solver found a string, {member!r}, that the "
+                                       f"nodes' own membership does not confirm")
     return Found("member", member=member)
 
 
