@@ -345,9 +345,10 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
         while the package's code ran it is marked as the function's
         (`by_function`). `run` should consume whatever the package hands back (a
         generator, say) before it returns, so a raise while it is read
-        is the package's too. A route's answer (`call` is `route`) comes
-        back without the keys that say mathema ran its witness
-        (`_without_run_claims`).
+        is the package's too. Inside a check (`_checking`), a route's
+        answer (`call` is `route`) comes back in plain form without the
+        keys that say mathema ran its witness (`_without_run_claims`); a
+        route called directly answers as it is.
 
     Raises:
         _PackageRaised: `obj` is a package's code and raised an
@@ -362,7 +363,7 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
         return run(*args, **kwargs)
     try:
         result = run(*args, **kwargs)
-        if call == "route":
+        if call == "route" and _IN_CHECK.get():
             result = _without_run_claims(result)
     except Exception as error:
         if isinstance(error, _FATAL) and _ends_the_check(error, obj):
