@@ -65,13 +65,16 @@ def _check(name, domain='{"a", "b"}'):
     return p
 
 
-@pytest.mark.parametrize("result, verdict", [
-    (("holds", 7, None, {"acme.target": "slug"}), "holds"),
-    (("falsified", 3, "s='!'", {"acme.target": "slug"}), "falsified"),
+@pytest.mark.parametrize("result, verdict, corroboration", [
+    (("holds", 7, None, {"acme.target": "slug"}), "holds", None),
+    (("falsified", 3, "s='!'", {"acme.target": "slug"}), "unknown",
+     "uncorroborated"),
 ])
-def test_a_trailing_mapping_lands_in_the_record_meta(scripted, result, verdict):
+def test_a_trailing_mapping_lands_in_the_record_meta(scripted, result, verdict,
+                                                     corroboration):
     p = _check(scripted(result))
     assert p.verdict == verdict, (p.verdict, p.note)
+    assert p.meta.get("mathema.corroboration") == corroboration, p.meta
     assert p.meta["acme.target"] == "slug"
 
 
