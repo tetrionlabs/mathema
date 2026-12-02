@@ -70,6 +70,11 @@ value  what it changed
        the claim; a claim with no variable of its own keeps its call
 2      a tuple in a set binding a parameter that takes one value is
        refused, where it was compared with the function's result
+2      an `assuming` clause reads `and` and `or` as Python does: only
+       a top-level `and` splits it into conjuncts, an `or` holds where
+       any of its parts holds, and a clause whose outermost operator is
+       not a comparison is not read as a relation (`k == 2 or k == 1`
+       is not `k == (2 or k == 1)`)
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could

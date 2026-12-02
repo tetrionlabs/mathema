@@ -39,6 +39,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
+from typing import Callable
 from dataclasses import replace as _dc_replace
 
 from ._annotation_text import int_completed as _int_completed
@@ -55,7 +56,7 @@ from .grammar import (Domain, InvalidDomain, NoRelation,
                       unexpanded_prime_message,
                       UnreadableSpelling)
 from . import linalg
-from ._scan import _split_commas, blank_strings
+from ._scan import _split_commas, blank_strings, mask_strings, unmask_strings
 from ._float_text import exact_literal_text, overlong_literals
 from .domain import DuplicateBinding
 from .domain import operational_domain as _operational_domain
@@ -3062,11 +3063,16 @@ def _parse_assuming_relation(part: str):
         is normalized first (`^` to `**`, unicode relations to ascii).
 
     Notes:
-        `None` when no top-level relation operator is found.
+        `None` when no top-level relation operator is found, or when
+        the text's outermost operator, as Python reads it, is not a
+        comparison by a relation (`k == 2 or k == 1` is an `or`, and
+        `x == 1 if y else z` a conditional expression).
     """
     from types import SimpleNamespace
     from .grammar import normalize as _normalize
     part = _normalize(part.strip())
+    if not _reads_as_one_relation(part):
+        return None
     depth = 0
     i = 0
     while i < len(part):
@@ -3095,6 +3101,28 @@ def _parse_assuming_relation(part: str):
     return None
 
 
+def _unbracketed(part: str) -> str:
+    """Intent:
+        An assuming conjunct with the brackets that enclose all of it
+        removed, while what they enclose reads as one relation as
+        Python reads it: `(k >= 2)` is `k >= 2`. A bracketed `and` or
+        `or` keeps its brackets.
+    """
+    text = part.strip()
+    while text.startswith("(") and text.endswith(")"):
+        masked = mask_strings(text)[0]
+        depth = 0
+        for i, ch in enumerate(masked):
+            depth += (ch in "([{") - (ch in ")]}")
+            if depth == 0 and i < len(masked) - 1:
+                return text
+        inner = text[1:-1].strip()
+        if not _reads_as_one_relation(normalize(inner)):
+            return text
+        text = inner
+    return text
+
+
 def _parse_assuming_links(part: str):
     """Intent:
         One assuming conjunct as its list of plain relations: a single
@@ -3112,6 +3140,7 @@ def _parse_assuming_links(part: str):
     from types import SimpleNamespace
 
     from .grammar import normalize as _normalize
+    part = _unbracketed(part)
     text = _normalize(part.strip())
     try:
         node = ast.parse(text, mode="eval").body
@@ -3179,7 +3208,8 @@ def _conjoin_assuming(first: str, second: str, law: str) -> str:
     from .grammar import parse_domain_safety
 
     def joinable(part: str) -> bool:
-        if _parse_assuming_links(part) is not None:
+        if _parse_assuming_links(part) is not None \
+                or _disjunction_link(part) is not None:
             return True
         parsed = parse_domain_safety(part.strip())
         return (parsed is not None and parsed[0] in _mtx.PROPERTIES
@@ -3193,27 +3223,268 @@ def _conjoin_assuming(first: str, second: str, law: str) -> str:
                 f"relations or structure premises; state the premises in one `assuming` clause, "
                 f"joined with `and` (a bound on two dimensions can be "
                 f"`assuming min(m, n) >= 3`): {law.strip()!r}")
-    return "assuming " + " and ".join(bodies)
+    return "assuming " + " and ".join(
+        f"({body})" if _joined_by_or(body) else body for body in bodies)
 
 
-def _split_top_and(text: str) -> list[str]:
-    """A relation conjunction split at top-level ` and ` only, an
-    `and` nested inside brackets never splits."""
-    parts, depth, start, i = [], 0, 0, 0
-    while i < len(text):
-        ch = text[i]
+#: words that bind more loosely than `and` in a Python expression: one
+#: of them outside brackets means a top-level ` and ` is not the
+#: expression's outermost operator
+_LOOSER_THAN_AND = re.compile(r"\b(?:or|if|else|lambda)\b")
+
+
+def _premise_tree(text: str) -> "ast.expr | None":
+    """Intent:
+        `text` read as a Python expression with its string literals
+        masked, or None when it does not parse as one (mathema syntax
+        such as `|x|`, `~=` or `-->`).
+    """
+    masked = mask_strings(text.strip())[0]
+    try:
+        return ast.parse(masked, mode="eval").body
+    except SyntaxError:
+        return None
+
+
+def _top_level_words(masked: str) -> set:
+    """The words of `_LOOSER_THAN_AND` that stand outside every
+    bracket in the string-masked text `masked`."""
+    depth, outside = 0, []
+    for ch in masked:
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
             depth -= 1
-        elif depth == 0 and text.startswith(" and ", i):
-            parts.append(text[start:i])
+        outside.append(ch if depth == 0 and ch not in ")]}" else " ")
+    return set(_LOOSER_THAN_AND.findall("".join(outside)))
+
+
+def _split_top_and(text: str) -> list[str]:
+    """Intent:
+        An assuming clause as its conjuncts: split at ` and ` only when
+        `and` is the clause's outermost operator, as Python reads it, and
+        only at an ` and ` outside brackets and string literals.
+
+    Notes:
+        `and` binds tighter than `or` and a conditional expression, so
+        `a and b or c` is `(a and b) or c`, one conjunct. Text that does
+        not parse as Python is read the same way: a top-level `or`,
+        `if` or `lambda` keeps the clause whole.
+    """
+    masked, literals = mask_strings(text)
+    tree = _premise_tree(text)
+    if tree is not None:
+        if not (isinstance(tree, ast.BoolOp) and isinstance(tree.op, ast.And)):
+            return [text.strip()] if text.strip() else []
+        cuts = _and_keywords(masked, tree)
+        if cuts is None:
+            return [text.strip()]
+        parts, start = [], 0
+        for at in cuts:
+            parts.append(masked[start:at])
+            start = at + len("and")
+        parts.append(masked[start:])
+        return [unmask_strings(p, literals).strip() for p in parts if p.strip()]
+    if _top_level_words(masked):
+        return [text.strip()] if text.strip() else []
+    parts, depth, start, i = [], 0, 0, 0
+    while i < len(masked):
+        ch = masked[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0 and masked.startswith(" and ", i):
+            parts.append(masked[start:i])
             start = i + 5
             i += 5
             continue
         i += 1
-    parts.append(text[start:])
-    return [p.strip() for p in parts if p.strip()]
+    parts.append(masked[start:])
+    return [unmask_strings(p, literals).strip() for p in parts if p.strip()]
+
+
+def _and_keywords(masked: str, tree: ast.BoolOp) -> "list[int] | None":
+    """Intent:
+        The offsets in `masked` (the text `tree` was parsed from, with
+        its strings masked) of each `and` joining the values of the
+        top-level `and` in `tree`, or None when one of them stands
+        inside brackets (`(a and b)` is one bracketed conjunct).
+    """
+    stripped = masked.strip()
+    lead = len(masked) - len(masked.lstrip())
+    lines = stripped.splitlines(keepends=True)
+
+    def offset(lineno: int, col: int) -> int:
+        before = sum(len(line) for line in lines[:lineno - 1])
+        return lead + before + len(
+            lines[lineno - 1].encode()[:col].decode(errors="ignore"))
+    cuts = []
+    for left, right in zip(tree.values, tree.values[1:]):
+        lo = offset(left.end_lineno or left.lineno, left.end_col_offset or 0)
+        hi = offset(right.lineno, right.col_offset)
+        found = re.search(r"\band\b", masked[lo:hi])
+        if found is None:
+            return None
+        at = lo + found.start()
+        depth = 0
+        for ch in masked[:at]:
+            depth += (ch in "([{") - (ch in ")]}")
+        if depth:
+            return None
+        cuts.append(at)
+    return cuts
+
+
+_RELATION_NODES = (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)
+
+
+def _reads_as_one_relation(part: str) -> bool:
+    """Intent:
+        Whether the normalized conjunct `part` can be a relation (or a
+        chain of relations) as Python reads it: an expression whose
+        outermost operator is a comparison by `<`, `<=`, `>`, `>=`, `==`
+        or `!=`. Text that does not parse as Python qualifies unless an
+        `or`, `if` or `lambda` stands outside its brackets.
+    """
+    tree = _premise_tree(part)
+    if tree is None:
+        return not _top_level_words(mask_strings(part)[0])
+    return isinstance(tree, ast.Compare) and all(
+        isinstance(op, _RELATION_NODES) for op in tree.ops)
+
+
+def _parse_assuming_disjunction(part: str):
+    """Intent:
+        One assuming conjunct whose outermost operator is `or`, as its
+        alternatives: a list with one entry per part the `or` joins,
+        each the list of links that part's conjuncts read as. A part
+        that is itself an `or` (inside brackets) is one link of relation
+        `"or"`, its text as `lhs` and its alternatives as `disjuncts`.
+
+    Notes:
+        `None` when `part` is not an `or` read as Python, or when any
+        part it joins is not a plain relation, a chain of them, or an
+        `and` or `or` of these.
+    """
+    from types import SimpleNamespace
+    text = normalize(part.strip())
+    masked, literals = mask_strings(text)
+    tree = _premise_tree(text)
+    if not (isinstance(tree, ast.BoolOp) and isinstance(tree.op, ast.Or)):
+        return None
+    alternatives = []
+    for value in tree.values:
+        segment = ast.get_source_segment(masked, value)
+        if segment is None:
+            return None
+        links: list = []
+        for conjunct in _split_top_and(unmask_strings(segment, literals)):
+            read = _parse_assuming_links(conjunct)
+            if read is None:
+                nested = _parse_assuming_disjunction(conjunct)
+                if nested is None:
+                    return None
+                read = [SimpleNamespace(lhs=normalize(conjunct.strip()),
+                                        relation="or", rhs="",
+                                        disjuncts=nested)]
+            links.extend(read)
+        if not links:
+            return None
+        alternatives.append(links)
+    return alternatives
+
+
+def _disjunction_link(part: str):
+    """Intent:
+        The link an assuming conjunct joined by `or` reads as:
+        relation `"or"`, the normalized text as `lhs`, an empty `rhs`,
+        and the alternatives `_parse_assuming_disjunction` gives as
+        `disjuncts`. None when it does not read as one.
+    """
+    from types import SimpleNamespace
+    alternatives = _parse_assuming_disjunction(part)
+    if alternatives is None:
+        return None
+    return SimpleNamespace(lhs=normalize(part.strip()), relation="or",
+                           rhs="", disjuncts=alternatives)
+
+
+class UnreadPremise(ValueError):
+    """A premise link that does not read as the relation it names."""
+
+
+def _joined_by_or(part: str) -> bool:
+    """Whether the outermost operator of the assuming conjunct `part`
+    is `or`, as Python reads it, or, for text that does not parse as
+    Python, whether an `or` stands outside its brackets."""
+    text = normalize(part.strip())
+    tree = _premise_tree(text)
+    if tree is None:
+        return "or" in _top_level_words(mask_strings(text)[0])
+    return isinstance(tree, ast.BoolOp) and isinstance(tree.op, ast.Or)
+
+
+def _or_premise_refusal(cj, part: str) -> "Probe":  # :draft
+    """The row for a claim whose assuming clause joins, with `or`, a
+    part the premise reader does not read as a plain relation, or
+    whose `or` it cannot read as Python reads it."""
+    shown = part.strip()
+    if _premise_tree(normalize(shown)) is not None:
+        why = (f"{shown!r} joins something else, so the premise is not "
+               f"read")
+    elif "~=" in normalize(shown):
+        why = (f"{shown!r} uses `~=`, which is not Python, so its `or` "
+               f"is not read; write `abs(a - b) <= ε` for `a ~= b`")
+    elif "\n" in shown:
+        why = (f"{shown!r} breaks across lines outside brackets, so it "
+               f"is not read as one expression; put the clause in "
+               f"brackets or on one line")
+    else:
+        why = (f"{shown!r} does not read as a Python expression, so its "
+               f"`or` is not read")
+    return Probe(cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
+                 "skipped:misspecified", route=None,
+                 note=f"an `or` in an assuming clause joins plain relations "
+                      f"(==, !=, >=, <=, >, <), chains of them, and `and` "
+                      f"or `or` of these; {why}",
+                 meta={"mathema.invalid_conjecture": True})
+
+
+def premise_link_holds(lhs: str, relation: str, rhs: str,
+                       holds: Callable[[str, str, str], bool]) -> bool:
+    """Intent:
+        Whether one premise link holds, `holds(lhs, relation, rhs)`
+        deciding a plain relation. A link of relation `"or"` holds when
+        any of its alternatives holds, an alternative when each of its
+        links holds, tried left to right as Python evaluates `or` and
+        `and`, so a part after the deciding one is never evaluated.
+
+    Raises:
+        UnreadPremise: an `"or"` link whose text does not read as one.
+        Anything `holds` raises, unchanged.
+    """
+    if relation != "or":
+        return holds(lhs, relation, rhs)
+    alternatives = _disjunction_alternatives(lhs)
+    if alternatives is None:
+        raise UnreadPremise(f"not a premise joined by or: {lhs!r}")
+    return any(all(premise_link_holds(left, rel, right, holds)
+                   for left, rel, right in alternative)
+               for alternative in alternatives)
+
+
+@functools.lru_cache(maxsize=1024)
+def _disjunction_alternatives(text: str) -> "tuple | None":
+    """The alternatives of the premise `text` joined by `or`, each a
+    tuple of `(lhs, relation, rhs)` links, read once per text; None
+    when it does not read as one (`_parse_assuming_disjunction`)."""
+    alternatives = _parse_assuming_disjunction(text)
+    if alternatives is None:
+        return None
+    return tuple(tuple((link.lhs, link.relation, link.rhs)
+                       for link in alternative)
+                 for alternative in alternatives)
 
 
 def _interpret_assumption(cj, conjectures):
@@ -3291,6 +3562,12 @@ def _interpret_assumption(cj, conjectures):
         parsed_list = []
         for part in _split_top_and(region_text):
             parsed = _parse_assuming_links(part)
+            if parsed is None:
+                joined = _disjunction_link(part)
+                if joined is not None:
+                    parsed = [joined]
+                elif _joined_by_or(part):
+                    return _or_premise_refusal(cj, part)
             inner = part.strip()[1:-1].strip()
             if (parsed is None and part.strip().startswith("(")
                     and part.strip().endswith(")")
@@ -3377,7 +3654,8 @@ def _interpret_assumption(cj, conjectures):
         region = f"{ref.lhs} {ref.relation} {ref.rhs}"
         return conjuncts_of(region, f"{ref.name} --> {region}")
     if struct_map:
-        relations = conjuncts_of(" and ".join(others), text)
+        relations = conjuncts_of(" and ".join(
+            f"({o})" if _joined_by_or(o) else o for o in others), text)
         if isinstance(relations, Probe):
             return relations
         return (*relations, closed)
@@ -13892,6 +14170,10 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     # claim then gets adjudicated over a region its author excluded.
     assumption = (None if ctx.assumption is None else
                   [(a.lhs, a.relation, a.rhs) for a in ctx.assumption])
+    # a premise joined by `or` is read only point by point: the symbolic
+    # routes read each premise as one relation, so a finite domain is
+    # swept and any other is left to the probe
+    joined_by_or = any(a.relation == "or" for a in ctx.assumption or ())
     built = _receiver_premises(fn, facts)
     if built:
         # derive ranges over the instances the receiver's class builds
@@ -13942,7 +14224,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             meta={"mathema.derive_status": "undecided"})
         return None
     family_derive = (families._routes_of(family).get("derive")
-                     if family is not None else None)
+                     if family is not None and not joined_by_or else None)
     # literals a double does not read exactly reach only the ordinary
     # prover exactly (`exact_literal_text`); every other derive route
     # reads the parsed doubles, so it does not decide such a claim
@@ -14116,7 +14398,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     # that applies but does not decide leaves its reason as the derive
     # note should nothing below decide the claim either.
     definitions_hint = None
-    if not ctx.assume_defined and not overlong_all:
+    if not ctx.assume_defined and not overlong_all and not joined_by_or:
         from .definitions import prove_through_definitions
         dproof = prove_through_definitions(
             cj, fn, facts, cj_domain, assumption,
@@ -14179,6 +14461,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         mproof = None
         from .symbolic._matrix_lemmas import structure_properties
         if (not cj.negated and not cj.links and not overlong_all
+                and not joined_by_or
                 and (cj.relation in ("==", "~=", ">", ">=", "<", "<=", "!=")
                      or cj.relation in structure_properties())):
             _structs = dict(structures_from_signature(fn))
@@ -14264,7 +14547,14 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                              if getattr(b, "base_type", None) == "L")
     row_domain, row_reason = (_row_lift_domain(fn, facts, cj_domain)
                               if language_params else (None, ""))
-    if cj.relation in ("in", "not in"):
+    if joined_by_or:
+        from .symbolic._proof_support import ProofResult
+        proof = ProofResult(
+            "unliftable",
+            sketch="derive reads each premise as one relation, and "
+                   "this one joins relations with `or`, so it is decided "
+                   "point by point")
+    elif cj.relation in ("in", "not in"):
         # membership is decided by execution: the lift has no reading
         # of a value's membership in a language or a set
         from .symbolic._proof_support import ProofResult
