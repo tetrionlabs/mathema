@@ -48,8 +48,8 @@ def letters():
 def scripted():
     added = []
 
-    def install(result, name="output_is_scripted"):
-        families.register(name, _Scripted(name, result))
+    def install(result, name="output_is_scripted", core=False):
+        families.register(name, (_CoreScripted if core else _Scripted)(name, result))
         added.append(name)
         return name
 
@@ -65,14 +65,34 @@ def _check(name, domain='{"a", "b"}'):
     return p
 
 
-@pytest.mark.parametrize("result, verdict, corroboration", [
-    (("holds", 7, None, {"acme.target": "slug"}), "holds", None),
+class _CoreScripted(_Scripted):
+    """The same scripted family, as mathema's own code."""
+
+
+def _core_routes(self):
+    return {"probe:algorithmic": _core_answer.__get__(self)}
+
+
+def _core_answer(self, *args):
+    return self._result
+
+
+_CoreScripted.__module__ = "mathema.claim_families"
+_CoreScripted.routes = _core_routes
+for _f in (_core_routes, _core_answer):
+    _f.__module__ = "mathema.claim_families"
+
+
+@pytest.mark.parametrize("result, verdict, corroboration, core", [
+    (("holds", 7, None, {"acme.target": "slug"}), "holds", None, False),
     (("falsified", 3, "s='!'", {"acme.target": "slug"}), "unknown",
-     "uncorroborated"),
+     "uncorroborated", False),
+    (("falsified", 3, "s='!'", {"mathema.witness_executed": True,
+                                "acme.target": "slug"}), "falsified", None, True),
 ])
 def test_a_trailing_mapping_lands_in_the_record_meta(scripted, result, verdict,
-                                                     corroboration):
-    p = _check(scripted(result))
+                                                     corroboration, core):
+    p = _check(scripted(result, core=core))
     assert p.verdict == verdict, (p.verdict, p.note)
     assert p.meta.get("mathema.corroboration") == corroboration, p.meta
     assert p.meta["acme.target"] == "slug"

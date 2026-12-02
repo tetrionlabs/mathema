@@ -58,3 +58,36 @@ def test_a_matrix_witness_from_a_call_of_f_is_marked():
     assert p.verdict == "falsified", (p.verdict, p.note)
     assert "result is not symmetric" in p.counterexample, p.counterexample
     assert p.meta.get("mathema.witness_executed") is True, p.meta
+
+
+def raises_small_then_guards(x: float) -> float:
+    if isinstance(x, float):
+        if x < 2.0:
+            raise ValueError("small")
+        raise TypeError("no floats")
+    return x
+
+
+def test_a_raise_under_a_value_check_inside_a_guard_is_not_the_guards():
+    (p,) = check_conjectures(raises_small_then_guards, [claim(
+        "for x in [1, 5], is_representation_safe(x)", route="derive")])
+    assert p.verdict == "falsified", (p.verdict, p.note)
+    assert "ValueError" not in p.counterexample, p.counterexample
+    line = raises_small_then_guards.__code__.co_firstlineno + 4
+    assert f"raised TypeError at the type guard on line {line}" in p.counterexample, \
+        p.counterexample
+
+
+def floats_refused_in_the_else(x: float) -> float:
+    if not isinstance(x, float):
+        return x
+    else:
+        raise TypeError("no floats")
+
+
+def test_a_guard_raising_in_its_else_branch_is_counted():
+    from mathema.analysis import analyze_source
+    from mathema.claim_families import _type_guard_raise_lines
+    fn = floats_refused_in_the_else
+    lines = _type_guard_raise_lines(fn, analyze_source(fn), "x")
+    assert lines == {fn.__code__.co_firstlineno + 4}, lines
