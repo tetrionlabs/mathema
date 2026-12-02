@@ -3512,11 +3512,24 @@ def length_admitted(name: str, k: int, domain, assumption,
     return _premises_hold(reading, {name: [0.0] * k})
 
 
+class _NoValue(Exception):
+    """A premise part with no value at the point."""
+
+
+class _CannotTell(Exception):
+    """A premise part that cannot be evaluated here."""
+
+
 def _premises_hold(assumption, point: dict) -> "bool | None":
     """Whether every `assuming` conjunct holds at `point`: False when one
     fails or has no value there (an index past the end, the maximum of
     an empty list, a statistic that is nan), None when one cannot be
-    evaluated here."""
+    evaluated here. A conjunct joined by `or` holds when one of its
+    alternatives does, read as Python reads it
+    (`conjecture.premise_link_holds`); a part it reaches that has no
+    value makes it False, and one that cannot be evaluated makes it
+    None."""
+    from ..conjecture import UnreadPremise, premise_link_holds
     ops = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b,
            "<=": lambda a, b: a <= b, ">=": lambda a, b: a >= b,
            "<": lambda a, b: a < b, ">": lambda a, b: a > b}
@@ -3526,8 +3539,32 @@ def _premises_hold(assumption, point: dict) -> "bool | None":
     # list's length read by len and dim
     env = {**premise_functions(FUNCTIONS), "len": len,
            "dim": _first_axis_length, **point}
+
+    def part_holds(lhs, rel, rhs):
+        if rel not in ops:
+            raise _CannotTell
+        try:
+            lv = eval(compile(str(lhs), "<premise>", "eval"),
+                      {"__builtins__": {}}, env)
+            rv = eval(compile(str(rhs), "<premise>", "eval"),
+                      {"__builtins__": {}}, env)
+            return bool(ops[rel](lv, rv))
+        except (IndexError, ValueError, ZeroDivisionError):
+            raise _NoValue from None
+        except Exception:
+            raise _CannotTell from None
     answer: "bool | None" = True
     for lhs, rel, rhs in assumption or ():
+        if rel == "or":
+            try:
+                if not premise_link_holds(str(lhs), rel, str(rhs),
+                                          part_holds):
+                    return False
+            except _NoValue:
+                return False
+            except (_CannotTell, UnreadPremise):
+                answer = None
+            continue
         if rel not in ops:
             answer = None
             continue

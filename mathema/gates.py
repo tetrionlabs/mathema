@@ -103,6 +103,11 @@ def passed_not_called(lhs: str, rhs: "str | None", names) -> frozenset:
     return frozenset((passed - called) & set(names or ()))
 
 
+class _PointRejected(Exception):
+    """A premise part with no value at a point, or one its comparison
+    cannot apply to: the point is outside the premise."""
+
+
 def _whole_tuples(bound) -> bool:
     """Intent:
         Whether `bound` is a finite set listing whole tuples (`{(),
@@ -372,7 +377,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
         f_calls.reset()
         executed.last_classified = False
 
-    from .conjecture import _lists_sentinel
+    from .conjecture import UnreadPremise, _lists_sentinel, premise_link_holds
 
     def _admitted(point) -> bool:
         # a hole or absence the claim does not list as its own point
@@ -1129,25 +1134,31 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             # parameters bound to one dimension name with different
             # sizes: the point is outside the claim's domain
             return False
-        for a_l, a_rel, a_r in assum:
+        ops = {"<=": lambda x, y: x <= y, ">=": lambda x, y: x >= y,
+               "<": lambda x, y: x < y, ">": lambda x, y: x > y,
+               "==": lambda x, y: values_agree(x, y, *premise_allowance)
+               is True,
+               "!=": lambda x, y: values_differ(x, y, *premise_allowance)}
+
+        def _relation_holds(a_l, a_rel, a_r) -> bool:
             try:
                 env = {**base_env, **premise_words, **_typed(point)}
                 al = eval(compile(a_l, "<a>", "eval"), {"__builtins__": {}}, env)
                 ar = eval(compile(a_r, "<a>", "eval"), {"__builtins__": {}}, env)
             except Exception:
-                return False
-            ops = {"<=": lambda x, y: x <= y, ">=": lambda x, y: x >= y,
-                   "<": lambda x, y: x < y, ">": lambda x, y: x > y,
-                   "==": lambda x, y: values_agree(x, y, *premise_allowance)
-                   is True,
-                   "!=": lambda x, y: values_differ(x, y, *premise_allowance)}
-            if a_rel not in ops:
+                raise _PointRejected from None
+            try:
+                return bool(_premise_op(ops[a_rel], a_rel,
+                                        *premise_allowance)(al, ar))
+            except TypeError:
+                raise _PointRejected from None
+        for a_l, a_rel, a_r in assum:
+            if a_rel not in ops and a_rel != "or":
                 continue
             try:
-                if not _premise_op(ops[a_rel], a_rel,
-                                   *premise_allowance)(al, ar):
+                if not premise_link_holds(a_l, a_rel, a_r, _relation_holds):
                     return False
-            except TypeError:
+            except (_PointRejected, UnreadPremise):
                 return False
         return True
 
