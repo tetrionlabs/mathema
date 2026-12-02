@@ -9854,12 +9854,22 @@ def _listed_result_not_admitted(ctx, fn, facts) -> "Probe | None":
         A falsified `Probe` for a claim no route decided, when at one of
         the missing values it names f returns None or nan, which its
         return annotation does not admit; the other parameters at a
-        point inside their domains. None otherwise.
+        point inside their domains, the point one the claim's premises
+        admit. A method bound to an instance or a class is called
+        without its receiver. None otherwise.
     """
     from .domain import NO_ANNOTATION, _as_domain, named_missing, realise_sentinel
     from .gates import _fmt_point
+    from .symbolic._prove import _call_parameters
+    called = _call_parameters(fn, list(facts.params))
+    assumption = [(a.lhs, a.relation, a.rhs) for a in ctx.assumption or []]
+    bound_funcs = _bound_callables(ctx.cj)
+    admits = _premise_admits(ctx.cj, fn, facts, ctx.cj_domain or {}, bound_funcs,
+                             assumption, called)
+    if admits is None:
+        return None
     for p, bound in (ctx.cj_domain or {}).items():
-        if p not in facts.params:
+        if p not in called:
             continue
         try:
             dom = _as_domain(bound)
@@ -9869,10 +9879,12 @@ def _listed_result_not_admitted(ctx, fn, facts) -> "Probe | None":
             continue
         policy = ctx.missing.get(p, NO_ANNOTATION)
         base = {q: _listed_value_inside((ctx.cj_domain or {}).get(q))
-                for q in facts.params if q != p}
+                for q in called if q != p}
         for sentinel in named_missing(dom, policy):
             for value in realise_sentinel(sentinel, policy.members, policy.absence):
                 point = {**base, p: value}
+                if not admits(point):
+                    continue
                 try:
                     result = _call_by_name(fn, point)
                 except Exception:
@@ -9884,7 +9896,7 @@ def _listed_result_not_admitted(ctx, fn, facts) -> "Probe | None":
                 outcome = _listed_value_judged(fn, facts, p, sentinel, shown, [point])
                 if outcome.wrong is None:
                     continue
-                witness = _fmt_point(point, list(facts.params))
+                witness = _fmt_point(point, called)
                 said = f"at {witness} {outcome.text}"  # :draft
                 return Probe(ctx.cj.name, ctx.statement, "falsified", route="derive",
                              counterexample=witness, note=said, sketch=said,
