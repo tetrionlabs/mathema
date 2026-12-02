@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
 """The cut of an `assuming` conjunct at the arrow that begins a region
 agrees with the regular expression it replaced, and reads a very long
 run of whitespace."""
