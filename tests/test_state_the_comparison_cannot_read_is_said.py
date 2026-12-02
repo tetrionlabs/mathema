@@ -3,21 +3,15 @@
 """Where the comparison cannot read part of a value, the row says so,
 never that nothing changed. An exception is read by its arguments, its
 cause and context and its `__dict__`, and a bytearray subclass by its
-bytes, so a change of either is witnessed; an object that extends a
-type whose state the comparison does not read (a numpy array subclass)
-is compared by what can be read, and when that shows no change the row
-says the comparison could not read the rest."""
+bytes, so a change of either is witnessed."""
 import random
 
-import numpy
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
 
 _STATE = "for x in [0, 1], not is_state_safe(f)"
 _RESULTS = "for x in [0, 1], not is_deterministic(f)"
-_CANNOT = "keeps state the comparison cannot read"
-_NOTHING = ("nothing it holds changed", "the two results did not differ")
 
 _err = ValueError("a")
 
@@ -39,18 +33,6 @@ def writes_into_a_bytearray_subclass(x):
     return x
 
 
-class Array(numpy.ndarray):
-    pass
-
-
-_array = numpy.zeros(3).view(Array)
-
-
-def writes_into_an_array_subclass(x):
-    _array[0] = x + 5
-    return x
-
-
 class Raised(Exception):
     pass
 
@@ -61,10 +43,6 @@ def returns_an_exception_of_a_draw(x):
 
 def returns_an_exception_subclass_of_a_draw(x):
     return Raised(random.random())
-
-
-def returns_an_array_subclass_of_a_draw(x):
-    return numpy.full(2, random.random()).view(Array)
 
 
 def _row(fn, text):
@@ -82,15 +60,3 @@ def test_a_change_the_comparison_reads_is_witnessed(fn, text):
     p = _row(fn, text)
     assert p.verdict == "proven", (p.verdict, p.sketch, p.note)
     assert "proven by a witness" in p.sketch, p.sketch
-
-
-@pytest.mark.parametrize("fn, text", [
-    (writes_into_an_array_subclass, _STATE),
-    (returns_an_array_subclass_of_a_draw, _RESULTS),
-])
-def test_state_left_unread_is_said_and_not_called_unchanged(fn, text):
-    p = _row(fn, text)
-    said = f"{p.sketch} {p.note}"
-    assert p.verdict == "unknown", (p.verdict, p.sketch, p.note)
-    assert _CANNOT in said, said
-    assert not any(words in said for words in _NOTHING), said

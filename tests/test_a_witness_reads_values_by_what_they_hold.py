@@ -30,7 +30,6 @@ import random
 import re
 import sys
 
-import numpy
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
@@ -337,7 +336,6 @@ def test_a_value_over_the_budget_is_unknown_saying_the_budget_was_reached():
 
 # values kept as state the comparison cannot read
 _steps = None
-_objects = numpy.array([1, "a"], dtype=object)
 
 
 def rebinds_to_a_generator(x):
@@ -346,15 +344,9 @@ def rebinds_to_a_generator(x):
     return x
 
 
-def writes_into_an_array_of_objects(x):
-    _objects[0] = x + 5.0
-    return x
-
-
 @pytest.mark.parametrize("fn, why", [
     (rebinds_to_a_generator,
      "a generator object keeps state the comparison cannot read"),
-    (writes_into_an_array_of_objects, "it is a numpy array of objects"),
 ], ids=lambda v: getattr(v, "__name__", None))
 def test_a_value_kept_as_state_the_comparison_cannot_read_is_unknown(fn,
                                                                      why):

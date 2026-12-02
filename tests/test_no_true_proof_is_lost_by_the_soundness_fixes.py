@@ -45,7 +45,7 @@ _EMPTY = "test_is_empty_safe_runs_every_empty_value_the_parameter_admits"
 _STATE = "test_is_state_safe_sees_process_state"
 _HOLD = "test_a_witness_reads_values_by_what_they_hold"
 _NAMES = "test_a_contained_run_names_no_module_or_function"
-_UNREAD = "test_state_the_comparison_cannot_read_is_said"
+_NUMPY = "test_a_numpy_value_keeps_state_the_comparison_cannot_read"
 _ST = "for x in [0, 1], not is_state_safe(f)"
 _ND = "for x in [0, 1], not is_deterministic(f)"
 _MEMBERS = "{" + ", ".join(str(k) for k in range(5000)) + "}"
@@ -549,13 +549,13 @@ EXCEPTIONS = [
     # state the comparison cannot read: a generator, an array of objects
     (_HOLD, "rebinds_to_a_generator", _ST, "proven",
      "(a generator object keeps state the comparison cannot read)"),
-    (_HOLD, "writes_into_an_array_of_objects", _ST, "proven",
+    (_NUMPY, "writes_into_an_array_of_objects", _ST, "proven",
      "(it is a numpy array of objects)"),
     # state a type set up in C that no descriptor reads: a numpy array
     # subclass, compared by its `__dict__` alone
-    (_UNREAD, "writes_into_an_array_subclass", _ST, "proven",
+    (_NUMPY, "writes_into_an_array_subclass", _ST, "proven",
      "(an object keeps state the comparison cannot read)"),
-    (_UNREAD, "returns_an_array_subclass_of_a_draw", _ND, "proven",
+    (_NUMPY, "returns_an_array_subclass_of_a_draw", _ND, "proven",
      "(an object keeps state the comparison cannot read)"),
     # a module name no child can import
     (_NAMES, "appends_under_a_module_set_at_run_time", _ST, "proven",
