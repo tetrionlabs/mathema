@@ -21,6 +21,46 @@ value  what it changed
        admits is run there too and reported on its policy row
 2      the canonical text reading: a missing value named beside an
        interval or a named type stays in the canonical text
+2      the missing argument reading: a call that passes `None` or
+       nan as written is run at that value, or read exactly, never
+       derived as a real number
+2      the listed missing value reading: `is_defined` runs f at each
+       missing value the domain lists
+2      the negation reading: a negated claim is proven only from a
+       disproof whose witness was run
+2      the contained witness: the call that witnesses a negated
+       safety claim is made in a child process
+2      the empty input reading: `is_empty_safe` runs every empty
+       input the parameter admits
+2      the enforced domain reading: `excluded_outside_domain` is
+       proven only for mathema's own wrapper, enforcing no more than
+       the claim's domain
+2      the claim side reading: a failure only the float evaluation
+       of the claim's own side makes is no counterexample
+2      the weakest row reading: a safety gate is no stronger than
+       its weakest row
+2      the unreachable code reading: a write is in unreachable code
+       only under a constant test, or a test of one parameter that
+       nothing binds again against numeric literals
+2      the source reading of a write: where no call is run, a
+       negated `is_state_safe` is proven from a statement the source
+       shows changing state on every call that reaches it; a file
+       opened for writing and an environment item assigned are not
+       such statements
+2      the shown change: a witness is a change shown by comparing
+       what two values hold, described by type and size, never shown
+2      the number reading: a parameter the claim binds to numbers is
+       drawn and derived as a number, whatever marker its annotation
+       carries
+2      the named point reading: an infinite point the claim names,
+       where the function's own guard refuses, falsifies a value
+       claim; a `raises` claim is run there too, and a return or
+       another exception falsifies it
+2      the listed missing value of a value claim: a value claim is
+       run at each missing value its domain lists, and a failure
+       there falsifies it
+2      the let argument: a `let`-bound function passed as an
+       argument is the function itself
 2      the raise reading: a `raises` claim is proven only where the
        path to the raise, the building of the exception, the wrappers
        around the function and the arguments of the claim's call are
@@ -33,6 +73,16 @@ value  what it changed
 2      a claim that states None as a compared side (`f(x) == None`)
        declares the absence, so a None f returns from present inputs
        is the value claimed, whatever its return type says
+2      a sequence parameter the claim fills from an expression over its
+       own variables (`f(c.parts)`) is not drawn, so the sweep decides
+       the claim; a claim with no variable of its own keeps its call
+2      a tuple in a set binding a parameter that takes one value is
+       refused, where it was compared with the function's result
+2      an `assuming` clause reads `and` and `or` as Python does: only
+       a top-level `and` splits it into conjuncts, an `or` holds where
+       any of its parts holds, and a clause whose outermost operator is
+       not a comparison is not read as a relation (`k == 2 or k == 1`
+       is not `k == (2 or k == 1)`)
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could

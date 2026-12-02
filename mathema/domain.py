@@ -300,6 +300,78 @@ def _set_value(s: str, *, in_element: bool = False, on_field: bool = False):
     sentinel = _sentinel_of(s, in_element=in_element, on_field=on_field)
     if sentinel is not None:
         return sentinel
+    found = _tuple_literal(s)  # :draft
+    if found is not None:
+        return found
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        return s[1:-1]
+    if s in ("True", "False"):
+        return s == "True"
+    if _INTEGER_MEMBER.match(s):
+        return int(s)
+    return _bound(s)
+
+
+def _tuple_literal(s: str):
+    """Intent:
+        The value a parenthesised member writes, or None when `s` is not
+        one: `()` is the empty tuple, and a parenthesised list with a
+        top-level comma (`("network",)`, `(1, "a")`) is the tuple of its
+        items, each read by `_tuple_item`. Parentheses around one quoted
+        string with no comma (`("network")`) are that string, as in
+        Python. Anything else in parentheses is left to the numeric
+        reading.
+
+    Raises:
+        ValueError: an item of the tuple is not a value `_tuple_item`
+            reads.
+    """
+    if not (s.startswith("(") and s.endswith(")")) or _closes_early(s):
+        return None
+    inner = s[1:-1].strip()
+    if not inner:
+        return ()
+    items = _split_commas(inner)
+    if len(items) == 1:
+        quoted = len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ('"', "'")
+        return inner[1:-1] if quoted else None
+    if not items[-1].strip():
+        items = items[:-1]
+    if any(not item.strip() for item in items):
+        raise ValueError(f"an empty item in {s!r}")
+    return tuple(_tuple_item(item) for item in items)
+
+
+def _closes_early(s: str) -> bool:
+    """Whether the opening parenthesis of `s` closes before its last
+    character (`(1) + (2)`), quoted text skipped."""
+    masked, _literals = mask_strings(s)
+    depth = 0
+    for i, ch in enumerate(masked):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0 and i != len(masked) - 1:
+                return True
+    return False
+
+
+def _tuple_item(s: str):
+    """Intent:
+        One item of a tuple member: a nested tuple, `None` (the value
+        itself: inside a tuple it stands for no missing input), a quoted
+        string, `True`/`False`, a whole number as an int, else a number.
+
+    Raises:
+        ValueError: `s` is none of those.
+    """
+    s = s.strip()
+    found = _tuple_literal(s)  # :draft
+    if found is not None:
+        return found
+    if s == "None":
+        return None
     if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
         return s[1:-1]
     if s in ("True", "False"):
@@ -1684,6 +1756,42 @@ def _language_piece_contains(value, piece) -> bool:
     return False
 
 
+def _kept_before(v, out: list, seen: set) -> bool:
+    """Intent:
+        Whether `v` equals a member already in `out`, adding it to
+        `seen` when it is hashable. A hashable value is looked up in
+        `seen`, which holds every hashable member of `out`, after a
+        check that no unhashable member of `out` equals it; an
+        unhashable value is compared with each member of `out`.
+    """
+    try:
+        hash(v)
+    except TypeError:
+        return _safe_in(v, out)
+    if v in seen:
+        return True
+    if len(seen) != len(out) and any(
+            _unhashable(m) and _safe_equal(m, v) for m in out):
+        return True
+    seen.add(v)
+    return False
+
+
+def _unhashable(v) -> bool:
+    try:
+        hash(v)
+    except TypeError:
+        return True
+    return False
+
+
+def _safe_equal(a, b) -> bool:
+    try:
+        return bool(a == b)
+    except Exception:
+        return False
+
+
 def _language_members(dom: "Domain", limit: int):
     """Every member of a language domain when each piece is finite
     and the union has at most `limit` members, else `None`; a
@@ -1691,6 +1799,9 @@ def _language_members(dom: "Domain", limit: int):
     is read as infinite, never as a prefix to sweep."""
     from .languages import resolve_language
     out: list = []
+    # the hashable members already kept, so a repeat is found without
+    # comparing against every member before it
+    seen: set = set()
     for piece in dom.pieces:
         if isinstance(piece, frozenset):
             values = [v for v in piece if not isinstance(v, _Sentinel)]
@@ -1701,8 +1812,13 @@ def _language_members(dom: "Domain", limit: int):
             values = list(members)
         else:
             return None
-        for v in values:
-            if not _safe_in(v, out):
+        if len(dom.pieces) == 1:
+            # one language lists each of its members once
+            out = values
+        else:
+            for v in values:
+                if _kept_before(v, out, seen):
+                    continue
                 out.append(v)
         if len(out) > limit:
             return None
@@ -2363,6 +2479,10 @@ def _render_set_member(v, *, ascii_mode: bool, words: bool = False) -> str:
                 and _reads_back(v, "'"):
             return f"'{v}'"
         return f'"{v}"'
+    if isinstance(v, tuple):
+        inner = ", ".join(_render_set_member(m, ascii_mode=ascii_mode, words=words)
+                          for m in v)
+        return f"({inner},)" if len(v) == 1 else f"({inner})"
     return str(v)
 
 
@@ -2630,6 +2750,23 @@ def _json_value(v):
         if v.kind == "absent" and v.member is not None:
             return {"sentinel": v.word, "kind": "absent"}
         return {"sentinel": v.word}
+    if isinstance(v, tuple):
+        return {"tuple": [_tuple_item_json(m) for m in v]}
+    return v
+
+
+def _tuple_item_json(v):
+    """One item of a tuple member as stored: a nested tuple as its own
+    `{"tuple": [...]}`, anything else, `None` included, as itself."""
+    if isinstance(v, tuple):
+        return {"tuple": [_tuple_item_json(m) for m in v]}
+    return v
+
+
+def _tuple_item_from_json(v):
+    """The inverse of `_tuple_item_json`."""
+    if isinstance(v, dict) and "tuple" in v:
+        return tuple(_tuple_item_from_json(m) for m in v["tuple"])
     return v
 
 
@@ -2638,6 +2775,8 @@ def _value_from_json(v):
     sentinel, a stored `null` as absence, and the older
     `__mathema_missing__` as the hole class. A member of absence carries
     `"kind": "absent"`; a `null` without it is the hole member."""
+    if isinstance(v, dict) and "tuple" in v:
+        return _tuple_item_from_json(v)
     if isinstance(v, dict) and "sentinel" in v:
         if v.get("kind") == "absent":
             word = str(v["sentinel"])
@@ -2651,7 +2790,9 @@ def _value_from_json(v):
 
 
 def _json_sort_key(v) -> str:
-    return f"~{v['sentinel']}" if isinstance(v, dict) else str(v)
+    if isinstance(v, dict) and "sentinel" in v:
+        return f"~{v['sentinel']}"
+    return str(v)
 
 
 def domain_bound_to_json(b) -> str | dict:

@@ -53,6 +53,32 @@ class Conjunct:
 
 
 @dataclass(frozen=True)
+class Disjunct:
+    """One premise conjunct joined by `or`: each alternative a tuple of
+    compiled links (`Conjunct` or `Disjunct`) that hold together, and
+    the names every alternative reads."""
+    alternatives: tuple
+    names: frozenset
+
+
+def holds(link, env: dict) -> bool:
+    """Intent:
+        Whether one compiled premise link holds in `env`: a `Conjunct`
+        by its comparison, a `Disjunct` when any alternative has every
+        link holding, tried left to right as Python evaluates `or` and
+        `and`.
+
+    Raises:
+        Whatever evaluating a side raises, unchanged.
+    """
+    if isinstance(link, Disjunct):
+        return any(all(holds(part, env) for part in alternative)
+                   for alternative in link.alternatives)
+    return link.op(eval(link.left, {"__builtins__": {}}, env),
+                   eval(link.right, {"__builtins__": {}}, env))
+
+
+@dataclass(frozen=True)
 class CompiledPremises:
     """Every conjunct of a premise, and the free names (neither a
     parameter nor a known function) the conjuncts read."""
@@ -149,13 +175,27 @@ def _epsilon_as_value(src: str, tolerance: float, kinds) -> str:
     return ast.unparse(ast.fix_missing_locations(tree))
 
 
+def leaf_links(assumption) -> list:
+    """Every plain relation among the premise links `assumption`, the
+    links of each alternative of a link joined by `or` included."""
+    out: list = []
+    for acj in assumption or ():
+        if acj.relation == "or":
+            for alternative in acj.disjuncts:
+                out += leaf_links(alternative)
+        else:
+            out.append(acj)
+    return out
+
+
 def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
     """Intent:
         The conjuncts of `assumption` (the parsed `assuming` clause of
         `cj`) compiled over the parameters `kinds` and the bound
         function letters `extra`: `==` and `!=` compare within the
         claim's tolerance, every relation applies element by element
-        to vectors and matrices.
+        to vectors and matrices. A conjunct joined by `or` (relation
+        `"or"`) compiles to a `Disjunct` of its alternatives.
 
     Raises:
         InvalidConjecture: a conjunct is not an expression the probe
@@ -169,7 +209,7 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
     from .probing import _close, values_differ
     if isinstance(cj.tolerance, ToleranceKind):
         # a premise compares within the claim's tolerance as one number
-        for acj in assumption:
+        for acj in leaf_links(assumption):
             if acj.relation in ("==", "!=") or (
                     (_names(acj.lhs) | _names(acj.rhs or ""))
                     & (_EPSILON_NAMES - set(kinds))):
@@ -182,9 +222,15 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
                         f"declare a bare number") from None
     tol = cj.tolerance if cj.tolerance is not None else DEFAULT_TOLERANCE
     rel = _declared_rel_tol(cj)
-    conjuncts: list = []
     aux: set = set()
-    for acj in assumption:
+
+    def compiled(acj):
+        if acj.relation == "or":
+            alternatives = tuple(tuple(compiled(link) for link in alternative)
+                                 for alternative in acj.disjuncts)
+            return Disjunct(alternatives, frozenset().union(
+                *(link.names for alternative in alternatives
+                  for link in alternative)))
         lhs = _epsilon_as_value(acj.lhs, tol, kinds)
         rhs = _epsilon_as_value(acj.rhs, tol, kinds)
         code_l, aux_l = _validate(lhs, set(kinds), extra)
@@ -196,11 +242,12 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
                   "!=": lambda a, b, t=tol, r=rel:
                       values_differ(a, b, tolerance=t, rel_tol=r),
                   }[acj.relation]
-        conjuncts.append(Conjunct(
+        aux.update(aux_l | aux_r)
+        return Conjunct(
             code_l, code_r, _premise_op(scalar, acj.relation, tol, rel),
-            _names(acj.lhs) | _names(acj.rhs)))
-        aux |= aux_l | aux_r
-    return CompiledPremises(tuple(conjuncts), frozenset(aux))
+            _names(acj.lhs) | _names(acj.rhs))
+    conjuncts = tuple(compiled(acj) for acj in assumption)
+    return CompiledPremises(conjuncts, frozenset(aux))
 
 
 def admits(compiled: CompiledPremises, env: dict,
@@ -210,10 +257,8 @@ def admits(compiled: CompiledPremises, env: dict,
     evaluation error is a rejection. `env` carries the parameters, the
     function vocabulary and the exact premise words."""
     try:
-        return all(
-            c.op(eval(c.left, {"__builtins__": {}}, env),
-                 eval(c.right, {"__builtins__": {}}, env))
-            for c in compiled.conjuncts if not (c.names & ignore))
+        return all(holds(c, env) for c in compiled.conjuncts
+                   if not (c.names & ignore))
     except Exception:
         return False
 
