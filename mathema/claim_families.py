@@ -2512,6 +2512,16 @@ def _str_or_none(annotation) -> bool:
 _REFUSALS_SHOWN = 6
 
 
+def _rerun(minimal, run, value, outcome):
+    """Intent:
+        A shrunk witness and what it did: `minimal` with what `run`
+        reports for it when run again, or, when that run shows no
+        failure, the unshrunk `value` with its own `outcome`.
+    """
+    again = run(minimal)
+    return (minimal, again) if again is not None else (value, outcome)
+
+
 def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
                            trials: int):
     """Empirical half of is_language_defined[s]: feed the target
@@ -2665,7 +2675,8 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
                 value, lambda s: (failed_in_language(args, s, side) is not None
                                   and bool(domain_contains(s, bound)) == inside_now),
                 bound)
-            did = failed_in_language(args, minimal, side) or did
+            minimal, did = _rerun(minimal, lambda s: failed_in_language(args, s, side),
+                                  value, did)
             if inside_now:
                 return (f"{target} = {_witness_value(minimal)} (inside {names}) "
                         f"{did}, where a member of the language its domain "
@@ -2676,13 +2687,15 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
             return (f"{target} = {_witness_value(minimal)} (outside {names}) "
                     f"{did}, where a non-member is refused ({expected})")
         if answers and side == "inside":
-            if unanswered(args, value) is None:
+            did = unanswered(args, value)
+            if did is None:
                 return True
             minimal = _shrink_in_language(
                 value, lambda s: (unanswered(args, s) is not None
                                   and bool(domain_contains(s, bound))), bound)
+            minimal, did = _rerun(minimal, lambda s: unanswered(args, s), value, did)
             return (f"{target} = {_witness_value(minimal)} (inside {names}) "
-                    f"{unanswered(args, minimal)}, not the defined answer the "
+                    f"{did}, not the defined answer the "
                     f"language declares ({_declared_text(answers)})")
         exc = crash_on(args, value)
         if exc is None:
@@ -2697,13 +2710,16 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
                 return None
             if side is not None:
                 inside_now = side == "inside"
-                value = _shrink_in_language(
-                    value, lambda s: (crash_on(args, s) is not None
+                minimal = _shrink_in_language(
+                    value, lambda s: (crash_on(args, s) == exc
                                       and bool(domain_contains(s, bound)) == inside_now),
                     bound)
+                value, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
                 shown = f"{_witness_value(value)} ({side} {names})"
             elif members is None:
-                shown = repr(shrink(value, lambda s: crash_on(args, s) is not None))
+                minimal = shrink(value, lambda s: crash_on(args, s) == exc)
+                value, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
+                shown = repr(value)
             else:
                 shown = repr(value)
             unreadable["said"] = (
@@ -2715,16 +2731,18 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
             return (f"{target} = {value!r}, a member of its set, raised {exc}, "
                     f"an unguarded crash, not a declared rejection")
         if side is None:
-            minimal = shrink(value, lambda s: crash_on(args, s) is not None)
+            minimal = shrink(value, lambda s: crash_on(args, s) == exc)
+            minimal, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
             return (f"{target} = {minimal!r} raised {exc} on arbitrary input, "
                     f"an unguarded crash, not a declared rejection")
         inside = side == "inside"
 
         def still_fails(s):
-            return (crash_on(args, s) is not None
+            return (crash_on(args, s) == exc
                     and bool(domain_contains(s, bound)) == inside)
 
         minimal = _shrink_in_language(value, still_fails, bound)
+        minimal, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
         return (f"{target} = {_witness_value(minimal)} ({side} {names}) raised {exc} on "
                 f"arbitrary input, an unguarded crash, not a declared "
                 f"rejection")
@@ -2750,6 +2768,50 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
     return verdict, checked, cx
 
 
+def _type_guard_raise_lines(fn, facts, param: str) -> frozenset:
+    """Intent:
+        The file lines of the `raise` statements inside an `if` whose
+        test reads `param`'s type (`isinstance(param, ...)` or
+        `type(param)`), the raises a type guard on `param` makes. Empty
+        when `fn` has no code object or no source tree.
+    """
+    import ast as _ast
+
+    from ._math_vocab import _call_name
+    code = getattr(_families._owner(fn), "__code__", None)
+    if code is None or facts.tree is None:
+        return frozenset()
+
+    def reads_type(test) -> bool:
+        return any(isinstance(n, _ast.Call)
+                   and _call_name(n) in ("isinstance", "type")
+                   and bool(n.args) and isinstance(n.args[0], _ast.Name)
+                   and n.args[0].id == param
+                   for n in _ast.walk(test))
+    lines = set()
+    for node in _ast.walk(facts.tree):
+        if isinstance(node, _ast.If) and reads_type(node.test):
+            for stmt in node.body:
+                for sub in _ast.walk(stmt):
+                    if isinstance(sub, _ast.Raise):
+                        lines.add(code.co_firstlineno + sub.lineno - 1)
+    return frozenset(lines)
+
+
+def _raised_at(exc: BaseException, fn) -> "int | None":
+    """Intent:
+        The file line of `fn`'s own frame that `exc` was raised from,
+        when the innermost frame of its traceback is `fn`'s; else None.
+    """
+    code = getattr(_families._owner(fn), "__code__", None)
+    tb = exc.__traceback__
+    if tb is None or code is None:
+        return None
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return tb.tb_lineno if tb.tb_frame.f_code is code else None
+
+
 def _is_representation_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
                                    relation: str, domain: dict | None = None,
                                    tolerance: float | None = None):
@@ -2762,7 +2824,9 @@ def _is_representation_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
         rejecting bool; isinstance(x, int) alone lets True through,
         so the bool rejection must be explicit). Disproven, with a
         corroborating real call as witness, when a recognized guard
-        raises on a spelling the policy admits. Everything else is
+        raises on a spelling the policy admits: a call's raise counts
+        only when it comes from a `raise` of that guard, whose line the
+        witness names. Everything else is
         undecided (None): the cross-spelling probe settles it.
 
     Notes:
@@ -2810,20 +2874,24 @@ def _is_representation_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
             values = _spelling_values(bounds) or [1]
             caster = int if spelling == "int" else float
             corroborating_rng = random.Random(0)
+            guard_lines = _type_guard_raise_lines(fn, facts, param)
             for v in values:
                 args = _synth_other_params(fn, facts, param, domain,
                                            corroborating_rng)
                 try:
                     _call_with_target(fn, facts, param, args, caster(v))
                 except Exception as exc:
+                    line = _raised_at(exc, fn)
+                    if line not in guard_lines:
+                        continue
                     return ProofResult(
                         "disproven",
                         sketch=f"the declared domain admits the {spelling} "
                                f"spelling of {param} but a raising type "
                                f"guard rejects it",
                         counterexample=f"{param} = {caster(v)!r} raised "
-                                       f"{type(exc).__name__} by explicit "
-                                       f"type guard",
+                                       f"{type(exc).__name__} at the type "
+                                       f"guard on line {line}",
                         meta={"mathema.witness_executed": True})
             return None   # structure says rejected, runtime disagrees
     return None
@@ -5732,6 +5800,17 @@ def _structured_draws(fn, facts, cj, domain: dict):
 _OWN_KIND_DRAWS = frozenset({"int", "bool", "string", "complex", "dict"})
 
 
+def _executed_meta(executed: bool) -> tuple:
+    """Intent:
+        The trailing meta a probe's falsification carries: a mapping
+        holding `mathema.witness_executed` inside a check
+        (`families._checking`) when the run at its witness executed
+        what the claim names, else nothing.
+    """
+    return (({"mathema.witness_executed": True},)
+            if executed and _families._IN_CHECK.get() else ())
+
+
 def _matrix_output_probe(prop):
     """The output/expression check: per trial synthesize every
     parameter (with its shape, structure markers and structure
@@ -5741,7 +5820,10 @@ def _matrix_output_probe(prop):
     the claim namespace every probe shares, and test the resulting
     value for the property. A raise from `f` at such a point is no
     value and falsifies, the exception named; a raise from the
-    expression around it is a broken sample. Holds when every
+    expression around it is a broken sample. A falsification carries
+    `mathema.witness_executed` (`_executed_meta`) when its witness came
+    from a call of `f`, or from the expression evaluated whole when it
+    names no `f`. Holds when every
     evaluable value has the property, falsifies with the witnessing
     arguments when one does not, skips when the property could not be
     decided on any value (a spectral check with no numpy, or no point
@@ -5770,6 +5852,9 @@ def _matrix_output_probe(prop):
         read = {n.id for n in _ast.walk(_ast.parse(cj.lhs, mode="eval"))
                 if isinstance(n, _ast.Name)}
         shown = tuple(p for p in facts.params if p in read) or tuple(facts.params)
+        names_f = any(isinstance(n, _ast.Call) and isinstance(n.func, _ast.Name)
+                      and n.func.id == "f"
+                      for n in _ast.walk(_ast.parse(cj.lhs, mode="eval")))
         checked = 0
         not_a_number = None
         complex_matrix = None
@@ -5779,8 +5864,10 @@ def _matrix_output_probe(prop):
                 continue
             witness = _fmt(tuple(point[p] for p in shown), shown)
             raised: list = []
+            calls: list = []
             try:
-                value = _eval_matrix_expr(code, point, fn, raised=raised)
+                value = _eval_matrix_expr(code, point, fn, raised=raised,
+                                          calls=calls)
             except PremiseRejected:
                 continue
             except Exception:
@@ -5790,7 +5877,8 @@ def _matrix_output_probe(prop):
                     checked += 1
                     return ("falsified", checked,
                             f"{witness}: f raised "
-                            f"{exception_name(raised[0])}, no value", None)
+                            f"{exception_name(raised[0])}, no value",
+                            None) + _executed_meta(True)
                 continue
             if prop.level != "finite" and holds_complex(value):
                 # the structural families read real matrices only
@@ -5809,7 +5897,8 @@ def _matrix_output_probe(prop):
             if got is not True:
                 return ("falsified", checked,
                         f"{witness}: result is not "
-                        f"{prop.name[3:]}", None)
+                        f"{prop.name[3:]}",
+                        None) + _executed_meta(bool(calls) or not names_f)
         if not_a_number is not None:
             return ("unknown", checked, not_a_number, None)
         if complex_matrix is not None:
@@ -5856,24 +5945,28 @@ def _matrix_guard_probe(prop):
     return probe
 
 
-def _eval_matrix_expr(code, env: dict, fn, raised: "list | None" = None):
+def _eval_matrix_expr(code, env: dict, fn, raised: "list | None" = None,
+                      calls: "list | None" = None):
     """Evaluate a claim expression (compiled) over drawn values in the
     one namespace every probe of a claim shares
     (`_linalg_eval.FUNCTIONS`): vectors and matrices are numpy arrays,
     `f(...)` calls the real function with its own runtime types, and
     the value comes back as plain lists, the form the matrix property
     checks read. Each exception `f` itself raises is appended to
-    `raised` when given."""
+    `raised` when given, and each call of `f` to `calls`."""
     from . import _linalg_eval as lae
     call = lae.law_callable(fn)
-    if raised is not None:
+    if raised is not None or calls is not None:
         inner = call
 
         def call(*args, **kwargs):
+            if calls is not None:
+                calls.append(args)
             try:
                 return inner(*args, **kwargs)
             except Exception as exc:
-                raised.append(exc)
+                if raised is not None:
+                    raised.append(exc)
                 raise
     from ._exact_side import F_CALL
     # a parameter named f in `env` takes the name f; the call reaches
@@ -5898,14 +5991,14 @@ class MatrixPropertyFamily:
         return _matrix_property(base) is not None
 
     def routes(self) -> dict:
-        return {"probe:algorithmic": _runs_the_function(self._probe)}
+        return {"probe:algorithmic": self._probe}
 
     def _probe(self, fn, facts, cj, domain, rng, trials):
         prop = _matrix_property(cj.relation)
         if prop is None:
             return None
         bare = cj.lhs.strip() in facts.params
-        inner = (_matrix_guard_probe(prop) if bare
+        inner = (_runs_the_function(_matrix_guard_probe(prop)) if bare
                  else _matrix_output_probe(prop))
         return inner(fn, facts, cj, domain, rng, trials)
 
