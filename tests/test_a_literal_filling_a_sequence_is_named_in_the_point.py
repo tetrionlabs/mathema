@@ -27,3 +27,17 @@ def test_the_note_names_the_literal_the_point_is():
     assert p.verdict == "proven", (p.verdict, p.route, p.note)
     assert "(xs = [1.0])" in (p.note or ""), p.note
     assert "root_two_squared_plus()" not in (p.note or ""), p.note
+
+
+def total_plus(xs: list, k: int) -> int:
+    i = 0
+    while i < 1:
+        i += 1
+    return k + sum(xs)
+
+
+def test_a_falsified_call_with_variables_names_its_literal_argument():
+    (p,) = check_conjectures(total_plus, [claim("for k in {1, 2}, f([1, 2], k) == k + 4")])
+    assert p.verdict == "falsified", (p.verdict, p.route, p.note)
+    assert "xs = [1, 2]" in (p.counterexample or ""), p.counterexample
+    assert "k = 1" in (p.counterexample or ""), p.counterexample
