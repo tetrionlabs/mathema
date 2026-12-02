@@ -6160,7 +6160,7 @@ def _in_declared_order(rows: list, faulted: list, claims: list) -> list:
         language's or package's raise kept from a verdict keeps its
         place.
     """
-    first = {}
+    first: dict = {}
     for i, c in enumerate(claims):
         first.setdefault(c.name, i)
     index = {id(c): i for i, c in enumerate(claims)}

@@ -206,7 +206,7 @@ def _distributions() -> dict:
     """The installed distributions providing each top-level module."""
     from importlib.metadata import packages_distributions
     try:
-        return packages_distributions()
+        return dict(packages_distributions())
     except Exception:
         return {}
 
@@ -302,7 +302,7 @@ def _distribution_with_file(module: str, names) -> "str | None":
     for name in names:
         try:
             dist = distribution(name)
-            if any(os.path.realpath(dist.locate_file(f)) == path
+            if any(os.path.realpath(str(dist.locate_file(f))) == path
                    for f in dist.files or ()):
                 return name
         except Exception:
