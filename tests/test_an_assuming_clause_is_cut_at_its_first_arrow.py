@@ -44,7 +44,7 @@ def test_it_agrees_with_the_original_expression_on_generated_texts():
     ("a \t\n --> b", "a"),
     ("--> b", ""),
     ("   => b", ""),
-    ("a -- > b", "a -- > b"),
+    ("a " + "-" * 2 + " > b", "a " + "-" * 2 + " > b"),
     ("a = > b", "a = > b"),
     ("a\n--> b", "a"),
 ])
