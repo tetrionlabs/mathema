@@ -146,3 +146,85 @@ def test_a_relation_is_not_read_out_of_an_or():
     from mathema.conjecture import _parse_assuming_links, _parse_assuming_relation
     assert _parse_assuming_relation("k == 2 or k == 1") is None
     assert _parse_assuming_links("k == 2 or k == 1") is None
+
+
+def mean(xs: list[float]) -> float:
+    return sum(xs) / len(xs)
+
+
+def shifted_mean(xs: list[float], k: float) -> float:
+    return sum(xs) / len(xs) + k
+
+
+@pytest.mark.parametrize("premise", [
+    "len(xs) >= 1 or len(xs) >= 2",
+    "len(xs) >= 2 or len(xs) == 1",
+])
+def test_an_or_premise_that_excludes_the_empty_list_owes_no_empty_input_line(
+        premise):
+    rows = check_conjectures(mean, [claim(
+        f"for xs in [-5, 5]^n, assuming {premise}, f(xs) <= 5")],
+        float_companions=True)
+    assert all(p.verdict != "falsified" for p in rows), \
+        [(p.name, p.verdict, p.counterexample) for p in rows]
+    assert not any(p.name.startswith("is_empty_safe") for p in rows), \
+        [p.name for p in rows]
+
+
+@pytest.mark.parametrize("premise", [
+    "k > 9.9 or k < -9.9",
+    "len(xs) > 0 and k > 9.9 or len(xs) > 1",
+    "(len(xs) > 0 or len(xs) > 1) and k > 0",
+])
+def test_the_empty_input_line_draws_its_point_inside_an_or_premise(premise):
+    import re
+    rows = check_conjectures(shifted_mean, [claim(
+        f"for xs in [-5, 5]^n, k in [-10, 10], assuming {premise}, "
+        f"f(xs, k) <= 100")], float_companions=True)
+    for p in rows:
+        if p.verdict != "falsified":
+            continue
+        k = float(re.search(r"k = (-?[0-9.e+-]+)", p.counterexample).group(1))
+        xs = [] if "xs = []" in p.counterexample else [0.0, 0.0]
+        assert eval(premise, {"len": len}, {"xs": xs, "k": k}), \
+            (p.name, p.counterexample)
+
+
+@pytest.mark.parametrize("text, parts", [
+    ("(a == 1)and b == 2", ["(a == 1)", "b == 2"]),
+    ("a == 1 and(b == 2)", ["a == 1", "(b == 2)"]),
+])
+def test_a_conjunction_splits_wherever_python_reads_its_and(text, parts):
+    from mathema.conjecture import _split_top_and
+    assert _split_top_and(text) == parts
+
+
+def test_a_premise_without_spaces_round_its_and_is_read():
+    p = check_conjectures(is_two, [claim(
+        "for k in {1, 2, 3}, assuming (k >= 2)and k <= 2, f(k) == True")])[0]
+    assert p.verdict in ("proven", "holds"), (p.verdict, p.note)
+
+
+def test_an_or_beside_approximate_equality_is_refused_naming_it():
+    p = check_conjectures(magnitude, [claim(
+        "for x in [-2, 2], assuming x ~= 1 or x > 1.5, f(x) > 0.5")])[0]
+    assert p.verdict == "skipped:misspecified", (p.verdict, p.note)
+    assert "~=" in (p.note or "") and "joins something else" not in p.note, \
+        p.note
+
+
+def test_the_parts_of_an_or_are_read_once_per_text(monkeypatch):
+    import mathema.conjecture as conjecture
+    calls = []
+    real = conjecture._parse_assuming_disjunction
+
+    def counting(text):
+        calls.append(text)
+        return real(text)
+    monkeypatch.setattr(conjecture, "_parse_assuming_disjunction", counting)
+    text = "k == 2 or k == 7 and k > 0"
+    for k in range(20):
+        conjecture.premise_link_holds(
+            text, "or", "",
+            lambda lhs, rel, rhs, k=k: eval(f"{lhs} {rel} {rhs}", {}, {"k": k}))
+    assert len(calls) <= 1, len(calls)
