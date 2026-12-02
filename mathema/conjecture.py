@@ -10252,17 +10252,21 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
     from ._missing_words import value_shown
     from .domain import _sentinel_word
     from .gates import _fmt_point
+    from .symbolic._prove import _call_parameters
+    # a method bound to an instance or a class holds its receiver, so the
+    # call fills the parameters after it
+    called = _call_parameters(fn, list(facts.params))
     raises = ctx.cj.relation == "raises"
     expected = _resolve_exception_type(ctx.cj.rhs, fn) if raises and ctx.cj.rhs else None
     left_out: dict = {}
     notes: list = []
     lowered = False
     for p, values in listed.items():
-        if p not in facts.params:
+        if p not in called:
             continue
         base = {q: _listed_value_inside((cj_domain or {}).get(q))
-                for q in facts.params if q != p}
-        others = [q for q in facts.params if q != p]
+                for q in called if q != p}
+        others = [q for q in called if q != p]
         grid = _raises_grid(others, cj_domain, listed) if raises else None
         for sentinel, value in values:
             shown = _fmt_point({p: value}, [p])
@@ -10297,7 +10301,7 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
                         result = _call_by_name(fn, point)
                     except Exception as exc:
                         raised = exc
-                witness = _fmt_point(point, list(facts.params))
+                witness = _fmt_point(point, called)
                 # :draft
                 said = (f"at {witness} f returned {value_shown(result)} instead of "
                         f"raising {ctx.cj.rhs}" if raised is None else
@@ -10314,7 +10318,7 @@ def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
                 result = _call_by_name(fn, point)
             except Exception as exc:
                 raised, result = exc, None
-            witness = _fmt_point(point, list(facts.params))
+            witness = _fmt_point(point, called)
             if raised is None and (result is None or (
                     isinstance(result, float) and result != result)):
                 outcome = _listed_value_judged(fn, facts, p, sentinel, shown, [point])
