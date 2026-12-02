@@ -709,7 +709,12 @@ _WARNED: set = set()
 _LOAD_FAILED: dict = {}
 
 
-def _discovered_external(warn: bool = True) -> dict[str, ClaimFamily]:
+#: set while a check loads every family up front, which reports a failed
+#: load as one error instead of warning about it
+_LOADING_FOR_CHECK = contextvars.ContextVar("_LOADING_FOR_CHECK", default=False)
+
+
+def _discovered_external() -> dict[str, ClaimFamily]:
     """Intent:
         Every external family that loads, by entry-point name. An entry
         point is loaded on the first call that needs it and kept once it
@@ -717,8 +722,11 @@ def _discovered_external(warn: bool = True) -> dict[str, ClaimFamily]:
         warning (once per entry point) and tried again on the next, so a
         family that could not import yet, because the module importing
         it was still being imported, is read as soon as it can be.
-        Without `warn`, a failed load is recorded and not warned about.
+        While a check loads every family up front
+        (`_LOADING_FOR_CHECK`), a failed load is recorded and not warned
+        about.
     """
+    warn = not _LOADING_FOR_CHECK.get()
     for ep in _entry_points():
         if ep.name in _LOADED:
             continue
@@ -778,7 +786,11 @@ def _require_every_family() -> None:
             package, the entry point, the exception and its message,
             and how to resolve it.
     """
-    _discovered_external(warn=False)
+    token = _LOADING_FOR_CHECK.set(True)
+    try:
+        _discovered_external()
+    finally:
+        _LOADING_FOR_CHECK.reset(token)
     failed = sorted((name, held) for name, held in _LOAD_FAILED.items()
                     if name not in _REGISTRY)
     if not failed:
