@@ -2528,8 +2528,8 @@ def _empty_values(fn, facts, target: str, cj=None) -> list:
         annotation, a tuple, an abstract `Sequence`, `Collection`,
         `Iterable`, `Any`) admits the empty tuple; a member of a union
         or an optional's inner type that is `str`, `bytes`,
-        `bytearray`, `dict`, `set` or `frozenset` admits that type's
-        empty value.
+        `bytearray`, `dict`, `set`, `frozenset` or `range` admits that
+        type's empty value.
     """
     import collections.abc as _abc
     import re
@@ -2554,11 +2554,12 @@ def _empty_values(fn, facts, target: str, cj=None) -> list:
               bytearray: (bytearray(), "bytearray() (an empty bytearray)"),
               dict: ({}, "{} (an empty dict)"),
               set: (set(), "set() (an empty set)"),
-              frozenset: (frozenset(), "frozenset() (an empty frozenset)")}
+              frozenset: (frozenset(), "frozenset() (an empty frozenset)"),
+              range: (range(0), "range(0, 0) (an empty range)")}
     by_word = {"tuple": tuple, "Tuple": tuple, "str": str, "bytes": bytes,
                "bytearray": bytearray, "dict": dict, "Dict": dict,
                "set": set, "Set": set, "frozenset": frozenset,
-               "FrozenSet": frozenset}
+               "FrozenSet": frozenset, "range": range}
     admitted: list = []
 
     def admit(kind) -> None:
