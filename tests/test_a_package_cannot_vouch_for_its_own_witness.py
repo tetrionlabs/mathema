@@ -91,6 +91,8 @@ def dot(a: list, b: list) -> float:
 
 
 def test_a_package_replacing_a_sequence_family_is_corroborated_by_a_run(register):
+    pytest.importorskip("numpy")
+
     def derive(fn, facts, lhs, rhs, rel, domain=None, tolerance=None, **kw):
         return ProofResult("disproven", sketch="the stand-in says it fails",
                            counterexample="a = [1.0], b = [1.0]: 1.0 != 2.0",
