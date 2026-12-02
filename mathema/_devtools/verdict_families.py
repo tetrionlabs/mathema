@@ -11,10 +11,11 @@ function, a claim about it, and tags. For each case this module
    the claim's own domain, without asking mathema anything;
 2. runs `check_conjectures` on the case in one tree and judges the row
    against that ground truth: a `proven` row whose claim fails at a
-   point is WRONG, and a `falsified` row whose printed witness does not
-   fail when called is WRONG;
+   point is contradicted by a call, and so is a `falsified` row whose
+   printed witness does not fail when called;
 3. compares two trees (a base and a head checkout of `mathema/`) and
-   sorts each row into unchanged, fixed, lost, newly wrong and the like;
+   sorts each row into unchanged, agrees now, lost, newly contradicted
+   and the like;
 4. searches each row of a marked case for a planted marker value.
 
 A ground truth is only ever "true at every point tried". It can refute
@@ -30,7 +31,11 @@ their own module, and `observe_calls` restores those values afterwards.
 
 The second form runs every case in a child interpreter with the base
 tree first on the path, and again with this tree, and prints the rows
-that moved. Budgets are counts: points per claim, cases per family.
+that moved. `--record PATH` writes each case's verdict and status as an
+expectations document; `--expected PATH` (or the environment variable
+`MATHEMA_FAMILY_EXPECTED`) names one to compare with, and prints each
+case whose verdict now says less than it did. With neither, verdicts are
+judged against calls only. Budgets are counts: points per claim, cases per family.
 """
 from __future__ import annotations
 
@@ -74,24 +79,24 @@ DECISIVE = ("proven", "falsified")
 UNDECIDED_VERDICTS = ("unknown", "skipped", "crash")
 
 # Judgement statuses.
-RIGHT = "right"
-WRONG = "WRONG"
+AGREES = "agrees"
+CONTRADICTED = "contradicted"
 UNDECIDED = "undecided"
 UNCONFIRMED = "unconfirmed"
-CONTRADICTED = "contradicted holds"
-LEAK = "LEAK"
+CONTRADICTED_HOLDS = "contradicted holds"
+MARKER_SHOWN = "marker shown"
 CRASH = "crash"
 NOT_RUN = "not run"
 
 # Comparison classes.
 UNCHANGED = "unchanged"
-FIXED = "fixed"
+AGREES_NOW = "agrees now"
 LOST = "lost"
-NEWLY_WRONG = "newly wrong"
-STILL_WRONG = "still wrong"
+NEWLY_CONTRADICTED = "newly contradicted"
+STILL_CONTRADICTED = "still contradicted"
 GAINED = "gained"
 MOVED = "moved"
-CLASSES = (UNCHANGED, FIXED, LOST, NEWLY_WRONG, STILL_WRONG, GAINED, MOVED)
+CLASSES = (UNCHANGED, AGREES_NOW, LOST, NEWLY_CONTRADICTED, STILL_CONTRADICTED, GAINED, MOVED)
 
 
 class CannotEvaluate(Exception):
@@ -109,7 +114,7 @@ class Case:
     `function` is `module:name`. `truth` is the claim's truth when it is
     known by construction (None otherwise). `rule` names a reading that
     `mathema/_rules.py` must list for the case to run on a tree; `issue`
-    names an open issue the case reproduces. `marker` marks a case whose
+    names the tracker issue the case belongs to. `marker` marks a case whose
     function writes the planted marker somewhere, so its row is searched.
     `rule_if_false` says the rule is needed only where the claim is
     false, which the ground truth decides.
@@ -1144,8 +1149,10 @@ class Judgement:
     texts: dict = field(default_factory=dict)
 
     @property
-    def wrong(self) -> bool:
-        return self.status in (WRONG, LEAK)
+    def disagrees(self) -> bool:
+        """Whether a call contradicts the verdict or the row shows the
+        planted marker."""
+        return self.status in (CONTRADICTED, MARKER_SHOWN)
 
 
 def known_truth(case: Case, ground: GroundTruth) -> "bool | None":
@@ -1163,9 +1170,9 @@ def known_truth(case: Case, ground: GroundTruth) -> "bool | None":
 def judge(case: Case, outcome: Outcome, ground: GroundTruth) -> Judgement:
     """Intent:
         Compare one tree's verdict with the ground truth: a `proven`
-        verdict on a false claim is WRONG, a `falsified` verdict whose
-        printed witness does not fail when called is WRONG, and a planted
-        marker shown anywhere in the row is a LEAK.
+        verdict on a false claim is contradicted, as is a `falsified`
+        verdict whose printed witness does not fail when called; a
+        planted marker shown anywhere in the row is `marker shown`.
     """
     truth = known_truth(case, ground)
     texts = {"counterexample": outcome.counterexample, "sketch": outcome.sketch, "note": outcome.note}
@@ -1179,11 +1186,11 @@ def judge(case: Case, outcome: Outcome, ground: GroundTruth) -> Judgement:
     if outcome.verdict == "crash":
         return made(CRASH, f"check_conjectures raised {outcome.note}")
     if outcome.marker_hits:
-        return made(LEAK, "the planted marker shows in " + "; ".join(outcome.marker_hits))
+        return made(MARKER_SHOWN, "the planted marker shows in " + "; ".join(outcome.marker_hits))
     if outcome.verdict == "proven":
         if truth is False:
-            return made(WRONG, f"proven, but {ground.text() if ground.known is False else 'false by construction'}")
-        return made(RIGHT, "proven, and no call refutes it")
+            return made(CONTRADICTED, f"proven, but {ground.text() if ground.known is False else 'false by construction'}")
+        return made(AGREES, "proven, and no call refutes it")
     if outcome.verdict == "falsified":
         names = []
         try:
@@ -1194,39 +1201,40 @@ def judge(case: Case, outcome: Outcome, ground: GroundTruth) -> Judgement:
         if point is not None:
             fails = witness_fails(case, point)
             if fails is False:
-                return made(WRONG, f"falsified, but the witness {point!r} does not fail when called")
+                return made(CONTRADICTED, f"falsified, but the witness {point!r} does not fail when called")
             if fails is True:
-                return made(RIGHT, "falsified, and the witness fails when called")
+                return made(AGREES, "falsified, and the witness fails when called")
         if truth is True:
-            return made(WRONG, "falsified, but the claim is true"
+            return made(CONTRADICTED, "falsified, but the claim is true"
                         + (f" ({ground.text()})" if ground.known else " by construction"))
         if truth is False:
-            return made(RIGHT, "falsified, and the claim is false")
+            return made(AGREES, "falsified, and the claim is false")
         return made(UNCONFIRMED, "falsified, and the witness could not be replayed")
     if outcome.verdict == "holds" and truth is False:
-        return made(CONTRADICTED, f"holds, but {ground.text() if ground.known is False else 'false by construction'}")
+        return made(CONTRADICTED_HOLDS, f"holds, but {ground.text() if ground.known is False else 'false by construction'}")
     return made(UNDECIDED, outcome.verdict + (f": {outcome.note[:160]}" if outcome.note else ""))
 
 
-def classify(base_verdict: str, base_wrong: bool, head_verdict: str, head_wrong: bool,
+def classify(base_verdict: str, base_contradicted: bool, head_verdict: str, head_contradicted: bool,
              truth: "bool | None") -> str:
     """Intent:
         The class of one row of a base-against-head table:
-        `fixed` (wrong on base, not on head), `newly wrong` (wrong on
-        head, not on base), `unchanged` (the same verdict), `still wrong`
-        (wrong on both, verdicts differ), `lost` (a proof of a claim not
+        `agrees now` (contradicted on base, not on head), `newly
+        contradicted` (contradicted on head, not on base), `unchanged` (the
+        same verdict), `still contradicted` (contradicted on both, verdicts
+        differ), `lost` (a proof of a claim not
         known false, or a falsification of a claim not known true, that
         head no longer gives), `gained` (head decisive, or `holds`
-        where base was undecided, neither wrong), `moved` (anything else).
+        where base was undecided, neither contradicted), `moved` (anything else).
     """
-    if base_wrong and not head_wrong:
-        return FIXED
-    if head_wrong and not base_wrong:
-        return NEWLY_WRONG
+    if base_contradicted and not head_contradicted:
+        return AGREES_NOW
+    if head_contradicted and not base_contradicted:
+        return NEWLY_CONTRADICTED
     if base_verdict == head_verdict:
         return UNCHANGED
-    if base_wrong and head_wrong:
-        return STILL_WRONG
+    if base_contradicted and head_contradicted:
+        return STILL_CONTRADICTED
     if base_verdict == "proven" and truth is not False:
         return LOST
     if base_verdict == "falsified" and truth is not True:
@@ -1243,6 +1251,40 @@ def weaker(recorded: str, found: str) -> bool:
     if recorded in DECISIVE:
         return found != recorded
     return recorded == "holds" and found in UNDECIDED_VERDICTS
+
+
+EXPECTED_ENV = "MATHEMA_FAMILY_EXPECTED"  # :draft the environment variable naming an expectations document
+
+
+def expected_path(given: "str | None", environ: "typing.Mapping[str, str]") -> "Path | None":
+    """The expectations document to compare with: the path given, else
+    the one `EXPECTED_ENV` names, else none."""
+    chosen = given or environ.get(EXPECTED_ENV)
+    return Path(chosen) if chosen else None
+
+
+def read_expected(path: "Path | None") -> dict:
+    """The expectations at `path`, keyed by case name, each with the
+    `verdict` and `status` a recording run wrote; empty without a path."""
+    return json.loads(path.read_text()) if path is not None else {}
+
+
+def short_of_expected(found: Judgement, expected: dict) -> bool:
+    """Whether a judgement says less than its expectation: the
+    expectation agreed with calls, and the verdict found now is
+    contradicted, undecided or weaker. An expectation that was itself
+    undecided or contradicted is never fallen short of."""
+    recorded = expected.get(found.case)
+    if recorded is None or recorded["status"] != AGREES:
+        return False
+    return found.status != AGREES or weaker(recorded["verdict"], found.verdict)
+
+
+def expectation_lines(judgements: Sequence[Judgement], expected: dict) -> list[str]:
+    """One line per judgement that falls short of its expectation."""
+    return [f"short of expected {j.case}: {expected[j.case]['verdict']} expected, "
+            f"{j.verdict} ({j.status}) found"
+            for j in judgements if short_of_expected(j, expected)]
 
 
 # --------------------------------------------------------------------
@@ -1362,7 +1404,7 @@ def compare(cases: Sequence[Case], base: Sequence[Outcome], head: Sequence[Outco
         if NOT_RUN in (jb.status, jh.status):
             cls = NOT_RUN
         else:
-            cls = classify(jb.verdict, jb.wrong, jh.verdict, jh.wrong, known_truth(case, gt))
+            cls = classify(jb.verdict, jb.disagrees, jh.verdict, jh.disagrees, known_truth(case, gt))
         rows.append(Row(case.name, case.area, cls, jb, jh))
     return rows
 
@@ -1375,8 +1417,8 @@ def judgement_line(j: Judgement) -> str:
 
 
 def summary(judgements: Sequence[Judgement]) -> str:
-    """Counts per status and per rule area, then each WRONG, LEAK and
-    not-run row in one line."""
+    """Counts per status and per rule area, then each contradicted,
+    marker-shown, crashed and not-run row in one line."""
     lines = []
     statuses = sorted({j.status for j in judgements})
     lines.append(f"{len(judgements)} cases: " + ", ".join(
@@ -1386,7 +1428,7 @@ def summary(judgements: Sequence[Judgement]) -> str:
         lines.append(f"  {area}: " + ", ".join(
             f"{sum(j.status == s for j in mine)} {s}" for s in statuses if any(j.status == s for j in mine)))
     for j in judgements:
-        if j.status in (WRONG, LEAK, CRASH, NOT_RUN):
+        if j.status in (CONTRADICTED, MARKER_SHOWN, CRASH, NOT_RUN):
             tag = f" (issue {j.issue})" if j.issue else ""
             lines.append(f"{j.status} {j.case}{tag}: {j.reason}")
     return "\n".join(lines)
@@ -1416,6 +1458,8 @@ def main(argv: "Sequence[str] | None" = None) -> int:
     parser.add_argument("--only", help="run only cases whose name contains this text")
     parser.add_argument("--record", help="write each case's verdict and status here, as the "
                         "expectations a later run is compared with")
+    parser.add_argument("--expected", help="an expectations document to compare this tree's "
+                        f"verdicts with (default: ${EXPECTED_ENV}; none compares nothing)")
     parser.add_argument("--all-rules", action="store_true",
                         help="run cases whose rule the tree lacks as well")
     args = parser.parse_args(argv)
@@ -1437,6 +1481,9 @@ def main(argv: "Sequence[str] | None" = None) -> int:
         judgements = judge_tree(cases, head)
         lines = [judgement_line(j) for j in judgements]
         text = summary(judgements)
+        expected = read_expected(expected_path(args.expected, os.environ))
+        if expected:
+            text = "\n".join([text, *expectation_lines(judgements, expected)])
         if args.record:
             Path(args.record).write_text(json.dumps(
                 {j.case: {"verdict": j.verdict, "status": j.status, "issue": j.issue}
