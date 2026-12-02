@@ -251,6 +251,32 @@ def _check_rows(args) -> list[dict]:
     return rows
 
 
+def _witness_json(value):
+    """Intent:
+        `value` with every part JSON has no spelling for (an instance of
+        a dataclass or any other class) written as its repr, the text
+        the plain report shows; mappings, lists and tuples recurse.
+    """
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _witness_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_witness_json(v) for v in value]
+    return repr(value)
+
+
+def _claims_json(claims):
+    """Intent:
+        A row's claim records made writable as JSON (`_witness_json`):
+        a witness's own values, a domain over complex numbers, any value
+        a claim record holds that JSON has no spelling for, as its repr.
+    """
+    if not isinstance(claims, list):
+        return claims
+    return [_witness_json(c) for c in claims]
+
+
 def _format_check(rows: list[dict], fmt: str) -> str:
     from . import SPEC_VERSION, __version__
     from .analysis import tier_word
@@ -258,19 +284,22 @@ def _format_check(rows: list[dict], fmt: str) -> str:
 
     if fmt == "compact":
         # the adjudication agent shape: stance/source/gates per row,
-        # counterexample present iff refuted, blocked_by iff blocked
+        # counterexample present iff refuted, blocked_by iff blocked; a
+        # value JSON has no spelling for is written as the plain report
+        # shows it, its repr
         import json
         payload = [{"key": r["name"], "passed": not r["problems"],
                     "problems": r["problems"], "claims": r["claim_rows"]}
                    for r in rows]
-        return json.dumps(payload, separators=(",", ":"))
+        return json.dumps(payload, separators=(",", ":"), default=repr)
     if fmt == "json":
         import json
         totals = {"functions": len(rows),
                   "verified": sum(r["verified"] for r in rows),
                   "total": sum(r["total"] for r in rows),
                   "failed": sum(1 for r in rows if r["problems"])}
-        slim = [{k: v for k, v in r.items()
+        slim = [{k: (_claims_json(v) if k == "claims" else v)
+                 for k, v in r.items()
                  if k not in ("claim_rows", "effects", "authoring_errors")}
                 for r in rows]
         return json.dumps({"tool": "mathema", "version": __version__,
@@ -376,8 +405,11 @@ def cmd_check(args) -> int:
     `--strict`), 2 when a declared claim does not parse (named on its
     own line while the function's other claims are checked, as in
     verify), 0 otherwise, suitable for a pre-commit check on a single
-    target."""
+    target. A registered claim family that fails to load stops it
+    before any claim is checked, with exit code 2."""
     _warn_small_pseudo_infinity()
+    from . import families
+    families._require_every_family()
     from .spec import foreign_grammar_warnings
     for line in foreign_grammar_warnings(getattr(args, "root", ".")):
         print(line, file=sys.stderr)
@@ -417,7 +449,8 @@ def cmd_verify(args) -> int:
     """The test-runner sweep, printed: `verify.verify_project` does the
     work (freshness, re-adjudication, record refresh, the one gate);
     this command renders its lines and the run summary, and exits 1 on
-    any problem, 2 when a declared claim does not parse. The NOTE for authors: a function whose only declared
+    any problem, 2 when a declared claim does not parse or, before any
+    key is swept, a registered claim family fails to load. The NOTE for authors: a function whose only declared
     claims live on a @claims_decorator or docstring Claims: block, with
     no prior verified record and no claims file anywhere, has no key
     the sweep can discover, the stores enumerate the population."""
@@ -446,6 +479,8 @@ def cmd_verify(args) -> int:
             return 0
         print(text)
         return 0
+    from . import families
+    families._require_every_family()
     from .verify import resolve_claims_file
     keys, files = [], []
     for target in args.target or []:
@@ -3417,7 +3452,8 @@ def main(argv: list[str] | None = None) -> int:
     """The `mathema` CLI entry point: builds the argument parser for
     every subcommand and dispatches to the matching `cmd_*` function,
     returning its exit code (0 clean, 1 gate failure, 2 usage/target/
-    authoring error, 130 interrupted). `argv=None` reads from
+    authoring error or a claim family that fails to load, 130
+    interrupted). `argv=None` reads from
     `sys.argv` (the normal case); passing an explicit list is for
     testing/programmatic invocation."""
     from . import badges as _badges
@@ -3930,11 +3966,12 @@ def main(argv: list[str] | None = None) -> int:
     from .auth import HumanVerificationError
     from .conjecture import InvalidConjecture
     from .locks import LockError
+    from .families import _FamilyLoadError
     from .spec import ClaimsFileError
     try:
         return args.fn(args)
     except (DiscoveryError, TargetError, InvalidConjecture, LockError,
-            ClaimsFileError) as e:
+            ClaimsFileError, _FamilyLoadError) as e:
         print(f"mathema: {e}", file=sys.stderr)
         return 2
     except HumanVerificationError as e:

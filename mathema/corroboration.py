@@ -45,6 +45,9 @@ EXACT_ARITHMETIC_ONLY = "exact arithmetic only"
 #: the note an exact-arithmetic-only disproof carries
 EXACT_ARITHMETIC_ONLY_NOTE = ("the difference exists in exact arithmetic "
                               "and floating point does not reproduce it")
+#: why a family's disproof is uncorroborated when it named no point a
+#: run of the code fails at
+NO_WITNESS = "the family gave no witness"  # :draft
 _PERTURBATIONS = (1e-6, -1e-6, 1e-3, -1e-3, 1e-9, -1e-9)
 
 

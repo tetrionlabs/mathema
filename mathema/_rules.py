@@ -13,6 +13,18 @@ value  what it changed
 0      the fingerprint before the reasoning version existed
 1      canonical statement text: each string literal respelled from
        its value, and a negated relation in its parentheses
+2      the raise reading: a `raises` claim is proven only where the
+       path to the raise, the building of the exception, the wrappers
+       around the function and the arguments of the claim's call are
+       each read as unable to do anything else
+2      a parameter's annotation is read by the whole name of its type:
+       a type whose name only contains a container or scalar word
+       (`Settings`, `Offset`, `IntList`) states no kind by its name,
+       and an alias or a container subclass is read as the type it
+       resolves to (`IntList = list[int]` is a sequence)
+2      a claim that states None as a compared side (`f(x) == None`)
+       declares the absence, so a None f returns from present inputs
+       is the value claimed, whatever its return type says
 2      library-row-reading: a missing-value policy row taken from a
        library function's own row is proven only where the body is
        read as handing the parameter to that one call on every path,

@@ -242,8 +242,8 @@ def rate_for(years: int) -> float:
 <!-- example: stale session -->
 ```
 $ mathema verify; echo "exit $?"
-FAIL pricing.discounted: dependency changed; 1 proven, 1 holds, 1 falsified  <- never_raises regressed proven to falsified (a callee changed); to acknowledge it, run: mathema accept pricing.discounted never_raises --transition; 1 falsified claim(s)
 ok   rates.rate_for: form changed; 1 proven, 0 holds, 0 falsified
+FAIL pricing.discounted: dependency changed; 1 proven, 1 holds, 1 falsified  <- never_raises regressed proven to falsified (a callee changed); to acknowledge it, run: mathema accept pricing.discounted never_raises --transition; 1 falsified claim(s)
 0 unchanged since the last run (not run again), 2 checked, 2 problem(s)
 grammars detected: mathema; verified by this run: mathema
 2 intents to accept (2 functions): mathema accept --intent

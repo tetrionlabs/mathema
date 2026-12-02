@@ -1051,6 +1051,11 @@ def check(fn, claims: list | None = None, domain: dict | None = None,
         not_read = None
     if not_read:
         meta = {**meta, "mathema.compendium_not_read": not_read}
+    from .inventory import RECEIVER_READING
+    # the dependencies were read with the calls made through a receiver,
+    # a method's own and those of every method along the chain: a record
+    # that says so is compared as written
+    meta = {**meta, RECEIVER_READING: True}
     return Record(facts=facts, probes=probes, dependencies=deps,
                   concepts=concept_objs, meta=meta, lifted=lifted, key=_fn_key(fn))
 
