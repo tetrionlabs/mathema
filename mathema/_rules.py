@@ -48,6 +48,9 @@ value  what it changed
        where the function's own guard refuses, falsifies a value
        claim; a `raises` claim is run there too, and a return or
        another exception falsifies it
+2      the listed missing value of a value claim: a value claim is
+       run at each missing value its domain lists, and a failure
+       there falsifies it
 2      the let argument: a `let`-bound function passed as an
        argument is the function itself
 2      the raise reading: a `raises` claim is proven only where the

@@ -10569,6 +10569,9 @@ def _named_point_refused(ctx: "_ClaimContext", fn, facts,
         return _named_point_raise_missed(ctx, fn, facts, statement)
     if cj.relation not in _COMPARISON_RELATIONS:
         return None
+    missed = _listed_missing_point_fails(ctx, fn, facts, statement)
+    if missed is not None:
+        return missed
     named = _named_infinite_points(cj)
     params = list(facts.params)
     if not named or not params:
@@ -10617,6 +10620,188 @@ def _named_point_refused(ctx: "_ClaimContext", fn, facts,
                 note=ctx.note,
                 meta={"mathema.corroboration": "reproduced",
                       "mathema.witness_executed": True})
+    return None
+
+
+def _listed_missing_members(bound) -> tuple:
+    """Intent:
+        The missing values a parameter's binding lists, as written: a
+        member that is None, nan or a sentinel (`missing`, `absent`) of
+        a finite set, and `absent` for a domain joined with it
+        (`[0, 1] | absent`). Empty for a binding that lists none.
+    """
+    from .domain import ABSENT, _as_domain, is_sentinel
+
+    def missing(v) -> bool:
+        return (v is None or is_sentinel(v)
+                or (isinstance(v, float) and v != v))
+
+    if isinstance(bound, (frozenset, set)):
+        return tuple(v for v in bound if missing(v))
+    if isinstance(bound, list):
+        bound = tuple(bound)
+    try:
+        dom = _as_domain(bound)
+    except Exception:
+        return ()
+    if dom.dims or dom.base_type == "L":
+        return ()
+    found = [v for piece in dom.pieces if isinstance(piece, frozenset)
+             for v in piece if missing(v)]
+    if getattr(dom, "absent", False):
+        found.append(ABSENT)
+    return tuple(found)
+
+
+def _ordinary_values(bound) -> "frozenset | None":
+    """Intent:
+        A few present values `bound` admits, to run beside a listed
+        missing value: every member when the binding is finite and
+        small, else the ends and midpoint of each finite interval and an
+        ordinary value (`_an_ordinary_value`). None when it admits none
+        of these.
+    """
+    from .domain import _as_domain, domain_contains, finite_members
+    listed = _listed_missing_members(bound)
+    members = finite_members(bound, 16)
+    if members is not None:
+        present = frozenset(v for v in members if v is not None
+                            and not (isinstance(v, float) and v != v))
+        return present or None
+    values: set = set()
+    try:
+        dom = _as_domain(tuple(bound) if isinstance(bound, list) else bound)
+        pieces = dom.pieces
+    except Exception:
+        pieces = ()
+    for piece in pieces:
+        if isinstance(piece, (tuple, list)) and len(piece) == 2 \
+                and all(isinstance(v, (int, float)) and math.isfinite(v)
+                        for v in piece):
+            lo, hi = piece
+            values.update((lo, (lo + hi) / 2, hi))
+    ordinary = _an_ordinary_value(bound)
+    if ordinary is not _NO_VALUE:
+        values.add(ordinary)
+    kept = frozenset(v for v in values
+                     if v not in listed and _admits(bound, v, domain_contains))
+    return kept or None
+
+
+def _admits(bound, value, domain_contains) -> bool:
+    """Whether `bound` admits `value`, False where it cannot say."""
+    try:
+        return bool(domain_contains(value, bound))
+    except Exception:
+        return False
+
+
+def _listed_missing_point_fails(ctx: "_ClaimContext", fn, facts,
+                                statement: str) -> "Probe | None":
+    """Intent:
+        The falsified row of a value claim at a missing value its
+        domain lists (`_listed_missing_members`), or None. Each such
+        value is run as a point the claim names: the parameter that
+        lists it takes only its missing values, every other variable a
+        few present values of its binding (`_ordinary_values`), and the
+        claim is judged at each point exactly as a finite sweep judges
+        it (`_brute_force.brute_force_proof`). A point where the claim
+        fails, and holds with a present value in the missing value's
+        place, is the witness.
+
+    Notes:
+        Read only where the whole domain is not one finite sweep, which
+        the derive stage visits itself, and only as a falsifier: a
+        sweep that finds no failure leaves the claim to its ordinary
+        reading.
+    """
+    from ._brute_force import BRUTE_FORCE_POINT_BUDGET, _sweep_grid
+    cj = ctx.cj
+    domain = dict(ctx.cj_domain or {})
+    if not domain or any(p not in domain for p in facts.params):
+        return None
+    listing = {p: _listed_missing_members(b) for p, b in domain.items()}
+    if not any(listing.values()):
+        return None
+    written = [p for p in facts.params if p in (cj.domain or {})]
+    if _sweep_grid(written, domain, BRUTE_FORCE_POINT_BUDGET,
+                   ctx.missing) is not None:
+        return None
+    from . import policy
+    # these calls are filed in a batch of their own, so the check's
+    # policy evidence is the check's own
+    own_batch = policy._BATCH.set(policy.Batch())
+    filed_under = policy._CLAIM.get()
+    try:
+        return _missing_point_sweeps(ctx, fn, facts, statement, domain,
+                                     listing)
+    finally:
+        policy._CLAIM.set(filed_under)
+        policy._BATCH.reset(own_batch)
+
+
+def _missing_point_sweeps(ctx: "_ClaimContext", fn, facts, statement: str,
+                          domain: dict, listing: dict) -> "Probe | None":
+    """Intent:
+        The sweeps of `_listed_missing_point_fails`: for each parameter
+        that lists missing values (`listing`), the claim judged at those
+        values beside a few present values of every other variable, and
+        again with present values in their place. The falsified row at
+        the first point that fails only at the missing value, or None.
+    """
+    from ._brute_force import brute_force_proof
+    from ._timeout import EXTENSIVE_TIMEOUT_SECONDS, _with_timeout
+    from .runtime_types import calling
+    cj = ctx.cj
+    for p, missing in listing.items():
+        if not missing:
+            continue
+        restricted: dict = {p: frozenset(missing)}
+        for q, bound in domain.items():
+            if q == p:
+                continue
+            present = _ordinary_values(bound)
+            if present is None:
+                restricted = {}
+                break
+            restricted[q] = present
+        if not restricted:
+            continue
+        try:
+            swept = _with_timeout(
+                lambda: brute_force_proof(cj, calling(fn, facts), facts,
+                                          restricted, _bound_funcs_of(cj),
+                                          resolution=ctx.missing),
+                EXTENSIVE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            continue
+        if swept is None or swept.status != "disproven":
+            continue
+        at = dict(getattr(swept, "witness", None) or {})
+        present = _ordinary_values(domain[p])
+        if not at or present is None:
+            continue
+        beside = {**{q: frozenset([v]) for q, v in at.items() if q != p},
+                  p: present}
+        try:
+            also = _with_timeout(
+                lambda: brute_force_proof(cj, calling(fn, facts), facts,
+                                          beside, _bound_funcs_of(cj),
+                                          resolution=ctx.missing),
+                EXTENSIVE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            continue
+        if also is None or also.status == "disproven":
+            # the claim fails there with a present value too: the
+            # missing value is not what fails it
+            continue
+        return Probe(
+            cj.name, statement, "falsified", route="probe",
+            counterexample=(f"{swept.counterexample}, at a missing value "  # :draft
+                            f"the claim's domain lists"),
+            sketch=swept.sketch, note=ctx.note,
+            meta={"mathema.corroboration": "reproduced",
+                  "mathema.witness_executed": True})
     return None
 
 
