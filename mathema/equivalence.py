@@ -143,18 +143,19 @@ def _draw_in_domain(value, bound) -> bool:
 
 def _guarded_family_result(result: dict) -> dict:
     """The family verdict contract, enforced: a closed verdict
-    vocabulary, and a falsification must carry its witness. A
-    violation raises; it is a family implementation bug, never a
-    claim outcome."""
+    vocabulary. A violation raises; it is a family implementation
+    bug, never a claim outcome. A falsification with no witness is
+    read by `_family_verdict`."""
+    from collections.abc import Mapping
+    from .families import _BrokenType, _BrokenValue
+    if not isinstance(result, Mapping):
+        raise _BrokenType(f"equivalence family returned "  # :draft
+                          f"{type(result).__name__}, not a mapping")
     verdict = result.get("verdict")
-    if verdict not in _FAMILY_VERDICTS:
-        raise ValueError(f"equivalence family returned verdict "
-                         f"{verdict!r}, not in the closed vocabulary "
-                         f"{sorted(_FAMILY_VERDICTS)}")
-    if verdict == "falsified" and not result.get("counterexample"):
-        raise ValueError("equivalence family falsified without a "
-                         "counterexample; a falsification must carry "
-                         "its witness")
+    if not isinstance(verdict, str) or verdict not in _FAMILY_VERDICTS:
+        raise _BrokenValue(f"equivalence family returned verdict "
+                           f"{verdict!r}, not in the closed vocabulary "
+                           f"{sorted(_FAMILY_VERDICTS)}")
     return result
 
 
@@ -351,13 +352,13 @@ def _family_verdict(case: _Case) -> Probe | None:
     statement=)`, `tolerance` the claim's as parsed (a bare number, a
     `_tolerance.ToleranceKind`, or None). The family returns a plain
     dict; this module owns Probe assembly."""
-    from .families import call_route, families
+    from .families import _contract, _handles, _routes_of, call_route, families
 
     family = families().get("equivalence")
-    if family is None or not family.can_handle(case.fn, case.facts,
-                                               case.cj.name):
+    if family is None or not _handles(family, case.fn, case.facts,
+                                      case.cj.name):
         return None
-    route_fn = (family.routes() or {}).get("equivalence")
+    route_fn = _routes_of(family).get("equivalence")
     if route_fn is None:
         return None
     result = call_route(route_fn, case.fn, case.facts, case.gfn,
@@ -366,7 +367,9 @@ def _family_verdict(case: _Case) -> Probe | None:
                         statement=case.statement)
     if result is None:
         return None
-    result = _guarded_family_result(result)
+    result = _contract(route_fn, _guarded_family_result, result)
+    if result["verdict"] == "falsified" and not result.get("counterexample"):
+        return _unwitnessed_family_row(case, result)
     note = case.note
     if result.get("note"):
         note = f"{note}; {result['note']}" if note else result["note"]
@@ -376,6 +379,23 @@ def _family_verdict(case: _Case) -> Probe | None:
                  sketch=result.get("sketch"), note=note,
                  stratum=result.get("stratum"),
                  meta={**case.annotations, **(result.get("meta") or {})})
+
+
+def _unwitnessed_family_row(case: _Case, result: dict) -> Probe:
+    """Intent:
+        The row of a family's falsification that names no witness: the
+        uncorroborated `unknown`, its reason `corroboration.NO_WITNESS`,
+        as every disproof no run of the code reproduced.
+    """
+    from .corroboration import NO_WITNESS
+    said = (f"the equivalence family falsified it but {NO_WITNESS}, and a "  # :draft
+            f"falsification needs a run of the code that shows it")
+    return Probe(case.cj.name, case.statement, "unknown",
+                 route=result.get("route"), sketch=result.get("sketch"),
+                 note=_joined(case.note, said),
+                 meta={**case.annotations, **(result.get("meta") or {}),
+                       "mathema.corroboration": "uncorroborated",
+                       "mathema.corroboration_reason": NO_WITNESS})
 
 
 def _rung_form(case: _Case, state: _LadderState) -> Probe | None:
