@@ -16,4 +16,5 @@ def zero_when_absent(x: Optional[float]) -> float:
 def test_a_value_where_a_raise_was_claimed_falsifies():
     (row,) = check_conjectures(zero_when_absent, [claim("raises(f(None), ValueError)")])
     assert row.verdict == "falsified", (row.verdict, row.route, row.note)
-    assert "returned 0.0 instead of raising ValueError" in row.note, row.note
+    assert "x = None: returned 0.0 instead of raising" in (row.counterexample or ""), \
+        row.counterexample
