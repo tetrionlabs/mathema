@@ -611,6 +611,9 @@ def _sentinel_of(token: str, *, in_element: bool = False,
         return MISSING
     if token in _HOLE_TOKENS:
         return member(token)
+    if token.lower() == "nan" and "nan" in _HOLE_TOKENS:
+        # `NaN`, `NAN`: the same hole as `nan`, never a float of that name
+        return member("nan")
     return None
 
 
@@ -1636,6 +1639,13 @@ def named_beside(bound) -> tuple:  # :draft
                      if (dom.absent if s == ABSENT else s in listed))
     if not named_missing(dom):
         return ()
+    if dom.clause and dom.listed and not dom.dims and not _is_enumerated(dom) \
+            and dom.base_type not in ("L", "S"):
+        # the union the author wrote before a type clause
+        # (`[0, 1] | {None} : float|absent`) names what it lists
+        written = [s for s in dom.listed if s not in dom.excluded]
+        return tuple(_ordered_sentinels(ABSENT in written,
+                                        [s for s in written if s != ABSENT]))
     if (dom.clause or dom.dims or dom.base_type in ("L", "S") or _is_enumerated(dom)
             or any(isinstance(v, _Sentinel) for v in dom.excluded)
             or any(s.kind != "missing" for s in listed)):
@@ -2650,9 +2660,20 @@ def render_domain(bound, *, show_missing: bool = True, ascii_mode: bool | None =
                       else _TYPE_GLYPH.get(dom.base_type, dom.base_type)))
         # beside a named type alone the union is written `|` in both
         # modes: `ℤ ∪ {absent}` is how a type's own missing values print
-        return (body + excluded_text() + (union_op if value_pieces else " | ")
+        text = (body + excluded_text() + (union_op if value_pieces else " | ")
                 + "{" + ", ".join(_sentinel_word(s, ascii_mode=ascii_mode)
                                   for s in named) + "}")
+        if dom.clause and value_pieces:
+            # the type clause written after the union states the whole
+            # policy, the named values among it
+            text += _type_annotation_suffix(dom.base_type, ascii_mode)
+            if ascii_mode:
+                text += "".join("|" + _sentinel_word(s, ascii_mode=True)
+                                for s in ordered)
+            elif ordered:
+                text += " ∪ {" + ", ".join(_sentinel_word(s, ascii_mode=False)
+                                           for s in ordered) + "}"
+        return text
     if named:
         ordered = list(named)
     if show_missing and language:
@@ -3160,8 +3181,12 @@ def _parse_binding(part: str):
         type_explicit = _SUBSET_ASCII.get(m.group("type"), m.group("type"))
         text = unmask_strings(
             (masked[:m.start()] + " " + masked[m.end():]).strip(), literals)
+        # the words after a type clause are the clause's (`: float|absent`,
+        # `: float | {nan}`), never members of the union
+        tail_words = [(word, False) for word, _in_braces in tail_words]
     # a type clause can sit between the set expression and a sentinel
-    # clause, so look again once it is gone
+    # clause, so look again once it is gone: what precedes the clause is
+    # the union the author wrote (`[0, 1] | {None} : float|absent`)
     text, more = _peel_trailing_sentinels_marked(text)
     tail_words = more + tail_words
 
@@ -3236,7 +3261,7 @@ def _parse_binding(part: str):
     for word, in_braces in tail_words:
         sentinel = _sentinel_of(word, in_element=element_path,
                                 on_field=on_field and not space_dims)
-        if in_braces and sentinel is not None and not clause_stated:
+        if in_braces and sentinel is not None:
             braced.append(sentinel)
         if space_dims and sentinel is not None and sentinel.kind == "missing":
             # a hole word after a space is about its slots

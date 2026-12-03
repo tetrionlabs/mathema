@@ -10542,8 +10542,8 @@ def _listed_sentinels_fail(ctx, fn, facts, cj_domain: dict, bound_funcs,
                 if outcome is True:
                     held += 1
                 elif _at_named_value_of_another(point, p, listed):
-                    # no value where another parameter is at one of its
-                    # own named values is judged in that parameter's turn
+                    # a point where a parameter named earlier sits at one
+                    # of its own named values was judged in its turn
                     continue
                 elif len(classified) < _N_BASE:
                     classified.append(point)
@@ -10724,12 +10724,17 @@ def _is_sentinel_or_none(value) -> bool:
 
 def _at_named_value_of_another(point: dict, p: str, listed: dict) -> bool:
     """Intent:
-        Whether some parameter of `point` other than `p` sits at one of
+        Whether some parameter of `point` named before `p` sits at one of
         its own named missing values (`listed`, as
-        `_listed_sentinels_fail` builds it).
+        `_listed_sentinels_fail` builds it), so the point is judged in
+        that parameter's turn. A point where several parameters sit at
+        their named values (`x = None, y = None`) is judged once, in the
+        turn of the first of them.
     """
     for q, values in (listed or {}).items():
-        if q == p or q not in point:
+        if q == p:
+            return False
+        if q not in point:
             continue
         here = repr(point[q])
         if any(repr(v) == here for _s, v in values):
@@ -11096,9 +11101,6 @@ def _run_for_policy_rows(ctx, fn, facts, cj_domain: dict, bound_funcs, assumptio
                 if not admits(point):
                     continue
                 out, raised = _called_at(fn, point)
-                record_observed(p, kind, word,
-                                f"raises {raised}" if raised else  # :draft
-                                f"returns {value_shown(out)}")  # :draft
                 present = None
                 if raised:
                     # a raise is f's answer to the missing value only
@@ -11106,8 +11108,14 @@ def _run_for_policy_rows(ctx, fn, facts, cj_domain: dict, bound_funcs, assumptio
                     at = {**point, p: _listed_value_inside((cj_domain or {}).get(p))}
                     present_out, present_raised = _called_at(fn, at)
                     if present_raised:
+                        record_observed(p, kind, word,  # :draft
+                                        f"raises {raised}, as it does with a "
+                                        f"value present ({present_raised})")
                         continue
                     present = (at, present_out, None)
+                record_observed(p, kind, word,
+                                f"raises {raised}" if raised else  # :draft
+                                f"returns {value_shown(out)}")  # :draft
                 keys = keys_of(point)
                 record_call(point, out, raised, keys=keys, present=present,
                             behaviour=classify_call(point, out, raised,
