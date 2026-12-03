@@ -30,6 +30,7 @@ from typing import Any, Callable, TYPE_CHECKING
 if TYPE_CHECKING:
     from .analysis import Facts
 
+import functools
 import math
 import numbers
 import inspect
@@ -2808,6 +2809,16 @@ def _str_or_none(annotation) -> bool:
 _REFUSALS_SHOWN = 6
 
 
+def _rerun(minimal, run, value, outcome):
+    """Intent:
+        A shrunk witness and what it did: `minimal` with what `run`
+        reports for it when run again, or, when that run shows no
+        failure, the unshrunk `value` with its own `outcome`.
+    """
+    again = run(minimal)
+    return (minimal, again) if again is not None else (value, outcome)
+
+
 def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
                            trials: int):
     """Empirical half of is_language_defined[s]: feed the target
@@ -2832,7 +2843,12 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
     (TypeError/IndexError/UnicodeError/RecursionError/AttributeError/
     KeyError/OverflowError) raised with NO validating guard is a crash:
     the minimal triggering string is found by shrinking and returned as
-    the witness."""
+    the witness.
+
+    Whether or not a check is running, a shrunk witness fails the way
+    the string it came from did (the same exception), and its text
+    names what the shrunk string's own call did, run again; when that
+    run does not fail, the unshrunk string is the witness (`_rerun`)."""
     from ._sampling import _STRING_SPECIALS, _synth_string
     from ._shrink import shrink
     from .analysis import _guards
@@ -2961,7 +2977,8 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
                 value, lambda s: (failed_in_language(args, s, side) is not None
                                   and bool(domain_contains(s, bound)) == inside_now),
                 bound)
-            did = failed_in_language(args, minimal, side) or did
+            minimal, did = _rerun(minimal, lambda s: failed_in_language(args, s, side),
+                                  value, did)
             if inside_now:
                 return (f"{target} = {_witness_value(minimal)} (inside {names}) "
                         f"{did}, where a member of the language its domain "
@@ -2972,13 +2989,15 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
             return (f"{target} = {_witness_value(minimal)} (outside {names}) "
                     f"{did}, where a non-member is refused ({expected})")
         if answers and side == "inside":
-            if unanswered(args, value) is None:
+            did = unanswered(args, value)
+            if did is None:
                 return True
             minimal = _shrink_in_language(
                 value, lambda s: (unanswered(args, s) is not None
                                   and bool(domain_contains(s, bound))), bound)
+            minimal, did = _rerun(minimal, lambda s: unanswered(args, s), value, did)
             return (f"{target} = {_witness_value(minimal)} (inside {names}) "
-                    f"{unanswered(args, minimal)}, not the defined answer the "
+                    f"{did}, not the defined answer the "
                     f"language declares ({_declared_text(answers)})")
         exc = crash_on(args, value)
         if exc is None:
@@ -2993,13 +3012,16 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
                 return None
             if side is not None:
                 inside_now = side == "inside"
-                value = _shrink_in_language(
-                    value, lambda s: (crash_on(args, s) is not None
+                minimal = _shrink_in_language(
+                    value, lambda s: (crash_on(args, s) == exc
                                       and bool(domain_contains(s, bound)) == inside_now),
                     bound)
+                value, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
                 shown = f"{_witness_value(value)} ({side} {names})"
             elif members is None:
-                shown = repr(shrink(value, lambda s: crash_on(args, s) is not None))
+                minimal = shrink(value, lambda s: crash_on(args, s) == exc)
+                value, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
+                shown = repr(value)
             else:
                 shown = repr(value)
             unreadable["said"] = (
@@ -3011,16 +3033,18 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
             return (f"{target} = {value!r}, a member of its set, raised {exc}, "
                     f"an unguarded crash, not a declared rejection")
         if side is None:
-            minimal = shrink(value, lambda s: crash_on(args, s) is not None)
+            minimal = shrink(value, lambda s: crash_on(args, s) == exc)
+            minimal, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
             return (f"{target} = {minimal!r} raised {exc} on arbitrary input, "
                     f"an unguarded crash, not a declared rejection")
         inside = side == "inside"
 
         def still_fails(s):
-            return (crash_on(args, s) is not None
+            return (crash_on(args, s) == exc
                     and bool(domain_contains(s, bound)) == inside)
 
         minimal = _shrink_in_language(value, still_fails, bound)
+        minimal, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
         return (f"{target} = {_witness_value(minimal)} ({side} {names}) raised {exc} on "
                 f"arbitrary input, an unguarded crash, not a declared "
                 f"rejection")
@@ -3046,6 +3070,51 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
     return verdict, checked, cx
 
 
+def _type_guard_raise_lines(fn, facts, param: str) -> frozenset:
+    """Intent:
+        The file lines of the `raise` statements a type guard on
+        `param` makes: those standing directly in a branch, the body or
+        the `else`, of an `if` whose test reads `param`'s type
+        (`isinstance(param, ...)` or `type(param)`). A raise nested
+        under a further test (a value check) is not the guard's. Empty
+        when `fn` has no code object or no source tree.
+    """
+    import ast as _ast
+
+    from ._math_vocab import _call_name
+    code = getattr(_families._owner(fn), "__code__", None)
+    if code is None or facts.tree is None:
+        return frozenset()
+
+    def reads_type(test) -> bool:
+        return any(isinstance(n, _ast.Call)
+                   and _call_name(n) in ("isinstance", "type")
+                   and bool(n.args) and isinstance(n.args[0], _ast.Name)
+                   and n.args[0].id == param
+                   for n in _ast.walk(test))
+    lines = set()
+    for node in _ast.walk(facts.tree):
+        if isinstance(node, _ast.If) and reads_type(node.test):
+            for stmt in (*node.body, *node.orelse):
+                if isinstance(stmt, _ast.Raise):
+                    lines.add(code.co_firstlineno + stmt.lineno - 1)
+    return frozenset(lines)
+
+
+def _raised_at(exc: BaseException, fn) -> "int | None":
+    """Intent:
+        The file line of `fn`'s own frame that `exc` was raised from,
+        when the innermost frame of its traceback is `fn`'s; else None.
+    """
+    code = getattr(_families._owner(fn), "__code__", None)
+    tb = exc.__traceback__
+    if tb is None or code is None:
+        return None
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return tb.tb_lineno if tb.tb_frame.f_code is code else None
+
+
 def _is_representation_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
                                    relation: str, domain: dict | None = None,
                                    tolerance: float | None = None):
@@ -3058,7 +3127,10 @@ def _is_representation_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
         rejecting bool; isinstance(x, int) alone lets True through,
         so the bool rejection must be explicit). Disproven, with a
         corroborating real call as witness, when a recognized guard
-        raises on a spelling the policy admits. Everything else is
+        raises on a spelling the policy admits: a call's raise counts
+        only when it comes from a `raise` of that guard, whose line the
+        witness names, whether or not a check is running. Everything
+        else is
         undecided (None): the cross-spelling probe settles it.
 
     Notes:
@@ -3106,20 +3178,25 @@ def _is_representation_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
             values = _spelling_values(bounds) or [1]
             caster = int if spelling == "int" else float
             corroborating_rng = random.Random(0)
+            guard_lines = _type_guard_raise_lines(fn, facts, param)
             for v in values:
                 args = _synth_other_params(fn, facts, param, domain,
                                            corroborating_rng)
                 try:
                     _call_with_target(fn, facts, param, args, caster(v))
                 except Exception as exc:
+                    line = _raised_at(exc, fn)
+                    if line not in guard_lines:
+                        continue
                     return ProofResult(
                         "disproven",
                         sketch=f"the declared domain admits the {spelling} "
                                f"spelling of {param} but a raising type "
                                f"guard rejects it",
                         counterexample=f"{param} = {caster(v)!r} raised "
-                                       f"{type(exc).__name__} by explicit "
-                                       f"type guard")
+                                       f"{type(exc).__name__} at the type "
+                                       f"guard on line {line}",
+                        meta={"mathema.witness_executed": True})
             return None   # structure says rejected, runtime disagrees
     return None
 
@@ -3573,7 +3650,8 @@ class _NamedClaimFamily:
         return self._routes
 
 
-def _guarded_safety_derive(derive, outside_domain: bool = False):
+def _guarded_safety_derive(derive, outside_domain: bool = False,
+                           examined: bool = False):
     """Wrap a safety member's derive half in the family verdict
     contract: a disproof must carry a concrete counterexample (a
     safety falsification without a witness is not evidence), and the
@@ -3589,7 +3667,10 @@ def _guarded_safety_derive(derive, outside_domain: bool = False):
     disproof's witness may lie outside it, so the disproof becomes
     undecided and the probe route decides over admitted points. A
     member whose trials set its own parameter outside the domain
-    (`outside_domain`) keeps that parameter's declared bound."""
+    (`outside_domain`) keeps that parameter's declared bound. A member
+    decided by examining the source (`examined`) disproves with a site
+    in the source, not a point to run the code at; only mathema's own
+    members are read so."""
     def run(fn, facts, lhs_src, rhs_src, relation, domain=None,
             tolerance=None, assumption=None):
         complete = True
@@ -3603,11 +3684,14 @@ def _guarded_safety_derive(derive, outside_domain: bool = False):
                                    rhs_src, relation, domain=domain,
                                    tolerance=tolerance)
         return _families._contract(
-            derive, lambda p: _safety_proof(p, complete), proof)
+            derive, lambda p: _safety_proof(
+                p, complete, by_core=_families._is_core(derive),
+                examined=examined), proof)
     return run
 
 
-def _safety_proof(proof, complete: bool):
+def _safety_proof(proof, complete: bool, by_core: bool = True,
+                  examined: bool = False):
     """Intent:
         A safety member's derive answer held to the family verdict
         contract: None, or a `ProofResult` with a status of the closed
@@ -3615,7 +3699,14 @@ def _safety_proof(proof, complete: bool):
         domain the premises did not fully narrow (`complete` false) is
         undecided. Inside a check (`families._checking`), a disproof
         with no witness is the uncorroborated undecided
-        (`_unwitnessed_family_disproof`).
+        (`_unwitnessed_family_disproof`), and so is one whose witness
+        mathema did not execute (`corroboration.witness_was_run`; the
+        route is mathema's own when `by_core`), its reason
+        `corroboration.WITNESS_NOT_RUN`. A certified exact witness
+        from mathema's own route stands: the check runs it
+        (`gates._certified_exact_run`). So does the disproof of a member
+        decided by examining the source (`examined`), whose witness is
+        a site in the source rather than a point.
 
     Raises:
         TypeError: the answer is neither None nor a `ProofResult`.
@@ -3644,6 +3735,16 @@ def _safety_proof(proof, complete: bool):
         raise _families._BrokenValue("safety derive disproved without a concrete "
                                      "counterexample, a safety falsification "
                                      "must carry its witness")
+    if proof.status == "disproven" and _families._IN_CHECK.get() \
+            and not examined:
+        from .corroboration import WITNESS_NOT_RUN, witness_was_run
+        meta = proof.meta or {}
+        certified = by_core and bool(meta.get("mathema.witness_certified"))
+        if not certified and not witness_was_run(meta, by_core):
+            return _uncorroborated_family_disproof(
+                proof.sketch or "the family disproved the claim",
+                f"its counterexample ({proof.counterexample}) was not run",
+                reason=WITNESS_NOT_RUN)
     return proof
 
 
@@ -3681,6 +3782,27 @@ def split_probe_result(result) -> tuple:
     return verdict, checked, cx, established, meta
 
 
+def _runs_the_function(probe):
+    """Intent:
+        `probe`, a built-in probe whose every falsification is a call of
+        the function under check at its counterexample, or a child row
+        of the nested check a roll-up runs, which holds its children to
+        the same rule. Its falsified result carries
+        `mathema.witness_executed` inside a check (`families._checking`);
+        outside a check it answers as `probe` does.
+    """
+    @functools.wraps(probe)
+    def run(*args, **kwargs):
+        result = probe(*args, **kwargs)
+        if result is None or not _families._IN_CHECK.get() \
+                or tuple(result)[:1] != ("falsified",):
+            return result
+        verdict, checked, cx, established, meta = split_probe_result(result)
+        return (verdict, checked, cx, established,
+                {**(meta or {}), "mathema.witness_executed": True})
+    return run
+
+
 def _guarded_safety_probe(probe):
     """Wrap a safety member's empirical half in the family verdict
     contract. Trials may falsify (with a witness), hold, decline, or
@@ -3697,11 +3819,12 @@ def _guarded_safety_probe(probe):
     def run(fn, facts, cj, domain, rng, trials):
         result = _families._guarded(probe, "route", probe, fn, facts, cj, domain,
                                     rng, trials)
-        return _families._contract(probe, _safety_probe_result, result)
+        return _families._contract(probe, functools.partial(
+            _safety_probe_result, by_core=_families._is_core(probe)), result)
     return run
 
 
-def _safety_probe_result(result):
+def _safety_probe_result(result, by_core: bool = True):
     """Intent:
         A safety member's probe answer held to the family verdict
         contract (`_guarded_safety_probe`): None, or the result with a
@@ -3710,7 +3833,10 @@ def _safety_probe_result(result):
         witness. Inside a check (`families._checking`), a falsification
         with no witness is `unknown`, marked uncorroborated with the
         reason `corroboration.NO_WITNESS`, as a derive disproof with
-        none is (`_unwitnessed_family_disproof`).
+        none is (`_unwitnessed_family_disproof`); one whose witness
+        mathema did not execute (`corroboration.witness_was_run`; the
+        probe is mathema's own when `by_core`) is the same `unknown`,
+        its reason `corroboration.WITNESS_NOT_RUN`.
 
     Raises:
         ValueError: the answer breaks the contract, a falsification with
@@ -3737,6 +3863,12 @@ def _safety_probe_result(result):
         raise _families._BrokenValue("safety probe falsified without a concrete "
                                      "counterexample, a safety falsification "
                                      "must carry its witness")
+    if verdict == "falsified" and _families._IN_CHECK.get():
+        from .corroboration import unrun_witness_meta, witness_was_run
+        if not witness_was_run(meta, by_core):
+            said = (f"the family's counterexample ({cx}) was not run, and a "  # :draft
+                    f"falsification needs a run of the code that shows it")
+            return ("unknown", checked, said, None, unrun_witness_meta(meta))
     if meta is None:
         return (verdict, checked, cx, established)
     return (verdict, checked, cx, established, meta)
@@ -3771,7 +3903,8 @@ class SafetyFamily(_NamedClaimFamily):
                  reserved: "str | None" = None,
                  examined_only: bool = False):
         family_routes = {"derive": _guarded_safety_derive(
-            derive, outside_domain=base_name in _OUTSIDE_DOMAIN_FAMILIES)}
+            derive, outside_domain=base_name in _OUTSIDE_DOMAIN_FAMILIES,
+            examined=examined_only and _families._is_core(derive))}
         if probe is not None:
             family_routes["probe:algorithmic"] = _guarded_safety_probe(probe)
         super().__init__(base_name, family_routes)
@@ -5972,6 +6105,17 @@ def _structured_draws(fn, facts, cj, domain: dict):
 _OWN_KIND_DRAWS = frozenset({"int", "bool", "string", "complex", "dict"})
 
 
+def _executed_meta(executed: bool) -> tuple:
+    """Intent:
+        The trailing meta a probe's falsification carries: a mapping
+        holding `mathema.witness_executed` inside a check
+        (`families._checking`) when the run at its witness executed
+        what the claim names, else nothing.
+    """
+    return (({"mathema.witness_executed": True},)
+            if executed and _families._IN_CHECK.get() else ())
+
+
 def _matrix_output_probe(prop):
     """The output/expression check: per trial synthesize every
     parameter (with its shape, structure markers and structure
@@ -5981,7 +6125,10 @@ def _matrix_output_probe(prop):
     the claim namespace every probe shares, and test the resulting
     value for the property. A raise from `f` at such a point is no
     value and falsifies, the exception named; a raise from the
-    expression around it is a broken sample. Holds when every
+    expression around it is a broken sample. A falsification carries
+    `mathema.witness_executed` (`_executed_meta`) when its witness came
+    from a call of `f`, or from the expression evaluated whole when it
+    names no `f`. Holds when every
     evaluable value has the property, falsifies with the witnessing
     arguments when one does not, skips when the property could not be
     decided on any value (a spectral check with no numpy, or no point
@@ -6010,6 +6157,9 @@ def _matrix_output_probe(prop):
         read = {n.id for n in _ast.walk(_ast.parse(cj.lhs, mode="eval"))
                 if isinstance(n, _ast.Name)}
         shown = tuple(p for p in facts.params if p in read) or tuple(facts.params)
+        names_f = any(isinstance(n, _ast.Call) and isinstance(n.func, _ast.Name)
+                      and n.func.id == "f"
+                      for n in _ast.walk(_ast.parse(cj.lhs, mode="eval")))
         checked = 0
         not_a_number = None
         complex_matrix = None
@@ -6019,8 +6169,10 @@ def _matrix_output_probe(prop):
                 continue
             witness = _fmt(tuple(point[p] for p in shown), shown)
             raised: list = []
+            calls: list = []
             try:
-                value = _eval_matrix_expr(code, point, fn, raised=raised)
+                value = _eval_matrix_expr(code, point, fn, raised=raised,
+                                          calls=calls)
             except PremiseRejected:
                 continue
             except Exception:
@@ -6030,7 +6182,8 @@ def _matrix_output_probe(prop):
                     checked += 1
                     return ("falsified", checked,
                             f"{witness}: f raised "
-                            f"{exception_name(raised[0])}, no value", None)
+                            f"{exception_name(raised[0])}, no value",
+                            None) + _executed_meta(True)
                 continue
             if prop.level != "finite" and holds_complex(value):
                 # the structural families read real matrices only
@@ -6049,7 +6202,8 @@ def _matrix_output_probe(prop):
             if got is not True:
                 return ("falsified", checked,
                         f"{witness}: result is not "
-                        f"{prop.name[3:]}", None)
+                        f"{prop.name[3:]}",
+                        None) + _executed_meta(bool(calls) or not names_f)
         if not_a_number is not None:
             return ("unknown", checked, not_a_number, None)
         if complex_matrix is not None:
@@ -6096,24 +6250,28 @@ def _matrix_guard_probe(prop):
     return probe
 
 
-def _eval_matrix_expr(code, env: dict, fn, raised: "list | None" = None):
+def _eval_matrix_expr(code, env: dict, fn, raised: "list | None" = None,
+                      calls: "list | None" = None):
     """Evaluate a claim expression (compiled) over drawn values in the
     one namespace every probe of a claim shares
     (`_linalg_eval.FUNCTIONS`): vectors and matrices are numpy arrays,
     `f(...)` calls the real function with its own runtime types, and
     the value comes back as plain lists, the form the matrix property
     checks read. Each exception `f` itself raises is appended to
-    `raised` when given."""
+    `raised` when given, and each call of `f` to `calls`."""
     from . import _linalg_eval as lae
     call = lae.law_callable(fn)
-    if raised is not None:
+    if raised is not None or calls is not None:
         inner = call
 
         def call(*args, **kwargs):
+            if calls is not None:
+                calls.append(args)
             try:
                 return inner(*args, **kwargs)
             except Exception as exc:
-                raised.append(exc)
+                if raised is not None:
+                    raised.append(exc)
                 raise
     from ._exact_side import F_CALL
     # a parameter named f in `env` takes the name f; the call reaches
@@ -6145,7 +6303,7 @@ class MatrixPropertyFamily:
         if prop is None:
             return None
         bare = cj.lhs.strip() in facts.params
-        inner = (_matrix_guard_probe(prop) if bare
+        inner = (_runs_the_function(_matrix_guard_probe(prop)) if bare
                  else _matrix_output_probe(prop))
         return inner(fn, facts, cj, domain, rng, trials)
 
@@ -6229,7 +6387,7 @@ class OutputPredicateFamily:
         return claim_name.split("[", 1)[0] == self._name
 
     def routes(self) -> dict:
-        return {"probe:algorithmic": self._probe}
+        return {"probe:algorithmic": _runs_the_function(self._probe)}
 
 
 def _is_library_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
@@ -6804,16 +6962,19 @@ def _register_builtin_claim_families() -> None:
         _families.register(_oname, OutputPredicateFamily(_oname, _ocheck))
     _families.register("monotonic_increasing", _NamedClaimFamily(
         "monotonic_increasing",
-        {"probe:algorithmic": _functools.partial(_monotone_probe, increasing=True)}))
+        {"probe:algorithmic": _runs_the_function(
+            _functools.partial(_monotone_probe, increasing=True))}))
     _families.register("monotonic_decreasing", _NamedClaimFamily(
         "monotonic_decreasing",
-        {"probe:algorithmic": _functools.partial(_monotone_probe, increasing=False)}))
+        {"probe:algorithmic": _runs_the_function(
+            _functools.partial(_monotone_probe, increasing=False))}))
     for _kind in ("affine", "convex", "concave"):
         _families.register(_kind, _NamedClaimFamily(
-            _kind, {"probe:algorithmic": _functools.partial(_second_difference_probe, kind=_kind)}))
+            _kind, {"probe:algorithmic": _runs_the_function(
+                _functools.partial(_second_difference_probe, kind=_kind))}))
     _defined = _NamedClaimFamily(
         "is_defined", {"derive": _is_defined_derive,
-                       "probe:algorithmic": _is_defined_probe})
+                       "probe:algorithmic": _runs_the_function(_is_defined_probe)})
     # the bare `is_defined(f)` is one question about the whole function
     # (the derive half reads the body's raise regions, the probe half
     # samples every parameter jointly), so it is not expanded into a
@@ -6829,18 +6990,18 @@ def _register_builtin_claim_families() -> None:
     # under a probe route, never relabeled as derive.
     _families.register("is_numerically_stable", SafetyFamily(
         "is_numerically_stable", derive=_is_numerically_stable_derive,
-        probe=_accuracy_probe))
+        probe=_runs_the_function(_accuracy_probe)))
     _families.register("is_number_set_safe", SafetyFamily(
         "is_number_set_safe", derive=_is_number_set_safe_derive,
-        probe=_builtin_probe,
+        probe=_runs_the_function(_builtin_probe),
         suggest_targets=_restricted_domain_targets))
     _families.register("is_pole_safe", SafetyFamily(
         "is_pole_safe", derive=_is_pole_safe_derive,
-        probe=_pole_probe,
+        probe=_runs_the_function(_pole_probe),
         suggest_targets=_pole_bearing_params))
     _families.register("is_missing_safe", SafetyFamily(
         "is_missing_safe", derive=_is_missing_safe_derive,
-        probe=_missing_probe,
+        probe=_runs_the_function(_missing_probe),
         suggest_targets=lambda fn, facts: _missing_guard_params(facts)))
     from .hazards import _type_discipline_params
     # is_overflow_safe: no infinity and no OverflowError from finite
@@ -6851,16 +7012,16 @@ def _register_builtin_claim_families() -> None:
     from .hazards import _overflow_targets
     _families.register("is_overflow_safe", SafetyFamily(
         "is_overflow_safe", derive=_is_overflow_safe_derive,
-        probe=_overflow_probe,
+        probe=_runs_the_function(_overflow_probe),
         suggest_targets=_overflow_targets))
     _families.register("is_representation_safe", SafetyFamily(
         "is_representation_safe", derive=_is_representation_safe_derive,
-        probe=_representation_probe,
+        probe=_runs_the_function(_representation_probe),
         suggest_targets=_type_discipline_params))
     from .hazards import _emptiness_guard_params
     _families.register("is_empty_safe", SafetyFamily(
         "is_empty_safe", derive=_is_empty_safe_derive,
-        probe=_empty_probe,
+        probe=_runs_the_function(_empty_probe),
         suggest_targets=lambda fn, facts: _emptiness_guard_params(facts)))
     # is_language_defined fuzzes a string parameter and shrinks any
     # crash to a minimal witness, so its empirical verdict is stamped
@@ -6868,7 +7029,7 @@ def _register_builtin_claim_families() -> None:
     from .hazards import _string_input_params
     _families.register("is_language_defined", SafetyFamily(
         "is_language_defined", derive=_is_language_defined_derive,
-        probe=_arbitrary_input_probe,
+        probe=_runs_the_function(_arbitrary_input_probe),
         suggest_targets=lambda fn, facts: _string_input_params(facts),
         probe_route="probe:minimal_example"))
     # is_recursion_safe: no RecursionError over the domain, suggested
@@ -6877,7 +7038,7 @@ def _register_builtin_claim_families() -> None:
     from .hazards import _recursion_targets
     _families.register("is_recursion_safe", SafetyFamily(
         "is_recursion_safe", derive=_is_recursion_safe_derive,
-        probe=_recursion_probe,
+        probe=_runs_the_function(_recursion_probe),
         suggest_targets=_recursion_targets, whole_function=True))
     # is_library_safe(<library>): the function never silently produces
     # a non-finite output (nan/inf) through an unguarded call into a
@@ -6886,14 +7047,14 @@ def _register_builtin_claim_families() -> None:
     from .compendium import libraries_called as _libs_called
     _families.register("is_library_safe", SafetyFamily(
         "is_library_safe", derive=_is_library_safe_derive,
-        probe=_compendium_probe,
+        probe=_runs_the_function(_compendium_probe),
         suggest_targets=lambda fn, facts: sorted(_libs_called(fn, facts))))
     # excluded_outside_domain is never battery-suggested (no
     # suggest_targets): it is declared, by the author, the
     # `excluding` keyword, or @enforce_domain's auto-declaration
     _families.register("excluded_outside_domain", SafetyFamily(
         "excluded_outside_domain", derive=_excluded_outside_domain_derive,
-        probe=_excluded_probe))
+        probe=_runs_the_function(_excluded_probe)))
     # the stateless cluster's name-keyed members (claim NAMES, not
     # predicate relations), decided by examining the source only:
     # is_deterministic (what flows in), is_reproducible (the same up to
@@ -6914,18 +7075,19 @@ def _register_builtin_claim_families() -> None:
             reserved=_reserved_note(_rname)))
     _families.register("is_computation_safe", SafetyFamily(
         "is_computation_safe", derive=_is_computation_safe_derive,
-        probe=_computation_probe, whole_function=True))
+        probe=_runs_the_function(_computation_probe),
+        whole_function=True))
     # the definedness tree: is_dimension_safe (operands and result
     # agree in shape), the roll-ups is_numerically_defined and
     # is_input_safe, and the view is_finite_over_floats
     _families.register("is_dimension_safe", SafetyFamily(
-        "is_dimension_safe", derive=_tree_derive, probe=_dimension_probe,
+        "is_dimension_safe", derive=_tree_derive, probe=_runs_the_function(_dimension_probe),
         suggest_targets=_dimension_targets, whole_function=True))
     for _tname, _tchildren in _TREE_CHILDREN.items():
         if _tname == "is_computation_safe":
             continue
         _families.register(_tname, SafetyFamily(
-            _tname, derive=_tree_derive, probe=_tree_probe(_tchildren),
+            _tname, derive=_tree_derive, probe=_runs_the_function(_tree_probe(_tchildren)),
             whole_function=True))
     # is_repeatable is the roll-up for "is it repeatable": the seed
     # decides whether its first child is is_reproducible or
