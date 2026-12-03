@@ -75,3 +75,19 @@ def test_a_premise_naming_none_makes_it_the_claims_own_point():
         one_at_none, "for x in [0, 1] : float|absent, assuming x == None, f(x) == 0")
     assert row.verdict == "falsified", (row.verdict, row.note)
     assert row.counterexample == "x = None", row.counterexample
+
+
+def raises_by_y(x: float, y: float) -> float:
+    if y > 0.5:
+        raise ValueError("y")
+    if x != x:
+        raise KeyError("nan")
+    return 1.0
+
+
+def test_a_raise_that_a_present_value_also_raises_is_said_as_such():
+    row, rows = _rows(raises_by_y, "for x in [0, 1] : float|nan, y in {0.7}, "
+                                   "raises(f(x, y), ValueError)")
+    assert row.verdict == "proven", (row.verdict, row.note)
+    note = rows["missing[x]"].note or ""
+    assert "at nan: raises ValueError, as it does with a value present" in note, note
