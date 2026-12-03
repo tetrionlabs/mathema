@@ -3089,12 +3089,15 @@ def _peel_trailing_sentinels(text: str) -> tuple:
     return text, [word for word, _braced in marked]
 
 
-def _peel_trailing_sentinels_marked(text: str) -> tuple:  # :draft
+def _peel_trailing_sentinels_marked(text: str, before_clause: bool = False) -> tuple:  # :draft
     """Intent:
         `_peel_trailing_sentinels` with each word paired with whether it
         was written as an ascii union with a braced set (`| {None}`),
         rather than fused (`|None`) or as the unicode union mathema
-        writes for a type's missing values (`ℤ ∪ {absent}`).
+        writes for a type's missing values (`ℤ ∪ {absent}`). With
+        `before_clause`, the text stood before a type clause, where a
+        unicode braced union (`[0, 1] ∪ {∅} ⊂ ℝ`) is the author's union
+        too.
     """
     fused, braced = _peel_patterns()
     words: list = []
@@ -3107,7 +3110,7 @@ def _peel_trailing_sentinels_marked(text: str) -> tuple:  # :draft
         if not head or _MEMBERSHIP_PREFIX.match(head + " ") and \
                 not _MEMBERSHIP_PREFIX.sub("", head + " ").strip():
             return text, words
-        union = in_braces is not None and "∪" not in m.group(0)
+        union = in_braces is not None and (before_clause or "∪" not in m.group(0))
         words = [(w.strip(), union) for w in m.group(1).split(",")] + words
         text = head
 
@@ -3187,7 +3190,7 @@ def _parse_binding(part: str):
     # a type clause can sit between the set expression and a sentinel
     # clause, so look again once it is gone: what precedes the clause is
     # the union the author wrote (`[0, 1] | {None} : float|absent`)
-    text, more = _peel_trailing_sentinels_marked(text)
+    text, more = _peel_trailing_sentinels_marked(text, before_clause=clause_stated)
     tail_words = more + tail_words
 
     excluded_text = None
