@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 
 from ._render_mode import get_unicode_output
 from ._scan import (_split_commas, mask_strings, unmask_strings,
-                    uses_legacy_quoting)
+                    uses_legacy_named_filled, uses_legacy_quoting)
 
 # superscript rendering for a vector/matrix space exponent, so `R^n`
 # reads `ℝⁿ` in unicode the way `x^2` reads `x²` elsewhere. Only
@@ -611,6 +611,9 @@ def _sentinel_of(token: str, *, in_element: bool = False,
         return MISSING
     if token in _HOLE_TOKENS:
         return member(token)
+    if token.lower() == "nan" and "nan" in _HOLE_TOKENS:
+        # `NaN`, `NAN`: the same hole as `nan`, never a float of that name
+        return member("nan")
     return None
 
 
@@ -1287,6 +1290,16 @@ class Domain:
     # a `⊂ T` / `: T` clause stated the whole missing-value policy: what
     # it does not admit it excludes
     clause: bool = False
+    # the missing values the binding's text named beside an interval or
+    # a named type (`named_beside`), kept by `complete()` so the
+    # completed domain renders what was written
+    named: tuple = field(default=(), compare=False)  # :draft
+    # the missing values the author wrote beside an interval or a named
+    # type as a member of the union (`[0, 3] | {None}`, `Z | {nan}`,
+    # `[0, 1]|None`): named by the claim even where the parameter's
+    # annotation admits them anyway, unlike a type clause or a word
+    # after a named type that admits exactly the default
+    listed: tuple = field(default=(), compare=False)  # :draft
 
 
 # the closed vocabulary of base types a Domain may carry. Every
@@ -1495,6 +1508,156 @@ def admits(bound, sentinel) -> bool:
     return sentinel == MISSING and bool(holes)
 
 
+def restates_missing_defaults(dom, defaults) -> bool:  # :draft
+    """Intent:
+        Whether the domain's type clause admits exactly the missing
+        values one of `defaults` (each a `MissingDefaults`) admits where
+        a domain states nothing: the object's absence when `absent`, the
+        whole hole class when it has `members`, and nothing else. This
+        is the text the renderer writes for an interval or a named type
+        that names no missing value (`[1.0, 5.0] : float|absent|missing`
+        read without its function, `: float|missing` beside a `float`
+        parameter, `R|absent|missing`), so such a clause names none. A
+        set or a union that lists a sentinel (`{1, None}`,
+        `[0, 1] | {None}`), and a clause that admits anything other
+        than a default (`: float|absent` beside a `float` parameter,
+        `: float|nan`), names what it lists.
+    """
+    typed = dom.clause or (dom.explicit_type and not any(
+        not isinstance(piece, frozenset) for piece in dom.pieces))
+    if not typed or _is_enumerated(dom) or dom.dims:
+        return False
+    if any(isinstance(v, _Sentinel) for v in dom.excluded):
+        return False
+    if dom.listed:
+        # a value the author wrote into the union is named
+        return False
+    stated = (bool(dom.absent), frozenset(_set_sentinels(dom)))
+    return any(stated == (bool(d.absent),
+                          frozenset({MISSING}) if d.members else frozenset())
+               for d in defaults if d is not None)
+
+
+def named_missing(bound, defaults=None) -> tuple:  # :draft
+    """Intent:
+        The missing values a written binding names as points of its own
+        claim, in the order absence, the hole class, then members: a
+        sentinel a set lists (`{1, None}`, `{0.5, nan}`), one written
+        beside an interval or a named type (`[0, 1] | {None}`,
+        `R | {nan}`, `[0, 1]|absent`). What a type clause admits
+        (`: float|absent`, `: float|nan`) is the parameter's
+        missing-value policy, not a point of the claim
+        (`clause_admitted`), and a set that restates the default of
+        `defaults` (the parameter's `MissingDefaults`) or of a parameter
+        with no annotation names nothing (`restates_missing_defaults`).
+        Empty for a plain interval or type, a language or text domain, a
+        vector or matrix space, and a value excluded. A completed domain
+        answers with what its text named before `complete()` filled the
+        rest. Every judgement of whether a claim names a missing value
+        reads this, so the printed text of a claim, read back, names what
+        the claim named.
+    """
+    if bound is None:
+        return ()
+    try:
+        dom = _as_domain(bound)
+    except Exception:
+        return ()
+    if dom.dims or dom.base_type in ("L", "S"):
+        return ()
+    if dom.policy is not None:
+        listed = _set_sentinels(dom)
+        return tuple(s for s in dom.named
+                     if (dom.absent if s == ABSENT else s in listed))
+    if dom.clause:
+        return tuple(sorted((s for s in dom.listed if s not in dom.excluded),
+                            key=_member_sort_key))
+    if restates_missing_defaults(dom, (NO_ANNOTATION, defaults)):
+        return ()
+    named = set(_set_sentinels(dom)) | ({ABSENT} if dom.absent else set())
+    return tuple(sorted((s for s in named if s not in dom.excluded),
+                        key=_member_sort_key))
+
+
+def clause_admitted(bound) -> tuple:  # :draft
+    """Intent:
+        The missing values a binding's type clause admits and the claim
+        does not name (`[-5, -1] : float|nan`, `[0, 1] : float|absent`),
+        in the order absence, the hole class, then members: the
+        parameter's missing-value policy governs them, and its policy
+        row reports what f does there. Empty for a binding with no type
+        clause.
+    """
+    if bound is None:
+        return ()
+    try:
+        dom = _as_domain(bound)
+    except Exception:
+        return ()
+    if not dom.clause or dom.policy is not None or dom.dims \
+            or dom.base_type in ("L", "S"):
+        return ()
+    named = set(named_missing(dom))
+    admitted = set(_set_sentinels(dom)) | ({ABSENT} if dom.absent else set())
+    return tuple(sorted((s for s in admitted
+                         if s not in named and s not in dom.excluded),
+                        key=_member_sort_key))
+
+
+def names_missing_value(bound, value, defaults=None) -> bool:  # :draft
+    """Intent:
+        Whether a written binding names the missing value `value` (None,
+        or a hole such as nan) as a point of its claim (`named_missing`).
+    """
+    named = named_missing(bound, defaults)
+    if value is None:
+        return ABSENT in named
+    try:
+        dom = _as_domain(bound)
+    except Exception:
+        return False
+    return (any(s.kind == "missing" for s in named)
+            and MISSING not in dom.excluded)
+
+
+def named_beside(bound) -> tuple:  # :draft
+    """Intent:
+        The missing values a binding's text names beside an interval or
+        a named type (`[0, 1] | {None}`, `R | {nan}`, `Z|absent`), in
+        the order absence, the hole class, then members. Empty for a
+        domain that names none this way: a plain interval or type, a
+        type clause (which states its whole policy), an enumerated set
+        (which lists its own members), a language or text domain, a
+        vector or matrix space, and a domain that excludes a sentinel.
+        A completed domain answers with what its text named before
+        `complete()` filled the rest, less anything since removed.
+    """
+    dom = _as_domain(bound)
+    listed = _set_sentinels(dom)
+    if dom.policy is not None:
+        return tuple(s for s in dom.named
+                     if (dom.absent if s == ABSENT else s in listed))
+    if not named_missing(dom):
+        return ()
+    if dom.clause and dom.listed and not dom.dims and not _is_enumerated(dom) \
+            and dom.base_type not in ("L", "S"):
+        # the union the author wrote before a type clause
+        # (`[0, 1] | {None} : float|absent`) names what it lists
+        written = [s for s in dom.listed if s not in dom.excluded]
+        return tuple(_ordered_sentinels(ABSENT in written,
+                                        [s for s in written if s != ABSENT]))
+    if (dom.clause or dom.dims or dom.base_type in ("L", "S") or _is_enumerated(dom)
+            or any(isinstance(v, _Sentinel) for v in dom.excluded)
+            or any(s.kind != "missing" for s in listed)):
+        return ()
+    values = any(not _sentinel_piece(p) for p in dom.pieces)
+    if values and (dom.explicit_type or dom.base_type != "R") and not dom.listed:
+        # a typed interval states its missing values in its type clause,
+        # unless the author wrote them into the union
+        return ()
+    return tuple(_ordered_sentinels(dom.absent, listed))
+
+
 def numeric_excluded(dom: Domain) -> frozenset:
     """The values a domain excludes, its sentinels left out."""
     return frozenset(v for v in dom.excluded if not isinstance(v, _Sentinel))
@@ -1509,7 +1672,8 @@ def complete(bound, defaults: MissingDefaults):
         `members`, and `defaults` itself on `policy`, which the rendering
         reads to state an exclusion that narrows them. A stated domain
         keeps its own policy; an enumerated set is exactly its members.
-        `None` stays `None`.
+        The missing values the text named beside an interval or a named
+        type stay on `named`. `None` stays `None`.
     """
     from dataclasses import replace
     if bound is None:
@@ -1535,7 +1699,8 @@ def complete(bound, defaults: MissingDefaults):
     return Domain(base_type=dom.base_type, pieces=tuple(pieces),
                   excluded=frozenset(excluded), explicit_type=dom.explicit_type,
                   dims=dom.dims, absent=absent, members=members, policy=defaults,
-                  clause=dom.clause)
+                  clause=dom.clause, named=named_beside(dom),
+                  listed=dom.listed)
 
 
 def _piece_contains(value, piece) -> bool:
@@ -2421,7 +2586,11 @@ def render_domain(bound, *, show_missing: bool = True, ascii_mode: bool | None =
     leaves the policy unstated (a hand-editable bound); `words` spells
     the hole class as the word in unicode too, as a path into a
     language's member does. `defaults` fills a kind the domain does not
-    state (`NO_ANNOTATION` when not given).
+    state (`NO_ANNOTATION` when not given). A missing value the text
+    named beside an interval or a named type (`named_beside`) renders as
+    written, `[0.0, 1.0] | {absent}`, `R|nan`, with no type clause and
+    nothing filled in for a kind the text left unstated, so the text
+    reads back as the domain that was written.
 
     `ascii_mode` renders `R`/`Z`/`N` plain rather than as `ℝ`/`ℤ`/`ℕ`
     and prefers a Python-style annotation for the type clause (`[1,
@@ -2480,13 +2649,40 @@ def render_domain(bound, *, show_missing: bool = True, ascii_mode: bool | None =
     ordered = _ordered_sentinels(absent, holes)
     value_pieces = [p for p in dom.pieces if not _sentinel_piece(p)]
     policy = dom.policy or defaults or NO_ANNOTATION
+    # a missing value the text named stays as written, and a kind the
+    # text left unstated stays unstated
+    named = (named_beside(dom) if show_missing and not words and defaults is None
+             and not uses_legacy_named_filled() else ())  # :draft
+    if named and (value_pieces or dom.listed):
+        body = (union_op.join(_render_piece(p, ascii_mode=ascii_mode, as_int=as_int)
+                              for p in value_pieces) if value_pieces
+                else (dom.base_type if ascii_mode
+                      else _TYPE_GLYPH.get(dom.base_type, dom.base_type)))
+        # beside a named type alone the union is written `|` in both
+        # modes: `ℤ ∪ {absent}` is how a type's own missing values print
+        text = (body + excluded_text() + (union_op if value_pieces else " | ")
+                + "{" + ", ".join(_sentinel_word(s, ascii_mode=ascii_mode)
+                                  for s in named) + "}")
+        if dom.clause and value_pieces:
+            # the type clause written after the union states the whole
+            # policy, the named values among it
+            text += _type_annotation_suffix(dom.base_type, ascii_mode)
+            if ascii_mode:
+                text += "".join("|" + _sentinel_word(s, ascii_mode=True)
+                                for s in ordered)
+            elif ordered:
+                text += " ∪ {" + ", ".join(_sentinel_word(s, ascii_mode=False)
+                                           for s in ordered) + "}"
+        return text
+    if named:
+        ordered = list(named)
     if show_missing and language:
         # a language states its exclusions as written, words in both
         # modes
         narrowed.extend(sorted((v for v in dom.excluded if isinstance(v, _Sentinel)),
                                key=_member_sort_key))
-    elif show_missing and not _states_by_type(dom, value_pieces, num_excl,
-                                              always_show_type):
+    elif show_missing and not named and not _states_by_type(
+            dom, value_pieces, num_excl, always_show_type):
         # an exclusion is stated where it narrows what the parameter's
         # annotation would admit and no type clause states it already,
         # so the text reads back to the same domain given the same
@@ -2650,6 +2846,8 @@ def domain_bound_to_json(b) -> str | dict:
             out["members"] = list(b.members)
         if b.clause:
             out["clause"] = True
+        if b.listed:
+            out["listed"] = [_json_value(v) for v in b.listed]  # :draft
         return out
     if isinstance(b, LanguageRef):
         out = {"language": b.name,
@@ -2706,7 +2904,8 @@ def domain_bound_from_json(v: Any) -> Any:
                       dims=tuple(str(d) for d in v.get("dims", ())),
                       absent=bool(v.get("absent", False)),
                       clause=bool(v.get("clause", False)),
-                      members=tuple(str(m) for m in v.get("members", ())))
+                      members=tuple(str(m) for m in v.get("members", ())),
+                      listed=tuple(_value_from_json(x) for x in v.get("listed", ())))
     if "set" in v:
         return frozenset(_value_from_json(x) for x in v["set"])
     return Interval(_endpoint_from_json(v["lo"]), _endpoint_from_json(v["hi"]),
@@ -2886,17 +3085,33 @@ def _peel_trailing_sentinels(text: str) -> tuple:
         set holding anything else is a piece of the domain, not a
         clause, and stays.
     """
+    text, marked = _peel_trailing_sentinels_marked(text)
+    return text, [word for word, _braced in marked]
+
+
+def _peel_trailing_sentinels_marked(text: str, before_clause: bool = False) -> tuple:  # :draft
+    """Intent:
+        `_peel_trailing_sentinels` with each word paired with whether it
+        was written as an ascii union with a braced set (`| {None}`),
+        rather than fused (`|None`) or as the unicode union mathema
+        writes for a type's missing values (`ℤ ∪ {absent}`). With
+        `before_clause`, the text stood before a type clause, where a
+        unicode braced union (`[0, 1] ∪ {∅} ⊂ ℝ`) is the author's union
+        too.
+    """
     fused, braced = _peel_patterns()
     words: list = []
     while True:
-        m = braced.search(text) or fused.search(text)
+        in_braces = braced.search(text)
+        m = in_braces or fused.search(text)
         if m is None:
             return text, words
         head = text[:m.start()].rstrip()
         if not head or _MEMBERSHIP_PREFIX.match(head + " ") and \
                 not _MEMBERSHIP_PREFIX.sub("", head + " ").strip():
             return text, words
-        words = [w.strip() for w in m.group(1).split(",")] + words
+        union = in_braces is not None and (before_clause or "∪" not in m.group(0))
+        words = [(w.strip(), union) for w in m.group(1).split(",")] + words
         text = head
 
 
@@ -2958,7 +3173,7 @@ def _parse_binding(part: str):
                 f"which a binding never holds; state the type after a "
                 f"colon, `x in [0, 1] : float`")
     type_explicit = None
-    text, tail_words = _peel_trailing_sentinels(text)
+    text, tail_words = _peel_trailing_sentinels_marked(text)
 
     # a quoted member is data: a type word inside it (`{"x:float"}`) is
     # part of the string, never a type clause
@@ -2969,9 +3184,13 @@ def _parse_binding(part: str):
         type_explicit = _SUBSET_ASCII.get(m.group("type"), m.group("type"))
         text = unmask_strings(
             (masked[:m.start()] + " " + masked[m.end():]).strip(), literals)
+        # the words after a type clause are the clause's (`: float|absent`,
+        # `: float | {nan}`), never members of the union
+        tail_words = [(word, False) for word, _in_braces in tail_words]
     # a type clause can sit between the set expression and a sentinel
-    # clause, so look again once it is gone
-    text, more = _peel_trailing_sentinels(text)
+    # clause, so look again once it is gone: what precedes the clause is
+    # the union the author wrote (`[0, 1] | {None} : float|absent`)
+    text, more = _peel_trailing_sentinels_marked(text, before_clause=clause_stated)
     tail_words = more + tail_words
 
     excluded_text = None
@@ -2982,7 +3201,7 @@ def _parse_binding(part: str):
     if m is not None:
         excluded_text = unmask_strings(m.group("set"), literals)
         text = unmask_strings(masked[:m.start()], literals).rstrip()
-        text, more = _peel_trailing_sentinels(text)
+        text, more = _peel_trailing_sentinels_marked(text)
         tail_words = more + tail_words
 
     # a type clause alone leaves nothing after the operator (`s in : str`)
@@ -3029,19 +3248,24 @@ def _parse_binding(part: str):
 
     # the sentinels among the pieces, apart from the values
     sentinels: list = []
+    # the sentinels written as members of the union
+    braced: list = []
     value_pieces: list = []
     for piece in pieces:
         if isinstance(piece, frozenset):
             found = [v for v in piece if isinstance(v, _Sentinel)]
             values = frozenset(v for v in piece if not isinstance(v, _Sentinel))
             sentinels.extend(found)
+            braced.extend(found)
             if values or not found:
                 value_pieces.append(values)
         else:
             value_pieces.append(piece)
-    for word in tail_words:
+    for word, in_braces in tail_words:
         sentinel = _sentinel_of(word, in_element=element_path,
                                 on_field=on_field and not space_dims)
+        if in_braces and sentinel is not None:
+            braced.append(sentinel)
         if space_dims and sentinel is not None and sentinel.kind == "missing":
             # a hole word after a space is about its slots
             sentinels.append(sentinel)
@@ -3156,6 +3380,14 @@ def _parse_binding(part: str):
     absent = ABSENT in unique
     holes = [s for s in unique if s.kind == "missing"]
     clause = clause_stated and type_explicit != "L"
+    # a word after values (`[0, 1]|None`) is a member of the union as a
+    # braced set is; a word after a named type alone (`Z|absent`) or a
+    # type clause states the type's missing values
+    if value_pieces and not clause_stated and not space_dims:
+        braced.extend(s for s in sentinels if s not in braced)
+    listed = tuple(s for s in unique
+                   if s in braced or (s == ABSENT and any(b.kind == "absent"
+                                                          for b in braced)))
     # collapse to the OLD raw shape only when nothing but a plain piece
     # was stated: a stated type, an exclusion, a sentinel or a space
     # power needs the Domain shape to carry it
@@ -3166,7 +3398,8 @@ def _parse_binding(part: str):
     return name, Domain(base_type=base_type, pieces=all_pieces,
                         excluded=frozenset(excluded),
                         explicit_type=type_explicit is not None,
-                        dims=space_dims, absent=absent, clause=clause)
+                        dims=space_dims, absent=absent, clause=clause,
+                        listed=() if type_explicit == "L" else listed)
 
 
 _NE_EXCLUSION = re.compile(r"^\s*([A-Za-z_]\w*)\s*!=\s*([^,]+?)\s*$")
@@ -3180,7 +3413,8 @@ def _exclude_point(bound, value: float):
         return Domain(base_type=bound.base_type, pieces=bound.pieces,
                       excluded=bound.excluded | {value},
                       explicit_type=bound.explicit_type, dims=bound.dims,
-                      absent=bound.absent, clause=bound.clause)
+                      absent=bound.absent, clause=bound.clause,
+                      listed=bound.listed)
     if isinstance(bound, tuple) and not isinstance(bound, frozenset):
         return Domain(base_type="R", pieces=(bound,),
                       excluded=frozenset({value}), explicit_type=False)
@@ -3388,7 +3622,7 @@ def canonical_bound(bound) -> tuple:
                   pieces=tuple(p for p in bound.pieces if _sentinel_piece(p)),
                   excluded=bound.excluded, explicit_type=True,
                   absent=bound.absent, members=bound.members,
-                  clause=bound.clause), declared
+                  clause=bound.clause, listed=bound.listed), declared
 
 
 def missing_included(bound) -> bool:

@@ -44,6 +44,11 @@ VERDICTS = {
     "absent_field_raises": "holds",
     "is_absent_safe_field": "falsified",
     "absent_key_left_out": "holds",
+    "union_missing_judged": "falsified",
+    "clause_missing_policy_row": "proven",
+    "union_nan_judged": "falsified",
+    "union_absent_judged": "falsified",
+    "clause_absent_policy_row": "proven",
 }
 
 
@@ -127,6 +132,16 @@ CONTROLS = [
     ("absent_key_left_out", side_or_blank,
      ['for order.side in {"buy", "sell"} | {None} \\ {null}, len(f(order)) >= 1'],
      ("falsified",)),
+    ("union_missing_judged", None,
+     ["for rate in [0, 1] : float|missing, f(rate) >= 0"], ("proven", "holds")),
+    ("clause_missing_policy_row", None,
+     ["for rate in [0, 1] | {missing} : float|missing, f(rate) >= 0"], ("falsified",)),
+    ("union_nan_judged", None,
+     ["for rate in [0, 1] : float|nan, f(rate) >= 0"], ("proven", "holds")),
+    ("union_absent_judged", None,
+     ["for spread in [0, 1] : float|absent, f(spread) >= 0"], ("proven", "holds")),
+    ("clause_absent_policy_row", None,
+     ["for spread in [0, 1] | {None} : float|absent, f(spread) >= 0"], ("falsified",)),
 ]
 
 
