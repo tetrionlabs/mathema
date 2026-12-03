@@ -39,6 +39,8 @@ from __future__ import annotations
 
 import ast
 import builtins
+import importlib
+import importlib.util
 import inspect
 import os
 import re
@@ -47,16 +49,26 @@ import sysconfig
 import textwrap
 import threading
 import types
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+
+from . import _effect_table as _tables
 
 
 @dataclass(frozen=True)
 class Site:
     """One thing the examination found: its kind ("write",
     "hidden_read", "unknown") and the sentence a witness or a note
-    shows."""
+    shows. `effect` names what kind of effect it is, where one is
+    named, as an id of the effect vocabulary (:draft names, see
+    `_effect_table.KINDS`): "files.write", "files.read", "net.connect",
+    "proc.start", "state.set_env", "state.chdir", "state.write" (state
+    the whole process keeps between calls), "state.args" (an argument),
+    or "unknown". `path` is the path a file effect touches, as the body
+    writes it, when the body shows it."""
     kind: str
     text: str
+    effect: str = ""
+    path: str = ""
 
 
 #: marks a label for an object that may come from outside the call
@@ -110,8 +122,10 @@ class Effects:
         if _MAYBE in site.text:
             # a write through an object that may or may not come from
             # outside the call cannot be attributed: it is unknown
-            site = Site("unknown_write" if site.kind == "write"
-                        else site.kind, site.text.replace(_MAYBE, ""))
+            site = replace(site, kind="unknown_write" if site.kind == "write"
+                           else site.kind, text=site.text.replace(_MAYBE, ""))
+        if site.kind in ("unknown", "unknown_write") and not site.effect:
+            site = replace(site, effect="unknown")
         bucket = {"write": self.writes, "hidden_read": self.hidden_reads,
                   "order": self.order_sensitive,
                   "unknown": self.unknowns,
@@ -150,166 +164,106 @@ class Effects:
                     self.guards.get(read[0], ()) if read else ())
                 self.add(Site("hidden_read", text.replace(
                     ", a value other code can change",
-                    ", which the call also changes")))
+                    ", which the call also changes"), "state.write"))
                 self.branch = around
 
 
 # --- the purity table --------------------------------------------------------
 
-_PURE_BUILTINS = frozenset({
-    "abs", "all", "any", "ascii", "bin", "bool", "bytearray", "bytes",
-    "callable", "chr", "complex", "dict", "divmod", "enumerate", "filter",
-    "float", "format", "frozenset", "hasattr", "hex", "int", "isinstance",
-    "issubclass", "iter", "len", "list", "map", "max", "min", "next", "oct",
-    "ord", "pow", "range", "repr", "reversed", "round", "set", "slice",
-    "sorted", "str", "sum", "tuple", "type", "zip", "object", "super",
-    "NotImplemented", "Ellipsis", "ValueError", "TypeError", "KeyError",
-    "IndexError", "ZeroDivisionError", "ArithmeticError", "OverflowError",
-    "RuntimeError", "Exception", "StopIteration", "AttributeError",
-    "NotImplementedError", "AssertionError", "LookupError", "property",
-    "staticmethod", "classmethod",
-})
-_UNREADABLE_BUILTINS = {
-    "getattr": "getattr", "setattr": "setattr", "delattr": "delattr",
-    "exec": "exec", "eval": "eval", "globals": "globals()",
-    "vars": "vars()", "locals": "locals()", "__import__": "__import__",
-    "compile": "compile",
-}
-_WRITING_BUILTINS = {"print": "writes to standard output",
-                     "input": "reads standard input"}
-
-#: library functions by dotted name: "pure", "read" (a hidden read),
-#: "write", or "draw" (a draw from a shared generator: a read and a write)
-_LIBRARY = {
-    "time.time": "read", "time.time_ns": "read", "time.monotonic": "read",
-    "time.monotonic_ns": "read", "time.perf_counter": "read",
-    "time.perf_counter_ns": "read", "time.process_time": "read",
-    "time.localtime": "read", "time.gmtime": "read", "time.ctime": "read",
-    "time.strftime": "read", "time.sleep": "pure",
-    "datetime.datetime.now": "read", "datetime.datetime.today": "read",
-    "datetime.datetime.utcnow": "read", "datetime.date.today": "read",
-    "os.getenv": "read", "os.getcwd": "read", "os.listdir": "read",
-    "os.urandom": "read", "os.path.exists": "read", "os.path.isfile": "read",
-    "os.path.isdir": "read", "os.path.getsize": "read",
-    "os.path.join": "pure", "os.path.basename": "pure",
-    "os.path.dirname": "pure", "os.path.splitext": "pure",
-    "os.path.split": "pure", "os.path.normpath": "pure",
-    "os.chdir": "write", "os.putenv": "write", "os.unsetenv": "write",
-    "os.mkdir": "write", "os.makedirs": "write", "os.remove": "write",
-    "os.rename": "write", "os.rmdir": "write", "os.umask": "write",
-    "os.system": "write", "sys.exit": "write",
-    "sys.setrecursionlimit": "write", "sys.getrecursionlimit": "read",
-    "random.seed": "write", "random.setstate": "write",
-    "random.getstate": "read", "random.Random": "seeded",
-    "random.SystemRandom": "read", "uuid.uuid1": "read",
-    "uuid.uuid4": "read", "os.getpid": "read",
-    "warnings.simplefilter": "write", "warnings.filterwarnings": "write",
-    "warnings.warn": "write",
-    "logging.basicConfig": "write", "logging.disable": "write",
-    "logging.getLogger": "pure",
-    "numpy.random.default_rng": "seeded", "numpy.random.RandomState": "seeded",
-    "numpy.random.Generator": "pure", "numpy.random.seed": "write",
-    "numpy.random.set_state": "write", "numpy.random.get_state": "read",
-    "numpy.seterr": "write", "numpy.set_printoptions": "write",
-    "numpy.save": "write", "numpy.savetxt": "write", "numpy.load": "read",
-    "numpy.loadtxt": "read",
-    "numpy.dot": "threaded", "numpy.matmul": "threaded",
-    "numpy.vdot": "threaded", "numpy.inner": "threaded",
-    "numpy.tensordot": "threaded", "numpy.einsum": "threaded",
-    "numpy.copyto": "writes_first", "numpy.put": "writes_first",
-    "numpy.place": "writes_first", "numpy.putmask": "writes_first",
-    "numpy.fill_diagonal": "writes_first",
-    "numpy.put_along_axis": "writes_first",
-    "json.dump": "writes_second", "pickle.dump": "writes_second",
-    "marshal.dump": "writes_second",
-}
-#: numpy submodules whose functions run threaded reductions
-_THREADED_MODULES = frozenset({"numpy.linalg"})
+_PURE_BUILTINS = frozenset(n for n in _tables.names(entry="pure")
+                           if "." not in n)
+_UNREADABLE_BUILTINS = {n: _tables.definition(n).said
+                        for n in _tables.names(entry="unreadable")
+                        if "." not in n}
+_WRITING_BUILTINS = {n: _tables.definition(n).said for n in ("print", "input")}
 #: library functions that return an object other code shares
-_SHARED_RESULTS = frozenset({"logging.getLogger", "decimal.getcontext",
-                             "sys.modules.get"})
-#: whole modules whose functions are pure, by module name
-_PURE_MODULES = frozenset({"math", "cmath", "operator", "functools",
-                           "itertools", "statistics", "fractions",
-                           "decimal", "numbers", "copy", "string",
-                           "re", "json", "collections", "typing",
-                           "dataclasses", "bisect", "heapq", "abc",
-                           "enum", "textwrap"})
-#: modules whose functions read fresh entropy or the system
-_ENTROPY_MODULES = frozenset({"secrets"})
-#: modules whose module-level functions draw from a shared generator
-_DRAW_MODULES = frozenset({"random", "numpy.random"})
+_SHARED_RESULTS = _tables.names(flag="shared_result")
+#: what a library function returns, as a type's qualified name
+_RETURNS = _tables.callables("returns")
+#: numpy's pure callables
+_NUMPY_PURE = frozenset(n for n in _tables.names(entry="pure")
+                        if n.startswith("numpy."))
+#: the type of the shared object each of `_SHARED_RESULTS` returns
+_SHARED_TYPES = {n: _tables.definition(n).returns for n in _SHARED_RESULTS
+                 if _tables.definition(n).returns}
+
+#: every callable examine reads, by qualified name, with its entry
+_ENTRIES = _tables.entries()
+
+#: how each effect entry is said: the site's kind, its effect, and the
+#: words after "which"
+_SAID = {
+    "read": ("hidden_read", "state.read",
+             "reads an input its arguments do not carry"),
+    "write": ("write", "state.write", "changes process-wide state"),
+    "env_write": ("write", "state.set_env",
+                  "changes the environment or the working folder"),
+    "file_write": ("write", "files.write", "writes to the file system"),
+    "file_read": ("hidden_read", "files.read", "reads the file system"),
+    "network": ("write", "net.connect", "connects to another computer"),
+    "subprocess": ("write", "proc.start", "starts or signals another program"),
+    "native": ("unknown", "code.native",
+               "loads native code mathema cannot read"),
+    "print": ("write", "msg.print", "writes to standard output"),
+    "input": ("hidden_read", "msg.read_input", "reads standard input"),
+}
+#: keywords that name a file
+_PATH_KEYWORDS = frozenset({"file", "fname", "filename", "path",
+                            "path_or_buf", "path_or_buffer", "buf", "fp",
+                            "src", "dst"})
+#: the argument a callback-taking call calls, where it is not the first
+_CALLABLE_AT = {n: a for n, a in _tables.callables("at").items()
+                if n not in _tables.names(flag="calls_argument")}
+#: keywords that pass a callable
+_CALLABLE_KEYWORDS = frozenset({"func", "function", "key", "repl", "stop",
+                                "pyfunc", "func1d", "funclist", "arg",
+                                "predicate"})
+#: builtins that call the callable they are given, by its position
+_BUILTIN_CALLBACKS = {n: _tables.definition(n).at
+                      for n in _tables.names(flag="calls_argument")}
+
+
+def _is_ufunc(obj) -> bool:
+    """Whether `obj` is a numpy ufunc (scipy.special's functions are
+    too): it computes elementwise from its arguments and changes nothing
+    but an `out=` it is given."""
+    numpy = sys.modules.get("numpy")
+    return numpy is not None and isinstance(obj, numpy.ufunc)
+
+
+def _entry_of(obj, qualified: str, written: "str | None" = None):
+    """The entry of a library callable (`_effect_table`), by its
+    qualified name or the name the body calls it by, or None."""
+    for name in (qualified, written):
+        if name and name in _ENTRIES:
+            return _ENTRIES[name]
+    if _is_ufunc(obj):
+        return "pure"
+    if isinstance(obj, type) and issubclass(obj, ast.AST):
+        # building a syntax node stores its fields and does nothing else
+        return "pure"
+    return None
+
+
+def _instances_callable(cls) -> bool:
+    """Whether an instance of `cls` can be called: its class defines
+    `__call__`."""
+    return any("__call__" in vars(k) for k in getattr(cls, "__mro__", ())
+               if k is not object)
+
 
 #: method names that change the object they are called on
-_MUTATING_METHODS = frozenset({
-    "append", "extend", "insert", "pop", "remove", "clear", "sort",
-    "reverse", "update", "setdefault", "popitem", "add", "discard",
-    "difference_update", "intersection_update",
-    "symmetric_difference_update", "fill", "resize", "put", "itemset",
-    "setflags", "partition", "shuffle", "__setitem__", "__delitem__",
-    "setLevel", "addHandler", "removeHandler", "addFilter", "removeFilter",
-    "setFormatter", "seed", "set_state", "setstate", "write", "writelines",
-    "close", "flush", "send", "drop_duplicates_inplace", "scatter", "set",
-    "__iadd__", "__isub__", "__imul__", "__imatmul__", "__itruediv__",
-    "__ifloordiv__", "__imod__", "__ipow__", "__iand__", "__ior__",
-    "__ixor__", "__ilshift__", "__irshift__",
-})
+_MUTATING_METHODS = _tables.names(space="method", entry="mutates")
 #: methods of an array, a frame or a series that return a new object and
-#: leave the receiver as it was: the arithmetic and comparison methods,
-#: their reflected forms, and the conversions
-_ARRAY_RETURNING_METHODS = frozenset({
-    "add", "sub", "subtract", "mul", "multiply", "div", "divide",
-    "truediv", "floordiv", "mod", "pow", "divmod",
-    "radd", "rsub", "rmul", "rdiv", "rtruediv", "rfloordiv", "rmod",
-    "rpow", "rdivmod",
-    "eq", "ne", "lt", "le", "gt", "ge", "combine", "combine_first",
-    "copy", "astype", "abs", "round", "clip", "convert_dtypes",
-    "infer_objects", "to_frame",
-})
-#: method names that read and do not change the object, on any type the
-#: claim's domain admits (numbers, strings, containers, arrays, frames)
-_READING_METHODS = frozenset({
-    "copy", "count", "index", "keys", "values", "items", "get",
-    "startswith", "endswith", "lower", "upper", "strip", "lstrip",
-    "rstrip", "split", "rsplit", "join", "replace", "find", "rfind",
-    "format", "encode", "decode", "isdigit", "isalpha", "isspace",
-    "title", "capitalize", "casefold", "zfill", "splitlines", "partition_",
-    "is_integer", "conjugate", "real", "imag", "bit_length", "hex",
-    "as_integer_ratio", "union", "intersection", "difference",
-    "symmetric_difference", "issubset", "issuperset", "isdisjoint",
-    "sum", "mean", "std", "var", "min", "max", "prod", "cumsum",
-    "cumprod", "argmax", "argmin", "argsort", "any", "all", "round",
-    "reshape", "ravel", "flatten", "transpose", "T", "astype", "tolist",
-    "dot", "clip", "nonzero", "squeeze", "item", "trace", "diagonal",
-    "median", "quantile", "pct_change", "shift", "diff", "rolling",
-    "ewm", "expanding", "abs", "isna", "notna", "isnull", "notnull",
-    "dropna", "fillna", "head", "tail", "to_numpy", "to_list", "unique",
-    "nunique", "value_counts", "groupby", "agg", "aggregate", "describe",
-    "sort_values", "sort_index", "reset_index", "set_index", "rename",
-    "iloc", "loc", "at", "iat", "shape", "size", "ndim", "dtype", "dtypes",
-    "columns", "index", "empty", "sem", "skew", "kurt", "cov", "corr",
-    "between", "where", "mask", "duplicated", "drop", "drop_duplicates",
-    "assign", "merge", "join_", "concat", "pipe", "map_", "idxmax",
-    "idxmin", "first", "last", "nlargest", "nsmallest", "rank",
-    "cummax", "cummin", "mode", "apply", "map", "standard_normal",
-    "random", "normal", "uniform", "integers", "choice", "gauss",
-    "randint", "random_sample", "logpdf", "pdf", "cdf",
-    "bit_count", "debug", "info", "warning", "error", "exception",
-    "critical", "log", "fatal", "warn", "isEnabledFor", "getEffectiveLevel",
-    "hexdigest", "digest",
-})
+#: leave the receiver as it was
+_ARRAY_RETURNING_METHODS = _tables.names(space="method",
+                                         flag="array_returns_new")
+#: method names that read and do not change the object, on a receiver
+#: made in the call by an operator or a literal
+_READING_METHODS = _tables.names(space="method", entry="pure")
 #: draws, on a generator object: reading methods that advance it
-_DRAW_METHODS = frozenset({
-    "random", "uniform", "gauss", "normalvariate", "choice", "choices",
-    "sample", "shuffle", "randint", "randrange", "getrandbits",
-    "standard_normal", "normal", "integers", "random_sample", "rand",
-    "randn", "permutation", "exponential", "poisson", "binomial",
-    "beta", "gamma", "lognormal", "triangular", "betavariate",
-    "expovariate", "gammavariate", "lognormvariate", "vonmisesvariate",
-    "paretovariate", "weibullvariate",
-})
-_EMIT_METHODS = frozenset({"debug", "info", "warning", "warn", "error",
-                           "exception", "critical", "fatal", "log"})
+_DRAW_METHODS = _tables.names(space="method", flag="draw")
+_EMIT_METHODS = _tables.names(space="method", flag="emit")
 
 
 def _draws_shared_generator(obj) -> bool:
@@ -323,6 +277,33 @@ def _draws_shared_generator(obj) -> bool:
         return True
     mtrand = getattr(sys.modules.get("numpy.random"), "mtrand", None)
     return mtrand is not None and owner is getattr(mtrand, "_rand", None)
+
+
+def _module_named(name: str):
+    """The module `name` names when the process has loaded it, else
+    None. The examination never loads a module: loading runs its top
+    level."""
+    return sys.modules.get(name) if name else None
+
+
+def _literal(node):
+    try:
+        return ast.literal_eval(node)
+    except Exception:
+        return _MISSING_LITERAL
+
+
+_MISSING_LITERAL = object()
+
+
+def _project_module(module) -> bool:
+    """Whether a loaded module is project source: a Python file outside
+    the standard library and the installed packages."""
+    path = getattr(module, "__file__", None) if module is not None else None
+    if not path:
+        return False
+    path = os.path.abspath(path)
+    return not any(path.startswith(p + os.sep) for p in _INSTALLED)
 
 
 def _installed_paths() -> tuple:
@@ -365,6 +346,16 @@ def _project_source(fn) -> "ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda 
     return None
 
 
+def _generated_init(cls) -> bool:
+    """Whether `cls` is a dataclass whose `__init__` the dataclasses
+    module generated (it has no source file of its own)."""
+    import dataclasses
+    init = cls.__dict__.get("__init__")
+    code = getattr(init, "__code__", None)
+    return dataclasses.is_dataclass(cls) and code is not None and \
+        code.co_filename.startswith("<")
+
+
 def _project_class(cls) -> bool:
     """Whether a class is defined in project source, outside the
     standard library and the installed packages."""
@@ -401,6 +392,8 @@ def _qualified(obj) -> "str | None":
     name = getattr(obj, "__qualname__", None) or getattr(obj, "__name__", "")
     if module in ("posix", "nt"):
         module = "os"
+    if module in ("posixpath", "ntpath", "genericpath"):
+        module = "os.path"
     if module in ("_py_warnings", "_warnings"):
         # the warnings module's implementation (`_py_warnings` from
         # Python 3.14), read under its public name
@@ -415,7 +408,26 @@ def _qualified(obj) -> "str | None":
         module = "numpy"
     if obj is os.environ:
         return "os.environ"
+    if module and name and module.count(".") and not module.startswith(
+            "os."):
+        module = _public_module(obj, module, name)
     return f"{module}.{name}" if module and name else None
+
+
+def _public_module(obj, module: str, name: str) -> str:
+    """The shortest module on `module`'s path that has `obj` under
+    `name` (`pandas` for `pandas.core.frame.DataFrame`, `scipy.special`
+    for `scipy.special._basic.comb`), else `module`."""
+    parts = module.split(".")
+    for end in range(1, len(parts)):
+        prefix = ".".join(parts[:end])
+        held = sys.modules.get(prefix)
+        try:
+            if held is not None and getattr(held, name, None) is obj:
+                return prefix
+        except Exception:
+            return module
+    return module
 
 
 def _immutable(value) -> bool:
@@ -454,12 +466,7 @@ _UNDER_WAY = _UnderWay()
 
 #: library functions that hand back their first argument itself when
 #: it is already what they would make (an array of the asked type)
-_ALIASING = frozenset({
-    "numpy.asarray", "numpy.asanyarray", "numpy.ascontiguousarray",
-    "numpy.asfortranarray", "numpy.atleast_1d", "numpy.atleast_2d",
-    "numpy.atleast_3d", "numpy.ravel", "numpy.reshape", "numpy.squeeze",
-    "numpy.transpose", "numpy.asarray_chkfinite", "numpy.ndarray.view",
-})
+_ALIASING = _tables.names(flag="aliasing")
 
 
 def _SHALLOW_COPIES() -> tuple:
@@ -475,7 +482,8 @@ def _returns_its_argument(qualified: str, node: ast.Call) -> bool:
     copy."""
     if qualified in _ALIASING:
         return True
-    if qualified == "numpy.array":
+    if qualified in ("numpy.array", "pandas.DataFrame", "pandas.Series"):
+        # asked not to copy, it wraps the array it is given
         return any(k.arg == "copy" and not (
             isinstance(k.value, ast.Constant) and k.value.value is True)
             for k in node.keywords)
@@ -515,6 +523,236 @@ def _distinct(origins) -> tuple:
     return tuple(out.values())
 
 
+def _type_key(cls) -> str:
+    """The qualified name a type is listed under in `_effect_table`:
+    `builtins.str`, `pathlib.Path`, `pandas.DataFrame`."""
+    if getattr(cls, "__module__", None) == "builtins":
+        return f"builtins.{cls.__qualname__}"
+    return _qualified(cls) or ""
+
+
+def _type_named(qualified: str):
+    """The type a qualified name in `_effect_table` names, when its
+    module is loaded, else None."""
+    module, _, name = qualified.rpartition(".")
+    held = builtins if module == "builtins" else sys.modules.get(module)
+    found = getattr(held, name, None) if held is not None else None
+    return found if isinstance(found, type) else None
+
+
+def _class_entry(cls, method: str) -> "str | None":
+    """The entry of `method` on objects of `cls`: from the first type
+    on its method resolution order that lists the method, provided a
+    subclass from another package does not override it there."""
+    import inspect as _inspect
+    top = (getattr(cls, "__module__", "") or "").split(".")[0]
+    for base in getattr(cls, "__mro__", (cls,)):
+        table = _tables.TYPE_METHODS.get(_type_key(base))
+        if table is None or method not in table:
+            continue
+        if base is not cls and (getattr(base, "__module__", "") or "").split(
+                ".")[0] != top and _inspect.getattr_static(
+                cls, method, None) is not _inspect.getattr_static(
+                base, method, None):
+            return None
+        return table[method]
+    return None
+
+
+def _method_entry(classes: tuple, method: str) -> "str | None":
+    """The entry of `method` on an object that is one of `classes`:
+    the entry they all give, else None."""
+    entries = {_class_entry(cls, method) for cls in classes}
+    if len(entries) != 1:
+        return None
+    return entries.pop()
+
+
+def _member_kinds(classes: tuple, method: str) -> "tuple | None":
+    """The vocabulary ids `TABLE` gives `method` on the first of
+    `classes` whose resolution order lists it, or None."""
+    for cls in classes:
+        for base in getattr(cls, "__mro__", (cls,)):
+            found = _tables.TABLE.get(f"{_type_key(base)}#{method}")
+            if found is not None and found.entry:
+                return found.effect_kinds()
+    return None
+
+
+def _method_result(classes: tuple, method: str) -> "tuple | None":
+    """The types a pure `method` of `classes` returns, where known: its
+    entry in `_effect_table.METHOD_RETURNS`, or the receiver's own type
+    for a type whose pure methods keep it."""
+    out = []
+    for cls in classes:
+        found = None
+        for base in getattr(cls, "__mro__", (cls,)):
+            key = _type_key(base)
+            named = _tables.METHOD_RETURNS.get(key, {}).get(method)
+            if named is not None:
+                found = _type_named(named)
+                break
+            if key in _tables.CLOSED_TYPES and method in \
+                    _tables.TYPE_METHODS.get(key, {}):
+                found = cls
+                break
+        if found is None:
+            return None
+        out.append(found)
+    return tuple(dict.fromkeys(out))
+
+
+def _attribute_classes(classes: tuple, attr: str) -> "tuple | None":
+    """The types of attribute `attr` of an object of `classes`, where
+    `_effect_table.ATTRIBUTES` lists it."""
+    out = []
+    for cls in classes:
+        found = None
+        for base in getattr(cls, "__mro__", (cls,)):
+            named = _tables.ATTRIBUTES.get(_type_key(base), {}).get(attr)
+            if named is not None:
+                found = cls if named == _type_key(base) else _type_named(named)
+                break
+        if found is None:
+            return None
+        out.append(found)
+    return tuple(dict.fromkeys(out))
+
+
+def _hint_classes(hint) -> "tuple | None":
+    """The types an annotation admits (`Optional[X]` and `X | None` as
+    X, `list[int]` as list, `NDArray` as `numpy.ndarray`), or None when
+    one of them is not a type."""
+    import typing
+    if hint is None or hint is typing.Any:
+        return None
+    origin = typing.get_origin(hint)
+    if origin is typing.Annotated:
+        return _hint_classes(typing.get_args(hint)[0])
+    if origin is typing.Union or origin is types.UnionType:
+        out: list = []
+        for arg in typing.get_args(hint):
+            if arg is type(None):
+                continue
+            found = _hint_classes(arg)
+            if found is None:
+                return None
+            out.extend(found)
+        return tuple(dict.fromkeys(out)) or None
+    if origin is typing.Literal:
+        return tuple(dict.fromkeys(type(v) for v in typing.get_args(hint)))
+    if isinstance(origin, type):
+        return (origin,)
+    if isinstance(hint, type):
+        return (hint,)
+    supertype = getattr(hint, "__supertype__", None)
+    if supertype is not None:
+        return _hint_classes(supertype)
+    return None
+
+
+def _element_hint(hint, mapping_values: bool = False):
+    """The annotation of what a container annotated `hint` holds: the
+    element of `list[T]`, `Sequence[T]`, `set[T]`, `tuple[T, ...]`, and
+    with `mapping_values` the value of `dict[K, V]`; else None."""
+    import collections.abc as abc
+    import typing
+    origin = typing.get_origin(hint)
+    args = typing.get_args(hint)
+    if origin in (list, set, frozenset, abc.Sequence, abc.MutableSequence,
+                  abc.Set, abc.MutableSet, abc.Iterable, abc.Collection,
+                  abc.Iterator) and len(args) == 1:
+        return args[0]
+    if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
+        return args[0]
+    if mapping_values and origin in (dict, abc.Mapping, abc.MutableMapping) \
+            and len(args) == 2:
+        return args[1]
+    return None
+
+
+#: a type by the last word of an annotation that does not resolve
+_ANNOTATION_WORDS = {"ndarray": "numpy.ndarray", "NDArray": "numpy.ndarray",
+                     "DataFrame": "pandas.DataFrame", "Series": "pandas.Series",
+                     "Path": "pathlib.Path", "PurePath": "pathlib.PurePath",
+                     "str": "builtins.str", "bytes": "builtins.bytes",
+                     "int": "builtins.int", "float": "builtins.float",
+                     "complex": "builtins.complex", "bool": "builtins.bool",
+                     "list": "builtins.list", "dict": "builtins.dict",
+                     "tuple": "builtins.tuple", "set": "builtins.set",
+                     "frozenset": "builtins.frozenset"}
+
+
+#: the types an element of a module-level container may be read as
+_HELD_TYPES = (str, bytes, int, float, complex, bool, type(None), tuple,
+               frozenset)
+
+
+_HELD_CACHE: dict = {}
+
+
+def _held_types(value) -> "tuple | None":
+    """The types of what a module-level container holds, as an element
+    read from it may be any of them: its items, or a dict's keys and
+    values, with what each tuple among them holds; None unless every one
+    is a value of `_HELD_TYPES` (a tuple taken whole from `items()` has
+    only pure methods)."""
+    key = (id(value), len(value) if isinstance(
+        value, (dict, list, tuple, set, frozenset)) else -1)
+    if key in _HELD_CACHE and _HELD_CACHE[key][0] is value:
+        return _HELD_CACHE[key][1]
+    found = _held_types_now(value)
+    _HELD_CACHE[key] = (value, found)
+    return found
+
+
+def _held_types_now(value) -> "tuple | None":
+    if isinstance(value, dict):
+        held = [*value.keys(), *value.values()]
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        held = list(value)
+    else:
+        return None
+    seen: list = []
+    while held:
+        item = held.pop()
+        seen.append(item)
+        if isinstance(item, (tuple, frozenset)):
+            # unpacking reaches what a tuple holds
+            held.extend(item)
+        if len(seen) > 10000:
+            return None
+    found = tuple(dict.fromkeys(type(v) for v in seen))
+    if not found or not all(t in _HELD_TYPES for t in found):
+        return None
+    return found
+
+
+def _fresh_classes(origins: list) -> tuple:
+    """The origin of a name made in the call on every path, with the
+    types each path made it as: their union when every path made it as
+    a known type (None among them aside), the plain made origin when
+    every path made it by an operator or a value type of the language
+    itself, else a made object of unknown type."""
+    if all(_same_origin(o, origins[0]) for o in origins):
+        return origins[0]
+    if any(len(o) >= 3 for o in origins):
+        return next(o for o in origins if len(o) >= 3)
+    typed: list = []
+    plain = False
+    for o in origins:
+        if len(o) == 1:
+            plain = True
+            continue
+        typed.extend(o[1] if isinstance(o[1], tuple) else (o[1],))
+    typed = [t for t in dict.fromkeys(typed) if t is not type(None)]
+    if not plain:
+        return ("fresh", tuple(typed)) if typed else ("fresh", type(None))
+    if all(getattr(t, "__module__", "") == "builtins" for t in typed):
+        return ("fresh",)
+    return ("fresh", None, "a value made in more than one way")
+
+
 def _joined(*origins: dict) -> dict:
     """The origins of names after paths that may each have run: a name
     fresh on one path and from outside on another is from outside; two
@@ -526,7 +764,9 @@ def _joined(*origins: dict) -> dict:
         if not outside:
             # a made object whose parts may come from outside wins over
             # a plainly fresh one, so those parts stay tracked
-            out[name] = next((o for o in seen if o[0] != "fresh"), seen[0])
+            fresh = [o for o in seen if o[0] == "fresh"]
+            out[name] = next((o for o in seen if o[0] != "fresh"),
+                             _fresh_classes(fresh) if fresh else seen[0])
         elif all(_same_origin(o, outside[0]) for o in outside):
             out[name] = outside[0]
         else:
@@ -769,11 +1009,7 @@ def _own_returns(tree) -> list:
 
 
 #: method names whose result is part of the object they are called on
-_PART_METHODS = frozenset({
-    "values", "items", "keys", "get", "__getitem__", "view", "reshape",
-    "ravel", "transpose", "squeeze", "setdefault", "pop", "popitem",
-    "__iter__", "__next__", "swapaxes", "real", "imag", "diagonal",
-})
+_PART_METHODS = _tables.names(space="method", flag="part")
 
 
 #: the method an augmented assignment calls on an object
@@ -787,6 +1023,113 @@ _IN_PLACE = {ast.Add: "__iadd__", ast.Sub: "__isub__", ast.Mult: "__imul__",
 #: calls whose result depends on the order their argument iterates in
 _ORDERED_CONSUMERS = frozenset({"iter", "list", "tuple", "enumerate",
                                 "next", "zip", "map", "filter", "reversed"})
+
+
+#: builtins that compute on, or compare, the numbers they are given
+_DECIMAL_BUILTINS = frozenset({"round", "abs", "sum", "divmod", "max", "min",
+                               "sorted", "format", "pow"})
+#: a literal a `Decimal` is made from without touching the context
+_DECIMAL_TEXT = re.compile(r"\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*\Z")
+
+
+#: the keywords of `json`'s functions that pass a callable or a class it
+#: runs
+_JSON_HOOKS = frozenset({"cls", "default", "object_hook",
+                         "object_pairs_hook", "parse_float", "parse_int",
+                         "parse_constant"})
+
+
+def _out_position(obj) -> "int | None":
+    """The position of a library callable's `out` parameter, when it
+    can be passed by position, else None."""
+    try:
+        params = list(inspect.signature(obj).parameters.values())
+    except (TypeError, ValueError):
+        return None
+    for at, param in enumerate(params):
+        if param.name == "out":
+            return at if param.kind in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD) else None
+    return None
+
+
+def _literal_text(node) -> bool:
+    """Whether an argument is a text literal, or a display of literals."""
+    return _literal(node) is not _MISSING_LITERAL
+
+
+def _is_sympy(classes) -> bool:
+    """Whether every one of `classes` is a sympy expression or matrix."""
+    sympy = sys.modules.get("sympy")
+    return bool(classes) and sympy is not None and all(
+        isinstance(c, type) and issubclass(c, (sympy.Basic,
+                                               sympy.MatrixBase))
+        for c in classes)
+
+
+def _not_text(cls) -> bool:
+    """Whether a value of `cls` is not and holds no text: a number, a
+    bool, None, or a sympy expression."""
+    if not isinstance(cls, type):
+        return False
+    if issubclass(cls, (bool, int, float, complex, type(None))):
+        return True
+    import decimal
+    import fractions
+    if issubclass(cls, (decimal.Decimal, fractions.Fraction)):
+        return True
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and issubclass(cls, numpy.number):
+        return True
+    sympy = sys.modules.get("sympy")
+    return sympy is not None and issubclass(cls, sympy.Basic)
+
+
+#: the types of the language's own values, which an `isinstance` test
+#: fixes as an annotation of them does
+_VALUE_TYPES = frozenset({str, bytes, int, float, complex, bool, list, tuple,
+                          dict, set, frozenset, type(None)})
+#: what a proof resting on an `isinstance` test of a value type assumes
+_VALUE_TYPE_ASSUMPTION = ("a value an isinstance test reads as one of the "
+                          "language's own types has that type's methods, "
+                          "as the claim's domain fixes it")
+
+
+def _bound_names(node) -> set:
+    """Every name a statement (or expression) binds anywhere inside it:
+    assignment and loop targets, `with ... as`, `except ... as`, a
+    walrus, an import, a definition, and a `del`."""
+    out = set()
+    for part in ast.walk(node):
+        if isinstance(part, ast.Name) and isinstance(part.ctx,
+                                                     (ast.Store, ast.Del)):
+            out.add(part.id)
+        elif isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef,
+                               ast.ClassDef)):
+            out.add(part.name)
+        elif isinstance(part, ast.ExceptHandler) and part.name:
+            out.add(part.name)
+        elif isinstance(part, (ast.Import, ast.ImportFrom)):
+            out.update((a.asname or a.name).split(".")[0] for a in part.names)
+        elif isinstance(part, (ast.MatchAs, ast.MatchStar)) and part.name:
+            out.add(part.name)
+        elif isinstance(part, ast.MatchMapping) and part.rest:
+            out.add(part.rest)
+    return out
+
+#: the type flag of a class that can be subclassed (Py_TPFLAGS_BASETYPE)
+_SUBCLASSABLE = 1 << 10
+
+#: sympy's constructors of names, which take a text as a name and never
+#: read it as code (sympy documentation, "Symbol")
+_SYMPY_NAMES = frozenset({"sympy.Symbol", "sympy.symbols", "sympy.Dummy",
+                          "sympy.Wild", "sympy.Function"})
+
+#: the type a literal or a display makes
+_LITERAL_TYPES = {ast.List: list, ast.Tuple: tuple, ast.Set: set,
+                  ast.Dict: dict, ast.ListComp: list, ast.SetComp: set,
+                  ast.DictComp: dict, ast.JoinedStr: str}
 
 
 class _Examiner:
@@ -807,6 +1150,10 @@ class _Examiner:
         self.module = self.scope.get("__name__", "")
         self.origin: dict = {}      # local name -> ("param", p) | ("global", n)
                                     # | ("value", obj, dotted) | ("fresh",)
+        #: per parameter, the types its annotation admits
+        self.param_types: dict = {}
+        #: per name, the types an enclosing `isinstance` test fixes
+        self.narrowed: dict = {}
 
     # entry
 
@@ -844,6 +1191,13 @@ class _Examiner:
                         for target in (node.targets if isinstance(
                             node, ast.Assign) else [node.target])
                         for t in ast.walk(target) if isinstance(t, ast.Name)}
+        #: every name the body binds anywhere, nested scopes included
+        self.bound_anywhere = _bound_names(tree)
+        #: every name a scope inside the body declares nonlocal: a call
+        #: of that scope can rebind it
+        self.nonlocal_anywhere = {n for node in ast.walk(tree)
+                                  if isinstance(node, ast.Nonlocal)
+                                  for n in node.names}
         self.text_sets: set = set()
         self.numeric_params: set = set()
         for p in params:
@@ -914,6 +1268,8 @@ class _Examiner:
                 return ("value", None, f"{base[2]}[...]")
             if base[0] == "holds":
                 return ("may", base[1])
+            if base[0] == "unloaded":
+                return ("unloaded", f"{base[1]}.{node.attr}", *base[2:])
             return base
         if isinstance(node, ast.Call):
             return self._call_origin(node)
@@ -933,19 +1289,25 @@ class _Examiner:
                             for k, v in zip(node.keys, node.values))
             if any(self._outside(o) is not None for _k, o in entries):
                 return ("dict", entries)
-            return ("fresh",)
+            return ("fresh", dict)
         if isinstance(node, (ast.List, ast.Tuple)) and not any(
                 isinstance(e, ast.Starred) for e in node.elts):
             items = tuple(self._origin_of(e) for e in node.elts)
+            made = list if isinstance(node, ast.List) else tuple
             if any(self._outside(o) is not None for o in items):
-                return ("seq", items)
-            return ("fresh",)
+                return ("seq", items, made)
+            return ("fresh", made)
         if isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
             parts = node.values if isinstance(node, ast.Dict) else node.elts
             held = _distinct(
                 o for o in (self._origin_of(e) for e in parts if e is not None)
                 if self._outside(o) is not None)
-            return ("holds", held) if held else ("fresh",)
+            return ("holds", held) if held else ("fresh", _LITERAL_TYPES[
+                type(node)])
+        if isinstance(node, ast.Constant):
+            return ("fresh", type(node.value))
+        if type(node) in _LITERAL_TYPES:
+            return ("fresh", _LITERAL_TYPES[type(node)])
         return ("fresh",)
 
     def _indexed(self, node: ast.Subscript):
@@ -954,6 +1316,15 @@ class _Examiner:
         as a view, an element of anything else."""
         base = self._origin_of(node.value)
         index = node.slice
+        if base[0] == "fresh" and len(base) == 2:
+            # an item of a made value: a text's or an array's is of its
+            # type, as is any slice; another's is a plain made value
+            keys = {_type_key(c) for c in (base[1] if isinstance(
+                base[1], tuple) else (base[1],))}
+            if isinstance(index, ast.Slice) or keys <= {
+                    "builtins.str", "builtins.bytes", "numpy.ndarray"}:
+                return base
+            return ("fresh",)
         if base[0] == "value":
             return ("value", None, f"{base[2]}[...]")
         if base[0] == "holds":
@@ -1051,7 +1422,12 @@ class _Examiner:
             if not (owner[0] == "value" and isinstance(
                     owner[1], (types.ModuleType, type))):
                 if func.attr in ("reshape", "ravel", "view", "T", "transpose",
-                                 "squeeze", "__getitem__", "__iter__"):
+                                 "squeeze", "__getitem__", "__iter__",
+                                 "swapaxes") or func.attr == "astype" and any(
+                        k.arg == "copy" and not (
+                            isinstance(k.value, ast.Constant)
+                            and k.value.value is True)
+                        for k in node.keywords):
                     return owner
                 if func.attr in _PART_METHODS:
                     return self._part_of(owner)
@@ -1071,12 +1447,266 @@ class _Examiner:
             return ("fresh",)
         if callee[0] == "value" and _qualified(callee[1]) in _SHARED_RESULTS:
             # the call returns an object other code holds too
-            return ("value", None, self._shown(node))
+            held = _SHARED_TYPES.get(_qualified(callee[1]) or "")
+            found = _type_named(held) if held else None
+            return ("value", None, self._shown(node), *(
+                (found,) if found else ()))
         if callee[0] == "value" and node.args and _returns_its_argument(
                 _qualified(callee[1]) or "", node):
             # an array already of the asked type comes back as itself
             return self._origin_of(node.args[0])
-        return ("fresh",)
+        if callee[0] == "value" and _qualified(callee[1]) == "numpy.einsum":
+            # an einsum may hand back a view of an operand
+            held = _distinct(o for o in (self._origin_of(a)
+                                         for a in node.args[1:])
+                             if self._outside(o) is not None)
+            if held:
+                return ("may", held)
+        if callee[0] == "value" and _qualified(callee[1]) == "numpy.ndarray":
+            buffer = node.args[2] if len(node.args) > 2 else next(
+                (k.value for k in node.keywords if k.arg == "buffer"), None)
+            if buffer is not None:
+                # an array over a buffer is a view of it
+                return self._origin_of(buffer)
+        return self._made(node, callee)
+
+    def _made(self, node: ast.Call, callee):
+        """The origin of what a library call or a method call makes: a
+        made object of the type it is known to return (a class's
+        constructor its class, `_effect_table.RETURNS`, a pure method
+        of a known type by `_method_result`), a made value of a type the
+        language's operators deal in for a pure function with no listed
+        type, else a made object of unknown type."""
+        func = node.func
+        shown = self._shown(node)
+        if isinstance(func, ast.Name) and func.id == "getattr" and \
+                func.id not in self.scope and func.id not in self.origin:
+            attr = self._constant_attribute(node)
+            if attr is not None:
+                return self._origin_of(ast.Attribute(
+                    value=node.args[0], attr=attr, ctx=ast.Load()))
+        owner = self._origin_of(func.value) if isinstance(
+            func, ast.Attribute) else None
+        if owner is not None and owner[0] != "unloaded" and not (
+                owner[0] == "value" and isinstance(
+                    owner[1], (types.ModuleType, type))):
+            classes = self._receiver_classes(func.value)
+            if classes is None:
+                if self._outside(owner) is None and owner[0] != "unloaded" \
+                        and not (owner[0] == "fresh" and len(owner) >= 3):
+                    return ("fresh",)
+                return ("fresh", None, shown)
+            entry = _method_entry(classes, func.attr)
+            if entry == "pure":
+                result = _method_result(classes, func.attr)
+                return ("fresh", result) if result else ("fresh",)
+            if entry in ("draw", "threaded") or self._seeded_sample(node):
+                return ("fresh",)
+            return ("fresh", None, shown)
+        if callee[0] == "value" and callee[1] is not None:
+            obj = callee[1]
+            if isinstance(obj, type):
+                return ("fresh", obj)
+            qualified = _qualified(obj) or callee[2]
+            named = (_RETURNS.get(qualified)
+                     or _RETURNS.get(callee[2]))
+            if named is not None:
+                found = _type_named(named)
+                return ("fresh", found) if found else ("fresh", None, shown)
+            if qualified in _NUMPY_PURE or _is_ufunc(obj):
+                found = _type_named("numpy.ndarray")
+                return ("fresh", found) if found else ("fresh", None, shown)
+            if qualified in _PURE_BUILTINS or _entry_of(
+                    obj, qualified, callee[2]) in ("pure", "callback"):
+                # the callable a callback call is given is read at the
+                # call; what it returns is a made value
+                return ("fresh",)
+            return ("fresh", None, shown)
+        if callee[0] in ("local_fn", "unresolved"):
+            return ("fresh",)
+        return ("fresh", None, shown)
+
+    def _seeded_sample(self, node: ast.Call) -> bool:
+        """Whether a call is `sample` or `shuffle` given a seed."""
+        return isinstance(node.func, ast.Attribute) and node.func.attr in (
+            "sample", "shuffle") and any(
+            k.arg in ("random_state", "seed") for k in node.keywords)
+
+    def _constant_attribute(self, node: ast.Call) -> "str | None":
+        """The attribute name a `getattr`, `setattr` or `delattr` call
+        names as a literal (not a dunder), else None."""
+        if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) \
+                and isinstance(node.args[1].value, str) \
+                and node.args[1].value.isidentifier() \
+                and not node.args[1].value.startswith("__") and not any(
+                    isinstance(a, ast.Starred) for a in node.args):
+            return node.args[1].value
+        return None
+
+    def _param_classes(self, name: str) -> "tuple | None":
+        """The types parameter `name`'s annotation admits, or None."""
+        if name not in self.param_types:
+            from .analysis import _resolved_hint
+            found = _hint_classes(_resolved_hint(self.fn, name))
+            if found is None:
+                try:
+                    note = inspect.signature(self.fn).parameters[
+                        name].annotation
+                except (TypeError, ValueError, KeyError):
+                    note = inspect.Parameter.empty
+                if isinstance(note, str):
+                    word = re.split(r"[\[|]", note.strip("'\" "))[0].strip()
+                    named = _ANNOTATION_WORDS.get(word.rsplit(".", 1)[-1])
+                    cls = _type_named(named) if named else None
+                    found = (cls,) if cls is not None else None
+            self.param_types[name] = found
+        return self.param_types[name]
+
+    def _param_hint(self, name: str):
+        from .analysis import _resolved_hint
+        return _resolved_hint(self.fn, name)
+
+    def _classes_of(self, origin) -> "tuple | None":
+        """The types an object of `origin` is known to be, or None."""
+        kind = origin[0]
+        if kind == "fresh":
+            if len(origin) >= 2 and origin[1] is not None:
+                found = origin[1] if isinstance(origin[1], tuple) \
+                    else (origin[1],)
+                found = tuple(c for c in found if c is not type(None))
+                return found or None
+            return None
+        if kind == "param":
+            return self._param_classes(origin[1])
+        if kind == "value":
+            if origin[1] is None:
+                return (origin[3],) if len(origin) > 3 else None
+            return (type(origin[1]),)
+        if kind == "copy":
+            return self._classes_of(origin[1])
+        if kind == "dict":
+            return (dict,)
+        if kind == "seq":
+            return (origin[2],) if len(origin) > 2 else None
+        if kind == "instance":
+            return (origin[1],)
+        if kind == "element" and origin[1][0] == "param":
+            inner = _element_hint(self._param_hint(origin[1][1]))
+            return _hint_classes(inner) if inner is not None else None
+        if kind == "element" and origin[1][0] == "value":
+            return _held_types(origin[1][1])
+        return None
+
+    def _narrowing(self, test, taken: bool) -> dict:
+        """`{name: types}` that branch `taken` of an `if` on `test` fixes
+        (`_narrowed_by`), leaving out any name the test itself binds
+        (`if isinstance(x, str) and (x := other)`)."""
+        bound = {n.target.id for n in ast.walk(test)
+                 if isinstance(n, ast.NamedExpr)
+                 and isinstance(n.target, ast.Name)}
+        return {k: v for k, v in self._narrowed_by(test, taken).items()
+                if k not in bound}
+
+    def _narrowed_by(self, test, taken: bool) -> dict:
+        """`{name: types}` a test fixes in its body (`taken`): `type(x)
+        is T` fixes x to exactly T, and `isinstance(x, T)` fixes it to T
+        for a T no class can extend, or for one of the language's value
+        types (`_VALUE_TYPES`), read as an annotation of it is, under
+        `_VALUE_TYPE_ASSUMPTION`; tests joined by `and` each fix theirs. Only a name the
+        function binds itself (a parameter or a local, never a global or
+        a free name) is fixed; anything else fixes nothing."""
+        if not taken:
+            return {}
+        if isinstance(test, ast.BoolOp):
+            if isinstance(test.op, ast.And):
+                out: dict = {}
+                for value in test.values:
+                    out.update(self._narrowed_by(value, taken))
+                return out
+            return {}
+        if isinstance(test, ast.Compare) and len(test.ops) == 1 \
+                and isinstance(test.ops[0], ast.Is) and isinstance(
+                    test.left, ast.Call) and isinstance(test.left.func,
+                                                        ast.Name) \
+                and test.left.func.id == "type" and "type" not in self.scope \
+                and "type" not in self.origin and len(test.left.args) == 1 \
+                and self._local(test.left.args[0]):
+            classes = self._class_values(test.comparators[0])
+            return {test.left.args[0].id: classes} \
+                if classes and len(classes) == 1 else {}
+        if not (isinstance(test, ast.Call) and isinstance(test.func, ast.Name)
+                and test.func.id == "isinstance"
+                and "isinstance" not in self.scope
+                and "isinstance" not in self.origin and len(test.args) == 2
+                and self._local(test.args[0])):
+            return {}
+        classes = self._class_values(test.args[1])
+        if not classes or any(c.__flags__ & _SUBCLASSABLE
+                              and c not in _VALUE_TYPES for c in classes):
+            return {}
+        if any(c.__flags__ & _SUBCLASSABLE for c in classes):
+            # a subclass could change the type's methods; the claim's
+            # domain is read as fixing the type, as an annotation is
+            self.effects.assumes.add(_VALUE_TYPE_ASSUMPTION)
+        return {test.args[0].id: classes}
+
+    def _local(self, node) -> bool:
+        """Whether `node` is a name the function binds itself."""
+        return isinstance(node, ast.Name) and node.id in self.origin and \
+            node.id not in self.declared_global and \
+            node.id not in self.declared_nonlocal and \
+            node.id not in self.nonlocal_anywhere
+
+    def _class_values(self, node) -> "tuple | None":
+        """The classes an expression names (a class, or a tuple of
+        them), or None."""
+        if isinstance(node, ast.Tuple):
+            parts = [self._class_values(e) for e in node.elts]
+            if any(p is None for p in parts):
+                return None
+            return tuple(c for p in parts for c in p)
+        origin = self._origin_of(node)
+        if origin[0] != "value":
+            return None
+        value = origin[1]
+        if isinstance(value, type):
+            return (value,)
+        if isinstance(value, tuple) and value and all(
+                isinstance(v, type) for v in value):
+            return value
+        return None
+
+    def _receiver_classes(self, node) -> "tuple | None":
+        """The types the object `node` evaluates to is known to be: by
+        an enclosing `isinstance` test, by its origin, and for an
+        attribute or an item of a typed object by the type
+        `_effect_table` lists for it."""
+        if isinstance(node, ast.Name) and node.id in self.narrowed:
+            return self.narrowed[node.id]
+        if isinstance(node, ast.Attribute):
+            origin = self._origin_of(node)
+            if origin[0] == "value":
+                return self._classes_of(origin)
+            base = self._receiver_classes(node.value)
+            return _attribute_classes(base, node.attr) if base else None
+        if isinstance(node, ast.Subscript):
+            origin = self._origin_of(node)
+            if origin[0] == "value":
+                return self._classes_of(origin)
+            if isinstance(node.value, ast.Name) and self.origin.get(
+                    node.value.id, ("",))[0] == "param":
+                inner = _element_hint(self._param_hint(
+                    self.origin[node.value.id][1]), mapping_values=True)
+                if inner is not None:
+                    return _hint_classes(inner)
+            base = self._receiver_classes(node.value)
+            if not base:
+                return None
+            keys = {_type_key(c) for c in base}
+            if keys <= {"builtins.str", "builtins.bytes", "numpy.ndarray"}:
+                return base
+            return None
+        return self._classes_of(self._origin_of(node))
 
     def _returned(self, fn, node: ast.Call):
         """The origin of what a call of project function `fn` returns:
@@ -1182,8 +1812,9 @@ class _Examiner:
             self._augmented(node)
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            self._nested(node.name, node.args, node.body)
+            # bound first: the body may call itself by its name
             self.origin[node.name] = ("local_fn",)
+            self._nested(node.name, node.args, node.body)
             return
         if isinstance(node, ast.Delete):
             for target in node.targets:
@@ -1197,14 +1828,48 @@ class _Examiner:
              else self.effects.own_tests).add(test)
             outer = self.effects.branch
             before = dict(self.origin)
+            narrowed = dict(self.narrowed)
             after = []
             for taken, stmts in ((True, node.body), (False, node.orelse)):
                 self.origin = dict(before)
+                self.narrowed = {**narrowed, **self._narrowing(
+                    node.test, taken)}
                 self.effects.branch = (*outer, (test, taken))
                 for stmt in stmts:
                     self.visit(stmt)
                 after.append(self.origin)
             self.effects.branch = outer
+            self.origin = _joined(*after)
+            self.narrowed = {k: v for k, v in narrowed.items()
+                             if not any(k in _bound_names(stmt) for stmt in (
+                                 *node.body, *node.orelse))}
+            return
+        if isinstance(node, ast.Match):
+            self.expr(node.subject)
+            before = dict(self.origin)
+            after = [dict(before)]
+            for case in node.cases:
+                self.origin = dict(before)
+                for part in ast.walk(case.pattern):
+                    bound = getattr(part, "name", None) if isinstance(
+                        part, (ast.MatchAs, ast.MatchStar)) else getattr(
+                        part, "rest", None) if isinstance(
+                        part, ast.MatchMapping) else None
+                    if bound:
+                        # a part of the subject, of a type the pattern
+                        # does not fix for a subclass
+                        self.origin[bound] = ("opaque",
+                                              "a value a match pattern binds")
+                        self.narrowed.pop(bound, None)
+                    if isinstance(part, ast.MatchClass):
+                        self.expr(part.cls)
+                    if isinstance(part, ast.MatchValue):
+                        self.expr(part.value)
+                if case.guard is not None:
+                    self.expr(case.guard)
+                for stmt in case.body:
+                    self.visit(stmt)
+                after.append(self.origin)
             self.origin = _joined(*after)
             return
         if isinstance(node, (ast.For, ast.AsyncFor)):
@@ -1240,6 +1905,9 @@ class _Examiner:
             elif isinstance(child, ast.expr):
                 self.expr(child)
             elif isinstance(child, ast.excepthandler):
+                if getattr(child, "name", None):
+                    # the exception caught, raised in the call
+                    self.origin[child.name] = ("fresh",)
                 for stmt in child.body:
                     self.visit(stmt)
             else:
@@ -1250,32 +1918,75 @@ class _Examiner:
                         self.expr(sub)
 
     def _bind_import(self, node) -> None:
+        """Bind the names an `import` in the body binds. The examination
+        never loads a module and reads nothing from one it may not have
+        loaded: an import of a project module (which runs its top level
+        on the first import, whatever this process has loaded) or of any
+        module the process has not loaded is unknown, and its names are
+        bound as unloaded; a standard library or installed module the
+        process has loaded is bound to that module."""
         if isinstance(node, ast.Import):
             for alias in node.names:
-                module = sys.modules.get(alias.name)
-                top = alias.asname or alias.name.split(".")[0]
-                value = module if alias.asname else sys.modules.get(
-                    alias.name.split(".")[0], module)
-                self.origin[top] = ("value", value, alias.name if alias.asname
-                                    else alias.name.split(".")[0])
+                module = _module_named(alias.name)
+                top = alias.name.split(".")[0]
+                if module is None or _project_module(module) or \
+                        _project_module(sys.modules.get(top)):
+                    self._unread_import(alias.name)
+                    bound = alias.asname or top
+                    self.origin[bound] = ("unloaded", alias.name
+                                          if alias.asname else top)
+                    self.narrowed.pop(bound, None)
+                    continue
+                bound = alias.asname or top
+                self.origin[bound] = ("value", module, alias.name) \
+                    if alias.asname else ("value", sys.modules[top], top)
+                self.narrowed.pop(bound, None)
             return
-        module = sys.modules.get(node.module or "")
+        try:
+            full = importlib.util.resolve_name(
+                "." * node.level + (node.module or ""),
+                self.scope.get("__package__") or self.module.rpartition(
+                    ".")[0]) if node.level else (node.module or "")
+        except (ImportError, ValueError):
+            full = node.module or ""
+        module = _module_named(full)
+        unread = module is None or _project_module(module) or \
+            _project_module(sys.modules.get(full.split(".")[0]))
+        if unread:
+            self._unread_import(full)
         for alias in node.names:
-            value = getattr(module, alias.name, None) if module else None
-            if value is None:
-                value = sys.modules.get(f"{node.module}.{alias.name}")
-            self.origin[alias.asname or alias.name] = (
-                "value", value, f"{node.module}.{alias.name}")
+            bound = alias.asname or alias.name
+            self.narrowed.pop(bound, None)
+            value = None if unread else getattr(module, alias.name, None)
+            if value is None and not unread:
+                value = _module_named(f"{full}.{alias.name}")
+                if value is None or _project_module(value):
+                    self._unread_import(f"{full}.{alias.name}")
+                    value = None
+            self.origin[bound] = ("value", value, f"{full}.{alias.name}") \
+                if value is not None else ("unloaded", f"{full}.{alias.name}")
+
+    def _unread_import(self, name: str) -> None:
+        """An import in the body that the examination does not read."""
+        self.effects.add(Site("unknown", f"{self.name} imports {name}, a "
+                              f"module the examination does not load or "
+                              f"read"))
 
     def _nested(self, name: str, args, body) -> None:
         """Examine a function or lambda defined in the body where it
         stands: its parameters receive whatever a caller passes, and
         the names it binds are its own."""
         before = dict(self.origin)
+        narrowed = self.narrowed
+        # a free name the enclosing body rebinds may hold anything by the
+        # time the nested function runs
+        self.narrowed = {k: v for k, v in narrowed.items()
+                         if k not in getattr(self, "bound_anywhere", ())}
         for a in (*args.posonlyargs, *args.args, *args.kwonlyargs,
                   *([args.vararg] if args.vararg else []),
                   *([args.kwarg] if args.kwarg else [])):
             self.origin[a.arg] = ("opaque", f"an argument passed to {name}")
+            self.narrowed.pop(a.arg, None)
         for default in (*args.defaults, *args.kw_defaults):
             if default is not None:
                 self.expr(default)
@@ -1287,6 +1998,7 @@ class _Examiner:
             self.expr(body)
         self.nesting -= 1
         self.origin = before
+        self.narrowed = narrowed
 
     def _entered(self, node):
         """The origin of what `with node as name` binds: the object
@@ -1363,9 +2075,11 @@ class _Examiner:
             if target.id in self.declared_global:
                 self.effects.module_writes.add((self.module, target.id))
                 self.effects.add(Site("write", f"{self.name} rebinds the "
-                                      f"module-level {target.id}"))
+                                      f"module-level {target.id}",
+                                      "state.write"))
                 return
             self.origin[target.id] = origin
+            self.narrowed.pop(target.id, None)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for element in target.elts:
                 self._bind(element.value if isinstance(element, ast.Starred)
@@ -1423,6 +2137,10 @@ class _Examiner:
 
     def _augmented(self, node: ast.AugAssign) -> None:
         target = node.target
+        if isinstance(target, ast.Name):
+            self.narrowed.pop(target.id, None)
+        if self._decimal(target) or self._decimal(node.value):
+            self._decimal_flags(node)
         if isinstance(target, (ast.Subscript, ast.Attribute)):
             self._target_parts(target)
             root = target
@@ -1435,7 +2153,8 @@ class _Examiner:
         if isinstance(target, ast.Name):
             if target.id in self.declared_global:
                 self.effects.add(Site("write", f"{self.name} rebinds the "
-                                      f"module-level {target.id}"))
+                                      f"module-level {target.id}",
+                                      "state.write"))
                 return
             if target.id in self.declared_nonlocal:
                 self._bind(target, ("fresh",))
@@ -1524,7 +2243,8 @@ class _Examiner:
                                   f"resolve"))
         elif changed is not None:
             self.effects.add(Site("write", f"{self.name} changes {changed} "
-                                  f"({shown})"))
+                                  f"({shown})",
+                                  self._changed_effect(origin, changed)))
 
     # expressions
 
@@ -1552,6 +2272,12 @@ class _Examiner:
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp,
                              ast.DictComp)):
             before = dict(self.origin)
+            narrowed = self.narrowed
+            if isinstance(node, ast.GeneratorExp):
+                # a generator runs later, after any name the body binds
+                # may have been rebound
+                self.narrowed = {k: v for k, v in narrowed.items()
+                                 if k not in self.bound_anywhere}
             for gen in node.generators:
                 self.expr(gen.iter)
                 if not isinstance(node, ast.SetComp):
@@ -1566,6 +2292,9 @@ class _Examiner:
             else:
                 self.expr(node.elt)
             self.origin = before
+            if isinstance(node, ast.GeneratorExp):
+                self.narrowed = {k: v for k, v in narrowed.items()
+                                 if k in self.narrowed}
             return
         if isinstance(node, ast.FormattedValue):
             # formatting a set writes its members in iteration order
@@ -1574,6 +2303,37 @@ class _Examiner:
             self.expr(node.value)
             self._bind(node.target, self._origin_of(node.value))
             return
+        sides = [node.left, node.right] if isinstance(node, ast.BinOp) else \
+            [node.left, *node.comparators] if isinstance(
+                node, ast.Compare) else []
+        if any(_is_sympy(self._receiver_classes(side)) for side in sides) \
+                and any(self._may_be_text(side) for side in sides):
+            self.effects.add(Site("unknown", f"{self.name} computes "
+                                  f"{self._shown(node)} with what may be "
+                                  f"text, which sympy reads as code",
+                                  "code.dynamic"))
+        if isinstance(node, ast.BinOp) and any(
+                self._decimal(side) for side in (node.left, node.right)) \
+                or isinstance(node, ast.UnaryOp) and not isinstance(
+                    node.op, ast.Not) and self._decimal(node.operand) \
+                or isinstance(node, ast.Compare) and any(
+                    self._decimal(side) for side in (
+                        node.left, *node.comparators)) and any(
+                    self._may_be_float(side) for side in (
+                        node.left, *node.comparators)) \
+                or isinstance(node, ast.FormattedValue) and \
+                self._decimal(node.value):
+            self._decimal_flags(node)
+        if isinstance(node, (ast.Subscript, ast.FormattedValue)) and \
+                isinstance(getattr(node, "ctx", ast.Load()), ast.Load):
+            dunder = "__getitem__" if isinstance(node, ast.Subscript) \
+                else "__format__"
+            classes = self._receiver_classes(node.value)
+            if classes and _method_entry(classes, dunder) == "unread":
+                self.effects.add(Site("unknown", f"{self.name} reads "
+                                      f"{self._shown(node)}, which "
+                                      f"{dunder} of {classes[0].__name__} "
+                                      f"mathema cannot read"))
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.MatMult):
             self.effects.add(Site("order", f"{self.name} computes "
                                   f"{self._shown(node)}, a threaded reduction "
@@ -1712,6 +2472,9 @@ class _Examiner:
                 if origin[0] == "value":
                     self._callee(origin[1], origin[2], node)
                     return
+                if origin[0] == "unloaded":
+                    self._unloaded(origin, node)
+                    return
                 if origin[0] != "local_fn":
                     self.effects.add(Site("unknown", f"{self.name} calls "
                                           f"{name}, an object mathema cannot "
@@ -1721,6 +2484,11 @@ class _Examiner:
                 self.effects.add(Site("order", f"{self.name} calls {name}(), "
                                       f"whose value for a string, bytes or an "
                                       f"object varies across processes"))
+                return
+            if name in ("getattr", "setattr", "delattr") and \
+                    name not in self.scope and \
+                    self._constant_attribute(node) is not None:
+                self._attribute_call(name, node)
                 return
             if name in _UNREADABLE_BUILTINS and name not in self.scope:
                 self.effects.add(Site("unknown", f"{self.name} calls "
@@ -1738,7 +2506,15 @@ class _Examiner:
             if name in self.scope:
                 self._callee(self.scope[name], name, node)
                 return
+            if name in _DECIMAL_BUILTINS and name not in self.scope and any(
+                    self._decimal(a) for a in self._arguments(node)):
+                self._decimal_flags(node)
             if name in _PURE_BUILTINS:
+                if name in _BUILTIN_CALLBACKS and node.args:
+                    self._called(node.args[_BUILTIN_CALLBACKS[name]], name)
+                for keyword in node.keywords:
+                    if keyword.arg == "key":
+                        self._called(keyword.value, name)
                 return
             if hasattr(builtins, name):
                 self.effects.add(Site("unknown", f"{self.name} calls "
@@ -1751,6 +2527,10 @@ class _Examiner:
         if isinstance(func, ast.Attribute):
             self.expr(func.value)
             owner = self._origin_of(func.value)
+            if owner[0] == "unloaded":
+                self._unloaded(("unloaded", f"{owner[1]}.{func.attr}",
+                                *owner[2:]), node)
+                return
             if owner[0] == "value" and isinstance(
                     owner[1], (types.ModuleType, type)):
                 try:
@@ -1769,6 +2549,25 @@ class _Examiner:
         self.expr(func)
         self.effects.add(Site("unknown", f"{self.name} calls "
                               f"{self._shown(func)}, which mathema cannot "
+                              f"read"))
+
+    def _attribute_call(self, name: str, node: ast.Call) -> None:
+        """`getattr`, `setattr` or `delattr` with a literal name, read as
+        the attribute read, store or deletion it spells."""
+        attr = self._constant_attribute(node)
+        target = ast.Attribute(value=node.args[0], attr=attr,
+                               ctx=ast.Load() if name == "getattr"
+                               else ast.Store())
+        if name == "setattr" and len(node.args) >= 3:
+            self._store(target, node.args[2])
+        elif name == "delattr":
+            self._write_through(target, f"del {self._shown(target)}")
+
+    def _unloaded(self, origin, node: ast.Call) -> None:
+        """A call through a module the examination does not read
+        (`_bind_import`): unknown."""
+        self.effects.add(Site("unknown", f"{self.name} calls {origin[1]}, "
+                              f"from a module the examination does not "
                               f"read"))
 
     def _seedless_draw(self, owner, method: str, node: ast.Call) -> None:
@@ -1798,15 +2597,24 @@ class _Examiner:
         mode = node.args[1] if len(node.args) > 1 else next(
             (k.value for k in node.keywords if k.arg == "mode"), None)
         text = mode.value if isinstance(mode, ast.Constant) else "r"
+        path = self._path_argument(node)
         if not isinstance(text, str) or any(c in text for c in "wax+"):
             self.effects.add(Site("write", f"{self.name} opens a file for "
-                                  f"writing"))
+                                  f"writing", "files.write", path))
         else:
             self.effects.add(Site("hidden_read", f"{self.name} reads a "
-                                  f"file"))
+                                  f"file", "files.read", path))
 
     def _callee(self, obj, shown: str, node: ast.Call, owner=None,
                 written: "str | None" = None) -> None:
+        inner = getattr(obj, "__wrapped__", None)
+        if not isinstance(obj, types.FunctionType) and isinstance(
+                inner, types.FunctionType) and getattr(
+                obj, "__code__", None) is None and \
+                _project_source(inner) is not None:
+            # a cache wrapper with no Python code of its own
+            # (functools.cache, lru_cache): the function it calls runs
+            obj = inner
         if isinstance(obj, types.FunctionType):
             self._reach(obj, node, written=written)
             self._out_keyword(node)
@@ -1816,8 +2624,16 @@ class _Examiner:
             # a project class: constructing it runs its __init__
             self._reach(obj.__init__, node, constructing=True)
             return
+        if isinstance(obj, type) and _project_class(obj) and \
+                _generated_init(obj):
+            self._dataclass_made(obj, node)
+            return
         if isinstance(obj, type) and getattr(obj, "__init__", None) is \
-                object.__init__ and obj.__module__ not in ("builtins",):
+                object.__init__ and getattr(obj, "__new__", None) is \
+                object.__new__ and obj.__module__ not in ("builtins",) \
+                and _entry_of(obj, _qualified(obj) or shown, written) is None:
+            # a class that adds neither __init__ nor __new__ stores
+            # nothing and runs nothing when it is built
             return
         if isinstance(obj, types.MethodType) and isinstance(
                 getattr(obj, "__func__", None), types.FunctionType) and \
@@ -1828,6 +2644,30 @@ class _Examiner:
             return
         self._library(obj, _qualified(obj) or shown, node, shown=shown,
                       owner=owner, written=written)
+
+    def _dataclass_made(self, cls, node: ast.Call) -> None:
+        """Constructing a project dataclass: its generated `__init__`
+        stores each field on the new object, calls each field's
+        `default_factory` the call leaves out, and runs `__post_init__`
+        when the class defines one."""
+        import dataclasses
+        for f in dataclasses.fields(cls):
+            factory = f.default_factory
+            if factory is not dataclasses.MISSING:
+                if isinstance(factory, types.FunctionType) and \
+                        _project_source(factory) is not None:
+                    self._reach(factory)
+                elif factory not in (list, dict, set, tuple, frozenset):
+                    self._library(factory, _qualified(factory) or "a field "
+                                  "default", None)
+        post = getattr(cls, "__post_init__", None)
+        if isinstance(post, types.FunctionType):
+            if _project_source(post) is not None:
+                self._reach(post, None, constructing=True)
+            else:
+                self.effects.add(Site("unknown", f"{self.name} constructs "
+                                      f"{cls.__name__}, whose __post_init__ "
+                                      f"mathema cannot read"))
 
     def _out_keyword(self, node) -> None:
         if node is None:
@@ -1862,7 +2702,34 @@ class _Examiner:
                  owner=None, written: "str | None" = None) -> None:
         import logging
         self._out_keyword(node)
-        entry = _LIBRARY.get(qualified)
+        entry = _entry_of(obj, qualified, written)
+        if node is not None and qualified.split(".")[0] in (
+                "statistics", "numpy", "math", "fractions") and any(
+                self._decimal(a) for a in self._arguments(node)):
+            self._decimal_flags(node)
+        if node is not None and qualified == "decimal.Decimal" and node.args:
+            made = node.args[0]
+            exact = isinstance(made, ast.Constant) and (
+                type(made.value) is int or isinstance(made.value, str)
+                and bool(_DECIMAL_TEXT.match(made.value)))
+            if not exact:
+                self._decimal_flags(node)
+        if node is not None:
+            self._conditions(qualified, written, node)
+            dtype = next((k.value for k in node.keywords if k.arg == "dtype"),
+                         None)
+            if dtype is not None:
+                self._datetime_cast(dtype, list(node.args), qualified)
+            if (qualified.startswith("sympy.") or (
+                    written or "").startswith("sympy.")) and \
+                    qualified not in _SYMPY_NAMES:
+                text = next((a for a in self._arguments(node)
+                             if self._may_be_text(a)), None)
+                if text is not None:
+                    self.effects.add(Site(
+                        "unknown", f"{self.name} passes "
+                        f"{self._shown(text)} to {qualified}, which reads "
+                        f"text as code (sympify)", "code.dynamic"))
         module = qualified.rsplit(".", 1)[0] if "." in qualified else ""
         if entry is None and isinstance(obj, type) and issubclass(
                 obj, BaseException):
@@ -1876,25 +2743,37 @@ class _Examiner:
             entry = "write" if method in _MUTATING_METHODS else None
         if entry is None and _draws_shared_generator(obj):
             entry = "draw"
-        if entry is None:
-            if module in _DRAW_MODULES:
-                entry = "draw"
-            elif module in _THREADED_MODULES:
-                entry = "threaded"
-            elif module in _ENTROPY_MODULES:
-                entry = "read"
-            elif module in _PURE_MODULES or module.split(".")[0] in \
-                    _PURE_MODULES:
-                entry = "pure"
-            elif module == "numpy" or (module.startswith("numpy.")
-                                       and not module.startswith("numpy.random")):
-                entry = "pure"
-            elif module == "builtins" or qualified in _PURE_BUILTINS:
-                entry = "pure"
-        if module == "numpy" or module.startswith("numpy."):
-            # every numpy ufunc reads the floating-point error state
-            # np.seterr sets: under all="raise", np.log(0) raises
+        if entry is None and qualified in _PURE_BUILTINS:
+            entry = "pure"
+        if module.split(".")[0] in ("numpy", "scipy", "pandas"):
+            # numpy's ufuncs, which scipy.special and pandas arithmetic
+            # run, read the floating-point error state np.seterr sets:
+            # under all="raise", np.log(0) raises
             self.effects.assumes.add("numpy's default error state")
+        if node is not None and qualified.startswith("json."):
+            for keyword in node.keywords:
+                if keyword.arg in _JSON_HOOKS:
+                    self._called(keyword.value, qualified)
+        out_at = _out_position(obj) if node is not None and not _is_ufunc(
+            obj) else None
+        if out_at is not None and len(node.args) > out_at:
+            changed = self._outside(self._origin_of(node.args[out_at]))
+            if changed is not None:
+                self.effects.add(Site("write", f"{self.name} writes its "
+                                      f"result into {changed} "
+                                      f"({self._shown(node)})", "state.args"))
+        if node is not None and _is_ufunc(obj) and len(node.args) > obj.nin:
+            # positional arguments past a ufunc's inputs are its outputs
+            for out in node.args[obj.nin:]:
+                changed = self._outside(self._origin_of(out))
+                if changed is not None:
+                    self.effects.add(Site("write", f"{self.name} writes its "
+                                          f"result into {changed} "
+                                          f"({self._shown(node)})",
+                                          "state.args"))
+        if module == "decimal":
+            # Decimal arithmetic rounds by the thread's current context
+            self.effects.assumes.add("decimal's default context")
         # the call as the body writes it (a module's alias read as the
         # module's name), else where the object is defined
         name = written or (qualified if "." in qualified else
@@ -1905,6 +2784,12 @@ class _Examiner:
             if changed is not None:
                 self.effects.add(Site("write", f"{self.name} changes "
                                       f"{changed} ({self._shown(node)})"))
+        if qualified == "numpy.memmap":
+            entry = self._memmap_mode(node)
+        if qualified == "numpy.nan_to_num" and node is not None and any(
+                k.arg == "copy" and isinstance(k.value, ast.Constant)
+                and k.value.value is False for k in node.keywords):
+            entry = "writes_first"
         if entry in ("writes_first", "writes_second"):
             at = 0 if entry == "writes_first" else 1
             written = None
@@ -1917,6 +2802,13 @@ class _Examiner:
             if changed is not None:
                 self.effects.add(Site("write", f"{self.name} changes "
                                       f"{changed} ({self._shown(node)})"))
+            return
+        if entry == "callback":
+            self._callbacks(node, qualified, name)
+            return
+        if entry == "open":
+            if node is not None:
+                self._open(node)
             return
         if entry == "pure":
             return
@@ -1942,23 +2834,306 @@ class _Examiner:
                                   f"threaded reduction whose last bit is not "
                                   f"known to be the same on every run"))
             return
-        if entry == "read":
-            self.effects.add(Site("hidden_read", f"{self.name} calls {name}, "
-                                  f"which reads an input its arguments do "
-                                  f"not carry"))
-            return
-        if entry == "write":
-            self.effects.add(Site("write", f"{self.name} calls {name}, which "
-                                  f"changes process-wide state"))
-            return
         if entry == "draw":
             self.effects.add(Site("hidden_read", f"{self.name} draws from the "
                                   f"shared random generator ({name})"))
             self.effects.add(Site("write", f"{self.name} advances the shared "
                                   f"random generator ({name})"))
             return
+        if entry in _SAID:
+            path = self._path_argument(node) if entry in (
+                "file_read", "file_write") else ""
+            found = _tables.definition(qualified) or (
+                _tables.definition(written) if written else None)
+            self._effect(entry, f"{self.name} calls {name}", path,
+                         found.effect_kinds() if found else None)
+            return
         self.effects.add(Site("unknown", f"{self.name} calls {name}, which "
                               f"mathema has no purity entry for"))
+
+    def _arguments(self, node: ast.Call) -> list:
+        """The argument expressions of a call, positional and keyword, a
+        starred one as itself."""
+        return [*node.args, *(k.value for k in node.keywords)]
+
+    def _may_be_text(self, node) -> bool:
+        """Whether an argument may be or hold a text: anything but a
+        literal number, an operator over values that cannot be text, or
+        an object of a type known to hold no text (`_not_text`). A
+        display, a starred argument or a container is text when what it
+        holds may be, and a container whose element type is not known
+        may hold text."""
+        if isinstance(node, ast.Constant):
+            return not isinstance(node.value, (int, float, complex, bool,
+                                               type(None)))
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return any(self._may_be_text(e) for e in node.elts)
+        if isinstance(node, ast.Dict):
+            return any(self._may_be_text(e) for e in (*node.keys,
+                                                       *node.values)
+                       if e is not None)
+        if isinstance(node, ast.Starred):
+            return self._may_hold_text(node.value)
+        if isinstance(node, ast.BinOp):
+            return self._may_be_text(node.left) or self._may_be_text(
+                node.right)
+        if isinstance(node, ast.UnaryOp):
+            return self._may_be_text(node.operand)
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp,
+                             ast.DictComp, ast.JoinedStr)):
+            return True
+        classes = self._receiver_classes(node)
+        if classes is None:
+            return True
+        if all(_not_text(c) for c in classes):
+            return False
+        return self._may_hold_text(node)
+
+    def _may_hold_text(self, node) -> bool:
+        """Whether a container may hold a text: unless its annotation
+        names an element type that holds none."""
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+            return self._may_be_text(node)
+        if isinstance(node, ast.Name) and self.origin.get(
+                node.id, ("",))[0] == "param":
+            hint = self._param_hint(self.origin[node.id][1])
+            inner = _element_hint(hint, mapping_values=True)
+            classes = _hint_classes(inner) if inner is not None else None
+            if classes and all(_not_text(c) for c in classes):
+                return False
+        return True
+
+    def _decimal(self, node, depth: int = 0) -> bool:
+        """Whether an expression is, or may hold, a `Decimal` it can see:
+        a Decimal, a display or a generator over one, a name bound to
+        such a display, or what a call given one returns (a numpy array
+        of objects holds them)."""
+        if depth > 8:
+            return False
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return any(self._decimal(e, depth + 1) for e in node.elts)
+        if isinstance(node, ast.Dict):
+            return any(self._decimal(e, depth + 1)
+                       for e in (*node.keys, *node.values) if e is not None)
+        if isinstance(node, ast.Starred):
+            return self._decimal(node.value, depth + 1)
+        if isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
+            return self._decimal(node.elt, depth + 1) or any(
+                self._decimal(g.iter, depth + 1) for g in node.generators)
+        if isinstance(node, ast.Call) and _dotted(node.func) in (
+                "Decimal", "decimal.Decimal"):
+            return True
+        if isinstance(node, ast.Call) and any(
+                self._decimal(a, depth + 1) for a in self._arguments(node)):
+            return True
+        if isinstance(node, ast.Name):
+            origin = self.origin.get(node.id, ("",))
+            if origin[0] in ("seq", "dict", "holds") and any(
+                    self._origin_decimal(o) for o in self._held(origin)):
+                return True
+        if isinstance(node, ast.Name) and self.origin.get(
+                node.id, ("",))[0] == "param":
+            inner = _element_hint(self._param_hint(self.origin[node.id][1]))
+            if inner is not None and any(
+                    _type_key(c) == "decimal.Decimal"
+                    for c in (_hint_classes(inner) or ())):
+                return True
+        return any(isinstance(c, type) and _type_key(c) == "decimal.Decimal"
+                   for c in (self._receiver_classes(node) or ()))
+
+    def _held(self, origin) -> list:
+        """The origins a made container holds, where it records them."""
+        if origin[0] == "seq":
+            return list(origin[1])
+        if origin[0] == "dict":
+            return [o for _k, o in origin[1]]
+        if origin[0] == "holds":
+            return list(origin[1])
+        return []
+
+    def _origin_decimal(self, origin) -> bool:
+        """Whether an object of `origin` is a `Decimal` by its type."""
+        return any(isinstance(c, type) and _type_key(c) == "decimal.Decimal"
+                   for c in (self._classes_of(origin) or ()))
+
+    def _may_be_float(self, node) -> bool:
+        """Whether an expression may be or hold a float: a float literal,
+        a display holding one, a float by its type, or an object whose
+        type is not known."""
+        if isinstance(node, ast.Constant):
+            return isinstance(node.value, float)
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return any(self._may_be_float(e) for e in node.elts)
+        classes = self._receiver_classes(node)
+        return classes is None or any(
+            isinstance(c, type) and issubclass(c, float) for c in classes)
+
+    def _decimal_flags(self, node) -> None:
+        """A computation on `Decimal` values: it rounds by the thread's
+        current context and sets that context's flags."""
+        self.effects.assumes.add("decimal's default context")
+        self.effects.add(Site("write", f"{self.name} computes "
+                              f"{self._shown(node)}, which sets decimal's "
+                              f"context flags", "state.write"))
+
+    def _datetime_cast(self, dtype, sources: list, said: str) -> None:
+        """A cast to datetime64 (`dtype`) of what `sources` hold: text
+        "now" or "today" among them reads the clock, and text that is
+        not a literal may say so, which is unknown."""
+        if isinstance(dtype, ast.Call) and dtype.args:
+            # `numpy.dtype("datetime64[s]")` spells its type in its argument
+            dtype = dtype.args[0]
+        spelled = _dotted(dtype) or (dtype.value if isinstance(
+            dtype, ast.Constant) and isinstance(dtype.value, str) else "")
+        if not spelled or not spelled.lstrip("<>=|").split(".")[-1].startswith(
+                ("datetime64", "M8")):
+            return
+        if any(isinstance(part, ast.Constant) and isinstance(part.value, str)
+               and part.value.strip().lower() in ("now", "today")
+               for src in sources for part in ast.walk(src)):
+            self.effects.add(Site("hidden_read", f"{self.name} casts \"now\" "
+                                  f"or \"today\" to datetime64 ({said}), "
+                                  f"which reads the clock", "env.clock"))
+        elif any(self._may_be_text(src) and not _literal_text(src)
+                 for src in sources):
+            self.effects.add(Site("unknown", f"{self.name} casts what may "
+                                  f"be text to datetime64 ({said}), which "
+                                  f"reads the clock when it says now",
+                                  "env.clock"))
+
+    def _holds(self, condition: str, node: ast.Call) -> bool:
+        """Whether a call meets a definition's condition: `*` always;
+        `text=w|v`, a text literal among its arguments is one of the
+        words (any case); `text=*`, an argument that may be text is not
+        a literal; `<keyword>=*`, the keyword is given and is not the
+        literal False."""
+        name, _, value = condition.partition("=")
+        if condition == "*":
+            return True
+        if name == "text" and value == "*":
+            return any(self._may_be_text(a) and not _literal_text(a)
+                       for a in self._arguments(node))
+        if name == "text":
+            words = value.split("|")
+            return any(isinstance(part, ast.Constant) and isinstance(
+                part.value, str) and part.value.strip().lower() in words
+                for a in self._arguments(node) for part in ast.walk(a))
+        if value == "*":
+            return any(k.arg == name and not (
+                isinstance(k.value, ast.Constant) and k.value.value is False)
+                for k in node.keywords)
+        return False
+
+    def _conditions(self, qualified: str, written: "str | None",
+                    node: ast.Call) -> None:
+        """The effect of each conditioned definition of a call that the
+        call meets (`_effect_table.variants`), added to its plain one."""
+        for name in dict.fromkeys(n for n in (qualified, written) if n):
+            for condition, found in _tables.variants(name).items():
+                if not condition or not self._holds(condition, node):
+                    continue
+                if found.entry in _SAID:
+                    self._effect(found.entry, f"{self.name} calls {name} "
+                                 f"({condition})", "",
+                                 found.effect_kinds())
+                else:
+                    self.effects.add(Site(
+                        "unknown", f"{self.name} calls {name} where "
+                        f"{condition}, which mathema cannot read",
+                        found.effect_kinds()[0]))
+
+    def _effect(self, entry: str, said: str, path: str = "",
+                kinds: "tuple | None" = None) -> None:
+        """Add the site of an effect `entry` (`_SAID`), `said` opening
+        its sentence; `kinds`, the definition's vocabulary ids, name the
+        site's effect where they are more precise than the entry's."""
+        kind, effect, words = _SAID[entry]
+        if kinds:
+            effect = kinds[0]
+        self.effects.add(Site(kind, f"{said}, which {words}", effect, path))
+        if entry == "network":
+            self.effects.add(Site("hidden_read", f"{said}, which reads what "
+                                  f"another computer sends", effect))
+
+    def _path_argument(self, node, at: int = 0) -> str:
+        """The path a file call names, as the body writes it: its
+        argument `at`, or a keyword naming a file, else ""."""
+        if node is None:
+            return ""
+        found = node.args[at] if len(node.args) > at and not isinstance(
+            node.args[at], ast.Starred) else next(
+            (k.value for k in node.keywords if k.arg in _PATH_KEYWORDS), None)
+        return self._shown(found) if found is not None else ""
+
+    def _memmap_mode(self, node) -> str:
+        """A `numpy.memmap` opened read-only (`mode="r"`, or `"c"`, whose
+        changes stay in memory) reads its file; any other mode, the
+        default `"r+"` included, writes it."""
+        if node is None:
+            return "file_write"
+        mode = node.args[2] if len(node.args) > 2 else next(
+            (k.value for k in node.keywords if k.arg == "mode"), None)
+        if mode is None:
+            return "file_write"
+        if isinstance(mode, ast.Constant) and mode.value in (
+                "r", "c", "readonly", "copyonwrite"):
+            return "file_read"
+        return "file_write"
+
+    def _callbacks(self, node, qualified: str, where: str) -> None:
+        """The callables a call that calls what it is given receives:
+        its first argument (the second for `re.sub`, the third for
+        `numpy.piecewise`), and the keywords that name one."""
+        if node is None:
+            return
+        at = _CALLABLE_AT.get(qualified, 0)
+        given = [node.args[at]] if len(node.args) > at else []
+        given += [k.value for k in node.keywords
+                  if k.arg in _CALLABLE_KEYWORDS]
+        for arg in given:
+            self._called(arg, where)
+
+    def _called(self, node, where: str) -> None:
+        """A callable `node` that the call `where` calls: a project
+        function is examined, a library function is read by its entry,
+        a lambda or a function defined in the body is read where it
+        stands, a name or a value that is not callable (`agg("sum")`)
+        calls nothing, and anything else is unknown."""
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            for element in node.elts:
+                self._called(element, where)
+            return
+        if isinstance(node, ast.Dict):
+            for value in node.values:
+                self._called(value, where)
+            return
+        if isinstance(node, (ast.Lambda, ast.Constant, ast.JoinedStr)):
+            return
+        origin = self._origin_of(node)
+        if origin[0] == "local_fn":
+            return
+        if origin[0] == "value" and origin[1] is not None:
+            obj = origin[1]
+            if not callable(obj):
+                return
+            if isinstance(obj, types.MethodType) and isinstance(
+                    obj.__func__, types.FunctionType):
+                obj = obj.__func__
+            if isinstance(obj, types.FunctionType) and \
+                    _project_source(obj) is not None:
+                self._reach(obj)
+                return
+            self._library(obj, _qualified(obj) or origin[2], None,
+                          shown=origin[2])
+            return
+        if origin[0] == "fresh" and (len(origin) == 1 or isinstance(
+                origin[1], type) and not _instances_callable(origin[1])):
+            return
+        if origin[0] == "param" and origin[1] == self.generator:
+            return
+        self.effects.add(Site("unknown", f"{self.name} passes "
+                              f"{self._shown(node)} to {where}, which calls "
+                              f"it, and mathema cannot read it"))
 
     def _emission(self, logger, method: str) -> None:
         """A log record emitted on `logger`: the standard library's own
@@ -2012,9 +3187,17 @@ class _Examiner:
                               f"read"))
 
     def _method(self, owner, method: str, node: ast.Call) -> None:
+        """A method call on an object: read by the type the object is
+        known to be (`_effect_table.TYPE_METHODS`), else, on an object
+        of unknown type, a method that would change it is a write to it
+        and any other is unknown."""
         import logging
         self._out_keyword(node)
         self._seedless_draw(owner, method, node)
+        shown = self._shown(node.func)
+        for keyword in node.keywords:
+            if keyword.arg == "key":
+                self._called(keyword.value, shown)
         if owner[0] == "instance":
             found = inspect.getattr_static(owner[1], method, None)
             if isinstance(found, (staticmethod, classmethod)):
@@ -2023,12 +3206,13 @@ class _Examiner:
                     _project_source(found) is not None:
                 self._reach(found, node, bound=node.func.value)
                 return
-            if method not in _READING_METHODS:
+            entry = _method_entry((owner[1],), method)
+            if entry is None:
                 self.effects.add(Site("unknown", f"{self.name} calls "
-                                      f"{self._shown(node.func)}, a method "
-                                      f"mathema cannot read"))
-            return
-        if owner[0] in ("fresh", "copy", "dict", "seq"):
+                                      f"{shown}, a method mathema "
+                                      f"cannot read"))
+                return
+            self._apply(entry, owner, None, method, node)
             return
         if owner[0] == "value" and isinstance(
                 owner[1], (logging.Logger, logging.LoggerAdapter)):
@@ -2036,11 +3220,12 @@ class _Examiner:
                 self._emission(owner[1], method)
             elif method in _MUTATING_METHODS:
                 self.effects.add(Site("write", f"{self.name} changes "
-                                      f"{owner[2]} ({self._shown(node)})"))
+                                      f"{owner[2]} ({self._shown(node)})",
+                                      "state.write"))
             elif method not in _READING_METHODS:
                 self.effects.add(Site("unknown", f"{self.name} calls "
-                                      f"{self._shown(node.func)}, a method "
-                                      f"mathema has no entry for"))
+                                      f"{shown}, a method mathema has no "
+                                      f"entry for"))
             return
         if owner[0] == "value" and _draws_shared_generator(
                 getattr(owner[1], method, None)):
@@ -2054,8 +3239,44 @@ class _Examiner:
                                   f"{owner[1]}.{method}, a name mathema "
                                   f"cannot resolve"))
             return
+        if self._seeded_sample(node):
+            return
+        if method in ("sort", "index", "count", "remove", "__contains__") \
+                and self._decimal(node.func.value):
+            # comparing the Decimal values it holds sets the flags
+            self._decimal_flags(node)
+        if method == "astype":
+            dtype = node.args[0] if node.args else next(
+                (k.value for k in node.keywords if k.arg == "dtype"), None)
+            if dtype is not None:
+                self._datetime_cast(dtype, [node.func.value], shown)
         changed = self._outside(owner)
+        classes = self._receiver_classes(node.func.value)
+        if classes is not None:
+            entry = _method_entry(classes, method)
+            if entry is None:
+                on = f" on {changed}" if changed is not None and \
+                    not changed.startswith(_MAYBE) else ""
+                names = " or ".join(dict.fromkeys(
+                    c.__name__ for c in classes))
+                self.effects.add(Site("unknown", f"{self.name} calls "
+                                      f"{shown}{on}, a method mathema has "
+                                      f"no entry for on {names}"))
+                return
+            self._apply(entry, owner, changed, method, node,
+                        _member_kinds(classes, method))
+            return
         if changed is None:
+            if owner[0] == "fresh" and len(owner) >= 3:
+                self.effects.add(Site("unknown", f"{self.name} calls "
+                                      f"{shown} on what {owner[2]} "
+                                      f"returns, an object of unknown "
+                                      f"type"))
+                return
+            if method in _MUTATING_METHODS or method in _READING_METHODS:
+                return
+            self.effects.add(Site("unknown", f"{self.name} calls {shown}, "
+                                  f"a method mathema has no entry for"))
             return
         if method in _ARRAY_RETURNING_METHODS and \
                 self._kind_of(owner) == "array":
@@ -2063,7 +3284,8 @@ class _Examiner:
         if method in _MUTATING_METHODS:
             self._note_module_write(owner)
             self.effects.add(Site("write", f"{self.name} changes {changed} "
-                                  f"({self._shown(node)})"))
+                                  f"({self._shown(node)})",
+                                  self._changed_effect(owner, changed)))
             return
         if method in ("sample", "shuffle") and any(
                 k.arg in ("random_state", "seed") for k in node.keywords):
@@ -2075,14 +3297,116 @@ class _Examiner:
             return
         if method == "dot":
             self.effects.add(Site("order", f"{self.name} calls "
-                                  f"{self._shown(node.func)}, a threaded "
+                                  f"{shown}, a threaded "
                                   f"reduction whose last bit is not known to "
                                   f"be the same on every run"))
             return
-        if method in _READING_METHODS:
+        self.effects.add(Site("unknown", f"{self.name} calls {shown} on "
+                              f"{changed}, an object of unknown type"))
+
+    def _changed_effect(self, owner, changed: str) -> str:
+        """The effect of a change to an object from outside the call:
+        the environment, state the process keeps (a module-level value,
+        a module attribute), or "" for an argument."""
+        if changed == "os.environ":
+            return "state.set_env"
+        if owner[0] in ("value", "global"):
+            return "state.write"
+        return "state.args"
+
+    def _apply(self, entry: str, owner, changed, method: str,
+               node: ast.Call, kinds: "tuple | None" = None) -> None:
+        """The effect of a method call whose entry on the receiver's
+        type is `entry` (`_effect_table`), `changed` naming the
+        receiver when it comes from outside the call."""
+        shown = self._shown(node.func)
+        receiver = self._shown(node.func.value)
+        classes = self._receiver_classes(node.func.value) or ()
+        if any(_type_key(c) == "decimal.Decimal" or (
+                isinstance(c, type) and c.__module__ == "decimal")
+               for c in classes):
+            # Decimal arithmetic rounds by the thread's current context
+            self.effects.assumes.add("decimal's default context")
+        if _is_sympy(classes) and any(self._may_be_text(a)
+                                      for a in self._arguments(node)):
+            self.effects.add(Site("unknown", f"{self.name} calls {shown} "
+                                  f"with what may be text, which sympy "
+                                  f"reads as code (sympify)",
+                                  "code.dynamic"))
+        if entry == "pure":
             return
-        self.effects.add(Site("unknown", f"{self.name} calls "
-                              f"{self._shown(node.func)} on {changed}, a "
+        if entry == "mutates":
+            if changed is not None:
+                self._note_module_write(owner)
+                self.effects.add(Site("write", f"{self.name} changes "
+                                      f"{changed} ({self._shown(node)})",
+                                      self._changed_effect(owner, changed)))
+            return
+        if any(getattr(c, "__module__", "").split(".")[0] in ("numpy",
+                                                            "pandas")
+               for c in classes):
+            self.effects.assumes.add("numpy's default error state")
+        if entry == "draw" and method in ("shuffle", "permutation_inplace") \
+                and node.args:
+            moved = self._outside(self._origin_of(node.args[0]))
+            if moved is not None:
+                self.effects.add(Site("write", f"{self.name} changes "
+                                      f"{moved} ({self._shown(node)})",
+                                      "state.args"))
+        if entry == "draw":
+            if changed is None:
+                return
+            if owner[0] == "param":
+                self.effects.add(Site("write", f"{self.name} advances "
+                                      f"{changed}, a generator it does not "
+                                      f"own ({self._shown(node)})"))
+                return
+            self.effects.add(Site("hidden_read", f"{self.name} draws from "
+                                  f"{changed} ({self._shown(node)})",
+                                  "state.write"))
+            self.effects.add(Site("write", f"{self.name} advances {changed} "
+                                  f"({self._shown(node)})", "state.write"))
+            return
+        if entry == "threaded":
+            self.effects.add(Site("order", f"{self.name} calls {shown}, a "
+                                  f"threaded reduction whose last bit is "
+                                  f"not known to be the same on every run"))
+            return
+        if entry == "callback":
+            self._callbacks(node, "", shown)
+            if method == "assign":
+                for keyword in node.keywords:
+                    self._called(keyword.value, shown)
+            return
+        if entry == "writes_first":
+            if node.args:
+                target = self._outside(self._origin_of(node.args[0]))
+                if target is not None:
+                    self.effects.add(Site("write", f"{self.name} changes "
+                                          f"{target} ({self._shown(node)})"))
+            return
+        if entry == "file_write_arg":
+            path = self._path_argument(node)
+            if path:
+                self._effect("file_write", f"{self.name} calls {shown}", path)
+            return
+        if entry == "open":
+            mode = node.args[0] if node.args else next(
+                (k.value for k in node.keywords if k.arg == "mode"), None)
+            text = mode.value if isinstance(mode, ast.Constant) else "r"
+            written = not isinstance(text, str) or any(c in text
+                                                       for c in "wax+")
+            self._effect("file_write" if written else "file_read",
+                         f"{self.name} calls {shown}", receiver)
+            return
+        if entry in ("file_write", "file_read"):
+            self._effect(entry, f"{self.name} calls {shown}", receiver,
+                         kinds)
+            return
+        if entry in _SAID:
+            self._effect(entry, f"{self.name} calls {shown}", "", kinds)
+            return
+        self.effects.add(Site("unknown", f"{self.name} calls {shown}, a "
                               f"method mathema has no entry for"))
 
 
