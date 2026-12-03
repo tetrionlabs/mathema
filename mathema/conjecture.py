@@ -12670,8 +12670,10 @@ def _adjudicate_examined(ctx: "_ClaimContext", fn, facts) -> "Probe":
         falsified with the examined site as the witness, or unknown with
         what could not be read, on the examine route. A disproof from a
         package's examination is unknown and uncorroborated, its reason
-        `corroboration.WITNESS_NOT_RUN`, and so is its negation: only
-        mathema's own examinations disprove with a site in the source.
+        `corroboration.WITNESS_NOT_RUN`, and so is its negation unless
+        mathema's own witness call proves it (`_negation_witnessed`):
+        only mathema's own examinations disprove with a site in the
+        source.
     """
     cj, statement, note = ctx.cj, ctx.statement, ctx.note
     derive = families._routes_of(ctx.family)["derive"]
@@ -12687,6 +12689,19 @@ def _adjudicate_examined(ctx: "_ClaimContext", fn, facts) -> "Probe":
         return Probe(cj.name, statement, "unknown", route="examine",
                      note=f"{note}; the examination failed: "
                           f"{type(exc).__name__}: {exc}".lstrip("; "))
+    from .corroboration import WITNESS_NOT_RUN
+    unrun = proof is not None and (
+        proof.status == "disproven" and not families._is_core(derive)
+        or proof.status == "undecided"
+        and (proof.meta or {}).get("mathema.corroboration_reason") == WITNESS_NOT_RUN)
+    if unrun and cj.negated:
+        # the package's word decides nothing, and mathema's own witness
+        # call, run in a child process, may still prove the negation
+        witnessed = _negation_witnessed(ctx, fn, facts)
+        if witnessed is not None and witnessed.status == "proven":
+            return Probe(cj.name, statement, "proven", route="examine",
+                         sketch=witnessed.sketch, note=note,
+                         meta=dict(witnessed.meta or {}) or None)
     if proof is not None and proof.status == "disproven" \
             and not families._is_core(derive):
         # a package's examination is held to the rule every family is:
@@ -14313,7 +14328,13 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             and "is_defined" in (region_row_kind(cj.name), cj.relation)):
         family_proof = _definedness_at_listed_missing(ctx, fn, facts,
                                                       cj_domain, family_proof)
-    by_core = family_derive is not None and families._is_core(family_derive)
+        # a disproof this step made is mathema's own run at a listed
+        # missing value, whichever family answered before it
+        ran_listed = family_proof.status == "disproven"
+    else:
+        ran_listed = False
+    by_core = ran_listed or (family_derive is not None
+                             and families._is_core(family_derive))
     if (family_proof is not None and family_proof.status == "disproven"
             and (cj.negated or cj.relation not in _COMPARISON_RELATIONS)
             and not (by_core and family_proof.meta.get("mathema.witness_certified"))
