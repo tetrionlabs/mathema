@@ -69,11 +69,6 @@ def from_ctypeslib():
 def attribute_f2py():
     import numpy
     return numpy.f2py is not None
-
-
-def warm_up(a):
-    import numpy
-    return numpy.add(a, 1)
 '''
 
 _LAZY_SCRIPT = '''
@@ -82,13 +77,14 @@ sys.path[:0] = [{root!r}, {repo!r}]
 import numpy  # noqa: F401
 import examine_lazy_numpy_caller as caller
 from mathema._examine import examine
-examine(caller.warm_up)
 out = {{}}
 for name in ("from_testing", "from_ctypeslib", "attribute_f2py"):
     before = set(sys.modules)
     e = examine(getattr(caller, name))
     out[name] = {{"loaded": sorted(set(sys.modules) - before),
                  "unknown": bool(e.unknowns)}}
+out["absent"] = [m for m in ("numpy.testing", "numpy.ctypeslib",
+                             "numpy.f2py") if m not in sys.modules]
 print(json.dumps(out))
 '''
 
@@ -105,6 +101,8 @@ def test_examining_numpy_lazy_submodules_loads_none_of_them(tmp_path):
     done = subprocess.run([sys.executable, "-c", script],
                           capture_output=True, text=True, check=True)
     out = json.loads(done.stdout.splitlines()[-1])
+    absent = out.pop("absent")
     for name, seen in out.items():
         assert seen["loaded"] == [], (name, seen)
         assert seen["unknown"], (name, seen)
+    assert absent == ["numpy.testing", "numpy.ctypeslib", "numpy.f2py"]
