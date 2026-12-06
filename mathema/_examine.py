@@ -356,6 +356,48 @@ def _generated_init(cls) -> bool:
         code.co_filename.startswith("<")
 
 
+def _construction_unread(cls) -> "str | None":
+    """What building `cls` runs besides its `__init__`, as text, or None
+    when calling it runs only `type.__call__`, `object.__new__` and the
+    `__init__`: a metaclass `__call__`, a `__new__` other than
+    `object.__new__`, or a `__del__` that runs when the object is
+    dropped."""
+    if type(cls).__call__ is not type.__call__:
+        return "whose metaclass defines __call__"
+    if getattr(cls, "__new__", None) is not object.__new__:
+        return "whose __new__ runs when it is built"
+    if any("__del__" in vars(k) for k in cls.__mro__ if k is not object):
+        return "whose __del__ runs when the object is dropped"
+    return None
+
+
+def _dataclass_unread(cls) -> "str | None":
+    """What building the dataclass `cls` by its generated `__init__`
+    runs besides storing its fields, as text, or None: the class is
+    made by a metaclass, adds `__new__` or `__del__`
+    (`_construction_unread`), adds `__setattr__` and is not frozen, or a
+    field's class-level default is a descriptor whose `__set__` the
+    store runs."""
+    import dataclasses
+    if type(cls) is not type:
+        return "whose class is made by a metaclass"
+    unread = _construction_unread(cls)
+    if unread is not None:
+        return unread
+    params = getattr(cls, "__dataclass_params__", None)
+    if cls.__setattr__ is not object.__setattr__ and not getattr(
+            params, "frozen", False):
+        return "whose __setattr__ runs at each field it stores"
+    for f in dataclasses.fields(cls):
+        for k in cls.__mro__:
+            if f.name in vars(k):
+                if hasattr(type(vars(k)[f.name]), "__set__"):
+                    return (f"whose field {f.name} is a descriptor that "
+                            f"runs __set__ when it is stored")
+                break
+    return None
+
+
 def _project_class(cls) -> bool:
     """Whether a class is defined in project source, outside the
     standard library and the installed packages."""
@@ -2506,6 +2548,12 @@ class _Examiner:
             if name in self.scope:
                 self._callee(self.scope[name], name, node)
                 return
+            if name == "type" and (len(node.args) != 1 or node.keywords):
+                self.effects.add(Site("unknown", f"{self.name} makes a "
+                                      f"class with type(...), which runs "
+                                      f"its bases' __init_subclass__ and "
+                                      f"metaclass"))
+                return
             if name in _DECIMAL_BUILTINS and name not in self.scope and any(
                     self._decimal(a) for a in self._arguments(node)):
                 self._decimal_flags(node)
@@ -2622,11 +2670,13 @@ class _Examiner:
         if isinstance(obj, type) and not issubclass(obj, BaseException) and \
                 _project_source(getattr(obj, "__init__", None)) is not None:
             # a project class: constructing it runs its __init__
-            self._reach(obj.__init__, node, constructing=True)
+            if self._construction_read(obj, _construction_unread(obj)):
+                self._reach(obj.__init__, node, constructing=True)
             return
         if isinstance(obj, type) and _project_class(obj) and \
                 _generated_init(obj):
-            self._dataclass_made(obj, node)
+            if self._construction_read(obj, _dataclass_unread(obj)):
+                self._dataclass_made(obj, node)
             return
         if isinstance(obj, type) and getattr(obj, "__init__", None) is \
                 object.__init__ and getattr(obj, "__new__", None) is \
@@ -2634,6 +2684,7 @@ class _Examiner:
                 and _entry_of(obj, _qualified(obj) or shown, written) is None:
             # a class that adds neither __init__ nor __new__ stores
             # nothing and runs nothing when it is built
+            self._construction_read(obj, _construction_unread(obj))
             return
         if isinstance(obj, types.MethodType) and isinstance(
                 getattr(obj, "__func__", None), types.FunctionType) and \
@@ -2644,6 +2695,15 @@ class _Examiner:
             return
         self._library(obj, _qualified(obj) or shown, node, shown=shown,
                       owner=owner, written=written)
+
+    def _construction_read(self, cls, unread: "str | None") -> bool:
+        """Whether building `cls` is read by its `__init__`; when not,
+        `unread` says what else it runs and the call is unknown."""
+        if unread is None:
+            return True
+        self.effects.add(Site("unknown", f"{self.name} constructs "
+                              f"{cls.__name__}, {unread}"))
+        return False
 
     def _dataclass_made(self, cls, node: ast.Call) -> None:
         """Constructing a project dataclass: its generated `__init__`
