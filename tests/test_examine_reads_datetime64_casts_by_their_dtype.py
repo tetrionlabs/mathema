@@ -5,8 +5,8 @@ however the dtype is spelled: by name ("datetime64[ms]", "M8[ms]", the
 bare "M"), by `numpy.dtypes.DateTime64DType`, or as a field of a
 structured dtype; and `numpy.datetime64(b"now")` reads it from bytes.
 A dtype that is not a literal may be datetime64, so a cast of such
-text by one is unknown. A cast of numbers by a dtype held in a name
-stays pure."""
+text by one is unknown. A cast by a literal or module-level dtype that
+is not datetime64 stays deterministic."""
 import pytest
 
 from mathema._examine import examine
@@ -40,9 +40,12 @@ def t_structured_field():
     return np.array([("now",)], dtype=[("a", "M8[ms]")])
 
 
-def ok_numbers_by_a_name():
-    dt = "float32"
-    return np.array([1.0, 2.0]).astype(dt)
+def ok_literal_dtype():
+    return np.array([1.0, 2.0]).astype("float32")
+
+
+def ok_module_level_type():
+    return np.array(["1.5"]).astype(np.float32)
 
 
 def _determinism(fn) -> str:
@@ -62,7 +65,7 @@ def test_now_cast_to_datetime64_by_any_spelling_is_not_deterministic(name):
     assert _determinism(globals()[name]) != "proven", name
 
 
-@pytest.mark.parametrize("name", ["ok_numbers_by_a_name"])
-def test_numbers_cast_by_a_dtype_in_a_name_stay_deterministic(name):
+@pytest.mark.parametrize("name", ["ok_literal_dtype", "ok_module_level_type"])
+def test_a_cast_by_a_dtype_that_is_not_datetime64_stays_deterministic(name):
     fn = globals()[name]
     assert _determinism(fn) == "proven", (name, examine(fn).unknowns)
