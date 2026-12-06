@@ -2396,7 +2396,7 @@ class _Examiner:
         name (one not in `local`) that the enclosing body binds, so the
         value it returns is whatever that name holds when it is
         called."""
-        bound = getattr(self, "bound_anywhere", set())
+        bound: set = getattr(self, "bound_anywhere", set())
         return any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
                    and n.id not in local and n.id in bound
                    for value in values for n in ast.walk(value))
