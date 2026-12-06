@@ -5,7 +5,10 @@ decorators run in the enclosing scope, so a walrus there rebinds the
 enclosing name and a type test made before it no longer holds. A
 local function or lambda returns whatever its body returns, and
 `next(...)` returns an element of what it is given, so a method called
-on either result is read by what the argument may hold."""
+on either result is read by what the argument may hold. A local
+result whose free name the enclosing body rebinds, a local generator's
+call, and `next` over anything other than `iter(x)` of a known
+container are unknown."""
 import pytest
 
 from mathema._examine import examine
@@ -153,3 +156,59 @@ def test_a_local_result_or_next_holds_what_its_argument_may_hold(name):
 def test_a_narrowing_or_local_result_left_alone_is_still_read(name):
     fn = globals()[name]
     assert _state(fn) == "proven", (name, examine(fn).unknowns)
+
+
+# a local result whose free name the body rebinds later, a local
+# generator's call, and next over anything but iter() of a known
+# container are unknown
+
+def s_late_binding(z):
+    y = "a"
+    f = lambda: y  # noqa: E731
+    y = z
+    return f().upper()
+
+
+def s_local_gen(z):
+    def g():
+        yield z
+    return next(g()).upper()
+
+
+def s_next_map(zs):
+    return next(map(lambda v: v, zs)).upper()
+
+
+def s_next_zip(xs: list):
+    next(zip(xs))[0].append(1)
+
+
+def s_next_enumerate(xs: list):
+    next(enumerate(xs))[1].append(1)
+
+
+def s_next_chain(xs: list):
+    import itertools
+    next(itertools.chain(xs)).append(1)
+
+
+def s_next_reversed(xs: list):
+    next(reversed(xs)).append(1)
+
+
+def ok_next_of_a_known_list():
+    return next(iter(["a", "b"])).upper()
+
+
+LATE = ["s_late_binding", "s_local_gen", "s_next_map", "s_next_zip",
+        "s_next_enumerate", "s_next_chain", "s_next_reversed"]
+
+
+@pytest.mark.parametrize("name", LATE)
+def test_a_late_bound_local_result_or_an_untracked_next_is_not_pure(name):
+    assert _state(globals()[name]) != "proven", name
+
+
+def test_next_of_iter_over_a_known_list_is_still_read():
+    e = examine(ok_next_of_a_known_list)
+    assert not (e.writes or e.unknowns or e.unknown_writes), e
