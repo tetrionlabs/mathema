@@ -12,6 +12,12 @@ each part or reports the construction unknown:
   metaclass adds no `__call__`, it adds no `__new__` and no `__del__`;
 - `type(name, bases, namespace)` runs the bases' `__init_subclass__`.
 
+A constructor that may wrap its data (`numpy.array`, `pandas.Series`,
+`DataFrame`, `array`, `Index`, `numpy.meshgrid`) wraps it whether the
+data is given by position or by keyword; a numpy or pandas call handed
+arguments through `*` or `**`, or an `out` held in a name bound to a
+display, is not read as pure.
+
 A dataclass or class with none of these is still read as pure."""
 from dataclasses import dataclass, field
 
@@ -362,3 +368,58 @@ def test_a_call_that_aliases_or_writes_its_argument_is_not_pure(name):
 def test_a_copy_or_a_method_with_no_out_is_still_pure(name):
     fn = globals()[name]
     assert _state(fn) == "proven", (name, examine(fn).unknowns)
+
+
+# the data an aliasing constructor wraps, given by keyword, and any
+# argument it is handed through `*` or `**`, or an `out` held in a name
+# that holds a display
+
+def q_series_kwargs(a: np.ndarray):
+    s = pd.Series(a, **{"copy": False})
+    s.iloc[0] = 9.0
+
+
+def q_series_kwargs_var(a: np.ndarray):
+    kw = {"copy": False}
+    s = pd.Series(a, **kw)
+    s.iloc[0] = 9.0
+
+
+def q_series_data_kw(a: np.ndarray):
+    s = pd.Series(data=a, copy=False)
+    s.iloc[0] = 9.0
+
+
+def q_df_data_kw(m: np.ndarray):
+    df = pd.DataFrame(data=m, copy=False)
+    df.iloc[0, 0] = 9.0
+
+
+def q_series_star(a: np.ndarray):
+    args = (a, None, None, None, False)
+    s = pd.Series(*args)
+    s.iloc[0] = 9.0
+
+
+def q_out_kwargs(a: np.ndarray, b: np.ndarray):
+    np.add(a, 1, **{"out": b})
+
+
+def q_out_var_tuple(a: np.ndarray, b: np.ndarray):
+    o = (b,)
+    np.add(a, 1, out=o)
+
+
+def q_out_positional_var_tuple(a: np.ndarray, b: np.ndarray):
+    o = (b,)
+    np.add(a, 1, *o)
+
+
+HANDED = ["q_series_kwargs", "q_series_kwargs_var", "q_series_data_kw",
+          "q_df_data_kw", "q_series_star", "q_out_kwargs", "q_out_var_tuple",
+          "q_out_positional_var_tuple"]
+
+
+@pytest.mark.parametrize("name", HANDED)
+def test_data_by_keyword_or_arguments_handed_through_star_are_not_pure(name):
+    assert _state(globals()[name]) != "proven", name
