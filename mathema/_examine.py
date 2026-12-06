@@ -302,6 +302,13 @@ def _module_attribute(module, name: str):
         return _ABSENT
     if not isinstance(held, dict):
         return _ABSENT
+    if type(module) is not types.ModuleType and any(
+            name in vars(k) or _own_hook(k, "__getattribute__")
+            for k in type(module).__mro__
+            if k not in (types.ModuleType, object)):
+        # a module whose own class defines the name, or hooks lookup,
+        # may answer with code of its own
+        return _ABSENT
     if name in held:
         return held[name]
     own = held.get("__name__")
@@ -310,6 +317,88 @@ def _module_attribute(module, name: str):
         if sub is not None:
             return sub
     return _ABSENT
+
+
+#: descriptors implemented in C, whose `__get__` runs no Python code
+_C_DESCRIPTORS = (types.MethodDescriptorType, types.GetSetDescriptorType,
+                  types.MemberDescriptorType, types.WrapperDescriptorType,
+                  types.ClassMethodDescriptorType)
+#: a member whose read would run code examine does not run
+_UNREAD = object()
+
+
+class _Unreadable:
+    """Stands for a module-level value whose type defines its own
+    `__getattribute__`: even a type test on it (`isinstance`) runs that
+    code, so examine holds this instead and reads every use of it as
+    unknown."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+def _hooks_attributes(cls) -> bool:
+    """Whether attribute lookup on an instance of `cls` may run Python
+    code of its own: a class on its method resolution order defines
+    `__getattr__`, or a `__getattribute__` other than `object`'s or
+    `type`'s."""
+    return any(_own_hook(k, "__getattr__") or _own_hook(k, "__getattribute__")
+               for k in cls.__mro__)
+
+
+def _own_hook(cls, name: str) -> bool:
+    """Whether `cls` itself defines the attribute hook `name` in Python
+    (or by any object other than a slot implemented in C)."""
+    held = vars(cls).get(name)
+    return held is not None and not isinstance(
+        held, (types.WrapperDescriptorType, types.MethodDescriptorType))
+
+
+def _static_value(obj, name: str, default=None):
+    """`_static_member` with `default` in place of `_ABSENT` and
+    `_UNREAD`."""
+    found = _static_member(obj, name)
+    return default if found is _ABSENT or found is _UNREAD else found
+
+
+def _static_member(obj, name: str):
+    """The value `obj.name` has, read without running any code: from
+    the namespaces `inspect.getattr_static` reads, a plain function
+    bound to its instance, a staticmethod or classmethod unwrapped, and
+    a descriptor implemented in C read through its `__get__`. A module
+    is read by `_module_attribute`. `_ABSENT` when no namespace holds
+    the name; `_UNREAD` when reading it would run code: the object's
+    type (a class's metaclass) hooks attribute lookup
+    (`_hooks_attributes`), or the value is any other descriptor (a
+    property, a Python `__get__`)."""
+    if type(obj) is _Unreadable:
+        return _UNREAD
+    if type(obj) is types.ModuleType or isinstance(obj, types.ModuleType):
+        return _module_attribute(obj, name)
+    if _hooks_attributes(type(obj)):
+        return _UNREAD
+    try:
+        value = inspect.getattr_static(obj, name)
+    except AttributeError:
+        return _ABSENT
+    is_class = isinstance(obj, type)
+    owner = obj if is_class else type(obj)
+    if isinstance(value, staticmethod):
+        return value.__func__
+    if isinstance(value, classmethod):
+        return types.MethodType(value.__func__, owner)
+    if isinstance(value, types.FunctionType):
+        on_class = any(vars(k).get(name) is value for k in owner.__mro__)
+        return types.MethodType(value, obj) if on_class and not is_class \
+            else value
+    if isinstance(value, _C_DESCRIPTORS):
+        try:
+            return value.__get__(None if is_class else obj, owner)
+        except Exception:
+            return _ABSENT
+    if hasattr(type(value), "__get__"):
+        return _UNREAD
+    return value
 
 
 def _import_pure(name: str, module) -> bool:
@@ -554,7 +643,7 @@ def _public_module(obj, module: str, name: str) -> str:
         prefix = ".".join(parts[:end])
         held = sys.modules.get(prefix)
         try:
-            if held is not None and getattr(held, name, None) is obj:
+            if held is not None and _module_attribute(held, name) is obj:
                 return prefix
         except Exception:
             return module
@@ -700,7 +789,7 @@ def _type_named(qualified: str):
     module is loaded, else None."""
     module, _, name = qualified.rpartition(".")
     held = builtins if module == "builtins" else sys.modules.get(module)
-    found = getattr(held, name, None) if held is not None else None
+    found = _static_member(held, name) if held is not None else None
     return found if isinstance(found, type) else None
 
 
@@ -990,8 +1079,8 @@ def _unwrapped(fn):
     wrappers only check arguments and results, and every other
     decorator's wrapper is examined as the function it is."""
     while True:
-        code = getattr(fn, "__code__", None)
-        inner = getattr(fn, "__wrapped__", None)
+        code = _static_value(fn, "__code__")
+        inner = _static_value(fn, "__wrapped__")
         if inner is not None and code is None:
             # a wrapper with no Python code of its own (functools.cache,
             # lru_cache): the function it calls is what runs
@@ -1302,6 +1391,10 @@ class _Examiner:
             self.scope.update(inspect.getclosurevars(self.fn).nonlocals)
         except (TypeError, ValueError):
             pass
+        for key, value in list(self.scope.items()):
+            if any(_own_hook(k, "__getattribute__")
+                   for k in type(value).__mro__):
+                self.scope[key] = _Unreadable(key)
         self.module = self.scope.get("__name__", "")
         self.origin: dict = {}      # local name -> ("param", p) | ("global", n)
                                     # | ("value", obj, dotted) | ("fresh",)
@@ -1426,9 +1519,13 @@ class _Examiner:
                     return ("unloaded", f"{base[2]}.{node.attr}")
                 return ("value", obj, f"{base[2]}.{node.attr}")
             if base[0] == "value" and isinstance(node, ast.Attribute):
-                try:
-                    obj = getattr(base[1], node.attr)
-                except Exception:
+                obj = _static_member(base[1], node.attr)
+                if obj is _UNREAD:
+                    self.effects.add(Site("unknown", f"{self.name} reads "
+                                          f"{base[2]}.{node.attr}, which "
+                                          f"runs code mathema does not run"))
+                    return ("opaque", f"{base[2]}.{node.attr}")
+                if obj is _ABSENT:
                     return ("value", None, f"{base[2]}.{node.attr}")
                 return ("value", obj, f"{base[2]}.{node.attr}")
             if base[0] == "value" and isinstance(node, ast.Subscript):
@@ -2608,6 +2705,11 @@ class _Examiner:
         not, and any other module-level value is one other code can
         change."""
         import logging
+        if type(value) is _Unreadable:
+            self.effects.add(Site("unknown", f"{self.name} reads {shown}, "
+                                  f"whose attribute lookup runs code "
+                                  f"mathema does not run"))
+            return
         if value is os.environ or shown.startswith("os.environ"):
             self.effects.add(Site("hidden_read", f"{self.name} reads "
                                   f"os.environ"))
@@ -2789,9 +2891,14 @@ class _Examiner:
                                         f"{owner[2]}.{func.attr}"), node)
                         return
                 else:
-                    try:
-                        callee = getattr(owner[1], func.attr)
-                    except Exception:
+                    callee = _static_member(owner[1], func.attr)
+                    if callee is _UNREAD:
+                        self.effects.add(Site("unknown", f"{self.name} calls "
+                                              f"{owner[2]}.{func.attr}, whose "
+                                              f"lookup runs code mathema "
+                                              f"does not run"))
+                        return
+                    if callee is _ABSENT:
                         callee = None
                 if callee is not None:
                     self._callee(callee, f"{owner[2]}.{func.attr}", node,
@@ -2863,7 +2970,12 @@ class _Examiner:
 
     def _callee(self, obj, shown: str, node: ast.Call, owner=None,
                 written: "str | None" = None) -> None:
-        inner = getattr(obj, "__wrapped__", None)
+        if type(obj) is _Unreadable:
+            self.effects.add(Site("unknown", f"{self.name} calls {shown}, "
+                                  f"whose attribute lookup runs code "
+                                  f"mathema does not run"))
+            return
+        inner = _static_value(obj, "__wrapped__")
         if not isinstance(obj, types.FunctionType) and isinstance(
                 inner, types.FunctionType) and getattr(
                 obj, "__code__", None) is None and \
@@ -3568,9 +3680,16 @@ class _Examiner:
                                       f"{shown}, a method mathema has no "
                                       f"entry for"))
             return
-        if owner[0] == "value" and _draws_shared_generator(
-                getattr(owner[1], method, None)):
-            self._library(getattr(owner[1], method), f"{owner[2]}.{method}",
+        found = _static_member(owner[1], method) if owner[0] == "value" \
+            else None
+        if found is _UNREAD:
+            self.effects.add(Site("unknown", f"{self.name} calls {shown}, "
+                                  f"whose lookup runs code mathema does "
+                                  f"not run"))
+            return
+        if owner[0] == "value" and found is not _ABSENT and \
+                _draws_shared_generator(found):
+            self._library(found, f"{owner[2]}.{method}",
                           node, shown=f"{owner[2]}.{method}")
             return
         if owner[0] == "param" and owner[1] == self.generator:
