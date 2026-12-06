@@ -627,6 +627,15 @@ def _param_position(obj, name: str) -> "int | None":
     return None
 
 
+def _first_parameter(obj) -> "str | None":
+    """The name of a callable's first parameter, or None."""
+    try:
+        params = list(inspect.signature(obj).parameters.values())
+    except (TypeError, ValueError):
+        return None
+    return params[0].name if params else None
+
+
 def _returns_its_argument(qualified: str, node: ast.Call,
                           obj=None) -> bool:
     """Whether a call of `qualified` may return its first argument
@@ -1622,11 +1631,16 @@ class _Examiner:
             found = _type_named(held) if held else None
             return ("value", None, self._shown(node), *(
                 (found,) if found else ()))
-        if callee[0] == "value" and node.args and _returns_its_argument(
-                _qualified(callee[1]) or "", node, callee[1]):
+        data = node.args[0] if node.args else None
+        if data is None and callee[0] == "value":
+            first = _first_parameter(callee[1])
+            data = next((k.value for k in node.keywords
+                         if first is not None and k.arg == first), None)
+        if callee[0] == "value" and data is not None and \
+                _returns_its_argument(_qualified(callee[1]) or "", node,
+                                      callee[1]):
             # an array already of the asked type comes back as itself; a
             # table over a display holds the display's values
-            data = node.args[0]
             if isinstance(data, (ast.Dict, ast.List, ast.Tuple, ast.Set)):
                 parts = data.values if isinstance(data, ast.Dict) \
                     else data.elts
@@ -2932,11 +2946,7 @@ class _Examiner:
                     keyword.value, (ast.Tuple, ast.List)) \
                     else [keyword.value]
                 for out in outs:
-                    changed = self._outside(self._origin_of(out))
-                    if changed is not None:
-                        self.effects.add(Site("write", f"{self.name} "
-                                              f"writes its result into "
-                                              f"{changed} (out=)"))
+                    self._written_into(out, node, "out=")
             if keyword.arg == "overwrite_input" and node.args and not (
                     isinstance(keyword.value, ast.Constant)
                     and keyword.value.value is False):
@@ -2956,9 +2966,40 @@ class _Examiner:
                                           f"{changed} in place "
                                           f"({keyword.arg}=True)"))
 
+    def _written_into(self, out, node, said: "str | None" = None) -> None:
+        """An argument a call writes its result into: a write to it when
+        it comes from outside the call, and unknown when it is handed
+        through `*` or is a name holding a display, whose members are
+        what is written."""
+        said = said or self._shown(node)
+        origin = self._origin_of(out)
+        if isinstance(out, ast.Starred) or origin[0] in (
+                "seq", "holds", "dict"):
+            self.effects.add(Site("unknown_write", f"{self.name} writes "
+                                  f"its result into what "
+                                  f"{self._shown(out)} holds "
+                                  f"({said})", "state.args"))
+            return
+        changed = self._outside(origin)
+        if changed is not None:
+            self.effects.add(Site("write", f"{self.name} writes its "
+                                  f"result into {changed} "
+                                  f"({said})", "state.args"))
+
     def _library(self, obj, qualified: str, node, shown: "str | None" = None,
                  owner=None, written: "str | None" = None) -> None:
         import logging
+        if node is not None and (
+                qualified.split(".")[0] in ("numpy", "pandas")
+                or qualified in _ALIASING or qualified in _WRAP_UNLESS_COPIED
+                or _is_ufunc(obj)) and (
+                any(isinstance(a, ast.Starred) for a in node.args)
+                or any(k.arg is None for k in node.keywords)):
+            self.effects.add(Site("unknown_write", f"{self.name} hands "
+                                  f"{self._shown(node.func)} arguments "
+                                  f"through * or **, which mathema cannot "
+                                  f"match to what it writes or wraps"))
+            return
         self._out_keyword(node)
         entry = _entry_of(obj, qualified, written)
         if node is not None and (qualified.split(".")[0].lstrip("_") in (
@@ -3016,20 +3057,11 @@ class _Examiner:
         out_at = _out_position(obj) if node is not None and not _is_ufunc(
             obj) else None
         if out_at is not None and len(node.args) > out_at:
-            changed = self._outside(self._origin_of(node.args[out_at]))
-            if changed is not None:
-                self.effects.add(Site("write", f"{self.name} writes its "
-                                      f"result into {changed} "
-                                      f"({self._shown(node)})", "state.args"))
+            self._written_into(node.args[out_at], node)
         if node is not None and _is_ufunc(obj) and len(node.args) > obj.nin:
             # positional arguments past a ufunc's inputs are its outputs
             for out in node.args[obj.nin:]:
-                changed = self._outside(self._origin_of(out))
-                if changed is not None:
-                    self.effects.add(Site("write", f"{self.name} writes its "
-                                          f"result into {changed} "
-                                          f"({self._shown(node)})",
-                                          "state.args"))
+                self._written_into(out, node)
         if module == "decimal":
             # Decimal arithmetic rounds by the thread's current context
             self.effects.assumes.add("decimal's default context")
