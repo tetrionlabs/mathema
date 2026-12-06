@@ -2,8 +2,10 @@
 # Copyright 2026 Tetrion Ltd
 """A claim decided on the route `derive:brute_force:within_float64`
 (every point of a finite set run in float64, some point with no exact
-value) is `holds`: the float sweep is the computation's result and does
-not prove the mathematics. The route, the measurement and the note are
+value) is `holds` where some point met the relation only within the
+float allowance: the float sweep is the computation's result and does
+not prove the mathematics. With zero miss at every point it is `proven`
+on that route, true of the float64 computation. The route, the measurement and the note are
 kept, and the note of an equality offers the tolerant relation `~=`. A
 sweep whose every point has an exact value stays `proven` on
 `derive:brute_force`. What rests on a row decided within float64 holds
@@ -97,16 +99,16 @@ def test_a_sweep_with_an_exact_value_at_every_point_stays_proven():
     assert "mathema.sweep_precision" not in p.meta, p.meta
 
 
-def test_a_ground_claim_within_float64_holds():
+def test_a_ground_claim_within_float64_with_zero_miss_is_proven():
     p = _check(tiny_unread, "f(1) == 1")
-    assert (p.verdict, p.route) == ("holds", WITHIN), (p.verdict, p.route, p.note)
+    assert (p.verdict, p.route) == ("proven", WITHIN), (p.verdict, p.route, p.note)
     assert "capped at within_float64" in (p.note or ""), p.note
-    assert "~= in place of ==" in (p.note or ""), p.note
+    assert "~= in place of ==" not in (p.note or ""), p.note
 
 
-def test_a_membership_sweep_within_float64_holds():
+def test_a_membership_sweep_within_float64_with_zero_miss_is_proven():
     p = _check(halve, "for x in {1, 2}, f(x) in {0.5, 1}")
-    assert (p.verdict, p.route) == ("holds", WITHIN), (p.verdict, p.route, p.note)
+    assert (p.verdict, p.route) == ("proven", WITHIN), (p.verdict, p.route, p.note)
     assert p.meta["mathema.sweep_precision"]["largest_delta"] == 0.0
 
 
@@ -136,12 +138,12 @@ def _rest_on(stored_verdict, route):
         name="rests")], known_premises=known).probes}
 
 
-def test_a_stored_premise_on_the_route_caps_under_either_stored_word():
-    # a record an earlier release wrote says proven on this route; one
-    # written now says holds
+def test_a_stored_premise_on_the_route_caps_at_its_stored_word():
+    # a premise proven within float64 caps what rests on it at float64;
+    # one that holds caps it at holds
     for stored in ("proven", "holds"):
         rests = _rest_on(stored, WITHIN)["rests"]
-        assert rests.verdict == "holds", (stored, rests.verdict, rests.note)
+        assert rests.verdict == stored, (stored, rests.verdict, rests.note)
         assert rests.route == "derive:within_float64", rests.route
         assert rests.meta["mathema.capped_by"] == "other/sq", rests.meta
         assert "capped at within_float64" in (rests.note or ""), rests.note
@@ -161,7 +163,7 @@ def test_a_sweep_within_float64_has_no_float_row_of_its_own():
     assert "ones" in names and "ones[float]" not in names, names
 
 
-def test_no_row_is_proven_on_a_route_ending_within_float64():
+def test_a_row_within_float64_holds_only_where_the_allowance_was_used():
     rows = [_check(tiny, "for n in {1, 2, 3}, f(n) == 1"),
             _check(tiny_unread, "for n in {1, 2, 3}, f(n) >= 1"),
             _check(tiny_unread, "f(2) == 1"),
@@ -169,4 +171,4 @@ def test_no_row_is_proven_on_a_route_ending_within_float64():
             _rest_on("proven", WITHIN)["rests"]]
     assert all((p.route or "").endswith(":within_float64") for p in rows), \
         [p.route for p in rows]
-    assert [p.verdict for p in rows] == ["holds"] * len(rows)
+    assert [p.verdict for p in rows] == ["holds", "proven", "holds", "proven", "proven"]

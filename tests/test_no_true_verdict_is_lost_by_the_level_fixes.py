@@ -2,7 +2,9 @@
 # Copyright 2026 Tetrion Ltd
 """Two fixes lower a reported level: a library's policy row inherited
 through a body that is more than the one library call, and a result
-decided within float64. This table holds ordinary true claims of varied
+decided within float64 that met the relation only within the float
+allowance. A row proven within float64 with zero miss stays proven on
+that route (`WITHIN_ZERO_MISS`). This table holds ordinary true claims of varied
 shapes with the verdict of every row each produced before those fixes
 (`UNCHANGED`, recorded from the tree the fixes were made on), and
 asserts each row has the same verdict now. The rows the fixes move, each
@@ -308,6 +310,21 @@ UNCHANGED: dict = {
     "tiny_at_least_one": {"c": "proven", "c[float]": "holds"},
 }
 
+#: rows proven within float64 with zero miss, as before the fixes: the
+#: float64 computation meets the relation exactly, and the route says so
+WITHIN_ZERO_MISS = [
+    (tiny_unread, "f(1) == 1", "c"),
+    (halve, "for x in {1, 2}, f(x) in {0.5, 1}", "c"),
+]
+
+
+@pytest.mark.parametrize("fn, law, row", WITHIN_ZERO_MISS,
+                         ids=[f"{m[0].__name__}:{m[2]}" for m in WITHIN_ZERO_MISS])
+def test_a_zero_miss_row_stays_proven_within_float64(fn, law, row):
+    found = {p.name: p for p in mathema.check(fn, claims=[mathema.claim(law, name="c")]).probes}
+    assert (found[row].verdict, found[row].route) == (
+        "proven", "derive:brute_force:within_float64"), found[row].note
+
 #: (function, claim, row, verdict before, verdict now, why it moved)
 MOVED = [
     (narrow_raise, "for x in [0, 1], y in [0, 1], f(x, y) >= 0", "missing[x]",
@@ -320,12 +337,6 @@ MOVED = [
     (tiny, "for n in {1, 2, 3}, f(n) == 1", "c",
      "proven", "holds",
      "every point ran in float64; exp(1e-16 n) is not 1"),
-    (tiny_unread, "f(1) == 1", "c",
-     "proven", "holds",
-     "the one call ran in float64 and has no exact value"),
-    (halve, "for x in {1, 2}, f(x) in {0.5, 1}", "c",
-     "proven", "holds",
-     "every point ran in float64 through a module constant with no exact reading"),
 ]
 
 
