@@ -337,6 +337,13 @@ class _Unreadable:
         self.name = name
 
 
+def _logger_types() -> tuple:
+    """`logging`'s logger types when the process has loaded `logging`,
+    else no type: an object cannot be a logger before then."""
+    logging = sys.modules.get("logging")
+    return (logging.Logger, logging.LoggerAdapter) if logging else ()
+
+
 def _hooks_attributes(cls) -> bool:
     """Whether attribute lookup on an instance of `cls` may run Python
     code of its own: a class on its method resolution order defines
@@ -2771,7 +2778,6 @@ class _Examiner:
         hidden read, a module, function, class, constant or logger is
         not, and any other module-level value is one other code can
         change."""
-        import logging
         if type(value) is _Unreadable:
             self.effects.add(Site("unknown", f"{self.name} reads {shown}, "
                                   f"whose attribute lookup runs code "
@@ -2797,7 +2803,7 @@ class _Examiner:
                 self._reach(value)
             return
         if _immutable(value) or isinstance(
-                value, (logging.Logger, logging.LoggerAdapter)):
+                value, _logger_types()):
             return
         if "." in shown or "[" in shown:
             return          # an attribute of a module, judged where called
@@ -3204,7 +3210,6 @@ class _Examiner:
 
     def _library(self, obj, qualified: str, node, shown: "str | None" = None,
                  owner=None, written: "str | None" = None) -> None:
-        import logging
         if node is not None and (
                 qualified.split(".")[0] in ("numpy", "pandas")
                 or qualified in _ALIASING or qualified in _WRAP_UNLESS_COPIED
@@ -3260,7 +3265,7 @@ class _Examiner:
                 obj, BaseException):
             return
         if entry is None and owner is not None and isinstance(
-                owner[1], (logging.Logger, logging.LoggerAdapter)):
+                owner[1], _logger_types()):
             method = qualified.rsplit(".", 1)[-1]
             if method in _EMIT_METHODS:
                 self._emission(owner[1], method)
@@ -3722,7 +3727,7 @@ class _Examiner:
         on the logger's class, or a handler, filter or formatter it
         reaches, is examined when it is project code and unknown
         otherwise."""
-        import logging
+        logging = sys.modules["logging"]
         base = (logging.LoggerAdapter if isinstance(logger, logging.LoggerAdapter)
                 else logging.Logger)
         path = ((method, "process", "log", "isEnabledFor")
@@ -3772,7 +3777,6 @@ class _Examiner:
         known to be (`_effect_table.TYPE_METHODS`), else, on an object
         of unknown type, a method that would change it is a write to it
         and any other is unknown."""
-        import logging
         self._out_keyword(node)
         self._seedless_draw(owner, method, node)
         shown = self._shown(node.func)
@@ -3796,7 +3800,7 @@ class _Examiner:
             self._apply(entry, owner, None, method, node)
             return
         if owner[0] == "value" and isinstance(
-                owner[1], (logging.Logger, logging.LoggerAdapter)):
+                owner[1], _logger_types()):
             if method in _EMIT_METHODS:
                 self._emission(owner[1], method)
             elif method in _MUTATING_METHODS:
