@@ -1293,6 +1293,7 @@ class _Examiner:
         #: how many functions defined in the body enclose the statement
         self.nesting = 0
         self._lambda_returns: dict = {}
+        self._decimal_names: set = set()
         #: names the body assigns to, anywhere
         self.rebound = {t.id for node in ast.walk(tree)
                         if isinstance(node, (ast.Assign, ast.AugAssign,
@@ -2275,6 +2276,12 @@ class _Examiner:
             self.expr(node)
 
     def _store(self, target, value) -> None:
+        if isinstance(target, ast.Name):
+            # a name bound to what holds a Decimal it can see
+            if self._decimal(value):
+                self._decimal_names.add(target.id)
+            else:
+                self._decimal_names.discard(target.id)
         if isinstance(target, ast.Attribute):
             owner = self._origin_of(target.value)
             if owner[0] == "instance":
@@ -2502,7 +2509,11 @@ class _Examiner:
                     self._may_be_float(side) for side in (
                         node.left, *node.comparators)) \
                 or isinstance(node, ast.FormattedValue) and \
-                self._decimal(node.value):
+                self._decimal(node.value) \
+                or isinstance(node, ast.Subscript) and \
+                self._decimal(node.slice):
+            # a Decimal key is compared with the keys of equal hash, a
+            # float among them
             self._decimal_flags(node)
         if isinstance(node, (ast.Subscript, ast.FormattedValue)) and \
                 isinstance(getattr(node, "ctx", ast.Load()), ast.Load):
@@ -2912,9 +2923,10 @@ class _Examiner:
         import logging
         self._out_keyword(node)
         entry = _entry_of(obj, qualified, written)
-        if node is not None and qualified.split(".")[0] in (
-                "statistics", "numpy", "math", "fractions") and any(
-                self._decimal(a) for a in self._arguments(node)):
+        if node is not None and (qualified.split(".")[0].lstrip("_") in (
+                "statistics", "numpy", "math", "fractions", "operator",
+                "heapq", "bisect") or qualified == "collections.Counter") \
+                and any(self._decimal(a) for a in self._arguments(node)):
             self._decimal_flags(node)
         if node is not None and qualified == "decimal.Decimal" and node.args:
             made = node.args[0]
@@ -3135,6 +3147,8 @@ class _Examiner:
         if isinstance(node, ast.Call) and any(
                 self._decimal(a, depth + 1) for a in self._arguments(node)):
             return True
+        if isinstance(node, ast.Name) and node.id in self._decimal_names:
+            return True
         if isinstance(node, ast.Name):
             origin = self.origin.get(node.id, ("",))
             if origin[0] in ("seq", "dict", "holds") and any(
@@ -3173,9 +3187,17 @@ class _Examiner:
             return isinstance(node.value, float)
         if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
             return any(self._may_be_float(e) for e in node.elts)
+        if isinstance(node, ast.Dict):
+            return any(k is None or self._may_be_float(k) for k in node.keys)
+        if isinstance(node, ast.Starred):
+            return self._may_be_float(node.value)
         classes = self._receiver_classes(node)
+        # a container or a numpy array or scalar may hold a float
         return classes is None or any(
-            isinstance(c, type) and issubclass(c, float) for c in classes)
+            isinstance(c, type) and (issubclass(c, (
+                float, list, tuple, set, frozenset, dict)) or getattr(
+                c, "__module__", "").split(".")[0] == "numpy")
+            for c in classes)
 
     def _decimal_flags(self, node) -> None:
         """A computation on `Decimal` values: it rounds by the thread's
@@ -3453,6 +3475,12 @@ class _Examiner:
         if method in ("sort", "index", "count", "remove", "__contains__") \
                 and self._decimal(node.func.value):
             # comparing the Decimal values it holds sets the flags
+            self._decimal_flags(node)
+        elif method in ("index", "count", "remove", "__contains__", "get",
+                        "pop", "setdefault", "__getitem__") and any(
+                self._decimal(a) for a in self._arguments(node)) and \
+                self._may_be_float(node.func.value):
+            # a Decimal compared with the floats it may hold sets the flags
             self._decimal_flags(node)
         if method == "astype":
             dtype = node.args[0] if node.args else next(
