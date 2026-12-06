@@ -335,6 +335,44 @@ def _import_pure(name: str, module) -> bool:
     return bool(held.get("__file__")) or name in sys.builtin_module_names
 
 
+def _clock_word(node, words=("now", "today")) -> bool:
+    """Whether a node is a text or bytes literal that is one of `words`
+    in any case and with any surrounding space."""
+    if not isinstance(node, ast.Constant):
+        return False
+    value = node.value
+    if isinstance(value, bytes):
+        value = value.decode("latin-1")
+    return isinstance(value, str) and value.strip().lower() in words
+
+
+def _datetime_spelling(text: str) -> bool:
+    """Whether a dtype's spelling names datetime64: "datetime64" or
+    "M8" with any unit and byte order, or the bare "M"."""
+    text = text.strip().lstrip("<>=|")
+    return text == "M" or text.startswith(("M8", "datetime64"))
+
+
+def _value_dtype_kind(value) -> str:
+    """Whether a module-level value given as a dtype is datetime64, by
+    its kind for a numpy dtype, its name for a type, and its spelling
+    for a text: "datetime", "other" or "unknown"."""
+    if isinstance(value, str):
+        return "datetime" if _datetime_spelling(value) else "other"
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and isinstance(value, numpy.dtype):
+        fields = value.fields or {}
+        kinds = {value.kind, *(f[0].kind for f in fields.values())}
+        return "datetime" if "M" in kinds else "other"
+    if isinstance(value, type):
+        if "datetime64" in value.__name__.lower():
+            return "datetime"
+        if value.__module__ == "builtins" or (
+                numpy is not None and issubclass(value, numpy.generic)):
+            return "other"
+    return "unknown"
+
+
 def _literal(node):
     try:
         return ast.literal_eval(node)
@@ -3207,21 +3245,62 @@ class _Examiner:
                               f"{self._shown(node)}, which sets decimal's "
                               f"context flags", "state.write"))
 
+    def _dtype_kind(self, dtype, depth: int = 0) -> str:
+        """Whether a dtype the body gives is datetime64 ("datetime"),
+        another type ("other"), or one examine cannot tell ("unknown"):
+        a text or bytes literal by its spelling ("datetime64[ms]",
+        "M8[ms]", "M"), `numpy.dtype(...)` by its argument, a structured
+        dtype by its fields, and a module-level type or dtype by its
+        kind. A dtype held in a local name or reached any other way is
+        unknown."""
+        if depth > 8:
+            return "unknown"
+        if isinstance(dtype, ast.Constant):
+            value = dtype.value
+            if isinstance(value, bytes):
+                value = value.decode("latin-1")
+            if not isinstance(value, str):
+                return "other" if value is None else "unknown"
+            return "datetime" if _datetime_spelling(value) else "other"
+        if isinstance(dtype, ast.Call) and _dotted(dtype.func) and \
+                _dotted(dtype.func).split(".")[-1] == "dtype" and dtype.args:
+            return self._dtype_kind(dtype.args[0], depth + 1)
+        if isinstance(dtype, (ast.List, ast.Tuple, ast.Dict)):
+            parts = [p for p in (dtype.values if isinstance(dtype, ast.Dict)
+                                 else dtype.elts) if p is not None]
+            kinds = {self._dtype_kind(p, depth + 1) for p in parts}
+            return "datetime" if "datetime" in kinds else (
+                "unknown" if "unknown" in kinds else "other")
+        if isinstance(dtype, (ast.Name, ast.Attribute)) and not (
+                isinstance(dtype, ast.Name) and dtype.id in self.origin):
+            origin = self._origin_of(dtype)
+            if origin[0] != "value":
+                return "unknown"
+            return _value_dtype_kind(origin[1])
+        return "unknown"
+
     def _datetime_cast(self, dtype, sources: list, said: str) -> None:
         """A cast to datetime64 (`dtype`) of what `sources` hold: text
         "now" or "today" among them reads the clock, and text that is
-        not a literal may say so, which is unknown."""
-        if isinstance(dtype, ast.Call) and dtype.args:
-            # `numpy.dtype("datetime64[s]")` spells its type in its argument
-            dtype = dtype.args[0]
-        spelled = _dotted(dtype) or (dtype.value if isinstance(
-            dtype, ast.Constant) and isinstance(dtype.value, str) else "")
-        if not spelled or not spelled.lstrip("<>=|").split(".")[-1].startswith(
-                ("datetime64", "M8")):
+        not a literal may say so, which is unknown. A cast by a dtype
+        examine cannot tell (`_dtype_kind`) of such text, or of what may
+        be text, is unknown."""
+        kind = self._dtype_kind(dtype)
+        if kind == "other":
             return
-        if any(isinstance(part, ast.Constant) and isinstance(part.value, str)
-               and part.value.strip().lower() in ("now", "today")
-               for src in sources for part in ast.walk(src)):
+        says_now = any(_clock_word(part) for src in sources
+                       for part in ast.walk(src))
+        if kind == "unknown":
+            if says_now or any(self._may_be_text(src)
+                               and not _literal_text(src) for src in sources):
+                self.effects.add(Site("unknown", f"{self.name} casts what "
+                                      f"may be text by a dtype mathema "
+                                      f"cannot read ({said}), which reads "
+                                      f"the clock when it is datetime64 "
+                                      f"and the text says now",
+                                      "env.clock"))
+            return
+        if says_now:
             self.effects.add(Site("hidden_read", f"{self.name} casts \"now\" "
                                   f"or \"today\" to datetime64 ({said}), "
                                   f"which reads the clock", "env.clock"))
@@ -3246,9 +3325,8 @@ class _Examiner:
                        for a in self._arguments(node))
         if name == "text":
             words = value.split("|")
-            return any(isinstance(part, ast.Constant) and isinstance(
-                part.value, str) and part.value.strip().lower() in words
-                for a in self._arguments(node) for part in ast.walk(a))
+            return any(_clock_word(part, words)
+                       for a in self._arguments(node) for part in ast.walk(a))
         if value == "*":
             return any(k.arg == name and not (
                 isinstance(k.value, ast.Constant) and k.value.value is False)
