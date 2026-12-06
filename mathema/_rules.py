@@ -90,11 +90,11 @@ value  what it changed
 2      strongest-evidence-per-premise: a safety gate takes, for each
        premise, the strongest row that states it (a stated row or the
        library's own row) and is no stronger than its weakest premise
-2      within-float64-holds: a float64 sweep where some point met the
-       relation only within the float allowance holds, on a route
-       ending :within_float64, and so does a claim that rests on it;
-       a sweep whose every point met it exactly is proven on
-       brute_force
+2      within-float64-holds: a float64 sweep where some point with no
+       exact reading met the relation only within the float allowance
+       holds, on a route ending :within_float64, and so does a claim
+       that rests on it; with zero miss it is proven on that route,
+       and only a sweep read exactly at every point is brute_force
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could

@@ -76,7 +76,7 @@ Notable changes to mathema are recorded here from its first public release onwar
 
 ### Fixes
 - A missing-value policy row taken from a library function's own row (`from math.sqrt's own policy row, which f calls`) is `proven` only where the function's body is that one call: `return math.sqrt(x)`, or `return xs.mean()`. A body that does anything more (a guard or another statement before the call, a conversion of its result) has the row at `holds`, confirmed on the calls made, and `is_missing_safe(f)` is no higher than the row.
-- A claim decided by a float64 sweep is `holds`, on the route `derive:brute_force:within_float64`, where some point met the claim's relation only within the float allowance: the sweep is the computation's result, and the route, the measurement and the note say so; the note of an equality offers the tolerant relation `~=`. A sweep whose every point met the relation exactly is `proven` on the exact route `derive:brute_force`, so an integer, a text length, a boolean or a raise of the named exception keeps `proven`. A claim that rests on a row that holds holds too.
+- A claim decided by a finite sweep is `proven` on the exact route `derive:brute_force` where the exact evaluation reads every point, or the outcome is a raise of the named exception. Where some point has no exact reading, the claim is labelled `derive:brute_force:within_float64`, whatever the result's type: `proven` where the float64 computation meets the relation with zero miss, true of that computation, and `holds` where some point met it only within the float allowance, with the measurement in its note and, for an equality, the tolerant relation `~=` offered. A claim that rests on a row that holds holds too.
 
 ## 0.6.6.2
 
