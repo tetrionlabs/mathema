@@ -7,7 +7,11 @@ flags, a write to that shared state. So does comparing a `Decimal`
 with a float: `in`, a lookup by a `Decimal` key, `count`, `index` and
 `remove` on a container that may hold a float, and `in` against a
 numpy array; and `operator`, `heapq`, `bisect` and `Counter` given a
-`Decimal`. Against ints only, a comparison sets no flag."""
+`Decimal`. Against ints only, a comparison sets no flag. What holds
+`Decimal` values and passes them on (a lookup of a float in a mapping
+keyed by one, a Series over them, a lambda mapped or reduced over them,
+a mapping's values, zip or enumerate over them) is not read as
+pure."""
 import decimal as _loaded_decimal  # noqa: F401  (the functions import it)
 
 from mathema._examine import examine
@@ -162,3 +166,51 @@ def test_a_decimal_compared_with_a_float_or_reduced_sets_the_flags(name):
 def test_a_decimal_compared_with_ints_only_is_pure(name):
     e = examine(globals()[name])
     assert not (e.writes or e.unknowns or e.unknown_writes), (name, e)
+
+
+# what holds Decimal values passes them on: a Decimal key looked up by a
+# float, a Series built over them, a lambda mapped or reduced over them,
+# a mapping's values, and zip or enumerate over them
+
+import functools  # noqa: E402
+
+pd = pytest.importorskip("pandas")
+
+
+def e_dict_dec_key_float_lookup(h: Decimal):
+    return {h: 1}.get(0.5)
+
+
+def e_pandas_sum(ds: "list[Decimal]"):
+    return pd.Series(ds).sum() / 1
+
+
+def e_map_lambda(ds: "list[Decimal]"):
+    return list(map(lambda v: v / 3, ds))
+
+
+def e_reduce_lambda(ds: "list[Decimal]"):
+    return functools.reduce(lambda a, b: a / b, ds)
+
+
+def e_dict_values_sum(m: "dict[str, Decimal]"):
+    return sum(m.values()) / 3
+
+
+def e_zip_mul(ds: "list[Decimal]"):
+    return [a * b for a, b in zip(ds, ds)]
+
+
+def e_enumerate_div(ds: "list[Decimal]"):
+    return [v / 3 for i, v in enumerate(ds)]
+
+
+PASSED_ON = ["e_dict_dec_key_float_lookup", "e_pandas_sum", "e_map_lambda",
+             "e_reduce_lambda", "e_dict_values_sum", "e_zip_mul",
+             "e_enumerate_div"]
+
+
+@pytest.mark.parametrize("name", PASSED_ON)
+def test_decimal_values_passed_on_are_not_read_as_pure(name):
+    e = examine(globals()[name])
+    assert e.writes or e.unknowns or e.unknown_writes, (name, e)
