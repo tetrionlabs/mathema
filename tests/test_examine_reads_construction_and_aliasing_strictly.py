@@ -264,3 +264,101 @@ def test_making_a_class_with_type_runs_its_bases_init_subclass():
 def test_a_plain_dataclass_or_class_is_still_built_purely(name):
     fn = globals()[name]
     assert _state(fn) == "proven", (name, examine(fn).unknowns)
+
+
+np = pytest.importorskip("numpy")
+pd = pytest.importorskip("pandas")
+
+
+def p_series_pos_copy(a: np.ndarray):
+    s = pd.Series(a, None, None, None, False)
+    s.iloc[0] = 9.0
+
+
+def p_df_pos_copy(m: np.ndarray):
+    df = pd.DataFrame(m, None, None, None, False)
+    df.iloc[0, 0] = 9.0
+
+
+def p_pd_array_copy_false(a: np.ndarray):
+    x = pd.array(a, copy=False)
+    x[0] = 9.0
+
+
+def p_df_dict_copy_false(a: np.ndarray):
+    df = pd.DataFrame({"x": a}, copy=False)
+    df.iloc[0, 0] = 9.0
+
+
+def p_method_take_out(a: np.ndarray, b: np.ndarray):
+    a.take([0, 1], 0, b)
+
+
+def p_method_clip_out(a: np.ndarray, b: np.ndarray):
+    a.clip(0, 1, b)
+
+
+def p_method_cumsum_out(a: np.ndarray, b: np.ndarray):
+    a.cumsum(0, None, b)
+
+
+def p_method_round_out(a: np.ndarray, b: np.ndarray):
+    a.round(0, b)
+
+
+def p_ufunc_reduce_out(m: np.ndarray, b: np.ndarray):
+    np.add.reduce(m, 0, None, b)
+
+
+def p_ufunc_accumulate_out(a: np.ndarray, b: np.ndarray):
+    np.add.accumulate(a, 0, None, b)
+
+
+def p_ufunc_reduceat_out(a: np.ndarray, b: np.ndarray):
+    np.add.reduceat(a, [0, 2], 0, None, b)
+
+
+def p_out_tuple(a: np.ndarray, b: np.ndarray):
+    np.add(a, 1, out=(b,))
+
+
+def p_ma_array(a: np.ndarray):
+    x = np.ma.array(a)
+    x[0] = 9.0
+
+
+def p_require(a: np.ndarray):
+    x = np.require(a)
+    x[0] = 9.0
+
+
+def p_meshgrid(a: np.ndarray):
+    x = np.meshgrid(a, copy=False)[0]
+    x[0] = 9.0
+
+
+def ok_series_copied(a: np.ndarray):
+    s = pd.Series(a, None, None, None, True)
+    return s.sum()
+
+
+def ok_method_sum(a: np.ndarray):
+    return a.sum(0) + a.clip(0, 1).sum() + a.take([0], 0).sum()
+
+
+ALIASING = ["p_series_pos_copy", "p_df_pos_copy", "p_pd_array_copy_false",
+            "p_df_dict_copy_false", "p_method_take_out", "p_method_clip_out",
+            "p_method_cumsum_out", "p_method_round_out", "p_ufunc_reduce_out",
+            "p_ufunc_accumulate_out", "p_ufunc_reduceat_out", "p_out_tuple",
+            "p_ma_array", "p_require", "p_meshgrid"]
+
+
+@pytest.mark.parametrize("name", ALIASING)
+def test_a_call_that_aliases_or_writes_its_argument_is_not_pure(name):
+    assert _state(globals()[name]) != "proven", name
+
+
+@pytest.mark.parametrize("name", ["ok_series_copied", "ok_method_sum"])
+def test_a_copy_or_a_method_with_no_out_is_still_pure(name):
+    fn = globals()[name]
+    assert _state(fn) == "proven", (name, examine(fn).unknowns)
