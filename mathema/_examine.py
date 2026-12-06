@@ -446,6 +446,8 @@ def _qualified(obj) -> "str | None":
         module = "numpy.random"
     elif module.startswith("numpy.linalg"):
         module = "numpy.linalg"
+    elif module.startswith("numpy.ma"):
+        module = "numpy.ma"
     elif module.startswith("numpy"):
         module = "numpy"
     if obj is os.environ:
@@ -518,17 +520,41 @@ def _SHALLOW_COPIES() -> tuple:
     return (list, tuple, sorted, dict, set, frozenset, reversed, copy.copy)
 
 
-def _returns_its_argument(qualified: str, node: ast.Call) -> bool:
+#: constructors that wrap the data they are given when asked not to copy
+_WRAP_UNLESS_COPIED = ("numpy.array", "numpy.meshgrid", "pandas.array",
+                       "pandas.DataFrame", "pandas.Series", "pandas.Index")
+
+
+def _param_position(obj, name: str) -> "int | None":
+    """The position of a callable's parameter `name`, when it can be
+    passed by position, else None."""
+    try:
+        params = list(inspect.signature(obj).parameters.values())
+    except (TypeError, ValueError):
+        return None
+    for at, param in enumerate(params):
+        if param.name == name:
+            return at if param.kind in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD) else None
+    return None
+
+
+def _returns_its_argument(qualified: str, node: ast.Call,
+                          obj=None) -> bool:
     """Whether a call of `qualified` may return its first argument
-    itself: an aliasing numpy function, or `numpy.array` asked not to
-    copy."""
+    itself, or an object over its data: an aliasing numpy function, or a
+    constructor (`_WRAP_UNLESS_COPIED`) given `copy` other than the
+    literal True, by keyword or by position."""
     if qualified in _ALIASING:
         return True
-    if qualified in ("numpy.array", "pandas.DataFrame", "pandas.Series"):
-        # asked not to copy, it wraps the array it is given
-        return any(k.arg == "copy" and not (
-            isinstance(k.value, ast.Constant) and k.value.value is True)
-            for k in node.keywords)
+    if qualified in _WRAP_UNLESS_COPIED:
+        given = [k.value for k in node.keywords if k.arg == "copy"]
+        at = _param_position(obj, "copy") if obj is not None else None
+        if at is not None and len(node.args) > at:
+            given.append(node.args[at])
+        return any(not (isinstance(v, ast.Constant) and v.value is True)
+                   for v in given)
     return False
 
 
@@ -1084,16 +1110,7 @@ _JSON_HOOKS = frozenset({"cls", "default", "object_hook",
 def _out_position(obj) -> "int | None":
     """The position of a library callable's `out` parameter, when it
     can be passed by position, else None."""
-    try:
-        params = list(inspect.signature(obj).parameters.values())
-    except (TypeError, ValueError):
-        return None
-    for at, param in enumerate(params):
-        if param.name == "out":
-            return at if param.kind in (
-                inspect.Parameter.POSITIONAL_ONLY,
-                inspect.Parameter.POSITIONAL_OR_KEYWORD) else None
-    return None
+    return _param_position(obj, "out")
 
 
 def _literal_text(node) -> bool:
@@ -1494,9 +1511,18 @@ class _Examiner:
             return ("value", None, self._shown(node), *(
                 (found,) if found else ()))
         if callee[0] == "value" and node.args and _returns_its_argument(
-                _qualified(callee[1]) or "", node):
-            # an array already of the asked type comes back as itself
-            return self._origin_of(node.args[0])
+                _qualified(callee[1]) or "", node, callee[1]):
+            # an array already of the asked type comes back as itself; a
+            # table over a display holds the display's values
+            data = node.args[0]
+            if isinstance(data, (ast.Dict, ast.List, ast.Tuple, ast.Set)):
+                parts = data.values if isinstance(data, ast.Dict) \
+                    else data.elts
+                held = _distinct(o for o in (self._origin_of(v)
+                                             for v in parts if v is not None)
+                                 if self._outside(o) is not None)
+                return ("may", held) if held else ("fresh",)
+            return self._origin_of(data)
         if callee[0] == "value" and _qualified(callee[1]) == "numpy.einsum":
             # an einsum may hand back a view of an operand
             held = _distinct(o for o in (self._origin_of(a)
@@ -2734,11 +2760,15 @@ class _Examiner:
             return
         for keyword in node.keywords:
             if keyword.arg == "out":
-                changed = self._outside(self._origin_of(keyword.value))
-                if changed is not None:
-                    self.effects.add(Site("write", f"{self.name} writes "
-                                          f"its result into {changed} "
-                                          f"(out=)"))
+                outs = keyword.value.elts if isinstance(
+                    keyword.value, (ast.Tuple, ast.List)) \
+                    else [keyword.value]
+                for out in outs:
+                    changed = self._outside(self._origin_of(out))
+                    if changed is not None:
+                        self.effects.add(Site("write", f"{self.name} "
+                                              f"writes its result into "
+                                              f"{changed} (out=)"))
             if keyword.arg == "overwrite_input" and node.args and not (
                     isinstance(keyword.value, ast.Constant)
                     and keyword.value.value is False):
@@ -3364,6 +3394,39 @@ class _Examiner:
         self.effects.add(Site("unknown", f"{self.name} calls {shown} on "
                               f"{changed}, an object of unknown type"))
 
+    def _method_out(self, classes: tuple, method: str,
+                    node: ast.Call) -> None:
+        """A positional `out` of a numpy method (`ndarray.take`,
+        `ndarray.clip`, `ufunc.reduce`, ...), read from the method's
+        signature past its receiver, as a write to that argument; an
+        argument past the receiver of a numpy method whose signature
+        cannot be read is unknown."""
+        for cls in classes:
+            if getattr(cls, "__module__", "").split(".")[0] != "numpy":
+                continue
+            found = getattr(cls, method, None)
+            if found is None:
+                continue
+            try:
+                inspect.signature(found)
+            except (TypeError, ValueError):
+                if node.args:
+                    self.effects.add(Site("unknown", f"{self.name} calls "
+                                          f"{self._shown(node.func)}, whose "
+                                          f"parameters mathema cannot "
+                                          f"read"))
+                return
+            at = _out_position(found)
+            if at is None or len(node.args) <= at - 1:
+                continue
+            changed = self._outside(self._origin_of(node.args[at - 1]))
+            if changed is not None:
+                self.effects.add(Site("write", f"{self.name} writes its "
+                                      f"result into {changed} "
+                                      f"({self._shown(node)})",
+                                      "state.args"))
+            return
+
     def _changed_effect(self, owner, changed: str) -> str:
         """The effect of a change to an object from outside the call:
         the environment, state the process keeps (a module-level value,
@@ -3393,6 +3456,7 @@ class _Examiner:
                                   f"with what may be text, which sympy "
                                   f"reads as code (sympify)",
                                   "code.dynamic"))
+        self._method_out(classes, method, node)
         if entry == "pure":
             return
         if entry == "mutates":
