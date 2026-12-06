@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""A nested function's defaults, keyword defaults, annotations and
+decorators run in the enclosing scope, so a walrus there rebinds the
+enclosing name and a type test made before it no longer holds. A
+local function or lambda returns whatever its body returns, and
+`next(...)` returns an element of what it is given, so a method called
+on either result is read by what the argument may hold."""
+import pytest
+
+from mathema._examine import examine
+
+def n_lambda_walrus_default(x, z):
+    if type(x) is str:
+        f = lambda y=(x := z): y  # noqa: E731, F841
+        return x.upper()
+    return None
+
+
+def n_def_default_walrus(x, z):
+    if type(x) is str:
+        def f(y=(x := z)):
+            return y
+        return x.upper()
+    return None
+
+
+def n_kwdefault_walrus(x, z):
+    if type(x) is str:
+        def f(*, y=(x := z)):
+            return y
+        return x.upper()
+    return None
+
+
+def n_annotation_walrus(x, z):
+    if type(x) is str:
+        def f(y: (x := z)):
+            return y
+        return x.upper()
+    return None
+
+
+def n_decorator_walrus(x, z):
+    if type(x) is str:
+        @(lambda fn, _=(x := z): fn)
+        def f():
+            return 1
+        return x.upper()
+    return None
+
+
+def n_while_walrus(x, zs):
+    it = iter(zs)
+    if type(x) is str:
+        while (x := next(it, None)) is not None:
+            return x.upper()
+    return None
+
+
+def n_lambda_result_rebinds(x, z):
+    if type(x) is str:
+        f = lambda: z  # noqa: E731
+        x = f()
+        return x.upper()
+    return None
+
+
+def o_lambda_result(z):
+    f = lambda: z  # noqa: E731
+    return f().upper()
+
+
+def o_def_result(z):
+    def f():
+        return z
+    return f().upper()
+
+
+def o_next_iter(zs):
+    return next(iter(zs)).upper()
+
+
+def o_next_iter_default(zs):
+    return next(iter(zs), None).upper()
+
+
+def o_walrus_next(zs):
+    it = iter(zs)
+    if (x := next(it, None)) is not None:
+        return x.upper()
+    return None
+
+
+def o_lambda_append(xs):
+    f = lambda: xs  # noqa: E731
+    f().append(1)
+
+
+def o_def_append(xs):
+    def f():
+        return xs
+    f().append(1)
+
+
+def o_lambda_list_append(xs):
+    f = lambda: xs  # noqa: E731
+    y = f()
+    y.append(1)
+
+
+def ok_narrowed(x):
+    if type(x) is str:
+        def f(y=1):
+            return y
+        return x.upper() + str(f())
+    return None
+
+
+def ok_local_result():
+    def f():
+        return "abc"
+    return f().upper()
+
+
+def _state(fn) -> str:
+    e = examine(fn)
+    if e.writes or e.unknown_writes:
+        return "write"
+    return "unknown" if e.unknowns else "proven"
+
+
+REBOUND = ["n_lambda_walrus_default", "n_def_default_walrus",
+           "n_kwdefault_walrus", "n_annotation_walrus", "n_decorator_walrus",
+           "n_while_walrus", "n_lambda_result_rebinds"]
+RETURNED = ["o_lambda_result", "o_def_result", "o_next_iter",
+            "o_next_iter_default", "o_walrus_next", "o_lambda_append",
+            "o_def_append", "o_lambda_list_append"]
+
+
+@pytest.mark.parametrize("name", REBOUND)
+def test_a_name_a_nested_definition_rebinds_is_not_narrowed(name):
+    assert _state(globals()[name]) != "proven", name
+
+
+@pytest.mark.parametrize("name", RETURNED)
+def test_a_local_result_or_next_holds_what_its_argument_may_hold(name):
+    assert _state(globals()[name]) != "proven", name
+
+
+@pytest.mark.parametrize("name", ["ok_narrowed", "ok_local_result"])
+def test_a_narrowing_or_local_result_left_alone_is_still_read(name):
+    fn = globals()[name]
+    assert _state(fn) == "proven", (name, examine(fn).unknowns)
