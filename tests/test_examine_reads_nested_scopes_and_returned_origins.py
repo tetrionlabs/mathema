@@ -10,6 +10,7 @@ import pytest
 
 from mathema._examine import examine
 
+
 def n_lambda_walrus_default(x, z):
     if type(x) is str:
         f = lambda y=(x := z): y  # noqa: E731, F841

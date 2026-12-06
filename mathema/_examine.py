@@ -1292,6 +1292,7 @@ class _Examiner:
         self.effects.fixed_params = set(params) - _names_bound_in(tree)
         #: how many functions defined in the body enclose the statement
         self.nesting = 0
+        self._lambda_returns: dict = {}
         #: names the body assigns to, anywhere
         self.rebound = {t.id for node in ast.walk(tree)
                         if isinstance(node, (ast.Assign, ast.AugAssign,
@@ -1394,7 +1395,8 @@ class _Examiner:
         if isinstance(node, ast.NamedExpr):
             return self._origin_of(node.value)
         if isinstance(node, ast.Lambda):
-            return ("local_fn",)
+            returned = self._lambda_returns.get(id(node))
+            return ("local_fn", returned) if returned else ("local_fn",)
         if isinstance(node, ast.IfExp):
             return _joined({"v": self._origin_of(node.body)},
                            {"v": self._origin_of(node.orelse)})["v"]
@@ -1550,6 +1552,18 @@ class _Examiner:
                 if func.attr in _PART_METHODS:
                     return self._part_of(owner)
         callee = self._origin_of(func)
+        if callee[0] == "local_fn" and len(callee) > 1:
+            # a local function returns what one of its returns gives
+            return _joined(*({"v": o} for o in callee[1]))["v"]
+        if callee[0] == "value" and callee[1] is iter and node.args:
+            # an iterator yields the elements of what it is given
+            return self._origin_of(node.args[0])
+        if callee[0] == "value" and callee[1] is next and node.args:
+            element = self._part_of(self._origin_of(node.args[0]))
+            if len(node.args) > 1:
+                return _joined({"v": element},
+                               {"v": self._origin_of(node.args[1])})["v"]
+            return element
         if callee[0] == "value" and isinstance(callee[1], types.FunctionType) \
                 and _project_source(callee[1]) is not None:
             return self._returned(callee[1], node)
@@ -1939,9 +1953,17 @@ class _Examiner:
             self._augmented(node)
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # decorators, defaults and annotations run here, before the
+            # name is bound
+            for decorator in node.decorator_list:
+                self.expr(decorator)
+            self._signature(node.args, node.returns)
             # bound first: the body may call itself by its name
             self.origin[node.name] = ("local_fn",)
-            self._nested(node.name, node.args, node.body)
+            returned = self._nested(node.name, node.args, node.body, node)
+            if returned is not None and not node.decorator_list and \
+                    isinstance(node, ast.FunctionDef):
+                self.origin[node.name] = ("local_fn", returned)
             return
         if isinstance(node, ast.Delete):
             for target in node.targets:
@@ -2101,10 +2123,28 @@ class _Examiner:
                               f"module the examination does not load or "
                               f"read"))
 
-    def _nested(self, name: str, args, body) -> None:
+    def _signature(self, args, returns=None) -> None:
+        """Read the parts of a nested function's signature that run
+        where it is defined, in the enclosing scope: its defaults,
+        keyword defaults and annotations."""
+        for default in (*args.defaults, *args.kw_defaults):
+            if default is not None:
+                self.expr(default)
+        for a in (*args.posonlyargs, *args.args, *args.kwonlyargs,
+                  *([args.vararg] if args.vararg else []),
+                  *([args.kwarg] if args.kwarg else [])):
+            if a.annotation is not None:
+                self.expr(a.annotation)
+        if returns is not None:
+            self.expr(returns)
+
+    def _nested(self, name: str, args, body,
+                tree=None) -> "tuple | None":
         """Examine a function or lambda defined in the body where it
         stands: its parameters receive whatever a caller passes, and
-        the names it binds are its own."""
+        the names it binds are its own. Returns the origins of what it
+        returns (each `return` of the function `tree`, or the lambda's
+        body), or None for a generator function."""
         before = dict(self.origin)
         narrowed = self.narrowed
         # a free name the enclosing body rebinds may hold anything by the
@@ -2116,18 +2156,27 @@ class _Examiner:
                   *([args.kwarg] if args.kwarg else [])):
             self.origin[a.arg] = ("opaque", f"an argument passed to {name}")
             self.narrowed.pop(a.arg, None)
-        for default in (*args.defaults, *args.kw_defaults):
-            if default is not None:
-                self.expr(default)
         self.nesting += 1
+        returned: "tuple | None"
         if isinstance(body, list):
             for stmt in body:
                 self.visit(stmt)
+            own = list(_own_statements(tree)) if tree is not None else []
+            if tree is None or any(isinstance(n, (ast.Yield, ast.YieldFrom))
+                                   for n in own):
+                returned = None
+            else:
+                returned = tuple(
+                    self._origin_of(n.value) if n.value is not None
+                    else ("fresh",) for n in own
+                    if isinstance(n, ast.Return)) or (("fresh",),)
         else:
             self.expr(body)
+            returned = (self._origin_of(body),)
         self.nesting -= 1
         self.origin = before
         self.narrowed = narrowed
+        return returned
 
     def _entered(self, node):
         """The origin of what `with node as name` binds: the object
@@ -2379,7 +2428,9 @@ class _Examiner:
 
     def expr(self, node) -> None:
         if isinstance(node, ast.Lambda):
-            self._nested("a lambda", node.args, node.body)
+            self._signature(node.args)
+            self._lambda_returns[id(node)] = self._nested(
+                "a lambda", node.args, node.body)
             return
         if isinstance(node, ast.Call):
             self.call(node)
