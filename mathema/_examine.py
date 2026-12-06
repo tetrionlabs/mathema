@@ -3218,6 +3218,13 @@ class _Examiner:
             self._conditions(qualified, written, node)
             dtype = next((k.value for k in node.keywords if k.arg == "dtype"),
                          None)
+            at = _param_position(obj, "dtype")
+            if dtype is None and at is not None and len(node.args) > at:
+                dtype = node.args[at]
+            if dtype is None and qualified.startswith("numpy.") and \
+                    qualified.endswith("_like"):
+                # a fill takes its template's dtype, which may be datetime64
+                dtype = ast.Name(id="_template_dtype_", ctx=ast.Load())
             if dtype is not None:
                 self._datetime_cast(dtype, list(node.args), qualified)
             if (qualified.startswith("sympy.") or (
@@ -3799,7 +3806,7 @@ class _Examiner:
                 self._may_be_float(node.func.value):
             # a Decimal compared with the floats it may hold sets the flags
             self._decimal_flags(node)
-        if method == "astype":
+        if method in ("astype", "to_numpy"):
             dtype = node.args[0] if node.args else next(
                 (k.value for k in node.keywords if k.arg == "dtype"), None)
             if dtype is not None:
