@@ -2219,6 +2219,7 @@ class _Examiner:
             self._iterated(node.iter)
             before = dict(self.origin)
             self._bind(node.target, self._part_of(self._origin_of(node.iter)))
+            self._decimal_elements(node.target, node.iter)
             for stmt in (*node.body, *node.body, *node.orelse):
                 # twice: a name the body rebinds late is what an early
                 # statement sees on the next pass
@@ -2685,6 +2686,7 @@ class _Examiner:
                     self._iterated(gen.iter)
                 self._bind(gen.target, self._part_of(
                     self._origin_of(gen.iter)))
+                self._decimal_elements(gen.target, gen.iter)
                 for cond in gen.ifs:
                     self.expr(cond)
             if isinstance(node, ast.DictComp):
@@ -2862,6 +2864,7 @@ class _Examiner:
         for keyword in node.keywords:
             self.expr(keyword.value)
         func = node.func
+        self._decimal_callable(node)
         if isinstance(func, ast.Name) and func.id in (
                 *_ORDERED_CONSUMERS, "str", "repr", "format") \
                 and node.args and func.id not in self.origin:
@@ -2978,6 +2981,21 @@ class _Examiner:
         self.effects.add(Site("unknown", f"{self.name} calls "
                               f"{self._shown(func)}, which mathema cannot "
                               f"read"))
+
+    def _decimal_callable(self, node: ast.Call) -> None:
+        """A call given both a function written in the body (a lambda,
+        or a local function) and what holds `Decimal` values: the
+        function may receive them, and what it computes with them may
+        set the context flags, which is unknown."""
+        given = [*node.args, *(k.value for k in node.keywords)]
+        local = any(isinstance(n, ast.Lambda) or isinstance(n, ast.Name)
+                    and self.origin.get(n.id, ("",))[0] == "local_fn"
+                    for g in given for n in ast.walk(g))
+        if local and any(self._decimal(g) for g in given):
+            self.effects.add(Site("unknown", f"{self.name} gives Decimal "
+                                  f"values to a function it defines "
+                                  f"({self._shown(node)}), which may set "
+                                  f"decimal's context flags"))
 
     def _attribute_call(self, name: str, node: ast.Call) -> None:
         """`getattr`, `setattr` or `delattr` with a literal name, read as
@@ -3424,6 +3442,11 @@ class _Examiner:
         if isinstance(node, ast.Call) and any(
                 self._decimal(a, depth + 1) for a in self._arguments(node)):
             return True
+        if isinstance(node, ast.Call) and isinstance(
+                node.func, ast.Attribute) and self._decimal(
+                node.func.value, depth + 1):
+            # a method of what holds Decimal values (`m.values()`)
+            return True
         if isinstance(node, ast.Name) and node.id in self._decimal_names:
             return True
         if isinstance(node, ast.Name):
@@ -3433,13 +3456,23 @@ class _Examiner:
                 return True
         if isinstance(node, ast.Name) and self.origin.get(
                 node.id, ("",))[0] == "param":
-            inner = _element_hint(self._param_hint(self.origin[node.id][1]))
-            if inner is not None and any(
-                    _type_key(c) == "decimal.Decimal"
-                    for c in (_hint_classes(inner) or ())):
-                return True
+            hint = self._param_hint(self.origin[node.id][1])
+            for inner in (_element_hint(hint),
+                          _element_hint(hint, mapping_values=True)):
+                if inner is not None and any(
+                        _type_key(c) == "decimal.Decimal"
+                        for c in (_hint_classes(inner) or ())):
+                    return True
         return any(isinstance(c, type) and _type_key(c) == "decimal.Decimal"
                    for c in (self._receiver_classes(node) or ()))
+
+    def _decimal_elements(self, target, iterated) -> None:
+        """Names a loop or comprehension binds from what holds `Decimal`
+        values (`_decimal`) are read as holding one too."""
+        if self._decimal(iterated):
+            for n in ast.walk(target):
+                if isinstance(n, ast.Name):
+                    self._decimal_names.add(n.id)
 
     def _held(self, origin) -> list:
         """The origins a made container holds, where it records them."""
@@ -3806,6 +3839,13 @@ class _Examiner:
                 self._may_be_float(node.func.value):
             # a Decimal compared with the floats it may hold sets the flags
             self._decimal_flags(node)
+        elif self._decimal(node.func.value) and not all(
+                isinstance(c, type) and _type_key(c) == "decimal.Decimal"
+                for c in (self._receiver_classes(node.func.value)
+                          or (None,))):
+            self.effects.add(Site("unknown", f"{self.name} calls {shown} on "
+                                  f"what holds Decimal values, which may "
+                                  f"set decimal's context flags"))
         if method in ("astype", "to_numpy"):
             dtype = node.args[0] if node.args else next(
                 (k.value for k in node.keywords if k.arg == "dtype"), None)
