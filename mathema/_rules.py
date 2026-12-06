@@ -76,13 +76,19 @@ value  what it changed
        not a comparison is not read as a relation (`k == 2 or k == 1`
        is not `k == (2 or k == 1)`)
 2      examine reads a method by the receiver's known type, so a
-       method on an object of unknown type is unknown; reads library
-       calls by their definitions in one table, a numpy function with
-       none as unknown; reads a body import of a project module, or of
-       a module the process has not loaded, as unknown; reads text
-       that may reach sympy as unknown, "now" given to a date type as
-       a clock read, and Decimal arithmetic as a write to the context
-       flags; examines the callables a call is given
+       method on an object of unknown type from outside the call is
+       unknown; reads library calls by their definitions in one table,
+       a numpy function with none as unknown; reads a body import only
+       through a loaded module on its list of import-pure modules, any
+       other as unknown, and module attributes from the module's
+       namespace; reads a construction by its `__init__` only when no
+       metaclass `__call__`, `__new__`, `__del__`, `__setattr__` or
+       field descriptor runs; reads a positional `copy` and `out`;
+       reads a nested function's defaults, annotations and decorators
+       in the enclosing scope; reads text that may reach sympy as
+       unknown, "now" given to a date type as a clock read, and
+       Decimal arithmetic or comparison with a float as a write to the
+       context flags; examines the callables a call is given
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could
