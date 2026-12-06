@@ -286,6 +286,55 @@ def _module_named(name: str):
     return sys.modules.get(name) if name else None
 
 
+#: a module's own namespace, read without its type's attribute lookup
+_MODULE_DICT = types.ModuleType.__dict__["__dict__"]
+_ABSENT = object()
+
+
+def _module_attribute(module, name: str):
+    """The value `module` holds under `name`, read from its namespace
+    without running its `__getattr__` or a property of its class: the
+    entry in its `__dict__`, else the loaded submodule `module.name`,
+    else `_ABSENT`."""
+    try:
+        held = _MODULE_DICT.__get__(module)
+    except Exception:
+        return _ABSENT
+    if not isinstance(held, dict):
+        return _ABSENT
+    if name in held:
+        return held[name]
+    own = held.get("__name__")
+    if isinstance(own, str):
+        sub = sys.modules.get(f"{own}.{name}")
+        if sub is not None:
+            return sub
+    return _ABSENT
+
+
+def _import_pure(name: str, module) -> bool:
+    """Whether a body import of `name`, bound to `module`, is read
+    through that module: it is on the list of modules whose import runs
+    nothing observable (`_effect_table.IMPORT_PURE_MODULES`), the
+    process has loaded it under that name, and it is a module of the
+    standard library or an installed package with a file, or one built
+    into the interpreter."""
+    if name not in _tables.IMPORT_PURE_MODULES or \
+            type(module) is not types.ModuleType:
+        return False
+    try:
+        held = _MODULE_DICT.__get__(module)
+    except Exception:
+        return False
+    if held.get("__name__") != name and not (
+            name in ("os.path",) and held.get("__name__") in (
+                "posixpath", "ntpath")):
+        return False
+    if _project_module(module):
+        return False
+    return bool(held.get("__file__")) or name in sys.builtin_module_names
+
+
 def _literal(node):
     try:
         return ast.literal_eval(node)
@@ -1317,6 +1366,16 @@ class _Examiner:
             return self._indexed(node)
         if isinstance(node, ast.Attribute):
             base = self._origin_of(node.value)
+            if base[0] == "value" and isinstance(
+                    base[1], types.ModuleType):
+                obj = _module_attribute(base[1], node.attr)
+                if obj is _ABSENT:
+                    self.effects.add(Site("unknown", f"{self.name} reads "
+                                          f"{base[2]}.{node.attr}, which "
+                                          f"the module does not hold "
+                                          f"until it loads it"))
+                    return ("unloaded", f"{base[2]}.{node.attr}")
+                return ("value", obj, f"{base[2]}.{node.attr}")
             if base[0] == "value" and isinstance(node, ast.Attribute):
                 try:
                     obj = getattr(base[1], node.attr)
@@ -1988,27 +2047,28 @@ class _Examiner:
     def _bind_import(self, node) -> None:
         """Bind the names an `import` in the body binds. The examination
         never loads a module and reads nothing from one it may not have
-        loaded: an import of a project module (which runs its top level
-        on the first import, whatever this process has loaded) or of any
-        module the process has not loaded is unknown, and its names are
-        bound as unloaded; a standard library or installed module the
-        process has loaded is bound to that module."""
+        loaded: a body import is read through the loaded module only
+        when that module is import-pure (`_import_pure`), and any other
+        is unknown, its names bound as unloaded, whatever this process
+        has loaded. A name read from a module is read from its
+        namespace (`_module_attribute`); a name bound where the body
+        declares it `global` rebinds the module-level name."""
         if isinstance(node, ast.Import):
             for alias in node.names:
                 module = _module_named(alias.name)
                 top = alias.name.split(".")[0]
-                if module is None or _project_module(module) or \
-                        _project_module(sys.modules.get(top)):
-                    self._unread_import(alias.name)
-                    bound = alias.asname or top
-                    self.origin[bound] = ("unloaded", alias.name
-                                          if alias.asname else top)
-                    self.narrowed.pop(bound, None)
-                    continue
                 bound = alias.asname or top
-                self.origin[bound] = ("value", module, alias.name) \
-                    if alias.asname else ("value", sys.modules[top], top)
-                self.narrowed.pop(bound, None)
+                readable = _import_pure(alias.name, module) and (
+                    alias.asname is not None
+                    or _import_pure(top, sys.modules.get(top)))
+                if not readable:
+                    self._unread_import(alias.name)
+                    origin = ("unloaded", alias.name if alias.asname
+                              else top)
+                else:
+                    origin = ("value", module, alias.name) \
+                        if alias.asname else ("value", sys.modules[top], top)
+                self._bind(ast.Name(id=bound, ctx=ast.Store()), origin)
             return
         try:
             full = importlib.util.resolve_name(
@@ -2018,21 +2078,22 @@ class _Examiner:
         except (ImportError, ValueError):
             full = node.module or ""
         module = _module_named(full)
-        unread = module is None or _project_module(module) or \
-            _project_module(sys.modules.get(full.split(".")[0]))
+        unread = not _import_pure(full, module)
         if unread:
             self._unread_import(full)
         for alias in node.names:
             bound = alias.asname or alias.name
-            self.narrowed.pop(bound, None)
-            value = None if unread else getattr(module, alias.name, None)
-            if value is None and not unread:
-                value = _module_named(f"{full}.{alias.name}")
-                if value is None or _project_module(value):
-                    self._unread_import(f"{full}.{alias.name}")
-                    value = None
-            self.origin[bound] = ("value", value, f"{full}.{alias.name}") \
-                if value is not None else ("unloaded", f"{full}.{alias.name}")
+            value = _ABSENT if unread else _module_attribute(
+                module, alias.name)
+            if not unread and (value is _ABSENT or isinstance(
+                    value, types.ModuleType) and not _import_pure(
+                    getattr(value, "__name__", ""), value)):
+                self._unread_import(f"{full}.{alias.name}")
+                value = _ABSENT
+            origin = ("value", value, f"{full}.{alias.name}") \
+                if value is not _ABSENT \
+                else ("unloaded", f"{full}.{alias.name}")
+            self._bind(ast.Name(id=bound, ctx=ast.Store()), origin)
 
     def _unread_import(self, name: str) -> None:
         """An import in the body that the examination does not read."""
@@ -2607,10 +2668,17 @@ class _Examiner:
                 return
             if owner[0] == "value" and isinstance(
                     owner[1], (types.ModuleType, type)):
-                try:
-                    callee = getattr(owner[1], func.attr)
-                except Exception:
-                    callee = None
+                if isinstance(owner[1], types.ModuleType):
+                    callee = _module_attribute(owner[1], func.attr)
+                    if callee is _ABSENT:
+                        self._unloaded(("unloaded",
+                                        f"{owner[2]}.{func.attr}"), node)
+                        return
+                else:
+                    try:
+                        callee = getattr(owner[1], func.attr)
+                    except Exception:
+                        callee = None
                 if callee is not None:
                     self._callee(callee, f"{owner[2]}.{func.attr}", node,
                                  owner=owner, written=(

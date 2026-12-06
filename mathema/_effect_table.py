@@ -4377,3 +4377,19 @@ CLOSED_TYPES = frozenset(n[:-1] for n, d in TABLE.items()
 #: types read by another type's methods, by name
 TYPE_ALIASES = {n[:-1]: d.returns for n, d in TABLE.items()
                 if n.endswith("#") and "alias" in d.flags}
+
+#: modules whose import runs nothing a caller can observe: no output, no
+#: file, no change to state another module reads. A function's body
+#: importing one the process has loaded is read through it; a body
+#: import of any other module is unknown, loaded or not. A package's
+#: submodule is listed by its own name and is not implied by its
+#: package's.
+IMPORT_PURE_MODULES = frozenset({
+    "abc", "bisect", "cmath", "collections", "collections.abc", "copy",
+    "dataclasses", "datetime", "decimal", "enum", "fractions",
+    "functools", "heapq", "itertools", "json", "math", "numbers",
+    "operator", "os", "os.path", "posixpath", "ntpath", "random", "re",
+    "secrets", "statistics", "string", "sys", "textwrap", "time", "types",
+    "typing", "warnings",
+    "numpy", "numpy.linalg", "numpy.random", "pandas", "sympy",
+})
