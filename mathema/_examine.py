@@ -547,6 +547,33 @@ def _construction_unread(cls) -> "str | None":
     return None
 
 
+def _store_hooks(cls) -> "str | None":
+    """What storing or reading an attribute on an instance of `cls`
+    runs besides the plain store, as text, or None: a `__setattr__`
+    other than `object`'s, a `__getattr__` or `__getattribute__`
+    (`_hooks_attributes`), or a class-level descriptor with `__set__`
+    or `__delete__` other than a property with neither setter nor
+    deleter."""
+    if cls.__setattr__ is not object.__setattr__:
+        return "whose __setattr__ runs at each store"
+    if _hooks_attributes(cls):
+        return "whose attribute lookup runs its own code"
+    for k in cls.__mro__:
+        if k is object:
+            continue
+        for value in vars(k).values():
+            if isinstance(value, property) and value.fset is None and \
+                    value.fdel is None:
+                continue
+            if hasattr(type(value), "__set__") or hasattr(
+                    type(value), "__delete__"):
+                if isinstance(value, _C_DESCRIPTORS):
+                    continue
+                return "whose class holds a descriptor that runs code " \
+                       "when an attribute is stored"
+    return None
+
+
 def _dataclass_unread(cls) -> "str | None":
     """What building the dataclass `cls` by its generated `__init__`
     runs besides storing its fields, as text, or None: the class is
@@ -560,6 +587,8 @@ def _dataclass_unread(cls) -> "str | None":
     unread = _construction_unread(cls)
     if unread is not None:
         return unread
+    if _hooks_attributes(cls):
+        return "whose attribute lookup runs its own code"
     params = getattr(cls, "__dataclass_params__", None)
     if cls.__setattr__ is not object.__setattr__ and not getattr(
             params, "frozen", False):
@@ -2990,7 +3019,8 @@ class _Examiner:
         if isinstance(obj, type) and not issubclass(obj, BaseException) and \
                 _project_source(getattr(obj, "__init__", None)) is not None:
             # a project class: constructing it runs its __init__
-            if self._construction_read(obj, _construction_unread(obj)):
+            if self._construction_read(obj, _construction_unread(obj)
+                                       or _store_hooks(obj)):
                 self._reach(obj.__init__, node, constructing=True)
             return
         if isinstance(obj, type) and _project_class(obj) and \
@@ -3078,6 +3108,26 @@ class _Examiner:
                                           f"{changed} in place "
                                           f"({keyword.arg}=True)"))
 
+    def _copied(self, qualified: str, node) -> bool:
+        """`copy.copy` or `copy.deepcopy` of an object whose copy may run
+        code of its own: its class (or one it inherits from, other than
+        a builtin) defines `__copy__`, `__deepcopy__`, `__reduce__` or
+        `__reduce_ex__`, or its type is unknown. Reported unknown."""
+        if qualified not in ("copy.copy", "copy.deepcopy") or \
+                node is None or not node.args:
+            return False
+        classes = self._receiver_classes(node.args[0])
+        hooks = ("__copy__", "__deepcopy__", "__reduce__", "__reduce_ex__")
+        if classes is not None and not any(
+                any(h in vars(k) for h in hooks)
+                for c in classes if isinstance(c, type)
+                for k in c.__mro__ if k.__module__ != "builtins"):
+            return False
+        self.effects.add(Site("unknown", f"{self.name} copies "
+                              f"{self._shown(node.args[0])}, whose copy may "
+                              f"run code of its own ({qualified})"))
+        return True
+
     def _written_into(self, out, node, said: "str | None" = None) -> None:
         """An argument a call writes its result into: a write to it when
         it comes from outside the call, and unknown when it is handed
@@ -3113,6 +3163,8 @@ class _Examiner:
                                   f"match to what it writes or wraps"))
             return
         self._out_keyword(node)
+        if self._copied(qualified, node):
+            return
         entry = _entry_of(obj, qualified, written)
         if node is not None and (qualified.split(".")[0].lstrip("_") in (
                 "statistics", "numpy", "math", "fractions", "operator",
