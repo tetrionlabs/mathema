@@ -2938,6 +2938,15 @@ def _weaker(current: str, *verdicts: str) -> str:
     return _VERDICT_STRENGTH[min(ranks)]
 
 
+def _stronger(*verdicts: str) -> str:
+    """The strongest of `verdicts` on `_VERDICT_STRENGTH`, a verdict
+    outside the scale counting as unknown: the evidence for one premise
+    is as strong as the strongest row that states it."""
+    ranks = [_VERDICT_STRENGTH.index(v) if v in _VERDICT_STRENGTH[1:] else 1
+             for v in verdicts]
+    return _VERDICT_STRENGTH[max(ranks)]
+
+
 def safety_gate(cj, fn, facts, domain: dict, stated_rows: list, guards: dict):
     """Intent:
         Adjudicate `is_missing_safe(f)` or `is_absent_safe(f)` (or one
@@ -3098,18 +3107,32 @@ def safety_gate(cj, fn, facts, domain: dict, stated_rows: list, guards: dict):
                     continue
                 if stated_pols:
                     entry["source"] = "stated"
-                    weakest = _weaker(weakest, *(r.verdict for r in premised))
+                    # each premise is as strong as its strongest evidence,
+                    # the stated row or the library's own row for it, and
+                    # the member as weak as its weakest premise
+                    read = bool(library_here) and body_is_the_library_call(
+                        facts, p, composed[p][0])
+                    library_level = "proven" if read else "holds"
+                    for r, q in zip(premised, (parse_policy(r.statement)
+                                               for r in premised)):
+                        backed = q is not None and any(
+                            pol.premise == q.premise
+                            and all(_follows(pol, c) for c in calls
+                                    if _in_region(pol.premise, c))
+                            for pol in library_here)
+                        weakest = _weaker(weakest, _stronger(
+                            r.verdict, library_level)
+                            if backed and r.verdict != "falsified" else r.verdict)
                     pieces = []
                     if rest:
                         pieces.append(f"{_library_words(rest)}, from "
                                       f"{composed[p][0]}'s own policy row")
-                        if not body_is_the_library_call(facts, p, composed[p][0]):
+                        if not read:
                             # the library's row for the premise no claim
                             # states was followed on the calls made, and
                             # the body is not read as that one call
                             pieces[-1] += ", confirmed at the points tried"  # :draft
-                            if weakest == "proven":
-                                weakest = "holds"
+                        weakest = _weaker(weakest, library_level)
                     pieces.append(f"{_library_words(stated_pols)}, stated")
                     said.append(f"{m} " + "; ".join(pieces))
                 else:
