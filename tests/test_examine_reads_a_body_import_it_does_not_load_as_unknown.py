@@ -7,7 +7,11 @@ or `antigravity`, a name that does not exist) leaves the call unknown,
 and the module stays unloaded. A body import of a project module is
 unknown even when the process has loaded it, since its first import
 runs its top level, so the answer is the same whatever was loaded
-before."""
+before. A loaded module is read only when it is on core's list of
+modules whose import runs nothing observable; any other (`this`,
+`antigravity`, a namespace package, a module with no file) is unknown
+loaded or not. An import bound to a name the body declares `global`
+rebinds the module-level name."""
 import importlib
 import json
 import os
@@ -131,3 +135,87 @@ def test_the_reading_is_the_same_whether_or_not_it_was_loaded(package):
     assert fresh.pop("loaded") is False
     assert preloaded == fresh
     assert all(texts for texts in fresh.values()), fresh
+
+
+def lazy_listed(x):
+    import json
+    import math
+    from decimal import Decimal  # noqa: F401
+    return json.dumps(x) + str(math.floor(1.5))
+
+
+def imports_this():
+    import this  # noqa: F401
+    return 1
+
+
+def imports_antigravity():
+    import antigravity  # noqa: F401
+    return 1
+
+
+def test_a_loaded_module_off_the_import_pure_list_is_unknown(monkeypatch):
+    import sysconfig
+    import types
+    stdlib = sysconfig.get_paths()["stdlib"]
+    for name, fn in (("this", imports_this),
+                     ("antigravity", imports_antigravity)):
+        stand_in = types.ModuleType(name)
+        stand_in.__file__ = os.path.join(stdlib, f"{name}.py")
+        monkeypatch.setitem(sys.modules, name, stand_in)
+        e = examine(fn)
+        assert any(f"imports {name}" in s.text for s in e.unknowns), \
+            (name, e.unknowns)
+
+
+def test_a_loaded_module_on_the_import_pure_list_is_read():
+    e = examine(lazy_listed)
+    assert not (e.unknowns or e.writes or e.unknown_writes
+                or e.hidden_reads), e
+
+
+def rebinds_a_global():
+    global json
+    import pickle as json  # noqa: F401
+    return 1
+
+
+def rebinds_a_global_from():
+    global loads
+    from pickle import loads  # noqa: F401
+    return 1
+
+
+def test_an_import_bound_to_a_global_name_writes_the_module_global():
+    for fn in (rebinds_a_global, rebinds_a_global_from):
+        e = examine(fn)
+        assert e.writes, (fn.__name__, e)
+
+
+def uses_namespace_package():
+    from examine_namespace_probe import sub
+    return sub.f()
+
+
+def uses_module_without_a_file():
+    import examine_fileless_probe
+    return examine_fileless_probe.VALUE
+
+
+def test_a_namespace_package_or_a_module_without_a_file_is_unknown(
+        tmp_path, monkeypatch):
+    import types
+    (tmp_path / "examine_namespace_probe").mkdir()
+    (tmp_path / "examine_namespace_probe" / "sub.py").write_text(
+        "def f():\n    return 1\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.import_module("examine_namespace_probe.sub")
+    monkeypatch.setitem(sys.modules, "examine_fileless_probe",
+                        types.ModuleType("examine_fileless_probe"))
+    try:
+        for fn in (uses_namespace_package, uses_module_without_a_file):
+            e = examine(fn)
+            assert e.unknowns, (fn.__name__, e)
+    finally:
+        sys.modules.pop("examine_namespace_probe.sub", None)
+        sys.modules.pop("examine_namespace_probe", None)
