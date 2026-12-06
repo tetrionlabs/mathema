@@ -69,6 +69,11 @@ def from_ctypeslib():
 def attribute_f2py():
     import numpy
     return numpy.f2py is not None
+
+
+def warm_up(a):
+    import numpy
+    return numpy.add(a, 1)
 '''
 
 _LAZY_SCRIPT = '''
@@ -77,6 +82,7 @@ sys.path[:0] = [{root!r}, {repo!r}]
 import numpy  # noqa: F401
 import examine_lazy_numpy_caller as caller
 from mathema._examine import examine
+examine(caller.warm_up)
 out = {{}}
 for name in ("from_testing", "from_ctypeslib", "attribute_f2py"):
     before = set(sys.modules)
