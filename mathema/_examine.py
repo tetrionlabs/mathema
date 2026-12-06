@@ -1733,7 +1733,19 @@ class _Examiner:
             # an iterator yields the elements of what it is given
             return self._origin_of(node.args[0])
         if callee[0] == "value" and callee[1] is next and node.args:
-            element = self._part_of(self._origin_of(node.args[0]))
+            source = node.args[0]
+            known = isinstance(source, ast.Call) and \
+                self._origin_of(source.func)[:2] == ("value", iter) and \
+                len(source.args) == 1 and not source.keywords and (
+                    isinstance(source.args[0], (ast.List, ast.Tuple, ast.Set,
+                                                ast.Dict))
+                    or all(isinstance(c, type) and c in (
+                        list, tuple, set, frozenset, dict, str, bytes)
+                        for c in (self._receiver_classes(source.args[0])
+                                  or (None,))))
+            if not known:
+                return ("opaque", f"what {self._shown(node)} returns")
+            element = self._part_of(self._origin_of(source.args[0]))
             if len(node.args) > 1:
                 return _joined({"v": element},
                                {"v": self._origin_of(node.args[1])})["v"]
@@ -2140,8 +2152,10 @@ class _Examiner:
             # bound first: the body may call itself by its name
             self.origin[node.name] = ("local_fn",)
             returned = self._nested(node.name, node.args, node.body, node)
-            if returned is not None and not node.decorator_list and \
-                    isinstance(node, ast.FunctionDef):
+            if node.decorator_list:
+                # what a decorated function returns is its decorator's
+                returned = (("opaque", f"what {node.name} returns"),)
+            if returned is not None and isinstance(node, ast.FunctionDef):
                 self.origin[node.name] = ("local_fn", returned)
             return
         if isinstance(node, ast.Delete):
@@ -2337,13 +2351,24 @@ class _Examiner:
             self.narrowed.pop(a.arg, None)
         self.nesting += 1
         returned: "tuple | None"
+        unread = (("opaque", f"what {name} returns"),)
+        params = {a.arg for a in (*args.posonlyargs, *args.args,
+                                  *args.kwonlyargs,
+                                  *([args.vararg] if args.vararg else []),
+                                  *([args.kwarg] if args.kwarg else []))}
         if isinstance(body, list):
             for stmt in body:
                 self.visit(stmt)
             own = list(_own_statements(tree)) if tree is not None else []
+            local = params | {n.id for n in own if isinstance(n, ast.Name)
+                              and not isinstance(n.ctx, ast.Load)}
+            values = [n.value for n in own
+                      if isinstance(n, ast.Return) and n.value is not None]
             if tree is None or any(isinstance(n, (ast.Yield, ast.YieldFrom))
                                    for n in own):
-                returned = None
+                returned = unread
+            elif self._late_bound(values, local):
+                returned = unread
             else:
                 returned = tuple(
                     self._origin_of(n.value) if n.value is not None
@@ -2351,11 +2376,22 @@ class _Examiner:
                     if isinstance(n, ast.Return)) or (("fresh",),)
         else:
             self.expr(body)
-            returned = (self._origin_of(body),)
+            returned = unread if self._late_bound([body], params) \
+                else (self._origin_of(body),)
         self.nesting -= 1
         self.origin = before
         self.narrowed = narrowed
         return returned
+
+    def _late_bound(self, values: list, local: set) -> bool:
+        """Whether a nested function's returned expressions read a free
+        name (one not in `local`) that the enclosing body binds, so the
+        value it returns is whatever that name holds when it is
+        called."""
+        bound = getattr(self, "bound_anywhere", set())
+        return any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+                   and n.id not in local and n.id in bound
+                   for value in values for n in ast.walk(value))
 
     def _entered(self, node):
         """The origin of what `with node as name` binds: the object
