@@ -9,7 +9,12 @@ each part or reports the construction unknown:
   (or is frozen), no field's class-level default is a descriptor with
   `__set__`, and no class defines `__del__`;
 - any other project class is read by its `__init__` only when its
-  metaclass adds no `__call__`, it adds no `__new__` and no `__del__`;
+  metaclass adds no `__call__`, it adds no `__new__`, no `__del__`, no
+  `__setattr__`, `__getattr__` or `__getattribute__`, and no class-level
+  descriptor that runs code when it is stored;
+- `copy.copy` and `copy.deepcopy` of an object whose class defines
+  `__copy__`, `__deepcopy__` or `__reduce__`, or of an object of unknown
+  type, are unknown;
 - `type(name, bases, namespace)` runs the bases' `__init_subclass__`.
 
 A constructor that may wrap its data (`numpy.array`, `pandas.Series`,
@@ -19,6 +24,7 @@ arguments through `*` or `**`, or an `out` held in a name bound to a
 display, is not read as pure.
 
 A dataclass or class with none of these is still read as pure."""
+import copy
 from dataclasses import dataclass, field
 
 import pytest
@@ -271,6 +277,117 @@ def test_a_plain_dataclass_or_class_is_still_built_purely(name):
     fn = globals()[name]
     assert _state(fn) == "proven", (name, examine(fn).unknowns)
 
+
+
+class SetAttr:
+    def __init__(self):
+        self.x = 1
+
+    def __setattr__(self, k, v):
+        STATE.append(11)
+        object.__setattr__(self, k, v)
+
+
+class SubSetAttr(SetAttr):
+    def __init__(self):
+        super().__init__()
+
+
+class SetDesc:
+    def __get__(self, o, t=None):
+        return 0
+
+    def __set__(self, o, v):
+        STATE.append(12)
+
+
+class WithSetDesc:
+    x = SetDesc()
+
+    def __init__(self):
+        self.x = 1
+
+
+class GetattrInit:
+    def __init__(self):
+        self.y = self.missing
+
+    def __getattr__(self, n):
+        STATE.append(13)
+        return 0
+
+
+class Copyable:
+    def __init__(self):
+        self.v = 1
+
+    def __copy__(self):
+        STATE.append(14)
+        return Copyable()
+
+    def __deepcopy__(self, memo):
+        STATE.append(15)
+        return Copyable()
+
+
+class ReadOnlyProperty:
+    def __init__(self):
+        self.v = 1
+
+    @property
+    def doubled(self):
+        return 2 * self.v
+
+
+def h_setattr():
+    return SetAttr().x
+
+
+def h_sub_setattr():
+    return SubSetAttr().x
+
+
+def h_set_descriptor():
+    return WithSetDesc().x
+
+
+def h_getattr_init():
+    return GetattrInit().y
+
+
+def h_copy():
+    return copy.copy(Copyable()).v
+
+
+def h_deepcopy():
+    return copy.deepcopy(Copyable()).v
+
+
+def h_deepcopy_unknown(obj):
+    return copy.deepcopy(obj)
+
+
+def ok_read_only_property():
+    return ReadOnlyProperty().v
+
+
+def ok_copy_list(xs: list):
+    return copy.copy(xs)
+
+
+HOOKED = ["h_setattr", "h_sub_setattr", "h_set_descriptor", "h_getattr_init",
+          "h_copy", "h_deepcopy", "h_deepcopy_unknown"]
+
+
+@pytest.mark.parametrize("name", HOOKED)
+def test_a_class_whose_stores_or_copies_run_its_own_code_is_not_pure(name):
+    assert _state(globals()[name]) != "proven", name
+
+
+@pytest.mark.parametrize("name", ["ok_read_only_property", "ok_copy_list"])
+def test_a_read_only_property_or_a_list_copy_is_still_pure(name):
+    fn = globals()[name]
+    assert _state(fn) == "proven", (name, examine(fn).unknowns)
 
 np = pytest.importorskip("numpy")
 pd = pytest.importorskip("pandas")
