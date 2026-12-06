@@ -186,6 +186,17 @@ def _branch_condition_truth(test: ast.AST, domain: dict, unmodified: set,
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
         inner = _branch_condition_truth(test.operand, domain, unmodified, affine_locals, params)
         return None if inner is None else not inner
+    from ._float_reading import CURRENT
+    floats = CURRENT.get()
+    if floats is not None and floats.reads(test):
+        # a parameter holding nan or an infinity is no real number, so a
+        # test reading it is settled by float semantics or not at all
+        try:
+            return floats.truth(test, lambda pair: _compare_truth(
+                pair, domain, unmodified, affine_locals, params))
+        except Exception:
+            # a test the float reading does not finish is not settled
+            return None
     if isinstance(test, ast.Name) and test.id in unmodified:
         dom = domain.get(test.id)
         if not isinstance(dom, frozenset):
@@ -1159,9 +1170,21 @@ def lift_conditioned(fn: Callable[..., Any], facts: Facts, domain: dict,
     params, aggregate = _bind_params(fn, facts)
     affine_locals = _affine_locals(facts.tree, unmodified, params)
 
+    floats = None
+    if _ctx is None:
+        from ._float_reading import float_reading
+        floats = float_reading(innermost(fn), facts.tree, list(facts.params),
+                               _CALL_CONSTANTS.get() or {}, domain)
+        if isinstance(floats, str):
+            return None
     trace: list = []
-    pruned = _prune_body(body, domain, unmodified, [_MAX_PRUNED_BRANCHES],
-                         affine_locals, params, trace)
+    from ._float_reading import CURRENT
+    token = CURRENT.set(floats)
+    try:
+        pruned = _prune_body(body, domain, unmodified, [_MAX_PRUNED_BRANCHES],
+                             affine_locals, params, trace)
+    finally:
+        CURRENT.reset(token)
     if pruned is None:
         return None
 

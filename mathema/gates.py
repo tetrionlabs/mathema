@@ -75,6 +75,59 @@ def _integer_bound(bound) -> bool:
         return False
 
 
+def passed_not_called(lhs: str, rhs: "str | None", names) -> frozenset:
+    """Intent:
+        The names among `names` (a claim's `let`-bound functions) that
+        the claim's sides pass as an argument of a call and never call:
+        `stage` in `describe(stage) == "(float) -> float"`. Such a name
+        stands for the bound object itself. A name that is called
+        anywhere (`g(x)`, `h(g, g(x))`), or only stands on a side of
+        its own (`f =:= g`), is not one.
+    """
+    import ast
+    passed: set = set()
+    called: set = set()
+    for text in (lhs, rhs):
+        try:
+            tree = ast.parse(text or "0", mode="eval")
+        except (SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name):
+                called.add(node.func.id)
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                if isinstance(arg, ast.Name):
+                    passed.add(arg.id)
+    return frozenset((passed - called) & set(names or ()))
+
+
+class _PointRejected(Exception):
+    """A premise part with no value at a point, or one its comparison
+    cannot apply to: the point is outside the premise."""
+
+
+def _whole_tuples(bound) -> bool:
+    """Intent:
+        Whether `bound` is a finite set listing whole tuples (`{(),
+        ("network",)}`), sentinels beside them allowed: a choice among
+        those values, with no space of elements to draw from.
+    """
+    from .domain import Domain, _Sentinel
+    if isinstance(bound, Domain):
+        if bound.dims or not bound.pieces \
+                or not all(isinstance(p, frozenset) for p in bound.pieces):
+            return False
+        members = [v for p in bound.pieces for v in p]
+    elif isinstance(bound, frozenset):
+        members = list(bound)
+    else:
+        return False
+    values = [v for v in members if not isinstance(v, _Sentinel) and v is not None]
+    return bool(values) and all(isinstance(v, tuple) for v in values)
+
+
 def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                      cap=None, reach=None, sequences=False,
                      exact=False, holes=None, exact_premises=False):
@@ -138,6 +191,18 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # every column
     seq_names |= {p for p, k in kinds.items()
                   if k != "table" and _shapes.dims_of(cj_domain.get(p))}
+    # a sequence parameter the claim never reads takes its value from an
+    # expression over the claim's own variables (`f(c.parts)`), and one
+    # bound to a finite set of whole tuples is drawn as one of them:
+    # neither is drawn as a sequence. A claim with no variable of its
+    # own (`f([1.0]) == 3`) is a ground claim, checked at the call it
+    # writes, not here
+    from .conjecture import _names_in_claim
+    claim_reads = _names_in_claim(cj)
+    has_variables = any(n in cj_domain for n in claim_reads)
+    seq_names = {p for p in seq_names
+                 if (p in claim_reads or not has_variables)
+                 and not _whole_tuples(cj_domain.get(p))}
     if seq_names and not sequences:
         return None
     # a table coordinate is a container too when list-valued points were
@@ -312,11 +377,25 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
         f_calls.reset()
         executed.last_classified = False
 
-    from .conjecture import _lists_sentinel
+    from .conjecture import (UnreadPremise, _lists_sentinel, _names_missing,
+                             premise_link_holds)
+
+    policies: list = []
+
+    def _policy(p):
+        # the parameter's missing-value defaults, read once
+        if not policies:
+            from .types import missing_policy_from_signature
+            try:
+                policies.append(missing_policy_from_signature(fn))
+            except Exception:
+                policies.append({})
+        return policies[0].get(p)
 
     def _admitted(point) -> bool:
-        # a hole or absence the claim does not list as its own point
+        # a hole or absence the claim does not name as its own point
         return any(inputs_missing([v]) and not _lists_sentinel(cj_domain.get(p))
+                   and not _names_missing(cj_domain.get(p), v, _policy(p))
                    for p, v in point.items())
 
     def _f_returned_none() -> bool:
@@ -397,9 +476,12 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                       **record_fills(fn, [p for p in kinds if not cj_domain.get(p)])}
     from ._missing_policy import Presence
     executed.presence = Presence(dict(kinds), {p: cj_domain.get(p) for p in kinds})
+    as_itself = passed_not_called(cj.lhs, cj.rhs, original_bound)
     base_env = {"f": _tag(fn_call, "f"), F_CALL: _tag(fn_call, "f"), **_SAFE_FUNCS,
                 **_VECTOR_FUNCS, **MATH_CONSTANTS,
-                **{name: _tag(v, name) for name, v in bound_funcs.items()},
+                **{name: (original_bound[name] if name in as_itself
+                          else _tag(v, name))
+                   for name, v in bound_funcs.items()},
                 **{name: (_bare(cj.tolerance, f"{name} in the claim")
                           if cj.tolerance is not None else 1e-9)
                    for name in eps_names},
@@ -1066,25 +1148,31 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             # parameters bound to one dimension name with different
             # sizes: the point is outside the claim's domain
             return False
-        for a_l, a_rel, a_r in assum:
+        ops = {"<=": lambda x, y: x <= y, ">=": lambda x, y: x >= y,
+               "<": lambda x, y: x < y, ">": lambda x, y: x > y,
+               "==": lambda x, y: values_agree(x, y, *premise_allowance)
+               is True,
+               "!=": lambda x, y: values_differ(x, y, *premise_allowance)}
+
+        def _relation_holds(a_l, a_rel, a_r) -> bool:
             try:
                 env = {**base_env, **premise_words, **_typed(point)}
                 al = eval(compile(a_l, "<a>", "eval"), {"__builtins__": {}}, env)
                 ar = eval(compile(a_r, "<a>", "eval"), {"__builtins__": {}}, env)
             except Exception:
-                return False
-            ops = {"<=": lambda x, y: x <= y, ">=": lambda x, y: x >= y,
-                   "<": lambda x, y: x < y, ">": lambda x, y: x > y,
-                   "==": lambda x, y: values_agree(x, y, *premise_allowance)
-                   is True,
-                   "!=": lambda x, y: values_differ(x, y, *premise_allowance)}
-            if a_rel not in ops:
+                raise _PointRejected from None
+            try:
+                return bool(_premise_op(ops[a_rel], a_rel,
+                                        *premise_allowance)(al, ar))
+            except TypeError:
+                raise _PointRejected from None
+        for a_l, a_rel, a_r in assum:
+            if a_rel not in ops and a_rel != "or":
                 continue
             try:
-                if not _premise_op(ops[a_rel], a_rel,
-                                   *premise_allowance)(al, ar):
+                if not premise_link_holds(a_l, a_rel, a_r, _relation_holds):
                     return False
-            except TypeError:
+            except (_PointRejected, UnreadPremise):
                 return False
         return True
 

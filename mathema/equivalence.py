@@ -370,6 +370,11 @@ def _family_verdict(case: _Case) -> Probe | None:
     result = _contract(route_fn, _guarded_family_result, result)
     if result["verdict"] == "falsified" and not result.get("counterexample"):
         return _unwitnessed_family_row(case, result)
+    from .corroboration import witness_was_run
+    from .families import _IN_CHECK, _is_core
+    if result["verdict"] == "falsified" and _IN_CHECK.get() \
+            and not witness_was_run(result.get("meta"), _is_core(route_fn)):
+        return _unrun_family_row(case, result)
     note = case.note
     if result.get("note"):
         note = f"{note}; {result['note']}" if note else result["note"]
@@ -396,6 +401,23 @@ def _unwitnessed_family_row(case: _Case, result: dict) -> Probe:
                  meta={**case.annotations, **(result.get("meta") or {}),
                        "mathema.corroboration": "uncorroborated",
                        "mathema.corroboration_reason": NO_WITNESS})
+
+
+def _unrun_family_row(case: _Case, result: dict) -> Probe:
+    """Intent:
+        The row of a family's falsification whose counterexample
+        mathema did not execute: the uncorroborated `unknown`, its
+        reason `corroboration.WITNESS_NOT_RUN`.
+    """
+    from .corroboration import unrun_witness_meta
+    said = (f"the equivalence family falsified it but its counterexample "  # :draft
+            f"({result.get('counterexample')}) was not run, and a "
+            f"falsification needs a run of the code that shows it")
+    return Probe(case.cj.name, case.statement, "unknown",
+                 route=result.get("route"), sketch=result.get("sketch"),
+                 note=_joined(case.note, said),
+                 meta={**case.annotations,
+                       **unrun_witness_meta(result.get("meta"))})
 
 
 def _rung_form(case: _Case, state: _LadderState) -> Probe | None:
