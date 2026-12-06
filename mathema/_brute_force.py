@@ -946,9 +946,10 @@ def _membership_proof(cj, fn, facts, cj_domain, bound_funcs, budget: int,
                                     "computation":
                                         "holds within its allowance"}},
                                executed))
-    if inexact:
+    if inexact and precision.miss:
         # every point ran and the float value is a member at each; a
-        # point with no exact value caps the proof at float64
+        # point with no exact value that met the relation only within
+        # the allowance caps the proof at float64
         scope = _Scope(cj, names)
         return ProofResult(
             "proven",
@@ -1083,7 +1084,9 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
         computation holds, and nothing proves the mathematics. Every
         point agreeing, with each point that has no exact value within
         float64's precision, is `proven` on
-        `brute_force:within_float64`.
+        `brute_force:within_float64` when some point met the relation
+        only within the allowance (a nonzero largest delta), and on
+        `brute_force` when every point met it exactly.
 
     Raises:
         Nothing. A claim this route cannot decide comes back `None` and
@@ -1350,10 +1353,12 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                                 "mathema.sweep_holds": True, **_tried(grid),
                                 **counted, **no_exact},
                                executed_missing(deps)))
-    if inexact:
+    if inexact and precision.miss:
         # every point ran and the claim held at each in float64, within
-        # float64's precision wherever there is no exact value; such a
-        # point caps the proof at float64
+        # float64's precision wherever there is no exact value; a point
+        # met only within the allowance caps the proof at float64. A
+        # sweep whose every point met the relation exactly is the exact
+        # route's: where exact and float agree, the exact value decides
         scope = _Scope(cj, names)
         return ProofResult(
             "proven",
@@ -1606,10 +1611,10 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
                                     "points": 1, "first": witness},
                                 **precision.meta()},
                                executed_missing(deps)))
-    if inexact:
-        # the call ran and the claim held in float64, within float64's
-        # precision; its value has no exact reading, so the proof is
-        # capped at float64
+    if inexact and precision.miss:
+        # the call ran and the claim held in float64 within the
+        # allowance, within float64's precision; its value has no exact
+        # reading, so the proof is capped at float64
         return ProofResult(
             "proven",
             sketch=precision.capped_words(

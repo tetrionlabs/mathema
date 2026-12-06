@@ -87,8 +87,11 @@ value  what it changed
        library function's own row is proven only where the body is
        read as handing the parameter to that one call on every path,
        and holds otherwise
-2      within-float64-holds: a row decided on a route ending
-       :within_float64 holds, and so does a claim that rests on it
+2      within-float64-holds: a float64 sweep where some point met the
+       relation only within the float allowance holds, on a route
+       ending :within_float64, and so does a claim that rests on it;
+       a sweep whose every point met it exactly is proven on
+       brute_force
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could
