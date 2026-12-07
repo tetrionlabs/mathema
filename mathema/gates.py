@@ -2125,9 +2125,11 @@ def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
     if proof.meta.get("mathema.witness_executed") and falsified.counterexample:
         # no stratum: a raise at the witness is the contract or the
         # mathematics talking, which the probe route leaves unclassified
-        # too (conjecture._machine_failure_stratum)
-        falsified.meta = {**(falsified.meta or {}),
-                          "mathema.corroboration": "reproduced"}
+        # too (conjecture._machine_failure_stratum). A float64 witness no
+        # child process could re-run stands uncorroborated, as marked
+        if not proof.meta.get("mathema.not_reproduced"):
+            falsified.meta = {**(falsified.meta or {}),
+                              "mathema.corroboration": "reproduced"}
         return falsified
     deps = _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum,
                             sequences=True)

@@ -228,15 +228,21 @@ def test_approx_past_epsilon_and_rounding_falsifies_once_reproduced():
     "for x in {1, 2}, f(x) ~= x",
     "for x in {1, 3}, f(x) == x",
 ], ids=["approx", "equality"])
-def test_a_float_gap_no_child_process_can_reproduce_is_unknown(text):
+def test_a_float_gap_no_child_process_can_import_is_falsified_uncorroborated(text):
     offset = NUDGE if "~=" in text else None
 
     def unimportable(x: float) -> float:
         _spin()
         return x + offset if offset is not None else (x + 1e16) - 1e16
-    row = _row(unimportable, text)
-    assert row.verdict == "unknown", (row.verdict, row.route, row.note)
-    assert "child process" in row.note, row.note
+    rows = {p.name: p for p in check_conjectures(unimportable, [claim(
+        text, name="c")])}
+    # where the exact reading holds the miss is the computation line's
+    row = rows.get("c[float]", rows["c"])
+    assert row.verdict == "falsified", (row.verdict, row.route, row.note)
+    assert row.meta.get("mathema.not_reproduced") == (
+        "not re-run in a fresh process: it is defined inside another "
+        "function"), row.meta
+    assert "uncorroborated" in row.note, row.note
 
 
 def _rest_on(verdict, route):
@@ -327,13 +333,16 @@ def test_a_strict_failure_past_rounding_falsifies_once_reproduced(text):
     assert row.meta.get("mathema.reproduced_in") == "a child process", row.meta
 
 
-def test_a_strict_failure_no_child_process_can_reproduce_is_unknown():
+def test_a_strict_failure_no_child_process_can_import_is_falsified_uncorroborated():
     def unimportable(x: float) -> float:
         _spin()
         return x * ONE + 1.0
     row = _row(unimportable, "for x in {1, 3}, f(x) < x")
-    assert row.verdict == "unknown", (row.verdict, row.route, row.note)
-    assert "child process" in row.note, row.note
+    assert row.verdict == "falsified", (row.verdict, row.route, row.note)
+    assert row.meta.get("mathema.not_reproduced") == (
+        "not re-run in a fresh process: it is defined inside another "
+        "function"), row.meta
+    assert "uncorroborated" in row.note, row.note
 
 
 def test_a_ground_call_read_exactly_against_its_reproduced_failure_shows_both_lines():

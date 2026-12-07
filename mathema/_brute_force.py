@@ -77,6 +77,12 @@ COMPUTATION_WITNESS = "mathema.computation_witness"  # :draft
 #: it, or the failure was held back): the witness, for the probe route,
 #: where the float run is the result
 FLOAT_FAILURE = "mathema.float_failure"  # :draft
+#: the meta key, beside `mathema.reproduced_in`, of a counterexample
+#: found in float64 that no child process could re-run (f defined in
+#: `__main__`, a lambda, a function defined inside another): why, as
+#: `not re-run in a fresh process: ...`; the falsification stands,
+#: uncorroborated
+NOT_REPRODUCED_KEY = "mathema.not_reproduced"  # :draft
 
 #: the most points one claim's sweep will visit. A domain larger than
 #: this declines rather than being truncated: the budget bounds the work
@@ -758,6 +764,22 @@ def covering_epsilon(miss: float, above: "float | None" = None) -> float:
     return 10.0 ** power
 
 
+def _corroborated(ok: "bool | None", why: str) -> dict:
+    """The meta a float64 counterexample carries: reproduced in a child
+    process (`ok` True), or not re-run, uncorroborated, with why."""
+    if ok is None:
+        return {NOT_REPRODUCED_KEY: why}
+    return {"mathema.corroboration": "reproduced",
+            "mathema.reproduced_in": "a child process"}  # :draft
+
+
+def _corroborated_words(ok: "bool | None", why: str) -> str:
+    """How a float64 counterexample was corroborated, as a sketch says."""
+    if ok is None:
+        return f"uncorroborated: {why}"  # :draft
+    return "a run in a fresh child process reproduced it"  # :draft
+
+
 def _gap_text(value: float) -> str:
     from .records import delta_text
     return delta_text(value)
@@ -1079,12 +1101,15 @@ def _original_function(fn):
 
 
 def _reproduced(cj, fn, domain: dict, assumption, point: dict,
-                computed, ground: bool = False) -> "tuple[bool, str]":
+                computed, ground: bool = False) -> "tuple[bool | None, str]":
     """Intent:
         Whether a run of the call at `point` in a fresh child process
         (`_contained.reproduce_gap`) gives the same float64 sides as
-        `computed`, so the same gap: `(True, "")`, or `(False, why)`
-        when no child can run it or its sides differ.
+        `computed`, so the same gap: `(True, "")`; `(None, why)` when no
+        child can import the function (`_contained.not_importable`), the
+        counterexample then standing uncorroborated; `(False, why)` when
+        a child ran it and its sides differ, or it could not be run for
+        another reason.
     """
     from . import _contained
     from .records import delta_text
@@ -1094,7 +1119,7 @@ def _reproduced(cj, fn, domain: dict, assumption, point: dict,
     original = _original_function(fn)
     why = _contained.not_importable(original)
     if why is not None:
-        return False, f"no child process can import the function: {why}"  # :draft
+        return None, f"not re-run in a fresh process: {why}"  # :draft
     seen = _contained.reproduce_gap(original, cj, domain, list(assumption or []),
                                     point, ground)
     if "failed" in seen:
@@ -1675,7 +1700,7 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                 ok, why = ((False, "") if kind != "computed" else
                            _reproduced(cj, fn, cj_domain, assumption, point,
                                        evaluate.sides()))
-                if not ok:
+                if ok is False:
                     checked += 1
                     precision.hold_back(_HELD_AS[kind], gap, bound,
                                         _where(point), tolerance,
@@ -1689,10 +1714,11 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                         computation_failure.update(_computation_witness(
                             cj, facts, names, point, evaluate, gap,
                             tolerance, bound))
+                        if ok is None:
+                            computation_failure["not_reproduced"] = why
                     verdict, reading = True, failure[2]
                 else:
-                    reproduced = {"mathema.corroboration": "reproduced",
-                                  "mathema.reproduced_in": "a child process"}  # :draft
+                    reproduced = _corroborated(ok, why)
         if verdict is False and empty_failures:
             other_failure = point
             break
@@ -1752,7 +1778,7 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                 gap, bound, tolerance = band[1]
                 ok, why = _reproduced(cj, fn, cj_domain, assumption, point,
                                       computed)
-                if ok:
+                if ok is not False:
                     if computed is not None:
                         _corrections.record_miss(computed, point)
                     literal = _literal_arguments(cj, facts.params, names)
@@ -1764,8 +1790,8 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                                 f"{_fmt_point(shown_point, shown_names)}: "  # :draft
                                 f"the float64 gap of {_gap_text(gap)} is past "
                                 f"the tolerance {_epsilon_text(tolerance)} and "
-                                f"float64's precision there, and a run in a "
-                                f"fresh child process reproduced it, "
+                                f"float64's precision there, "
+                                f"{_corroborated_words(ok, why)}, "
                                 f"found by checking every point of a finite "
                                 f"domain"),
                         counterexample=_witness_at(shown_point, shown_names,
@@ -1775,8 +1801,7 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                         meta=with_executed(
                             {"mathema.derive_route": "brute_force",
                              "mathema.witness_executed": True,
-                             "mathema.corroboration": "reproduced",
-                             "mathema.reproduced_in": "a child process",  # :draft
+                             **_corroborated(ok, why),
                              **_tried(grid), **counted},
                             executed_missing(deps)))
                 precision.hold_back(NOT_REPRODUCED, gap, bound,
@@ -2084,7 +2109,7 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
             ok, why = ((False, "") if kind != "computed" else
                        _reproduced(cj, fn, {}, (), {}, evaluate.sides(),
                                    ground=True))
-            if not ok:
+            if ok is False:
                 held = _Precision()
                 held.hold_back(_HELD_AS[kind], gap, bound, witness,
                                tolerance, why)
@@ -2103,10 +2128,11 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
                     "at": witness,
                     "counterexample": f"{witness}: {_ground_failure(deps, {})}",
                     "gap": gap, "tolerance": tolerance, "precision": bound}
+                if ok is None:
+                    computation_failure["not_reproduced"] = why
                 verdict, reading = True, failure[2]
             else:
-                reproduced = {"mathema.corroboration": "reproduced",
-                              "mathema.reproduced_in": "a child process"}  # :draft
+                reproduced = _corroborated(ok, why)
     if verdict is False:
         detail = _ground_failure(deps, {})
         if evaluate.sides() is not None:
@@ -2154,21 +2180,19 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
             if band[0] == "computed":
                 ok, why = _reproduced(cj, fn, {}, (), {}, computed,
                                       ground=True)
-                if ok:
+                if ok is not False:
                     return ProofResult(
                         "disproven",
                         sketch=(f"the claim fails at its own call, {witness}: "  # :draft
                                 f"the float64 gap of {_gap_text(gap)} is past "
                                 f"the tolerance {_epsilon_text(tolerance)} and "
-                                f"float64's precision there, and a run in a "
-                                f"fresh child process reproduced it"),
+                                f"float64's precision there, "
+                                f"{_corroborated_words(ok, why)}"),
                         counterexample=f"{witness}: {_ground_failure(deps, {})}",
                         witness={},
                         meta=with_executed({"mathema.derive_route": "brute_force",
                                             "mathema.witness_executed": True,
-                                            "mathema.corroboration": "reproduced",
-                                            "mathema.reproduced_in":
-                                                "a child process"},  # :draft
+                                            **_corroborated(ok, why)},
                                            executed_missing(deps)))
             precision.hold_back(NOT_REPRODUCED if band[0] == "computed"
                                 else band[0], gap, bound, witness,

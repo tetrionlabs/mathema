@@ -98,7 +98,9 @@ value  what it changed
        more than float64's precision (at least one ulp and 2^-1074);
        < and > with no tolerance, and !=, failing by no more than that
        precision are unknown; a counterexample found in float64 stands
-       only where a child process gives the same values; a point with
+       where a child process gives the same values, is unknown where it
+       gives others, and stands uncorroborated where no child process
+       can import the function; a point with
        an exact reading is decided by it, and one that holds where the
        float64 run fails is a falsified computation line beside a
        proven mathematics line; only a sweep read exactly at every

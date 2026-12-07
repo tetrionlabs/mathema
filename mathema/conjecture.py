@@ -13069,6 +13069,7 @@ def _computation_line(ctx: "_ClaimContext", facts, meta) -> None:
         return
     descriptor, _rep, rep_word = companion_representation(
         ctx.cj_domain or {}, facts)
+    unrun = found.get("not_reproduced")
     ctx.companion = Probe(
         companion_name(ctx.cj.name, descriptor), ctx.statement, "falsified",
         route="probe", counterexample=found["counterexample"],
@@ -13076,11 +13077,13 @@ def _computation_line(ctx: "_ClaimContext", facts, meta) -> None:
               f"claim by {delta_text(found['gap'])} at {found['at']}, past "
               f"the tolerance and {rep_word}'s precision there "
               f"({delta_text(found['precision'])}), where the claim holds "
-              f"in exact arithmetic; a run in a fresh child process "
-              f"reproduced it"),
-        meta={"mathema.corroboration": "reproduced",
-              "mathema.reproduced_in": "a child process",  # :draft
-              "mathema.witness_executed": True})
+              f"in exact arithmetic; "
+              + (f"uncorroborated: {unrun}" if unrun else  # :draft
+                 "a run in a fresh child process reproduced it")),
+        meta=({"mathema.not_reproduced": unrun} if unrun else
+              {"mathema.corroboration": "reproduced",
+               "mathema.reproduced_in": "a child process"})  # :draft
+        | {"mathema.witness_executed": True})
 
 
 def _beyond_precision_row(cj, statement: str, note: str,
@@ -13753,7 +13756,7 @@ def _provenance_meta(proof) -> dict:
                 "mathema.exact_witness", "mathema.witness_exact_run",
                 "mathema.sweep_inexact",
                 "mathema.sweep_precision", "mathema.sweep_beyond_precision",
-                "mathema.reproduced_in"):
+                "mathema.reproduced_in", "mathema.not_reproduced"):
         if key in proof.meta:
             meta[key] = proof.meta[key]
     return meta
@@ -16027,9 +16030,12 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         dis_route = ("derive:brute_force"
                      if proof.meta.get("mathema.derive_route") == "brute_force"
                      else "derive")
+        unrun = proof.meta.get("mathema.not_reproduced")
         falsified = Probe(cj.name, statement, "falsified", route=dis_route,
                           sketch=proof.sketch,
-                          counterexample=proof.counterexample, note=note,
+                          counterexample=proof.counterexample,
+                          note=(f"{note}; uncorroborated: {unrun}".lstrip("; ")  # :draft
+                                if unrun else note),
                           meta=_provenance_meta(proof))
         # a symbolic decider can be wrong, only trust the disproof
         # once it reproduces against the REAL function
@@ -16531,8 +16537,11 @@ def _ground_probe(ctx: "_ClaimContext", proof, route: str,
         return Probe(cj.name, ctx.statement, "falsified", route="probe",
                      counterexample=failed, note=note, meta=meta)
     if proof.status == "disproven":
-        if route != "probe":
+        unrun = (proof.meta or {}).get("mathema.not_reproduced")
+        if route != "probe" and not unrun:
             meta["mathema.corroboration"] = "reproduced"
+        if unrun:
+            note = f"{note}; uncorroborated: {unrun}"  # :draft
         return Probe(cj.name, ctx.statement, "falsified",
                      route="probe" if route == "probe" else "derive:brute_force",
                      sketch=None if route == "probe" else proof.sketch,
