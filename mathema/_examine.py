@@ -946,100 +946,16 @@ _WRAP_UNLESS_COPIED = ("numpy.array", "numpy.meshgrid", "pandas.array",
                        "pandas.DataFrame", "pandas.Series", "pandas.Index")
 
 
-def _documented_signature(obj) -> "inspect.Signature | None":
-    """The signature a numpy callable implemented in C states on the
-    first line of its documentation (`array(object, dtype=None, *,
-    ...)`, `a.sum(axis=None, dtype=None, out=None, ...)`), where Python
-    reads none from the callable itself: its parameters' names and
-    kinds, a method's receiver first as `self`. None for any other
-    callable, or for a first line that is not its own call."""
-    owner = getattr(obj, "__objclass__", obj)
-    if not (getattr(owner, "__module__", None) or "").startswith("numpy"):
-        return None
-    name, doc = getattr(obj, "__name__", None), getattr(obj, "__doc__", None)
-    if not isinstance(name, str) or not isinstance(doc, str):
-        return None
-    text = doc.lstrip()
-    receiver = owner is not obj
-    if not text.startswith(f"a.{name}(" if receiver else f"{name}("):
-        return None
-    inner, depth = "", 0
-    for ch in text[text.index("(") + 1:]:
-        if ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            if depth == 0:
-                break
-            depth -= 1
-        inner += ch
-    else:
-        return None
-    P = inspect.Parameter
-    params = [P("self", P.POSITIONAL_ONLY)] if receiver else []
-    if inner.lstrip().startswith("["):
-        # optional parameters written in brackets, `[dtype][, type]`
-        if re.fullmatch(r"(\s*\[\s*,?\s*\w+\s*\])+\s*", inner) is None:
-            return None
-        return inspect.Signature(params + [
-            P(word, P.POSITIONAL_OR_KEYWORD)
-            for word in re.findall(r"\[\s*,?\s*(\w+)", inner)])
-    pieces, depth, current = [], 0, ""
-    for ch in inner:
-        if ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            depth -= 1
-        if ch == "," and depth == 0:
-            pieces.append(current.strip())
-            current = ""
-        else:
-            current += ch
-    if current.strip():
-        pieces.append(current.strip())
-    kind = P.POSITIONAL_OR_KEYWORD
-    for piece in pieces:
-        if piece == "/":
-            params = [p.replace(kind=P.POSITIONAL_ONLY) for p in params]
-            continue
-        if piece == "*":
-            kind = P.KEYWORD_ONLY
-            continue
-        stars = len(piece) - len(piece.lstrip("*"))
-        word = piece.lstrip("*").split("=", 1)[0].strip()
-        if not word.isidentifier() or stars > 2:
-            return None
-        if stars == 1:
-            params.append(P(word, P.VAR_POSITIONAL))
-            kind = P.KEYWORD_ONLY
-        elif stars == 2:
-            params.append(P(word, P.VAR_KEYWORD))
-        else:
-            params.append(P(word, kind))
-    try:
-        return inspect.Signature(params)
-    except ValueError:
-        return None
-
-
-def _signature_of(obj) -> "inspect.Signature | None":
-    """`inspect.signature(obj)`, else the signature its documentation
-    states (`_documented_signature`), else None."""
-    try:
-        return inspect.signature(obj)
-    except (TypeError, ValueError):
-        return _documented_signature(obj)
-
-
 def _param_position(obj, name: str) -> "int | None":
     """The position of a callable's parameter `name`, when it can be
     passed by position, else None, also for a callable whose attribute
     reads may run code (`_reads_run_code`)."""
     if _reads_run_code(obj):
         return None
-    sig = _signature_of(obj)
-    if sig is None:
+    try:
+        params = list(inspect.signature(obj).parameters.values())
+    except (TypeError, ValueError):
         return None
-    params = list(sig.parameters.values())
     for at, param in enumerate(params):
         if param.name == name:
             return at if param.kind in (
@@ -4258,7 +4174,9 @@ class _Examiner:
             found = getattr(cls, method, None)
             if found is None:
                 continue
-            if _signature_of(found) is None:
+            try:
+                inspect.signature(found)
+            except (TypeError, ValueError):
                 if node.args:
                     self.effects.add(Site("unknown", f"{self.name} calls "
                                           f"{self._shown(node.func)}, whose "
