@@ -1,22 +1,22 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """A sweep that tries every point of a finite domain decides each point
-with no exact reading by its float64 computation, against a tolerance.
-For `==`, the orderings and `!=` with no declared tolerance it is
-float64's own precision at the point. For `~=` it is ε (the declared
-tolerance, else 1e-9) plus that precision, and a declared tolerance on
-any other relation is read the same way, on the computation line only.
-Every point within its tolerance proves the claim on
-`derive:brute_force:within_float64`, naming the tolerance used. A
-point of a claim with no `~=` and no declared tolerance that misses by
-more than float64's precision leaves the claim unknown, even inside
-mathema's default computation allowance: the result names the largest
-miss and its point, and offers `~=` with an ε that covers it. Where a
-point has an exact reading, that reading decides it before a float
-failure the rounding of the float run explains can falsify it. A claim
-resting on a premise proven within float64 is capped there, and one
-resting on a premise that holds holds. Sampling proves nothing: a claim
-the probe decides is never proven.
+with no exact reading by its float64 computation. For `==`, the
+orderings and `!=` with no tolerance, the claim is proven on
+`derive:brute_force:within_float64` only where the float64 result lands
+on the relation exactly at every such point; any miss leaves it
+unknown, the result naming the largest miss and its point and offering
+`~=` with an ε that covers it. For `~=`, and for a tolerance a claim
+declares on any other relation (read on the computation line only), a
+gap within ε proves it, naming ε; a gap past ε by no more than
+float64's precision there is unknown, asking for a larger ε; a gap past
+both falsifies it only where a run of the call in a fresh child process
+reproduces that gap, and is unknown otherwise. Where a point has an
+exact reading, that reading decides it before a float failure the
+rounding of the float run explains can falsify it. A claim resting on a
+premise proven within float64 is capped there, and one resting on a
+premise that holds holds. Sampling proves nothing: a claim the probe
+decides is never proven.
 
 Each body runs a `while` loop so derive cannot read it, and all but
 the exact ones read their factor from a module constant, which has no
@@ -34,6 +34,9 @@ TENTH = 0.1
 OFF_TENTH = 0.1 * (1 + 1e-11)
 #: one, read from outside the body
 ONE = 1.0
+#: an offset of 5e-9 read from outside the body: past the default ε
+#: and float64's precision, inside the default computation allowance
+NUDGE = 5e-9
 
 
 def _spin():
@@ -72,6 +75,11 @@ def cancelled(x: float) -> float:
     return (x + 1e16) - 1e16
 
 
+def nudged(x: float) -> float:
+    _spin()
+    return x + NUDGE
+
+
 def _row(fn, text, **kw):
     (row,) = check_conjectures(fn, [claim(text, **kw)])
     return row
@@ -81,14 +89,23 @@ def _tolerance(row) -> dict:
     return (row.meta or {}).get("mathema.sweep_precision", {}).get("tolerance") or {}
 
 
-def test_a_miss_within_float64s_precision_is_proven_naming_the_tolerance():
-    row = _row(tenth, "for x in {1, 3}, f(x) == x / 10")
+def test_a_float64_result_landing_exactly_is_proven_naming_no_tolerance():
+    # 1 * 0.1 and 2 * 0.1 land on the floats nearest 1/10 and 2/10
+    row = _row(tenth, "for x in {1, 2}, f(x) == x / 10")
     assert row.verdict == "proven", (row.verdict, row.route, row.note)
     assert row.route == "derive:brute_force:within_float64", row.route
     used = _tolerance(row)
-    assert used.get("source") == "float64 precision", row.meta
-    assert 0 < used.get("value", 0) < 1e-15, used
-    assert "tolerance" in row.note and "float64's precision" in row.note, row.note
+    assert used.get("source") == "none", row.meta
+    assert used.get("value") == 0.0, used
+    assert "the tolerance used is none" in row.note, row.note
+
+
+def test_a_one_ulp_miss_is_unknown_and_says_the_default_epsilon_covers_it():
+    # 3 * 0.1 is 0.30000000000000004, one ulp from the float nearest 3/10
+    row = _row(tenth, "for x in {1, 3}, f(x) == x / 10")
+    assert row.verdict == "unknown", (row.verdict, row.route, row.note)
+    assert row.meta["mathema.sweep_precision"]["at"] == "x = 3", row.meta
+    assert "~= with ε = 1e-9, the default" in row.note, row.note
 
 
 @pytest.mark.parametrize("text", [
@@ -160,10 +177,42 @@ def test_an_exact_reading_decides_before_a_float_rounding_falsifies(text, tolera
     assert row.route == "derive:brute_force", row.route
 
 
-def test_a_float_failure_rounding_cannot_explain_still_falsifies():
+def test_a_float_failure_rounding_cannot_explain_falsifies_once_reproduced():
     row = _row(cancelled, "for x in {1, 3}, f(x) == x")
     assert row.verdict == "falsified", (row.verdict, row.route, row.note)
     assert row.counterexample and "x = 1" in row.counterexample, row.counterexample
+    assert row.meta.get("mathema.reproduced_in") == "a child process", row.meta
+
+
+def test_approx_past_epsilon_within_rounding_is_unknown_asking_for_a_larger_one():
+    # at x = 3 the gap is 5.55e-17, past ε = 5e-17 by less than float64's
+    # precision there
+    row = _row(tenth, "for x in {1, 3, 7}, f(x) ~= x / 10", tolerance=5e-17)
+    assert row.verdict == "unknown", (row.verdict, row.route, row.note)
+    assert "raise ε to cover it" in row.note, row.note
+
+
+def test_approx_past_epsilon_and_rounding_falsifies_once_reproduced():
+    # a gap of 5e-9, past the default ε and float64's precision, inside
+    # the default computation allowance
+    row = _row(nudged, "for x in {1, 2}, f(x) ~= x")
+    assert row.verdict == "falsified", (row.verdict, row.route, row.note)
+    assert row.meta.get("mathema.reproduced_in") == "a child process", row.meta
+
+
+@pytest.mark.parametrize("text", [
+    "for x in {1, 2}, f(x) ~= x",
+    "for x in {1, 3}, f(x) == x",
+], ids=["approx", "equality"])
+def test_a_float_gap_no_child_process_can_reproduce_is_unknown(text):
+    offset = NUDGE if "~=" in text else None
+
+    def unimportable(x: float) -> float:
+        _spin()
+        return x + offset if offset is not None else (x + 1e16) - 1e16
+    row = _row(unimportable, text)
+    assert row.verdict == "unknown", (row.verdict, row.route, row.note)
+    assert "child process" in row.note, row.note
 
 
 def _rest_on(verdict, route):
