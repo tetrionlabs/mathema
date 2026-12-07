@@ -15,10 +15,15 @@ effect family or once per call site.
   answer tuples that can occur together. Questions are joined into a
   group when an implication rule links them, and a group's allowed
   tuples are those every rule over its questions allows;
-- the gates: the kind of each parameter gates the questions that exist
-  only under a kind (`KIND_QUESTIONS`, and `SOLO_KIND_QUESTIONS` for a
-  function of one parameter), and the opening Effects question gates
-  the effect families and determinism (`EFFECT_QUESTIONS`).
+- the gates. The kind of each parameter gates the questions that
+  exist only under a kind (`KIND_QUESTIONS`, and `SOLO_KIND_QUESTIONS`
+  for a function of one parameter); the kind of the result gates the
+  bounds (`RESULT_KIND_QUESTIONS`); the opening Effects question gates
+  the effect families and determinism (`EFFECT_QUESTIONS`). A question
+  that exists only under a pair of answers, the kind of a parameter and
+  the kind of the result (`PAIR_QUESTIONS`: form, size), sits under a
+  joint gate over both parents, weighted by the product of their
+  posteriors. `rollup` gives the figure of the whole.
 
 Two sets of rules decide the groups. `CHARACTER_RULES` and
 `EFFECT_RULES` hold within one aspect and always apply. The
@@ -26,8 +31,9 @@ implication table passed to `pose` holds the rules across aspects; it
 may be empty, and `RESULTS7_IMPLICATIONS` is the table measured on the
 example functions. A rule that links a parameter's questions with the
 function's own questions is applied to a function of one parameter
-only; with more parameters those questions stay apart and the result
-says so in its notes.
+only, and a rule that ties a per-region question to a whole-function
+one only when the function is posed as one region. Each rule not
+applied is named in the result's notes with the reason.
 """
 from __future__ import annotations
 
@@ -35,11 +41,13 @@ import ast
 import builtins
 import inspect
 import itertools
+import math
 import textwrap
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from mathema._clarity_bits._types import Gate, Group, Question, Rules
+from mathema._clarity_bits._measure import gated_rollup, total
+from mathema._clarity_bits._types import Figure, Gate, Group, Question, Rules
 
 VERSION = "draft-1"
 """The version of the question list and of the posing rules."""
@@ -183,13 +191,13 @@ EFFECT_FAMILIES = ("state", "env", "files", "net", "proc", "code", "msg")
 each."""
 
 KIND_QUESTIONS: Mapping[str, tuple[str, ...]] = {
-    "number": ("domain.missing", "mapping.form", "character.direction",
+    "number": ("domain.missing", "character.direction",
                "character.curvature", "character.mirrored",
                "execution.representable"),
-    "text": ("domain.empty", "mapping.size"),
-    "sequence": ("domain.missing", "domain.empty", "mapping.size",
+    "text": ("domain.empty",),
+    "sequence": ("domain.missing", "domain.empty",
                  "character.list_order", "character.shift"),
-    "mapping": ("domain.empty", "mapping.size"),
+    "mapping": ("domain.empty",),
     "other": (),
 }
 """The per-parameter questions posed under each kind of the parameter."""
@@ -208,10 +216,28 @@ UNGATED_PARAMETER_QUESTIONS = ("domain.kind", "domain.absent")
 """The per-parameter questions posed whatever the parameter's kind."""
 
 FUNCTION_QUESTIONS = ("domain.refuses", "mapping.result_kind",
-                      "mapping.bounded_below", "mapping.bounded_above",
                       "mapping.no_value", "mapping.pieces",
                       "execution.accurate")
-"""The questions posed once for every function."""
+"""The questions posed once for every function whatever any kind."""
+
+RESULT_KIND_QUESTIONS: Mapping[str, tuple[str, ...]] = {
+    "number": ("mapping.bounded_below", "mapping.bounded_above"),
+    "text": (),
+    "sequence": (),
+    "mapping": (),
+    "other": (),
+}
+"""The function questions posed under each kind of the result."""
+
+_SIZED = ("text", "sequence", "mapping")
+
+PAIR_QUESTIONS: Mapping[tuple[str, str], tuple[str, ...]] = {
+    ("number", "number"): ("mapping.form",),
+    **{(k, r): ("mapping.size",) for k in _SIZED for r in _SIZED},
+}
+"""The per-parameter questions posed under a pair of answers, the kind
+of the parameter and the kind of the result; a pair not listed poses
+none."""
 
 MANY_PARAMETER_QUESTIONS = ("character.order", "character.scaling")
 """The questions posed once for a function of two or more parameters."""
@@ -257,7 +283,6 @@ _SHORT = {"F": "mapping.form", "P": "mapping.pieces",
           "D": "character.direction", "C": "character.curvature",
           "M": "character.mirrored", "I": "character.applied_twice",
           "BB": "mapping.bounded_below", "BA": "mapping.bounded_above",
-          "RK": "mapping.result_kind", "NV": "mapping.no_value",
           "MI": "domain.missing", "RF": "domain.refuses"}
 
 
@@ -372,11 +397,6 @@ RESULTS7_IMPLICATIONS: tuple[Implication, ...] = (
              or (_a(a, "BB"), _a(a, "BA")) == ("no", "no"))
          and (_a(a, "M") != "even" or _a(a, "BB") != _a(a, "BA")),
          solo=True),
-    _imp("R14", "RK NV",
-         "kind of result text, sequence or mapping: the result is never "
-         "no value",
-         lambda a: _a(a, "RK") not in ("text", "sequence", "mapping")
-         or _a(a, "NV") == "no"),
     _imp("R15", "MI RF",
          "missing policy raises: the function refuses some input of its "
          "declared kind",
@@ -385,7 +405,8 @@ RESULTS7_IMPLICATIONS: tuple[Implication, ...] = (
 )
 """The implications across questions measured on the example
 functions, stated on the whole real line. No rule here links the
-questions of two parameters."""
+questions of two parameters, and none ties the kind of the result to
+whether it can be no value."""
 
 
 def allowed_tuples(stems: Sequence[str],
@@ -411,15 +432,38 @@ def allowed_tuples(stems: Sequence[str],
 
 
 @dataclass(frozen=True)
+class JointGate:
+    """The groups posed only under a combination of answers of several
+    parents.
+
+    `children_by_answer` pairs one answer per parent, in `parents`
+    order, with the ids of the groups posed under that combination. The
+    parents' posteriors are independent, so a combination weighs the
+    product of each parent's posterior at its answer.
+    """
+
+    parents: tuple[str, ...]
+    children_by_answer: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]
+
+    def children(self, answers: Sequence[str]) -> tuple[str, ...]:
+        """The ids of the groups posed under one answer per parent."""
+        for a, ids in self.children_by_answer:
+            if a == tuple(answers):
+                return ids
+        return ()
+
+
+@dataclass(frozen=True)
 class Posed:
     """The questions posed for one function.
 
-    `top` holds the ids of the groups posed whatever any gate's parent
-    answers, the gate parents among them; every other group is posed
-    only under the answers of a gate that list it. `stem_of` maps each
+    `top` holds the ids of the groups posed whatever any parent
+    answers, the parents among them. A group in `gates` is posed only
+    under one answer of one parent, and a group in `joint_gates` only
+    under a combination of answers of several. `stem_of` maps each
     question id to its type's stem. `source_read` is False when the
-    source could not be read, so that only what the signature allows
-    is posed; `notes` say what was left out and why.
+    source could not be read, so that only what the signature allows is
+    posed; `notes` say what was left out and why.
     """
 
     version: str
@@ -428,6 +472,7 @@ class Posed:
     questions: tuple[Question, ...]
     groups: tuple[Group, ...]
     gates: tuple[Gate, ...]
+    joint_gates: tuple[JointGate, ...]
     top: tuple[str, ...]
     stem_of: tuple[tuple[str, str], ...]
     source_read: bool
@@ -447,20 +492,57 @@ class Posed:
                 return g
         raise KeyError(group_id)
 
+    def posed_under(self, assignment: Mapping[str, str]) -> tuple[str, ...]:
+        """The ids of the groups posed under answers to some parents:
+        the top groups, the children of every gate whose parent is
+        assigned, and of every joint gate whose parents all are."""
+        out = list(self.top)
+        for g in self.gates:
+            if g.parent in assignment:
+                out += g.children((assignment[g.parent],))
+        for jg in self.joint_gates:
+            if all(q in assignment for q in jg.parents):
+                out += jg.children([assignment[q] for q in jg.parents])
+        return tuple(out)
+
     def group_of(self, question_id: str,
-                 under: tuple[str, str] | None = None) -> Group:
-        """The group holding a question: at the top, or with `under` a
-        (gate parent id, answer) pair, among that answer's children."""
-        if under is None:
-            ids: Iterable[str] = self.top
-        else:
-            gate = next(g for g in self.gates if g.parent == under[0])
-            ids = gate.children((under[1],))
-        for gid in ids:
+                 under: Mapping[str, str] | None = None) -> Group:
+        """The group holding a question among those posed under the
+        answers `under` gives to some parents."""
+        for gid in self.posed_under(under or {}):
             g = self.group(gid)
             if question_id in g.question_ids:
                 return g
         raise KeyError(question_id)
+
+
+def rollup(posed: Posed, posteriors: Mapping[str, Sequence[float]],
+           figures: Mapping[str, Figure]) -> Figure:
+    """The figure of a posed function.
+
+    `posteriors` gives P(k | E) for each parent over its answers, and
+    `figures` the figure of every other group by id. The top groups
+    add their figures; each gate adds its gated roll-up,
+
+        log2 |A(K)| + sum_k P(k) posed(C_k),  H(P(K)) + sum_k P(k) open(C_k),
+
+    and each joint gate over parents K1, ..., Km adds
+    sum P(k1) ... P(km) figure(C_(k1, ..., km)), the parents' own bits
+    being counted once, in their gates.
+    """
+    parents = {g.parent for g in posed.gates}
+    whole = total(figures[g] for g in posed.top if g not in parents)
+    for gate in posed.gates:
+        parent = posed.group(gate.parent)
+        kids = [total(figures[c] for c in gate.children(a))
+                for a in parent.allowed]
+        whole = whole + gated_rollup(posteriors[gate.parent], kids)
+    for jg in posed.joint_gates:
+        for answers, ids in jg.children_by_answer:
+            w = math.prod(posteriors[q][posed.group(q).index((a,))]
+                          for q, a in zip(jg.parents, answers))
+            whole = whole + total(figures[c] for c in ids).scaled(w)
+    return whole
 
 
 # Reading the function
@@ -593,6 +675,10 @@ def _calls(fn: Callable[..., object], node: ast.AST) -> _Calls:
 # Posing
 
 
+RESULT = "mapping.result_kind"
+OPENING = "effects.opening"
+
+
 def _question(stem: str, where: str | None = None) -> Question:
     t = TYPES[stem]
     return Question(_qid(stem, where), t.aspect, t.scope, t.answers)
@@ -616,10 +702,33 @@ def _slots(stems: Iterable[str], where: str | None) -> list[_Slot]:
     return out
 
 
+def _type_of(stem: str) -> QuestionType:
+    if stem.startswith("effects.kind."):
+        return TYPES["effects.kind"]
+    return TYPES[stem]
+
+
+def _mixes_parameters(rule: Implication) -> bool:
+    return len({_type_of(s).per == PARAMETER for s in rule.roles}) > 1
+
+
+def _mixes_scopes(rule: Implication) -> bool:
+    return len({_type_of(s).scope for s in rule.roles}) > 1
+
+
+@dataclass(frozen=True)
+class _Context:
+    solo: bool
+    single_region: bool
+
+
 def _binding(rule: Implication, slots: Sequence[_Slot],
-             solo: bool, per_parameter: frozenset[str]
-             ) -> list[int] | None:
-    if rule.solo and not solo:
+             ctx: _Context) -> list[int] | None:
+    if rule.solo and not ctx.solo:
+        return None
+    if _mixes_parameters(rule) and not ctx.solo:
+        return None
+    if _mixes_scopes(rule) and not ctx.single_region:
         return None
     at = []
     for role in rule.roles:
@@ -627,16 +736,12 @@ def _binding(rule: Implication, slots: Sequence[_Slot],
         if len(hits) != 1:
             return None
         at.append(hits[0])
-    mixed = {r in per_parameter for r in rule.roles}
-    if len(mixed) > 1 and not solo:
-        return None
     return at
 
 
 def _components(slots: Sequence[_Slot], rules: Sequence[Implication],
-                solo: bool) -> list[tuple[list[int], list[Implication]]]:
-    per_parameter = frozenset(t.stem for t in QUESTION_TYPES
-                              if t.per == PARAMETER)
+                ctx: _Context
+                ) -> list[tuple[list[int], list[Implication]]]:
     parent = list(range(len(slots)))
 
     def find(i: int) -> int:
@@ -647,7 +752,7 @@ def _components(slots: Sequence[_Slot], rules: Sequence[Implication],
 
     used: list[tuple[Implication, list[int]]] = []
     for rule in rules:
-        at = _binding(rule, slots, solo, per_parameter)
+        at = _binding(rule, slots, ctx)
         if at is None:
             continue
         used.append((rule, at))
@@ -678,24 +783,43 @@ def _group(slots: Sequence[_Slot], members: Sequence[int],
 
 def _order(slots: list[_Slot]) -> list[_Slot]:
     rank = {t.stem: i for i, t in enumerate(QUESTION_TYPES)}
+    return sorted(slots, key=lambda s: rank[_type_of(s.stem).stem])
 
-    def key(s: _Slot) -> int:
-        if s.stem.startswith("effects.kind."):
-            return rank["effects.kind"]
-        return rank[s.stem]
 
-    return sorted(slots, key=key)
+@dataclass
+class _Cond:
+    """A question posed under some combinations of answers of its
+    parents."""
+
+    slot: _Slot
+    parents: tuple[str, ...]
+    combos: set[tuple[str, ...]]
+
+
+def _not_applied(rule: Implication, ctx: _Context, n: int) -> str:
+    if rule.solo and not ctx.solo:
+        return "holds for a function of one parameter only"
+    if _mixes_parameters(rule) and not ctx.solo:
+        return (f"links a parameter's questions with the function's "
+                f"own, and the function has {n} parameters")
+    if _mixes_scopes(rule) and not ctx.single_region:
+        return ("ties a per-region question to a whole-function one, "
+                "and the function is not posed as one region")
+    return "its questions are never posed together"
 
 
 def pose(fn: Callable[..., object],
-         implications: Sequence[Implication] = ()) -> Posed:
+         implications: Sequence[Implication] = (),
+         single_region: bool = True) -> Posed:
     """The questions, groups and gates of `fn`, from its signature and
     source alone; `fn` is never called.
 
     `implications` is the table of rules across aspects (empty by
     default; `RESULTS7_IMPLICATIONS` is the measured table). The rules
-    within an aspect always apply. Annotations do not change what is
-    posed: a declared kind is evidence about the kind question.
+    within an aspect always apply. `single_region` says the function is
+    posed as one region; when False, a rule tying a per-region question
+    to a whole-function one is not applied. Annotations do not change
+    what is posed: a declared kind is evidence about the kind question.
     """
     notes: list[str] = []
     name = getattr(fn, "__qualname__", None) or repr(fn)
@@ -712,7 +836,8 @@ def pose(fn: Callable[..., object],
     if variadic:
         notes.append("variadic parameters not posed: "
                      + ", ".join(variadic))
-    solo = len(params) == 1 and not variadic
+    ctx = _Context(solo=len(params) == 1 and not variadic,
+                   single_region=single_region)
 
     node = _function_node(fn)
     source_read = node is not None
@@ -722,87 +847,202 @@ def pose(fn: Callable[..., object],
                      "not posed")
 
     rules = list(CHARACTER_RULES) + list(EFFECT_RULES) + list(implications)
-    per_parameter = frozenset(t.stem for t in QUESTION_TYPES
-                              if t.per == PARAMETER)
-    if not solo and params:
+    if not ctx.solo and params:
         apart = sorted({r.id for r in implications
-                        if len({s in per_parameter for s in r.roles}) > 1})
+                        if _mixes_parameters(r)})
         if apart:
             notes.append("rules linking a parameter's questions with the "
                          "function's apply to one parameter only, not "
                          "applied: " + ", ".join(apart))
 
-    # The pool of questions posed whatever any gate answers.
+    # The questions posed whatever any parent answers, the parents
+    # among them.
     pool: list[_Slot] = []
     for p in params:
         pool += _slots(UNGATED_PARAMETER_QUESTIONS, p)
     pool += _slots(FUNCTION_QUESTIONS, None)
     if len(params) >= 2:
         pool += _slots(MANY_PARAMETER_QUESTIONS, None)
-    pool += _slots(("effects.opening",), None)
+    pool += _slots((OPENING,), None)
     if calls.recursive:
         pool += _slots(("execution.recursion_ends",), None)
     pool += [_Slot(_question("dependencies.seam", s), "dependencies.seam")
              for s in calls.seams]
-    parents = {_qid("domain.kind", p) for p in params} | {"effects.opening"}
+    kind_of = {p: _qid("domain.kind", p) for p in params}
+    parent_ids = [kind_of[p] for p in params] + [RESULT, OPENING]
+    answers_of = {q: KINDS for q in parent_ids}
+    answers_of[OPENING] = TYPES[OPENING].answers
+    free = [s for s in pool if s.question.id not in parent_ids]
 
-    def branch(p: str, kind: str) -> list[_Slot]:
-        stems = KIND_QUESTIONS[kind] + (SOLO_KIND_QUESTIONS[kind]
-                                        if solo else ())
-        return _slots(stems, p)
+    # The questions posed under answers of parents, by block: one block
+    # per parameter, one for the kind of result, one for effects.
+    conds: dict[str, _Cond] = {}
+    block_of: dict[str, str] = {}
 
-    # With one parameter, the pool questions a rule links to a gated
-    # question move under the gate, posed in every branch.
-    pulled: set[str] = set()
-    if solo:
-        for kind in KINDS:
-            mine = branch(params[0], kind)
-            cand = mine + [s for s in pool
-                           if s.question.id not in parents]
-            for members, _ in _components(cand, rules, solo):
-                if any(i < len(mine) for i in members):
-                    pulled |= {cand[i].question.id for i in members
-                               if i >= len(mine)}
+    def cond(slots: list[_Slot], parents: tuple[str, ...],
+             combo: tuple[str, ...], block: str) -> None:
+        for s in slots:
+            c = conds.setdefault(s.question.id, _Cond(s, parents, set()))
+            if c.parents != parents:
+                raise AssertionError(f"{s.question.id!r} is posed under "
+                                     f"two sets of parents")
+            c.combos.add(combo)
+            block_of[s.question.id] = block
+
+    for p in params:
+        for k in KINDS:
+            stems = KIND_QUESTIONS[k] + (SOLO_KIND_QUESTIONS[k]
+                                         if ctx.solo else ())
+            cond(_slots(stems, p), (kind_of[p],), (k,), p)
+        for (k, r), stems in PAIR_QUESTIONS.items():
+            cond(_slots(stems, p), (kind_of[p], RESULT), (k, r), p)
+    for r in KINDS:
+        cond(_slots(RESULT_KIND_QUESTIONS[r], None), (RESULT,), (r,),
+             RESULT)
+    for a, stems in EFFECT_QUESTIONS.items():
+        cond(_slots(stems, None), (OPENING,), (a,), OPENING)
+    block_keys = list(params) + [RESULT, OPENING]
+
+    def members(block: str) -> list[_Slot]:
+        return [c.slot for q, c in conds.items() if block_of[q] == block]
+
+    # Blocks a rule links are posed together, and a free question a rule
+    # links to a block's question moves into that block.
+    root = {b: b for b in block_keys}
+
+    def find(b: str) -> str:
+        while root[b] != b:
+            b = root[b]
+        return b
+
+    pulled: dict[str, str] = {}
+    candidates = [members(p) + members(RESULT) for p in params]
+    candidates.append(members(RESULT) + members(OPENING))
+    for cand in candidates:
+        slots = cand + free
+        for idx, _ in _components(slots, rules, ctx):
+            touched = sorted({block_of[slots[i].question.id] for i in idx
+                              if i < len(cand)}, key=block_keys.index)
+            for b in touched[1:]:
+                root[find(b)] = find(touched[0])
+            if touched:
+                for i in idx:
+                    if i >= len(cand):
+                        pulled.setdefault(slots[i].question.id, touched[0])
+    by_root: dict[str, list[str]] = {}
+    for q, b in pulled.items():
+        by_root.setdefault(find(b), []).append(q)
+    if sum(len(v) for v in by_root.values()) != len(pulled):
+        raise AssertionError("a free question moves into two blocks")
 
     groups: dict[str, Group] = {}
+    applied: set[str] = set()
 
     def add(slots: list[_Slot]) -> tuple[str, ...]:
         slots = _order(slots)
         ids = []
-        for members, mine in _components(slots, rules, solo):
-            g = _group(slots, members, mine)
+        for idx, mine in _components(slots, rules, ctx):
+            applied.update(r.id for r in mine)
+            g = _group(slots, idx, mine)
             if g.id in groups and groups[g.id] != g:
                 raise AssertionError(f"two groups named {g.id!r}")
             groups[g.id] = g
             ids.append(g.id)
         return tuple(ids)
 
-    top = add([s for s in pool if s.question.id not in pulled])
-    moved = [s for s in pool if s.question.id in pulled]
+    top = list(add([s for s in pool
+                    if s.question.id not in pulled]))
+    single: dict[tuple[str, str], list[str]] = {}
+    joint: dict[tuple[str, ...], dict[tuple[str, ...], list[str]]] = {}
+    for b in dict.fromkeys(find(k) for k in block_keys):
+        mine = [c for q, c in conds.items() if find(block_of[q]) == b]
+        moved = [s for s in free if s.question.id in by_root.get(b, [])]
+        if not mine:
+            continue
+        bparents = [q for q in parent_ids
+                    if any(q in c.parents for c in mine)]
+        combos = list(itertools.product(*(answers_of[q]
+                                          for q in bparents)))
+        present: dict[tuple[str, ...], tuple[str, ...]] = {}
+        for combo in combos:
+            at = dict(zip(bparents, combo))
+            here = [c.slot for c in mine
+                    if tuple(at[q] for q in c.parents) in c.combos]
+            present[combo] = add(here + moved)
+        _place(bparents, combos, present, top, single, joint)
+
     gates = []
-    for p in params:
-        children = {(k,): add(branch(p, k) + moved) for k in KINDS}
-        gates.append(Gate.of(_qid("domain.kind", p), children))
-    gates.append(Gate.of("effects.opening", {
-        (a,): add(_slots(stems, None))
-        for a, stems in EFFECT_QUESTIONS.items()}))
-    for gid in parents:
-        g = groups[gid]
-        if g.question_ids != (gid,):
-            raise AssertionError(f"gate parent {gid!r} is tied to "
-                                 f"another question")
+    for q in parent_ids:
+        if q not in groups or groups[q].question_ids != (q,):
+            raise AssertionError(f"parent {q!r} is not a question alone")
+        gates.append(Gate.of(q, {(a,): tuple(single.get((q, a), ()))
+                                 for a in answers_of[q]}))
+    joint_gates = tuple(
+        JointGate(ps, tuple((a, tuple(by.get(a, ()))) for a in
+                            itertools.product(*(answers_of[q]
+                                                for q in ps))))
+        for ps, by in joint.items())
+
+    for r in rules:
+        if r.id not in applied:
+            notes.append(f"{r.id} not applied: "
+                         f"{_not_applied(r, ctx, len(params))}")
 
     questions: dict[str, Question] = {}
     stem_of: dict[str, str] = {}
-    every = pool + [s for p in params for k in KINDS for s in branch(p, k)] \
-        + [s for stems in EFFECT_QUESTIONS.values()
-           for s in _slots(stems, None)]
-    for s in every:
+    for s in pool + [c.slot for c in conds.values()]:
         questions.setdefault(s.question.id, s.question)
         stem_of.setdefault(s.question.id, s.stem)
     return Posed(
         version=VERSION, function=function, parameters=tuple(params),
         questions=tuple(questions.values()),
-        groups=tuple(groups.values()), gates=tuple(gates), top=top,
+        groups=tuple(groups.values()), gates=tuple(gates),
+        joint_gates=joint_gates, top=tuple(top),
         stem_of=tuple(stem_of.items()), source_read=source_read,
         notes=tuple(notes))
+
+
+def _place(parents: Sequence[str], combos: Sequence[tuple[str, ...]],
+           present: Mapping[tuple[str, ...], tuple[str, ...]],
+           top: list[str], single: dict[tuple[str, str], list[str]],
+           joint: dict[tuple[str, ...], dict[tuple[str, ...], list[str]]]
+           ) -> None:
+    """Places each group posed under a combination of the parents'
+    answers under the fewest parents whose answers alone decide whether
+    it is posed: at the top, under answers of one parent, or under
+    combinations of several. Each group is placed under one set of
+    parents, so every combination poses exactly the groups found under
+    it, each once."""
+    where: dict[str, set[tuple[str, ...]]] = {}
+    for combo, ids in present.items():
+        for g in ids:
+            where.setdefault(g, set()).add(combo)
+    subsets = [s for n in range(len(parents) + 1)
+               for s in itertools.combinations(range(len(parents)), n)]
+    placed: dict[tuple[tuple[int, ...], tuple[str, ...]], list[str]] = {}
+    for combo in combos:
+        for g in present[combo]:
+            for s in subsets:
+                keys = {tuple(c[i] for i in s) for c in where[g]}
+                if all((c in where[g]) == (tuple(c[i] for i in s) in keys)
+                       for c in combos):
+                    ids = placed.setdefault(
+                        (s, tuple(combo[i] for i in s)), [])
+                    if g not in ids:
+                        ids.append(g)
+                    break
+    for combo in combos:
+        got = [g for s in subsets
+               for g in placed.get((s, tuple(combo[i] for i in s)), [])]
+        if sorted(got) != sorted(present[combo]):
+            raise AssertionError("groups cannot be placed under the "
+                                 "parents without repeating one")
+    for (s, key), ids in placed.items():
+        if not s:
+            top += [g for g in ids if g not in top]
+        elif len(s) == 1:
+            have = single.setdefault((parents[s[0]], key[0]), [])
+            have += [g for g in ids if g not in have]
+        else:
+            ps = tuple(parents[i] for i in s)
+            joint.setdefault(ps, {}).setdefault(key, []).extend(ids)
