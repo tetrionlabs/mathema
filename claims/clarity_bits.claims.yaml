@@ -1,0 +1,88 @@
+mathema._clarity_bits._measure.draws_factor:
+  claims:
+    - name: n_passing_draws_have_probability_one_over_n_plus_one
+      statement: 'for n in [0, 1000000] subset Z, f(n) == 1 / (n + 1)'
+mathema._clarity_bits._measure.holds_after_draws:
+  claims:
+    - name: a_missing_prior_is_refused
+      statement: 'missing(f, prior_holds) raises(ValueError)'
+    - name: holds_after_n_passes_is_n_plus_one_over_n_plus_two
+      statement: 'for n in [0, 1000000] subset Z, f(n) == (n + 1) / (n + 2)'
+    - name: holds_after_n_passes_with_prior_mass_p
+      statement: 'for n in [0, 10000] subset Z, prior_holds in [0, 1], f(n, prior_holds) ~= prior_holds*(n + 1) / (prior_holds*(n + 1) + 1 - prior_holds)'
+mathema._clarity_bits._measure.binary_entropy_bits:
+  claims:
+    - name: a_missing_p_is_refused
+      statement: 'missing(f, p) raises(ValueError)'
+    - name: two_answers_leave_at_most_one_bit_open
+      statement: 'for p in [0, 1], 0 <= f(p) <= 1'
+    - name: binary_entropy_is_symmetric
+      statement: 'for p in [0, 1], f(p) ~= f(1 - p)'
+mathema._clarity_bits._measure.entropy_bits:
+  claims:
+    - name: a_missing_entry_is_refused
+      statement: 'missing(f, p) raises(ValueError)'
+    - name: entropy_is_never_negative
+      statement: 'for p in [0, 1]^n, f(p) >= 0'
+mathema._clarity_bits._measure.declared_factor:
+  claims:
+    - name: a_missing_r_is_refused
+      statement: 'missing(f, r) raises(ValueError)'
+    - name: a_declaration_leaves_posterior_r_on_the_named_answer
+      statement: 'for size in [2, 1000] subset Z, r in [0.01, 0.99], f(size, r) / (f(size, r) + size - 1) ~= r'
+claims.clarity_bits_support.settled_share_after_draws:
+  claims:
+    - name: one_draw_settles_eight_percent
+      statement: '0.075 <= f(1) < 0.085'
+    - name: ten_draws_settle_fifty_nine_percent
+      statement: '0.585 <= f(10) < 0.595'
+    - name: a_hundred_draws_settle_ninety_two_percent
+      statement: '0.915 <= f(100) < 0.925'
+    - name: a_thousand_draws_settle_ninety_eight_point_nine_percent
+      statement: '0.9885 <= f(1000) < 0.9895'
+    - name: the_settled_share_lies_in_the_unit_interval
+      statement: 'for n in [0, 100000] subset Z, 0 <= f(n) <= 1'
+    - name: more_passing_draws_never_settle_less
+      statement: 'for n in [0, 100000] subset Z, f(n + 1) >= f(n)'
+claims.clarity_bits_support.declared_kind_share:
+  claims:
+    - name: a_declared_kind_settles_fourteen_percent
+      statement: '0.135 <= f() < 0.145'
+claims.clarity_bits_support.settled_from_one:
+  claims:
+    - name: a_missing_likelihood_is_refused
+      statement: 'missing(f, xs) raises(ValueError)'
+    - name: one_likelihood_settles_between_nothing_and_everything
+      statement: 'let posed = claims.clarity_bits_support.posed_of, for xs in [0.001, 1]^n, 0 <= f(xs) <= posed(xs) + 1e-12'
+claims.clarity_bits_support.settled_from_two:
+  claims:
+    - name: a_missing_likelihood_is_refused
+      statement: 'missing(f, xs) raises(ValueError)'
+    - name: a_missing_second_likelihood_is_refused
+      statement: 'missing(f, ys) raises(ValueError)'
+    - name: two_likelihoods_settle_between_nothing_and_everything
+      statement: 'let posed = claims.clarity_bits_support.posed_of_two, for xs in [0.001, 1]^n, ys in [0.001, 1]^n, 0 <= f(xs, ys) <= posed(xs, ys) + 1e-12'
+claims.clarity_bits_support.gated_settled:
+  claims:
+    - name: a_missing_parent_weight_is_refused
+      statement: 'missing(f, ps) raises(ValueError)'
+    - name: gated_settled_lies_between_nothing_and_posed
+      statement: 'let posed = claims.clarity_bits_support.gated_posed, for ps in [0.001, 1]^n, cp in [0, 10]^n, co in [0, 1]^n, -1e-12 <= f(ps, cp, co) <= posed(ps, cp, co) + 1e-12'
+claims.clarity_bits_support.settled_declared_then_draw:
+  claims:
+    - name: a_draw_against_a_declaration_lowers_settled
+      statement: 'let before = claims.clarity_bits_support.settled_declared, f() < before()'
+claims.clarity_bits_support.split_region_settled:
+  claims:
+    - name: a_missing_weight_is_refused
+      statement: 'missing(f, w) raises(ValueError)'
+    - name: a_missing_share_is_refused
+      statement: 'missing(f, s) raises(ValueError)'
+    - name: splitting_a_region_with_the_same_answers_changes_nothing
+      statement: 'let whole = claims.clarity_bits_support.one_region_settled, for w in [0, 1], s in [0, 1], n in [0, 1000] subset Z, f(w, s, n) ~= whole(w, n)'
+claims.clarity_bits_support.with_dead_region_settled:
+  claims:
+    - name: a_missing_weight_is_refused
+      statement: 'missing(f, w) raises(ValueError)'
+    - name: a_region_of_weight_zero_changes_nothing
+      statement: 'let whole = claims.clarity_bits_support.one_region_settled, for w in [0, 1], n in [0, 1000] subset Z, f(w, n) == whole(w, n)'
