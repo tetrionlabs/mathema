@@ -447,6 +447,35 @@ def test_a_stated_read_rules_out_nothing_outside():
     assert _opening_left(posed, r.evidence) == {"reads only", "writes"}
 
 
+_QUIET = {"line": "no side effects", "sites": [], "writes": []}
+
+
+def test_safe_deterministic_and_no_sites_prove_nothing_outside():
+    posed = pose(half)
+    rows = [Row("is_state_safe", "proven", "examine"),
+            Row("is_deterministic", "proven", "examine")]
+    r = read_effects(posed, _QUIET, rows=rows)
+    assert [e.kind for e in r.evidence] == [PROOF]
+    assert _opening_left(posed, r.evidence) == {"nothing outside"}
+
+
+def test_nothing_outside_needs_all_three_proven():
+    posed = pose(half)
+    for rows in ([Row("is_state_safe", "proven", "examine")],
+                 [Row("is_state_safe", "proven", "examine"),
+                  Row("is_deterministic", "holds", "probe", n=50)],
+                 [Row("is_state_safe", "unknown", "examine"),
+                  Row("is_deterministic", "proven", "examine")]):
+        assert read_effects(posed, _QUIET, rows=rows).evidence == ()
+    rows = [Row("is_state_safe", "proven", "examine"),
+            Row("is_deterministic", "proven", "examine")]
+    stated = {"line": "reads os.environ", "sites": ["reads os.environ"],
+              "writes": []}
+    assert _opening_left(posed, read_effects(posed, stated, rows=rows)
+                         .evidence) == {"reads only", "writes"}
+    assert read_effects(posed, None, rows=rows).evidence == ()
+
+
 def test_no_side_effects_stated_gives_nothing():
     posed = pose(half)
     for said in ({"line": "no side effects", "sites": [], "writes": []},
@@ -479,10 +508,10 @@ def _opening_posterior(name):
                     post))
 
 
-def test_pure_and_constant_reading_functions_are_not_told_apart():
+def test_pure_and_constant_reading_functions_settle_nothing_outside():
     for name in ("pure", "reads_constant"):
         assert _opening_posterior(name) == pytest.approx(
-            {"nothing outside": 0.5, "reads only": 0.5, "writes": 0.0})
+            {"nothing outside": 1.0, "reads only": 0.0, "writes": 0.0})
 
 
 def test_reading_the_environment_settles_reads_only():

@@ -497,15 +497,31 @@ OPENING = "effects.opening"
 
 
 def read_effects(posed: Posed, said: Mapping[str, object] | None,
-                 where: Location = Location()) -> Reading:
+                 where: Location = Location(),
+                 rows: Iterable[object] = ()) -> Reading:
     """The evidence the record's statement of a function's effects
     (`mathema.effects`: `line`, `sites`, `writes`) gives about the
-    opening Effects question. Nothing is run."""
+    opening Effects question, read with the function's `is_state_safe`
+    and `is_deterministic` rows. Nothing is run.
+
+    "Nothing outside" means the function writes nothing and reads
+    nothing that can differ between calls (a constant read counts as
+    nothing outside). A statement with no site, with `is_state_safe`
+    and `is_deterministic` both proven, is a proof of it.
+    """
     if not said or OPENING not in dict(posed.stem_of):
         return Reading()
     sites = [str(x) for x in (said.get("sites") or [])]
     writes = {str(x) for x in (said.get("writes") or [])}
     evidence: list[Evidence] = []
+    proven = {str(getattr(r, "name", "")) for r in rows
+              if _verdict(r) == "proven"}
+    if not sites and not writes \
+            and {"is_state_safe", "is_deterministic"} <= proven:
+        evidence += on_question(
+            posed, OPENING, PROOF, ("nothing outside",),
+            f"engine examine, no effect site stated, is_state_safe and "
+            f"is_deterministic proven, {where.text()}")
     for site in dict.fromkeys(sites + sorted(writes - set(sites))):
         out = (("nothing outside", "reads only") if site in writes
                else ("nothing outside",))
@@ -653,7 +669,7 @@ def engine_reading(fn: Callable[..., object], posed: Posed,
     where = location_of(fn)
     said = (getattr(record, "meta", None) or {}).get("mathema.effects")
     return (reading + read_rows(posed, rows, where, rules)
-            + read_effects(posed, said, where))
+            + read_effects(posed, said, where, rows))
 
 
 def evidence_for(fn: Callable[..., object], posed: Posed,
