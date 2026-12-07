@@ -9,6 +9,9 @@ on either result is read by what the argument may hold. A local
 result whose free name the enclosing body rebinds, a local generator's
 call, and `next` over anything other than `iter(x)` of a known
 container are unknown."""
+import importlib
+import sys
+
 import pytest
 
 from mathema._examine import examine
@@ -32,14 +35,6 @@ def n_def_default_walrus(x, z):
 def n_kwdefault_walrus(x, z):
     if type(x) is str:
         def f(*, y=(x := z)):
-            return y
-        return x.upper()
-    return None
-
-
-def n_annotation_walrus(x, z):
-    if type(x) is str:
-        def f(y: (x := z)):
             return y
         return x.upper()
     return None
@@ -135,7 +130,7 @@ def _state(fn) -> str:
 
 
 REBOUND = ["n_lambda_walrus_default", "n_def_default_walrus",
-           "n_kwdefault_walrus", "n_annotation_walrus", "n_decorator_walrus",
+           "n_kwdefault_walrus", "n_decorator_walrus",
            "n_while_walrus", "n_lambda_result_rebinds"]
 RETURNED = ["o_lambda_result", "o_def_result", "o_next_iter",
             "o_next_iter_default", "o_walrus_next", "o_lambda_append",
@@ -145,6 +140,39 @@ RETURNED = ["o_lambda_result", "o_def_result", "o_next_iter",
 @pytest.mark.parametrize("name", REBOUND)
 def test_a_name_a_nested_definition_rebinds_is_not_narrowed(name):
     assert _state(globals()[name]) != "proven", name
+
+
+# a walrus in an annotation, which Python 3.14 rejects: annotations are
+# evaluated lazily there, so the function is built from its text
+_ANNOTATION_WALRUS = """
+def n_annotation_walrus(x, z):
+    if type(x) is str:
+        def f(y: (x := z)):
+            return y
+        return x.upper()
+    return None
+"""
+
+
+def test_a_walrus_in_a_nested_annotation_rebinds_the_enclosing_name(
+        tmp_path, monkeypatch):
+    try:
+        compile(_ANNOTATION_WALRUS, "<annotation walrus>", "exec")
+    except SyntaxError:
+        assert sys.version_info >= (3, 14)
+        return
+    (tmp_path / "annotation_walrus_mod.py").write_text(_ANNOTATION_WALRUS)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    sys.modules.pop("annotation_walrus_mod", None)
+    importlib.invalidate_caches()
+    mod = importlib.import_module("annotation_walrus_mod")
+    try:
+        assert _state(mod.n_annotation_walrus) != "proven"
+        # the reading is of the body, not a function it could not read
+        found = examine(mod.n_annotation_walrus).unknowns
+        assert any("x.upper" in site.text for site in found), found
+    finally:
+        sys.modules.pop("annotation_walrus_mod", None)
 
 
 @pytest.mark.parametrize("name", RETURNED)
