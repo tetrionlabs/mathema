@@ -117,6 +117,10 @@ class Effects:
     returns_exact: bool = False
     #: assumptions a proof from this examination rests on
     assumes: set = field(default_factory=set)
+    #: the writes whose only effect is to set decimal's context flags:
+    #: no `Decimal` operation reads the flags, so only code that reads
+    #: the context itself sees what they leave
+    flag_writes: set = field(default_factory=set)
 
     def add(self, site: Site) -> None:
         if _MAYBE in site.text:
@@ -151,6 +155,7 @@ class Effects:
         self.module_writes |= other.module_writes
         self.module_reads |= other.module_reads
         self.assumes |= other.assumes
+        self.flag_writes |= other.flag_writes
 
     def settle(self) -> None:
         """A module-level value both read and written in the call is a
@@ -3702,9 +3707,10 @@ class _Examiner:
         """A computation on `Decimal` values: it rounds by the thread's
         current context and sets that context's flags."""
         self.effects.assumes.add("decimal's default context")
-        self.effects.add(Site("write", f"{self.name} computes "
-                              f"{self._shown(node)}, which sets decimal's "
-                              f"context flags", "state.write"))
+        site = Site("write", f"{self.name} computes {self._shown(node)}, "
+                    f"which sets decimal's context flags", "state.write")
+        self.effects.add(site)
+        self.effects.flag_writes.add(site)
 
     def _dtype_kind(self, dtype, depth: int = 0) -> str:
         """Whether a dtype the body gives is datetime64 ("datetime"),
