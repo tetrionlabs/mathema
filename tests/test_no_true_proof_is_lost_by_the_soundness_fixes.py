@@ -25,6 +25,7 @@ derive reads the rest of the claim. `for x in {1}, f(nan, 0.5) == 1`
 and `for x in {1}, f(None, 0.5) == 1`: the call is run at that point
 with the value passed as itself."""
 import importlib
+import importlib.util
 
 import pytest
 
@@ -54,9 +55,10 @@ _OVER_BUDGET = ("the comparison's budget of 1000000 values was reached "
 _POINTS_BUDGET = ("the budget of 24 points was reached before the search "
                   "was done, and 24 of the 5000 members of the claim's set "
                   "were tried")
-_READS_ITSELF = ("could not be compared before and after the call (an "
-                 "object has a class that defines how its attributes are "
-                 "read)")
+_NUMPY_2_2 = importlib.util.find_spec("numpy") is not None and \
+    importlib.import_module("numpy").__version__.startswith("2.2.")
+_READS_ITSELF = ("rebinds_to_an_object_that_reads_itself rebinds the "
+                 "module-level _held")
 _FILE = ("a file is opened for writing; whether it is changed is not decided "
          "without running, and file writers are not run")
 _LOCAL_REASON = ("f cannot be run contained (it is defined inside another "
@@ -555,8 +557,12 @@ EXCEPTIONS = [
     # subclass, compared by its `__dict__` alone
     (_NUMPY, "writes_into_an_array_subclass", _ST, "proven",
      "(an object keeps state the comparison cannot read)"),
+    # numpy 2.2 lists no reading of view's arguments, so the draw is the
+    # reason given there
     (_NUMPY, "returns_an_array_subclass_of_a_draw", _ND, "proven",
-     "(an object keeps state the comparison cannot read)"),
+     "returns_an_array_subclass_of_a_draw draws from the shared random "
+     "generator (random.random)" if _NUMPY_2_2
+     else "(an object keeps state the comparison cannot read)"),
     # a module name no child can import
     (_NAMES, "appends_under_a_module_set_at_run_time", _ST, "proven",
      "a child process could not import the function's module "
