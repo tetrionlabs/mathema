@@ -196,6 +196,10 @@ class Region:
             raise ValueError(f"region {self.id!r} has a negative error")
 
 
+INTEGER_MEASURES = ("magnitude_bands", "int64_count")
+"""The measures an integer parameter's share of the domain can take."""
+
+
 @dataclass(frozen=True)
 class Rules:
     """The parameters of the measure.
@@ -206,22 +210,24 @@ class Rules:
     False, draws leave such a group unchanged. `kinds` is the closed
     answer set of the kind question.
 
-    The remaining fields describe region weights: `integer_measure` is
-    the measure on integers, and `non_numeric_share` how text,
-    collections and the None branch of an optional share what the
-    numeric parameters leave.
+    `integer_measure` is the measure on an integer parameter, one of
+    `INTEGER_MEASURES`. Under "magnitude_bands" the integers fall into
+    127 equally likely cells: zero, and for each sign each band
+    [2^k, 2^(k+1)), k = 0..62; within a band the integers are equally
+    likely. Under "int64_count" each int64 value counts once.
     """
 
     r_declared: float = 0.5
     draws_many_answers: bool = True
     kinds: tuple[str, ...] = ("number", "text", "sequence", "mapping",
                               "other")
-    integer_measure: str = "float64_count"
-    non_numeric_share: str = "equal"
+    integer_measure: str = "magnitude_bands"
 
     def __post_init__(self) -> None:
         if not 0.0 < self.r_declared < 1.0:
             raise ValueError("r_declared lies strictly between 0 and 1")
+        if self.integer_measure not in INTEGER_MEASURES:
+            raise ValueError(f"integer_measure is one of {INTEGER_MEASURES}")
 
 
 @dataclass(frozen=True)
