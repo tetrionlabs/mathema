@@ -5,13 +5,16 @@ examines. A descriptor, a property on a class or its metaclass, a
 `__getattr__` on a class or its metaclass, and a `__getattribute__`
 each record that they ran; examining functions that read through them
 records no run at all, and each such read is unknown rather than
-proven. A property on a module's own class is unknown in the same way."""
+proven. A property on a module's own class, a property of a function
+mathema's own wrapper holds, and a class that names a mathema module as
+its own are unknown in the same way."""
 import sys
 import types
 
 import pytest
 
 from mathema._examine import examine
+from mathema._exits import exiting_as_raise
 
 RAN: list = []
 
@@ -78,12 +81,40 @@ class _PropertyModule(types.ModuleType):
         return 1
 
 
+class CallObj:
+    def __call__(self, x):
+        return x
+
+    @property
+    def p(self):
+        RAN.append("wrapped property")
+        return [0]
+
+
+class Spoof:
+    __module__ = "mathema.fake"
+
+    def __getattr__(self, n):
+        RAN.append("spoofed getattr:" + n)
+        return [0]
+
+
 CFG = Cfg()
 PROP = Prop()
 GAI = GA()
+WRAPPED = exiting_as_raise(CallObj())
+SPOOF = Spoof()
 MOD = types.ModuleType("examine_property_module")
 MOD.VALUE = 0
 MOD.__class__ = _PropertyModule
+
+
+def k_wrapper_prop():
+    return WRAPPED.p
+
+
+def k_spoofed_module():
+    return SPOOF.missing
 
 
 def f_inst_property():
@@ -120,7 +151,7 @@ def f_module_property():
 
 CASES = ["f_inst_property", "f_inst_getattr", "f_class_desc", "f_metaprop",
          "f_meta_getattr_call", "f_getattribute", "f_method_on_property",
-         "f_module_property"]
+         "f_module_property", "k_wrapper_prop", "k_spoofed_module"]
 
 
 @pytest.mark.parametrize("name", CASES)
