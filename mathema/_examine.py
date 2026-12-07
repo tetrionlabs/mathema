@@ -856,6 +856,11 @@ def _qualified(obj) -> "str | None":
         # the warnings module's implementation (`_py_warnings` from
         # Python 3.14), read under its public name
         module = "warnings"
+    if module in ("_decimal", "_pydecimal") and getattr(
+            sys.modules.get("decimal"), name, None) is obj:
+        # decimal's implementation (`_decimal.getcontext` from Python
+        # 3.14), read under its public name
+        module = "decimal"
     if module == "builtins":
         return name
     if module.startswith("numpy.random"):
