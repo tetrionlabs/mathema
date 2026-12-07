@@ -54,7 +54,13 @@ class ContradictoryEvidence(ValueError):
 
 
 def entropy_bits(p: Sequence[float]) -> float:
-    """Shannon entropy in bits, -sum p_i log2 p_i, with 0 log 0 = 0."""
+    """Shannon entropy in bits, -sum p_i log2 p_i, with 0 log 0 = 0.
+
+    Raises ValueError for an entry outside [0, 1], nan included.
+    """
+    for x in p:
+        if not 0.0 <= x <= 1.0:
+            raise ValueError(f"{x} is not a probability")
     return -math.fsum(x * math.log2(x) for x in p if x > 0.0)
 
 

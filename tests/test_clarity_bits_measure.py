@@ -466,3 +466,15 @@ def test_a_joint_group_counts_its_allowed_tuples():
     assert posed_bits(g) == pytest.approx(math.log2(5))
     e = Evidence("j", PROOF, proof_likelihood(g, [("a", "x"), ("b", "y")]))
     assert open_bits(g, [e]) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("p", [[float("nan")], [0.5, float("nan")],
+                               [-0.1, 1.1], [float("inf")]])
+def test_entropy_refuses_an_entry_that_is_not_a_probability(p):
+    with pytest.raises(ValueError):
+        entropy_bits(p)
+
+
+def test_binary_entropy_of_nan_is_refused():
+    with pytest.raises(ValueError):
+        binary_entropy_bits(float("nan"))
