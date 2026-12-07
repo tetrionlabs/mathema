@@ -341,7 +341,7 @@ TABLE: "dict[str, _D]" = {
     'datetime.timezone': _D('pure'),
     'decimal.Context': _D('pure'),
     'decimal.Decimal': _D('pure'),
-    'decimal.getcontext': _D('pure', flags=('shared_result',), returns='decimal.Context'),
+    'decimal.getcontext': _D('read', flags=('shared_result',), returns='decimal.Context'),
     'decimal.localcontext': _D('write'),
     'decimal.setcontext': _D('write'),
     'dict.fromkeys': _D('pure'),

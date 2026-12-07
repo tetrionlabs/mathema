@@ -41,6 +41,27 @@ def decimal_pure(x: str) -> str:
     return str(decimal.Decimal(x) + decimal.Decimal("1"))
 
 
+def decimal_reads_flags(x: int) -> bool:
+    import decimal
+    if x == 2:
+        decimal.Decimal(1) / 3
+    return decimal.getcontext().flags[decimal.Inexact]
+
+
+def test_reading_the_decimal_context_is_a_hidden_read():
+    # the flags are sticky: what a call returns depends on the Decimal
+    # operations every call before it made in the thread
+    e = examine(decimal_reads_flags)
+    assert e.hidden_reads, e
+
+
+def test_a_function_reading_the_flags_it_sets_is_not_deterministic():
+    from mathema.conjecture import check_conjectures, claim
+    (p,) = check_conjectures(decimal_reads_flags, [
+        claim("for x in {1, 2, 3}, is_deterministic(f)")])
+    assert p.verdict != "proven", (p.verdict, p.sketch)
+
+
 def test_setting_the_decimal_context_is_a_write():
     e = examine(decimal_set)
     assert any("decimal.setcontext" in s.text for s in e.writes), e.writes
