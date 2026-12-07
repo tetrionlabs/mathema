@@ -162,6 +162,11 @@ _MARKED = [
     (returns_an_object_that_reads_itself, _RESULTS, False),
 ]
 
+#: the reason an unproven row gives: its negation is falsified only from
+#: the source, at a line no run executed
+_SOURCE_ONLY = ("the positive claim is falsified only from the source, and "
+                "that line was not executed, so its negation is not proven")
+
 
 def _row(fn, text):
     rows = check_conjectures(fn, [claim(text)])
@@ -186,7 +191,7 @@ def test_a_type_named_from_an_observed_value_appears_nowhere(fn, text,
         assert "proven by a witness" in p.sketch, p.sketch
     else:
         assert p.verdict == "unknown", (p.verdict, p.sketch, p.note)
-        assert "could not be compared" in (p.note or ""), p.note
+        assert _SOURCE_ONLY in (p.note or ""), p.note
 
 
 def test_an_object_of_a_type_not_listed_is_said_as_an_object():
