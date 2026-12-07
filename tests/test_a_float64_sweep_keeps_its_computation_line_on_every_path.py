@@ -245,3 +245,23 @@ def test_the_drift_approx_falsification_was_reproduced_in_a_child(module):
     (p,) = check_conjectures(drift_global, [claim("for x in {1, 2}, f(x) ~= x")])
     assert p.verdict == "falsified", (p.verdict, p.note)
     assert p.meta.get("mathema.reproduced_in") == "a child process", p.meta
+
+
+TINY = 1e-310
+SEVEN_TENTHS = 0.7
+
+
+def tiny_seven(x: float) -> float:
+    # x * TINY is subnormal: its rounding is an absolute 2^-1074
+    _spin()
+    return (x * TINY) * SEVEN_TENTHS
+
+
+@pytest.mark.parametrize("text", [
+    "for x in {15}, f(x) ~= x * 1e-310 * 7 / 10",
+    "for x in {15}, f(x) == x * 1e-310 * 7 / 10",
+], ids=["approx", "equality"])
+def test_rounding_at_a_subnormal_value_is_never_a_counterexample(text):
+    (p,) = check_conjectures(tiny_seven, [claim(text, tolerance=0.0)])
+    assert p.verdict != "falsified", (p.verdict, p.route, p.note)
+    assert p.verdict == "unknown", (p.verdict, p.route, p.note)
