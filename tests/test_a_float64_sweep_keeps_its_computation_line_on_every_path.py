@@ -269,8 +269,9 @@ def test_rounding_at_a_subnormal_value_is_never_a_counterexample(text):
 #: read from outside a body: no exact reading
 K = 1.0
 
-#: a module-level lambda: no child process imports a lambda
-OFF_LAMBDA = lambda x: (_spin(), x * K + 1.0)[1]  # noqa: E731
+#: a lambda the module holds under no name of its own: no child
+#: process imports it
+OFF_LAMBDAS = [lambda x: (_spin(), x * K + 1.0)[1]]
 
 _IN_MAIN = """
 import json, warnings
@@ -320,7 +321,7 @@ def test_a_lambda_or_local_function_miss_is_falsified_uncorroborated():
         _spin()
         return x * K + 1.0
     for fn, why in ((local_off, "it is defined inside another function"),
-                    (OFF_LAMBDA, "it is a lambda")):
+                    (OFF_LAMBDAS[0], "it is a lambda")):
         (p,) = check_conjectures(fn, [claim("for x in {1, 2, 3}, f(x) == x")])
         assert p.verdict == "falsified", (why, p.verdict, p.note)
         said = f"not re-run in a fresh process: {why}"

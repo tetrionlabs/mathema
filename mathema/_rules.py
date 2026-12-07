@@ -97,14 +97,16 @@ value  what it changed
        a declared tolerance are met within ε, unknown past it by no
        more than float64's precision (at least one ulp and 2^-1074);
        < and > with no tolerance, and !=, failing by no more than that
-       precision are unknown; a counterexample found in float64 stands
+       precision are unknown, and != is falsified only by the exact
+       reading; a counterexample found in float64 stands
        where a child process gives the same values, is unknown where it
        gives others, and stands uncorroborated where no child process
        can import the function; a point with
        an exact reading is decided by it, and one that holds where the
        float64 run fails is a falsified computation line beside a
-       proven mathematics line; only a sweep read exactly at every
-       point is brute_force
+       proven mathematics line, and a claim resting on such a split
+       premise splits the same way, its computation line unknown; only
+       a sweep read exactly at every point is brute_force
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could

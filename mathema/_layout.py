@@ -552,7 +552,9 @@ def _detail(p, count_words) -> str:
         return within_float64_words(p.meta)
     if verdict == "falsified" and p.counterexample:
         correction = (p.meta or {}).get("mathema.correction")
+        unrun = (p.meta or {}).get("mathema.not_reproduced")
         return (f"counterexample {p.counterexample}"
+                + (" (uncorroborated)" if unrun else "")  # :draft
                 + (f"\n{correction}" if correction else ""))
     if verdict in ("unknown", "skipped") and p.note:
         return p.note

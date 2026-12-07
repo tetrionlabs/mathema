@@ -535,6 +535,12 @@ class _Precision:
                     f"lands on it exactly; to state the value within a "
                     f"tolerance, write the claim as ~= with ε = "
                     f"{_epsilon_text(offer)}{default}")
+            elif why == STRICT_ROUNDING and gap == 0 and bound == 0:
+                clauses.append(
+                    f"at {where} the two sides are equal in float64 (an "  # :draft
+                    f"infinity or a NaN) and the value has no exact "
+                    f"reading, so the float64 run may have made distinct "
+                    f"values one")
             elif why == STRICT_ROUNDING:
                 clauses.append(
                     f"at {where} the float64 sides fail the strict relation "  # :draft
@@ -551,6 +557,12 @@ class _Precision:
                     f"({delta_text(bound)}), so the rounding of the float64 "
                     f"run may explain it; raise ε to cover it (ε = "
                     f"{_epsilon_text(offer)})")
+            elif gap == math.inf:
+                clauses.append(
+                    f"at {where} the float64 computation gives an infinity "  # :draft
+                    f"or a NaN, but a run of that call in a fresh child "
+                    f"process did not reproduce it ({reason}), so it is no "
+                    f"counterexample")
             else:
                 clauses.append(
                     f"at {where} the float64 gap of {delta_text(gap)} is "  # :draft
@@ -969,11 +981,29 @@ def _failure_reading(cj, evaluate, point: dict,
         with the point's exact reading beside it.
     """
     computed = evaluate.sides()
-    if computed is not None and _non_finite(computed) \
-            and _numeric(computed[0]) and _numeric(computed[1]) \
-            and not _non_finite((point,)):
-        # an infinity or a NaN from finite inputs: the exact reading
-        # first, then a run in a child process giving the same values
+    if computed is None or evaluate.no_value():
+        return None
+    from_finite = _non_finite(computed) and not _non_finite((point,))
+    if cj.relation == "!=":
+        # `!=` fails only where its sides are equal in float64, which
+        # rounding can make of distinct values: only the exact reading
+        # decides it, and where that holds an infinity or a NaN from
+        # finite inputs is the computation line's
+        reading = _exactly_at(cj, evaluate, point)
+        if reading[0] is False:
+            return None
+        if reading[0] is True:
+            if from_finite:
+                return "computed", (math.inf, 0.0, _declared_slack(cj)), reading
+            return "exact", reading
+        measured = (_float64_at(cj, computed, point, kappa)
+                    if not from_finite else None)
+        return "strict", (0.0, measured[1] if measured else 0.0,
+                          _declared_slack(cj))
+    if from_finite:
+        # an infinity or a NaN from finite inputs, on any kind of side:
+        # the exact reading first, then a run in a child process giving
+        # the same values
         reading = _exactly_at(cj, evaluate, point)
         if reading[0] is False:
             return None
@@ -999,19 +1029,6 @@ def _failure_reading(cj, evaluate, point: dict,
                                          and not _tolerated(cj))
         return ("strict" if strict else "rounding"), (gap, bound, tolerance)
     return "computed", (gap, bound, tolerance), reading
-
-
-def _numeric(value) -> bool:
-    """Whether a claim side is a real number, or a non-empty list or
-    array of them (an infinity and a NaN included): the sides whose
-    float64 failure is read through `_failure_reading`."""
-    from .probing import plain_value
-    value = plain_value(value)
-    if hasattr(value, "tolist"):
-        value = value.tolist()
-    if isinstance(value, (list, tuple)):
-        return bool(value) and all(_numeric(v) for v in value)
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _non_finite(values) -> bool:

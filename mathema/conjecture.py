@@ -7023,6 +7023,9 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         return _sampling_cache[0]
 
     out: list[Probe] = []
+    # each claim resting on a premise whose computation line is
+    # falsified beside a mathematics line that is not: the premise names
+    split_on: dict = {}
 
     def _stamped(probe, cj, canonical=True, written=None, restate=None):
         # one statement, every surface: the row, the display, and the
@@ -7505,6 +7508,12 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                 resolved = [(name, wanted,
                              next(p for p in out if p.name == name))
                             for name, wanted in refs if name in in_batch]
+                split = [name for name, _w, ref in resolved
+                         if ref.verdict != "falsified"
+                         and any((q.meta or {}).get("mathema.companion_of") == name
+                                 and q.verdict == "falsified" for q in out)]
+                if split:
+                    split_on[cj.name] = split
                 resolved += [
                     (name, wanted,
                      Probe(name, name, external[name]["verdict"],
@@ -7967,8 +7976,48 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             rewind()
             del out[kept:]
             out.append(_language_raised_row(claimed, hook, exc))
+    for name, premises in split_on.items():
+        _split_with_premises(out, name, premises)
     out.sort(key=lambda p: _emit_position(p, conjectures, declared_order))
     return out
+
+
+def _split_with_premises(out: list, name: str, premises: list) -> None:
+    """Intent:
+        Split the claim `name` as the premises it rests on are split:
+        each of `premises` has a falsified computation line beside a
+        mathematics line that is not. The claim's mathematics line rests
+        on theirs and keeps its verdict; its computation line
+        `<name>[float]` is at best `unknown`, naming each premise's
+        falsified line as the cause, so the claim reads `unknown`. A
+        computation line of its own that is falsified stays falsified.
+    """
+    from .gates import FLOAT_FAMILY, companion_name
+    main = next((p for p in out if p.name == name
+                 and not (p.meta or {}).get("mathema.companion_of")), None)
+    if main is None:
+        return
+    lines = [(q.name for q in out
+              if (q.meta or {}).get("mathema.companion_of") == premise
+              and q.verdict == "falsified") for premise in premises]
+    causes = ", ".join(next(found, f"{premise}[float]")
+                       for found, premise in zip(lines, premises))
+    said = (f"rests on {causes}, which is falsified: the computation "  # :draft
+            f"line this claim rests on fails, so its own is not decided")
+    own = [q for q in out if (q.meta or {}).get("mathema.companion_of") == name]
+    for line in own:
+        if line.verdict != "falsified":
+            line.verdict = "unknown"
+            line.note = f"{line.note}; {said}".lstrip("; ")
+            line.meta = {**(line.meta or {}),
+                         "mathema.rests_on_computation": causes}  # :draft
+    if own:
+        return
+    out.insert(out.index(main) + 1, Probe(
+        companion_name(name), main.statement, "unknown", route="probe",
+        note=said, meta={"mathema.companion_of": name,
+                         "mathema.family": FLOAT_FAMILY,
+                         "mathema.rests_on_computation": causes}))  # :draft
 
 
 # parameter kinds whose values run along a real direction
@@ -13073,7 +13122,11 @@ def _computation_line(ctx: "_ClaimContext", facts, meta) -> None:
     ctx.companion = Probe(
         companion_name(ctx.cj.name, descriptor), ctx.statement, "falsified",
         route="probe", counterexample=found["counterexample"],
-        note=(f"the {rep_word} computation of {ctx.cj.name} misses the "  # :draft
+        note=((f"the {rep_word} computation of {ctx.cj.name} gives an "  # :draft
+               f"infinity or a NaN at {found['at']}, where the claim holds "
+               f"in exact arithmetic; ")
+              if found["gap"] == float("inf") else
+              f"the {rep_word} computation of {ctx.cj.name} misses the "  # :draft
               f"claim by {delta_text(found['gap'])} at {found['at']}, past "
               f"the tolerance and {rep_word}'s precision there "
               f"({delta_text(found['precision'])}), where the claim holds "

@@ -262,10 +262,13 @@ def _scalar(u, v, relation: str, declared, input_scaled, side,
         return u <= v + tol
     if relation == ">=":
         return u >= v - tol
+    # a tolerance the claim declares on a strict ordering is read as ε
+    # on the computation line, as for the closed ones
+    strict_slack = tol if declared is not None and tol > 0 else None
     if relation == "<":
-        return u < v
+        return u < v or (strict_slack is not None and u - v <= strict_slack)
     if relation == ">":
-        return u > v
+        return u > v or (strict_slack is not None and v - u <= strict_slack)
     return None
 
 
@@ -460,7 +463,14 @@ def float_miss(lv, rv, relation: str, declared=None,
             u = Fraction(u)
         if isinstance(v, decimal.Decimal):
             v = Fraction(v)
-        if relation in ("<", ">", "!="):
+        if relation in ("<", ">") and declared is not None \
+                and float(declared) > 0:
+            # how far a strict ordering is passed, against the tolerance
+            # the claim declares on it
+            diff = Fraction(u) - Fraction(v)
+            gap = max(Fraction(0), diff if relation == "<" else -diff)
+            tol = allowance(None, declared, input_scaled)
+        elif relation in ("<", ">", "!="):
             gap, tol = Fraction(0), Fraction(0)
         else:
             reference = _reference_of(u, v, side) if scale is None else scale

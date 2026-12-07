@@ -56,11 +56,36 @@ _BOOTSTRAP = (
     "_child(request)\n")
 
 
+def import_path(fn) -> "str | None":
+    """Intent:
+        The attribute path a child process imports `fn` by in its
+        module: its `__qualname__` where that leads to `fn`, else a name
+        the module's namespace holds `fn` under (a function a decorator
+        without `functools.wraps` returned, a lambda bound to a name),
+        else None.
+    """
+    module = getattr(fn, "__module__", None)
+    loaded = sys.modules.get(module) if module else None
+    if loaded is None:
+        return None
+    qualname = getattr(fn, "__qualname__", None)
+    if qualname:
+        found = loaded
+        for part in qualname.split("."):
+            found = getattr(found, part, None)
+        if found is fn:
+            return qualname
+    for name, value in vars(loaded).items():
+        if value is fn:
+            return name
+    return None
+
+
 def not_importable(fn) -> "str | None":
     """Intent:
         Why no child process can import `fn`, or None when one can: the
         child reaches a function as an attribute path of a module that
-        was loaded from a file.
+        was loaded from a file (`import_path`).
     """
     module = getattr(fn, "__module__", None)
     qualname = getattr(fn, "__qualname__", None)
@@ -68,20 +93,17 @@ def not_importable(fn) -> "str | None":
         return "it has no module or no name"
     if module == "__main__":
         return "it is defined in `__main__`"
-    if "<locals>" in qualname:
-        return "it is defined inside another function"
-    if "<lambda>" in qualname:
-        return "it is a lambda"
     loaded = sys.modules.get(module)
     path = getattr(loaded, "__file__", None)
     if loaded is None or not path or not os.path.isfile(path):
         return "its module was not loaded from a file"  # :draft
-    found = loaded
-    for part in qualname.split("."):
-        found = getattr(found, part, None)
-    if found is not fn:
-        return "its module and name lead to another object"  # :draft
-    return None
+    if import_path(fn) is not None:
+        return None
+    if "<locals>" in qualname:
+        return "it is defined inside another function"
+    if "<lambda>" in qualname:
+        return "it is a lambda"
+    return "its module and name lead to another object"  # :draft
 
 
 class NotCompared(Exception):
@@ -612,7 +634,7 @@ def witness(fn, kind: str, points: list, watched: list,
                           f"process ({an_exception(exc)})"}
     request = {"sys_path": list(sys.path), "module": fn.__module__,
                "file": os.path.abspath(str(module.__file__)),
-               "qualname": fn.__qualname__, "kind": kind,
+               "qualname": import_path(fn), "kind": kind,
                "watched": [list(w) for w in watched], "packed": packed,
                "environ": bool(environ), "generators": bool(generators),
                "stdout": bool(stdout),
@@ -673,7 +695,7 @@ def reproduce_gap(fn, cj, domain: dict, assumption: list, point: dict,
                           f"a child process ({an_exception(exc)})"}
     request = {"sys_path": list(sys.path), "module": fn.__module__,
                "file": os.path.abspath(str(module.__file__)),
-               "qualname": fn.__qualname__, "kind": "gap",
+               "qualname": import_path(fn), "kind": "gap",
                "watched": [], "packed": packed}
     try:
         done = subprocess.run([sys.executable, "-c", _BOOTSTRAP],
