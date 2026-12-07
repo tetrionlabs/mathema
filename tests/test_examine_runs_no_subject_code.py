@@ -10,7 +10,10 @@ mathema's own wrapper holds, and a class that names a mathema module as
 its own are unknown in the same way. Calling an instance whose class
 defines `__getattr__`, building a class whose metaclass has properties,
 a class whose `__class__` is a property, reading a default's truth, and
-an annotation written as text run nothing either."""
+an annotation written as text run nothing either, nor does a name the
+exit wrapper holds besides its function, or a class whose metaclass
+answers `__mro__`, `__module__` or every attribute with its own code,
+used as an annotation or built."""
 import sys
 import types
 
@@ -284,3 +287,82 @@ def test_examining_and_reading_defaults_run_none_of_the_examined_code(name):
     writes_at_defaults(fn, e)
     assert RAN == [], (name, RAN)
     assert e.unknowns or e.unknown_writes or e.writes, (name, e)
+
+
+# a name mathema's exit wrapper holds besides its function, and classes
+# whose metaclass answers `__mro__`, `__module__` or every attribute
+# with code of its own, used as an annotation or built
+
+class MroProp(type):
+    @property
+    def __mro__(cls):
+        RAN.append("metaclass __mro__")
+        return type.__dict__["__mro__"].__get__(cls)
+
+
+class ByMroProp(metaclass=MroProp):
+    def m(self):
+        return 1
+
+
+class MetaGetattribute(type):
+    def __getattribute__(cls, n):
+        RAN.append("metaclass getattribute:" + n)
+        return type.__getattribute__(cls, n)
+
+
+class ByMetaGetattribute(metaclass=MetaGetattribute):
+    def m(self):
+        return 1
+
+
+class ModuleProp(type):
+    @property
+    def __module__(cls):
+        RAN.append("metaclass __module__")
+        return __name__
+
+
+class ByModuleProp(metaclass=ModuleProp):
+    def m(self):
+        return 1
+
+
+def _plain(x):
+    return x
+
+
+WP = exiting_as_raise(_plain)
+WP.extra = CallObj()
+
+
+def w_wrapper_extra():
+    return WP.extra.p
+
+
+def m_annot(x: ByMroProp):
+    return x.m()
+
+
+def m_ctor():
+    return ByMroProp().m()
+
+
+def g_annot_ga(x: ByMetaGetattribute):
+    return x.m()
+
+
+def g_annot_mod(x: ByModuleProp):
+    return x.m()
+
+
+METACLASS = ["w_wrapper_extra", "m_annot", "m_ctor", "g_annot_ga",
+             "g_annot_mod"]
+
+
+@pytest.mark.parametrize("name", METACLASS)
+def test_a_wrapper_extra_or_a_class_whose_metaclass_runs_code_is_unread(name):
+    RAN.clear()
+    e = examine(globals()[name])
+    assert RAN == [], (name, RAN)
+    assert e.unknowns or e.unknown_writes, (name, e)
