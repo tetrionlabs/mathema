@@ -1,0 +1,608 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""Engine results and annotations read as evidence about posed questions.
+
+`ENGINE_ROWS` is the table from an engine row to the question it
+answers: the row's base name, the stem of the question, the answers of
+that question under which the row's property holds, and how the row
+finds its question (the parameter in the row's brackets, the one
+question posed for the function, or the only question of that stem
+posed). A row with no entry in the table answers no question, and
+neither does a row whose brackets name something other than a
+parameter of the function (the float64 companion `name[float]`, whose
+property is the float computation's, not the function's).
+
+A row's verdict is read as a likelihood over the answers of the
+question (`Evidence` from `_types`), on every group that holds the
+question:
+
+- proven: a proof that the answer lies in the row's set;
+- falsified: 0 on the row's set, 1 elsewhere; a witness when the row
+  carries a counterexample, a proof of the complement when it does not;
+- holds: draws, n the count of generated draws the record states
+  (`generated_draws`); where the record does not separate generated
+  draws from forced points, the row is points, read by exclusion only,
+  and passing points contradict no answer, so they leave nothing;
+- holds, where the run covered every value the question asks about
+  (every member of a finite parameter of a one-parameter function, or
+  the one empty value of the sole parameter): a guard, read as a proof;
+- unknown, skipped and every other verdict: nothing.
+
+The executed missing inputs a row's record carries
+(`meta["mathema.missing"]["behaviour"]`) are counterfactual policy runs:
+a run that showed behaviour b leaves b and "mixed" of the six no-value
+policies, and one that showed "mixed" leaves "mixed" alone.
+
+Annotations are declarations: a parameter's annotation names the kind
+of the parameter, the return annotation the kind of the result. A
+`Literal` or `Enum` annotation also fixes a finite set of values for its
+parameter, recorded in `Reading.finite_sets`. A row
+`excluded_outside_domain` the engine proves is a guard: the function
+refuses some input of its declared kind.
+
+`engine_reading` and `evidence_for` are the only functions here that
+run the engine; `read_rows` and `read_annotations` read records and
+signatures and never call the function.
+"""
+from __future__ import annotations
+
+import enum
+import inspect
+import re
+import types
+import typing
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+
+from mathema._clarity_bits._measure import (
+    declaration_likelihood, draws_indicator, policy_run_likelihood,
+    proof_likelihood, witness_likelihood,
+)
+from mathema._clarity_bits._questions import KINDS, POLICIES, Posed
+from mathema._clarity_bits._types import (
+    DECLARATION, DRAWS, GUARD, POLICY_RUN, PROOF, WITNESS, Evidence,
+    Group, Rules,
+)
+
+# How a row finds its question.
+PARAMETER = "parameter"
+"""The question posed for the parameter the row's brackets name."""
+FUNCTION = "function"
+"""The question posed once for the function; any brackets are ignored."""
+ONLY = "only"
+"""The one question of the stem posed for the function, whatever
+parameter it is posed for; nothing when there are several or none."""
+
+
+@dataclass(frozen=True)
+class RowAnswer:
+    """One entry of the table from engine rows to questions.
+
+    `row` is the base name of the engine row (the part before any
+    brackets), `stem` the stem of the question it answers, `holds` the
+    answers of that question under which the row's property holds, and
+    `where` how the row finds its question (`PARAMETER`, `FUNCTION`,
+    `ONLY`). A falsified row says nothing when `refutes` is False. When
+    `exhaustive_alone` is set, a holding row of a one-parameter function
+    covers every value the question asks about.
+    """
+
+    row: str
+    stem: str
+    holds: tuple[str, ...]
+    where: str
+    refutes: bool = True
+    exhaustive_alone: bool = False
+
+
+ENGINE_ROWS: tuple[RowAnswer, ...] = (
+    # Domain
+    RowAnswer("is_empty_safe", "domain.empty", ("safe",), PARAMETER,
+              exhaustive_alone=True),
+    RowAnswer("raises", "domain.refuses", ("refuses some",), FUNCTION,
+              refutes=False),
+    RowAnswer("excluded_outside_domain", "domain.refuses",
+              ("refuses some",), FUNCTION, refutes=False),
+    RowAnswer("is_language_defined", "domain.refuses", ("accepts all",),
+              FUNCTION),
+    # Mapping
+    RowAnswer("affine", "mapping.form", ("constant", "straight line"),
+              PARAMETER),
+    RowAnswer("bounded_lower", "mapping.bounded_below", ("yes",), FUNCTION),
+    RowAnswer("bounded_upper", "mapping.bounded_above", ("yes",), FUNCTION),
+    # Character
+    RowAnswer("monotonic_increasing", "character.direction",
+              ("up", "both"), PARAMETER),
+    RowAnswer("monotonic_decreasing", "character.direction",
+              ("down", "both"), PARAMETER),
+    RowAnswer("convex", "character.curvature", ("convex", "both"),
+              PARAMETER),
+    RowAnswer("concave", "character.curvature", ("concave", "both"),
+              PARAMETER),
+    RowAnswer("even", "character.mirrored", ("even", "both"), ONLY),
+    RowAnswer("odd", "character.mirrored", ("odd", "both"), ONLY),
+    RowAnswer("idempotent", "character.applied_twice", ("yes",), ONLY),
+    RowAnswer("commutative", "character.order", ("does not matter",),
+              FUNCTION),
+    RowAnswer("scale_equivariant", "character.scaling", ("equivariant",),
+              FUNCTION),
+    RowAnswer("permutation_invariant", "character.list_order",
+              ("invariant",), ONLY),
+    RowAnswer("translation_equivariant", "character.shift",
+              ("equivariant",), ONLY),
+    # Effects
+    RowAnswer("is_state_safe", "effects.opening",
+              ("nothing outside", "reads only"), FUNCTION),
+    RowAnswer("is_deterministic", "effects.determinism", ("same result",),
+              FUNCTION),
+    # Execution
+    RowAnswer("is_numerically_stable", "execution.accurate", ("stable",),
+              FUNCTION),
+    RowAnswer("is_representation_safe", "execution.representable",
+              ("safe",), PARAMETER),
+    RowAnswer("is_recursion_safe", "execution.recursion_ends", ("ends",),
+              FUNCTION),
+)
+"""The engine rows that answer a posed question, and how."""
+
+ROW_ANSWERS: Mapping[str, RowAnswer] = {r.row: r for r in ENGINE_ROWS}
+
+GUARD_ROWS = frozenset({"excluded_outside_domain"})
+"""Rows whose proof is a guard the engine proves."""
+
+FORCED_MARKERS = ("lap first", "⊕crit", "truncated@")
+"""Text in a row's sampling shorthand saying forced points were mixed
+into its draws: degenerate shapes run first, critical points found
+analytically, a capped pool of such points."""
+
+_CORNERS = re.compile(r"ran at (\d+) points?: every corner and (\d+) "
+                      r"interior points?")
+_SAMPLED_N = re.compile(r"\bn=(\d+)\b")
+_EVERY_MEMBER = re.compile(r"every member of (\w+) tried")
+
+
+@dataclass(frozen=True)
+class Location:
+    """Where a function is written: its source file and the line of its
+    definition, each None where unknown."""
+
+    file: str | None = None
+    line: int | None = None
+
+    def text(self) -> str:
+        """`file:line`, or what is known of it."""
+        if self.file is None:
+            return "location unknown"
+        return self.file if self.line is None else f"{self.file}:{self.line}"
+
+
+def location_of(fn: Callable[..., object]) -> Location:
+    """The source file and definition line of `fn`, where known."""
+    try:
+        file = inspect.getsourcefile(fn)
+    except TypeError:
+        file = None
+    code = getattr(inspect.unwrap(fn), "__code__", None)
+    return Location(file, getattr(code, "co_firstlineno", None))
+
+
+@dataclass(frozen=True)
+class Reading:
+    """Evidence read for one function, with the finite sets its
+    annotations fix and notes on rows read as points or not read."""
+
+    evidence: tuple[Evidence, ...] = ()
+    finite_sets: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    notes: tuple[str, ...] = ()
+
+    def __add__(self, other: Reading) -> Reading:
+        return Reading(self.evidence + other.evidence,
+                       self.finite_sets + other.finite_sets,
+                       self.notes + other.notes)
+
+
+# Likelihoods on a question inside a group
+
+
+def groups_holding(posed: Posed, question_id: str) -> tuple[Group, ...]:
+    """Every posed group that holds the question."""
+    return tuple(g for g in posed.groups if question_id in g.question_ids)
+
+
+def _answers_where(group: Group, question_id: str,
+                   answers: Iterable[str]) -> tuple[tuple[str, ...], ...]:
+    at = group.question_ids.index(question_id)
+    keep = frozenset(answers)
+    return tuple(a for a in group.allowed if a[at] in keep)
+
+
+def on_question(posed: Posed, question_id: str, kind: str,
+                answers: Sequence[str], source: str, n: int = 0,
+                property_id: str = "") -> tuple[Evidence, ...]:
+    """One item of evidence per group holding the question, its
+    likelihood built from a set of the question's own answers.
+
+    For a proof, a guard or a policy run `answers` is the set the
+    answer lies in; for a witness the set it contradicts; for draws the
+    set under which the drawn property holds.
+    """
+    out = []
+    for g in groups_holding(posed, question_id):
+        inside = _answers_where(g, question_id, answers)
+        if kind in (PROOF, GUARD):
+            lik = proof_likelihood(g, inside)
+        elif kind == POLICY_RUN:
+            lik = policy_run_likelihood(g, inside)
+        elif kind == WITNESS:
+            lik = witness_likelihood(g, inside)
+        elif kind == DRAWS:
+            lik = draws_indicator(g, inside)
+        else:
+            raise ValueError(f"no set reading for evidence kind {kind!r}")
+        out.append(Evidence(g.id, kind, lik, n=n, source=source,
+                            property_id=property_id))
+    return tuple(out)
+
+
+def declared_on(posed: Posed, question_id: str, answer: str,
+                source: str, rules: Rules = Rules()
+                ) -> tuple[Evidence, ...]:
+    """An unchecked declaration naming one answer of a question, on
+    every group holding the question."""
+    q = posed.question(question_id)
+    out = []
+    for g in groups_holding(posed, question_id):
+        if len(g.question_ids) == 1:
+            lik = declaration_likelihood(g, (answer,), rules)
+        else:
+            lik = declaration_likelihood(g, answer, rules, question=q)
+        out.append(Evidence(g.id, DECLARATION, lik, source=source))
+    return tuple(out)
+
+
+# Reading the engine's rows
+
+
+def _base(name: str) -> str:
+    return name.split("[", 1)[0]
+
+
+def _bracket(name: str) -> str | None:
+    if name.endswith("]") and "[" in name:
+        return name[name.index("[") + 1:-1]
+    return None
+
+
+def _verdict(row: object) -> str:
+    return str(getattr(row, "verdict", "") or "").split(":", 1)[0]
+
+
+def generated_draws(row: object) -> int | None:
+    """The number of generated draws a holding row's record states,
+    forced points left out; None when the record does not separate
+    them.
+
+    A row whose note says it ran at N points, every corner and K
+    interior points, has K generated draws. A row whose sampling
+    shorthand (`meta["mathema.sampling"]`) gives its distributions and
+    `n=` has n generated draws, unless the shorthand says forced points
+    were mixed in (`FORCED_MARKERS`).
+    """
+    note = str(getattr(row, "note", "") or "")
+    m = _CORNERS.search(note)
+    if m:
+        return int(m.group(2))
+    meta = getattr(row, "meta", None) or {}
+    sampling = meta.get("mathema.sampling")
+    if isinstance(sampling, str):
+        if any(mark in sampling for mark in FORCED_MARKERS):
+            return None
+        m = _SAMPLED_N.search(sampling)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _exhaustive(row: object, answer: RowAnswer, posed: Posed) -> bool:
+    if len(posed.parameters) != 1:
+        return False
+    meta = getattr(row, "meta", None) or {}
+    m = _EVERY_MEMBER.search(str(meta.get("mathema.sampled", "")))
+    if m and m.group(1) == posed.parameters[0]:
+        return True
+    return answer.exhaustive_alone
+
+
+_STRENGTH = {"falsified": 3, "proven": 2, "holds": 1}
+
+
+def _strongest(rows: Iterable[object]) -> list[object]:
+    """One row per name: a falsified one first, then a proven one, then
+    the holding one with the most draws."""
+    best: dict[str, object] = {}
+    for row in rows:
+        name = str(getattr(row, "name", ""))
+        have = best.get(name)
+        if have is None:
+            best[name] = row
+            continue
+        key_new = (_STRENGTH.get(_verdict(row), 0),
+                   int(getattr(row, "n", 0) or 0))
+        key_old = (_STRENGTH.get(_verdict(have), 0),
+                   int(getattr(have, "n", 0) or 0))
+        if key_new > key_old:
+            best[name] = row
+    return list(best.values())
+
+
+def _question_for(answer: RowAnswer, name: str,
+                  posed: Posed) -> str | None:
+    stems = dict(posed.stem_of)
+    p = _bracket(name)
+    if p is not None and p not in posed.parameters:
+        return None
+    if answer.where == PARAMETER:
+        p = _bracket(name)
+        qid = f"{answer.stem}[{p}]" if p is not None else None
+        return qid if qid in stems else None
+    if answer.where == FUNCTION:
+        return answer.stem if answer.stem in stems else None
+    hits = [q for q, s in posed.stem_of if s == answer.stem]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _row_source(row: object, where: Location, said: str) -> str:
+    route = getattr(row, "route", None) or "no route"
+    return (f"engine {route}, row {getattr(row, 'name', '')} ({said}), "
+            f"{where.text()}")
+
+
+def read_rows(posed: Posed, rows: Iterable[object],
+              where: Location = Location(),
+              rules: Rules = Rules()) -> Reading:
+    """The evidence a function's engine rows give about its posed
+    questions.
+
+    `rows` are the engine's records (each with `name`, `verdict`,
+    `route`, `n`, `note`, `counterexample` and `meta`). Nothing is
+    run. Each row with an entry in `ENGINE_ROWS` whose question is
+    posed is read by its verdict; the executed missing inputs any row
+    carries are read as policy runs. The notes name every holding row
+    read as points because its record does not separate generated
+    draws from forced points, and every row that answers no posed
+    question.
+    """
+    rows = list(rows)
+    evidence: list[Evidence] = []
+    notes: list[str] = []
+    for row in _strongest(rows):
+        name = str(getattr(row, "name", ""))
+        verdict = _verdict(row)
+        answer = ROW_ANSWERS.get(_base(name))
+        if answer is None:
+            continue
+        qid = _question_for(answer, name, posed)
+        if qid is None:
+            if verdict in _STRENGTH:
+                notes.append(f"row {name} ({verdict}) answers no posed "
+                             f"question")
+            continue
+        q = posed.question(qid)
+        if verdict == "proven":
+            kind = GUARD if answer.row in GUARD_ROWS else PROOF
+            evidence += on_question(
+                posed, qid, kind, answer.holds,
+                _row_source(row, where, "proven"))
+        elif verdict == "falsified" and answer.refutes:
+            cx = getattr(row, "counterexample", None)
+            kind = WITNESS if cx else PROOF
+            said = "falsified, witness" if cx else "falsified, no witness"
+            if kind == WITNESS:
+                evidence += on_question(posed, qid, WITNESS, answer.holds,
+                                        _row_source(row, where, said))
+            else:
+                rest = tuple(a for a in q.answers if a not in answer.holds)
+                evidence += on_question(posed, qid, PROOF, rest,
+                                        _row_source(row, where, said))
+        elif verdict == "holds":
+            if _exhaustive(row, answer, posed):
+                evidence += on_question(
+                    posed, qid, GUARD, answer.holds,
+                    _row_source(row, where, "holds, every value the "
+                                            "question asks about run"))
+                continue
+            n = generated_draws(row)
+            if n is None:
+                notes.append(
+                    f"row {name} (holds, n={getattr(row, 'n', 0)}) read "
+                    f"as points: its record does not separate generated "
+                    f"draws from forced points, and passing points "
+                    f"contradict no answer of {qid}")
+                continue
+            evidence += on_question(
+                posed, qid, DRAWS, answer.holds,
+                _row_source(row, where, f"holds, {n} generated draws"),
+                n=n, property_id=name)
+    reading = Reading(tuple(evidence), (), tuple(notes))
+    return reading + _policy_runs(posed, rows, where)
+
+
+def _policy_runs(posed: Posed, rows: Sequence[object],
+                 where: Location) -> Reading:
+    seen: dict[tuple[str, str], tuple[str, str]] = {}
+    for row in rows:
+        meta = getattr(row, "meta", None) or {}
+        missing = meta.get("mathema.missing")
+        if not isinstance(missing, Mapping):
+            continue
+        behaviour = missing.get("behaviour")
+        admitted = missing.get("admitted") or {}
+        if not isinstance(behaviour, Mapping):
+            continue
+        for p, members in behaviour.items():
+            if not isinstance(members, Mapping):
+                continue
+            absent_ok = bool((admitted.get(p) or {}).get("absent"))
+            for member, word in members.items():
+                stem = ("domain.absent" if member == "None" and absent_ok
+                        else "domain.missing")
+                seen.setdefault((f"{stem}[{p}]", f"{member}={word}"),
+                                (str(getattr(row, "name", "")), str(word)))
+    evidence: list[Evidence] = []
+    notes: list[str] = []
+    for (qid, shown), (name, word) in seen.items():
+        if qid not in dict(posed.stem_of):
+            continue
+        if word not in POLICIES:
+            notes.append(f"policy run on {qid} showed {word!r}, not one of "
+                         f"the six policies")
+            continue
+        left = ("mixed",) if word == "mixed" else (word, "mixed")
+        source = (f"engine executed missing input, row {name} "
+                  f"(meta mathema.missing: {shown}), {where.text()}")
+        evidence += on_question(posed, qid, POLICY_RUN, left, source)
+    return Reading(tuple(evidence), (), tuple(notes))
+
+
+# Reading the annotations
+
+
+_NUMBER_TYPES = (int, float, complex)
+_TEXT_TYPES = (str, bytes)
+_SEQUENCE_ORIGINS = (list, tuple, set, frozenset)
+
+
+def _strip_optional(tp: object) -> object:
+    origin = typing.get_origin(tp)
+    if origin in (typing.Union, types.UnionType):
+        rest = [a for a in typing.get_args(tp) if a is not type(None)]
+        if len(rest) == 1:
+            return rest[0]
+    return tp
+
+
+def finite_values(tp: object) -> tuple[str, ...] | None:
+    """The values a `Literal` or `Enum` annotation fixes, as text in
+    their written order; None for any other annotation."""
+    tp = _strip_optional(tp)
+    if typing.get_origin(tp) is typing.Literal:
+        return tuple(repr(v) for v in typing.get_args(tp))
+    if isinstance(tp, type) and issubclass(tp, enum.Enum):
+        return tuple(f"{tp.__name__}.{m.name}" for m in tp)
+    return None
+
+
+def kind_of_annotation(tp: object) -> str | None:
+    """The kind an annotation names, one of the five kinds, or None when
+    there is no annotation.
+
+    Numbers are int, float, complex and the numbers ABCs; text is str
+    and bytes; sequences are list, tuple, set and frozenset, typed or
+    bare, and the collection ABCs that are not mappings; mappings are
+    dict and the mapping ABCs. A Literal takes the kind of its values
+    when they share one, and an Optional the kind of what it wraps.
+    bool, None, an Enum and everything else are "other".
+    """
+    import collections.abc as cabc
+    import numbers
+    if tp is inspect.Parameter.empty or tp is inspect.Signature.empty:
+        return None
+    if isinstance(tp, str):
+        return None
+    tp = _strip_optional(tp)
+    origin = typing.get_origin(tp)
+    if origin is typing.Literal:
+        kinds = {kind_of_annotation(type(v)) for v in typing.get_args(tp)}
+        return kinds.pop() if len(kinds) == 1 else "other"
+    base = origin if origin is not None else tp
+    if base is bool or base is None or base is type(None):
+        return "other"
+    if not isinstance(base, type):
+        return "other"
+    if issubclass(base, enum.Enum):
+        return "other"
+    if issubclass(base, _NUMBER_TYPES) or issubclass(base, numbers.Number):
+        return "number"
+    if issubclass(base, _TEXT_TYPES):
+        return "text"
+    if issubclass(base, (dict, cabc.Mapping)):
+        return "mapping"
+    if issubclass(base, _SEQUENCE_ORIGINS) or (
+            issubclass(base, cabc.Collection)
+            and not issubclass(base, cabc.Mapping)):
+        return "sequence"
+    return "other"
+
+
+def _hints(fn: Callable[..., object]) -> dict[str, object]:
+    try:
+        return typing.get_type_hints(fn, include_extras=False)
+    except Exception:
+        try:
+            return dict(getattr(fn, "__annotations__", {}) or {})
+        except Exception:
+            return {}
+
+
+def read_annotations(fn: Callable[..., object], posed: Posed,
+                     rules: Rules = Rules()) -> Reading:
+    """The declarations a function's annotations make about the kind of
+    each parameter and of the result, and the finite sets its `Literal`
+    and `Enum` annotations fix. `fn` is never called."""
+    where = location_of(fn)
+    hints = _hints(fn)
+    evidence: list[Evidence] = []
+    finite: list[tuple[str, tuple[str, ...]]] = []
+    stems = dict(posed.stem_of)
+    for p in posed.parameters:
+        if p not in hints:
+            continue
+        kind = kind_of_annotation(hints[p])
+        values = finite_values(hints[p])
+        if values is not None:
+            finite.append((p, values))
+        qid = f"domain.kind[{p}]"
+        if kind is None or qid not in stems or kind not in KINDS:
+            continue
+        extra = (f", a finite set of {len(values)}" if values is not None
+                 else "")
+        evidence += declared_on(
+            posed, qid, kind,
+            f"annotation, parameter {p} declared {kind}{extra}, "
+            f"{where.text()}", rules)
+    if "return" in hints and "mapping.result_kind" in stems:
+        kind = kind_of_annotation(hints["return"])
+        if kind in KINDS:
+            evidence += declared_on(
+                posed, "mapping.result_kind", kind,
+                f"annotation, result declared {kind}, {where.text()}",
+                rules)
+    return Reading(tuple(evidence), tuple(finite), ())
+
+
+# The engine
+
+
+def engine_reading(fn: Callable[..., object], posed: Posed,
+                   rules: Rules = Rules()) -> Reading:
+    """The evidence the engine and the annotations give about the
+    posed questions of `fn`: the annotations read, and `mathema.check`
+    run once with its default claims. When the check raises, the
+    annotations alone are read and a note says so."""
+    import mathema
+    reading = read_annotations(fn, posed, rules)
+    try:
+        rows = list(mathema.check(fn).probes)
+    except Exception as exc:
+        return reading + Reading(notes=(
+            f"engine check raised {type(exc).__name__}: no engine "
+            f"evidence",))
+    return reading + read_rows(posed, rows, location_of(fn), rules)
+
+
+def evidence_for(fn: Callable[..., object], posed: Posed,
+                 rules: Rules = Rules()) -> tuple[Evidence, ...]:
+    """The evidence about each posed question of `fn`: engine verdicts
+    read by `ENGINE_ROWS`, executed missing inputs as policy runs, and
+    annotations as declarations."""
+    return engine_reading(fn, posed, rules).evidence

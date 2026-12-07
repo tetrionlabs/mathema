@@ -1,0 +1,396 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""Clarity in bits for a function and for a codebase: evidence read
+from the engine and the annotations, rolled up to a score.
+
+The hand-worked tests pose small functions and supply their evidence
+directly, so no engine runs. A function of no parameters with no calls
+poses five whole-function bits (refuses 1, can be no value 1, pieces 2,
+accurate 1), the kind of its result (log2 5, with the two bounds under
+"number"), and the opening Effects question (log2 3, with the seven
+effect families counted jointly, 127 tuples, and determinism under
+"reads only" and "writes").
+
+The engine-backed tests assert only what the engine returns today for
+the example shop codebase in `tests/fixtures/clarity_bits_shop.py`.
+"""
+import enum
+import functools
+import importlib.util
+import math
+import pathlib
+import sys
+from typing import Literal
+
+import pytest
+
+from mathema._clarity_bits._evidence import (
+    ENGINE_ROWS, Location, generated_draws, read_annotations, read_rows,
+)
+from mathema._clarity_bits._measure import (
+    binary_entropy_bits, declaration_likelihood, draws_indicator,
+    proof_likelihood,
+)
+from mathema._clarity_bits._questions import TYPES, pose
+from mathema._clarity_bits._score import (
+    FunctionScore, pool, profile, score_function, score_posed,
+)
+from mathema._clarity_bits._types import (
+    DECLARATION, DRAWS, GUARD, POLICY_RUN, PROOF, WITNESS, ZERO, Evidence,
+)
+
+L3, L5, L127 = math.log2(3), math.log2(5), math.log2(127)
+
+
+def nothing() -> float:
+    return 0.0
+
+
+def half():
+    return 0.5
+
+
+def third() -> float:
+    return 1 / 3
+
+
+def add(a, b):
+    return a + b
+
+
+def pick(mode: Literal["a", "b"]) -> int:
+    return 1 if mode == "a" else 2
+
+
+class Size(enum.Enum):
+    SMALL = 1
+    LARGE = 2
+
+
+def width(size: Size, scale: float) -> float:
+    return scale if size is Size.SMALL else 2 * scale
+
+
+def _posed_no_parameters(p_number: float, p_touching: float) -> float:
+    """Posed bits of a function of no parameters and no calls, with the
+    posterior mass of a "number" result and of touching anything
+    outside."""
+    return (5 + L5 + p_number * 2
+            + L3 + p_touching * (L127 + 1))
+
+
+NOTHING_KNOWN = _posed_no_parameters(1 / 5, 2 / 3)
+
+
+def _on(posed, qid):
+    return posed.group_of(qid)
+
+
+# Hand-worked scores, evidence supplied directly
+
+
+def test_a_proof_that_nothing_is_written_settles_log2_3_less_one_bit():
+    posed = pose(nothing)
+    g = _on(posed, "effects.opening")
+    ev = [Evidence(g.id, PROOF, proof_likelihood(
+        g, [("nothing outside",), ("reads only",)]), source="hand")]
+    s = score_posed(posed, ev)
+    # posterior 1/2, 1/2, 0 on the opening question: open 1 bit of
+    # log2 3, and the effect questions under it weigh 1/2, not 2/3
+    assert s.posed == pytest.approx(_posed_no_parameters(1 / 5, 1 / 2))
+    assert s.settled == pytest.approx(L3 - 1)
+    assert s.clarity == pytest.approx((L3 - 1) / s.posed)
+
+
+def test_ten_passing_draws_on_accuracy_settle_one_bit_less_hb_of_one_twelfth():
+    posed = pose(half)
+    g = _on(posed, "execution.accurate")
+    ev = [Evidence(g.id, DRAWS, draws_indicator(g, [("stable",)]), n=10,
+                   source="hand", property_id="stable")]
+    s = score_posed(posed, ev)
+    assert s.posed == pytest.approx(NOTHING_KNOWN)
+    assert s.settled == pytest.approx(1 - binary_entropy_bits(1 / 12))
+    assert s.settled == pytest.approx(0.5862, abs=1e-4)
+
+
+def test_a_declared_result_kind_settles_log2_5_less_two_bits():
+    posed = pose(third)
+    g = _on(posed, "mapping.result_kind")
+    ev = [Evidence(g.id, DECLARATION,
+                   declaration_likelihood(g, ("number",)), source="hand")]
+    s = score_posed(posed, ev)
+    # posterior 1/2 on number and 1/8 on each other kind: open 2 bits of
+    # log2 5, and the two bounds under number weigh 1/2
+    assert s.posed == pytest.approx(_posed_no_parameters(1 / 2, 2 / 3))
+    assert s.open == pytest.approx(
+        2 + 1 + 5 + L3 + (2 / 3) * (L127 + 1))
+    assert s.settled == pytest.approx(L5 - 2)
+
+
+def test_the_return_annotation_is_read_as_the_same_declaration():
+    posed = pose(third)
+    reading = read_annotations(third, posed)
+    assert [e.kind for e in reading.evidence] == [DECLARATION]
+    assert score_posed(posed, reading).settled == pytest.approx(L5 - 2)
+    assert "annotation, result declared number" in reading.evidence[0].source
+
+
+# Pooling and the zero point
+
+
+def test_a_function_with_nothing_known_scores_zero():
+    for fn in (nothing, add, pick):
+        s = score_posed(pose(fn), ())
+        assert s.posed > 0
+        assert s.settled == pytest.approx(0.0, abs=1e-12)
+        assert s.clarity == pytest.approx(0.0, abs=1e-12)
+
+
+def test_pooled_figure_is_sum_of_settled_over_sum_of_posed():
+    a = score_posed(pose(nothing), [])
+    posed = pose(half)
+    g = _on(posed, "execution.accurate")
+    b = score_posed(posed, [Evidence(g.id, PROOF, proof_likelihood(
+        g, [("stable",)]), source="hand")])
+    pooled = pool([a, b])
+    assert pooled.figure.posed == pytest.approx(a.posed + b.posed)
+    assert pooled.figure.settled == pytest.approx(a.settled + b.settled)
+    assert pooled.clarity == pytest.approx(
+        (a.settled + b.settled) / (a.posed + b.posed))
+    assert pooled.clarity == pytest.approx(1 / (2 * NOTHING_KNOWN))
+
+
+def test_a_function_posing_nothing_is_left_out_of_the_pool():
+    a = score_posed(pose(half), [])
+    empty = FunctionScore("empty", "draft-1", ZERO, (), (), (), ())
+    pooled = pool([a, empty])
+    assert pooled.left_out == ("empty",)
+    assert pooled.figure == a.figure
+    assert empty.clarity is None
+    assert pool([empty]).clarity is None
+
+
+# Aspect shares
+
+
+def _shares_sum(s):
+    summed = ZERO
+    for _, f in s.aspects:
+        summed = summed + f
+    return summed
+
+
+def test_aspect_shares_sum_to_the_function_figure_across_joint_groups():
+    posed = pose(add)
+    ev = []
+    for p in ("a", "b"):
+        kind = _on(posed, f"domain.kind[{p}]")
+        ev.append(Evidence(kind.id, PROOF, proof_likelihood(
+            kind, [("number",)]), source="hand"))
+        g = posed.group_of(f"character.direction[{p}]", {kind.id: "number"})
+        at = g.question_ids.index(f"character.direction[{p}]")
+        ev.append(Evidence(g.id, PROOF, tuple(
+            1.0 if t[at] == "up" else 0.0 for t in g.allowed),
+            source="hand"))
+    s = score_posed(posed, ev)
+    joint = [g for g in s.groups if len(g.question_ids) > 1 and g.weight]
+    assert joint, "the character questions form a joint group"
+    summed = _shares_sum(s)
+    assert summed.posed == pytest.approx(s.posed)
+    assert summed.open == pytest.approx(s.open)
+    assert 0 < s.clarity < 1
+
+
+def test_each_group_weighs_the_posterior_mass_it_is_posed_under():
+    posed = pose(add)
+    s = score_posed(posed, ())
+    weights = {g.id: g.weight for g in s.groups}
+    assert weights["domain.kind[a]"] == 1.0
+    # form in a is posed under kind of a and kind of result both number
+    assert weights["mapping.form[a]"] == pytest.approx(1 / 25)
+    assert weights["effects.determinism"] == pytest.approx(2 / 3)
+
+
+# Reading engine records without the engine
+
+
+class Row:
+    def __init__(self, name, verdict, route="probe", n=0, note="",
+                 counterexample=None, meta=None):
+        self.name, self.verdict, self.route, self.n = name, verdict, route, n
+        self.note, self.counterexample = note, counterexample
+        self.meta = meta or {}
+
+
+def test_generated_draws_leave_out_corners_and_forced_points():
+    corners = Row("x", "holds", n=44, note=(
+        "the float64 computation of x ran at 44 points: every corner and "
+        "40 interior points; unbounded directions"))
+    drawn = Row("x", "holds", n=127, meta={
+        "mathema.sampling": "amount~U(-10,10), seed=20260718, n=127"})
+    lap = Row("x", "holds", n=125, meta={
+        "mathema.sampling": "amounts~Seq(len∈[1,8]; degenerate lap "
+                            "first), seed=20260718, n=125"})
+    crit = Row("x", "holds", n=60, meta={
+        "mathema.sampling": "x~U(0,1)⊕crit{0.5}, seed=1, n=60"})
+    bare = Row("x", "holds", "probe:algorithmic", n=128)
+    assert generated_draws(corners) == 40
+    assert generated_draws(drawn) == 127
+    assert generated_draws(lap) is None
+    assert generated_draws(crit) is None
+    assert generated_draws(bare) is None
+
+
+def test_a_row_without_separated_draws_is_points_and_named_in_the_notes():
+    posed = pose(half)
+    r = read_rows(posed, [Row("is_numerically_stable", "holds",
+                              "probe:algorithmic", n=128)])
+    assert r.evidence == ()
+    assert any("is_numerically_stable" in n and "points" in n
+               for n in r.notes)
+
+
+def test_rows_read_by_verdict_with_their_source():
+    posed = pose(add)
+    where = Location("shop.py", 7)
+    r = read_rows(posed, [
+        Row("monotonic_increasing[a]", "proven", "derive"),
+        Row("monotonic_decreasing[a]", "falsified", "probe:algorithmic",
+            n=1, counterexample="a = 0 -> 1, a = 1 -> 2"),
+        Row("commutative", "falsified", "derive"),
+        Row("commutative[float]", "holds", n=44, note=(
+            "ran at 44 points: every corner and 40 interior points")),
+        Row("is_deterministic", "unknown", "examine"),
+        Row("is_state_safe", "skipped", "examine"),
+    ], where)
+    kinds = sorted({(e.kind, e.source.split(",")[1].strip())
+                    for e in r.evidence})
+    assert kinds == [
+        (PROOF, "row commutative (falsified"),
+        (PROOF, "row monotonic_increasing[a] (proven)"),
+        (WITNESS, "row monotonic_decreasing[a] (falsified"),
+    ]
+    assert all(e.source.startswith("engine ") and "shop.py:7" in e.source
+               for e in r.evidence)
+    order = _on(posed, "character.order")
+    (refuted,) = [e for e in r.evidence if e.group_id == order.id]
+    assert refuted.likelihood == (0.0, 1.0)
+
+
+def test_executed_missing_inputs_are_policy_runs_leaving_two_answers():
+    posed = pose(add)
+    meta = {"mathema.missing": {
+        "admitted": {"a": {"absent": False, "missing": ["nan"]}},
+        "behaviour": {"a": {"nan": "propagates"}}}}
+    r = read_rows(posed, [Row("anything", "holds", meta=meta)])
+    (run,) = r.evidence
+    assert run.kind == POLICY_RUN
+    assert run.group_id == "domain.missing[a]"
+    left = {a for a, v in zip(
+        (t[0] for t in posed.group(run.group_id).allowed), run.likelihood)
+        if v}
+    assert left == {"propagates", "mixed"}
+
+
+def test_a_literal_or_enum_annotation_fixes_a_finite_set():
+    r = read_annotations(pick, pose(pick))
+    assert r.finite_sets == (("mode", ("'a'", "'b'")),)
+    (kind_of_mode, result) = r.evidence
+    assert "declared text, a finite set of 2" in kind_of_mode.source
+    r = read_annotations(width, pose(width))
+    assert r.finite_sets == (("size", ("Size.SMALL", "Size.LARGE")),)
+
+
+def test_every_table_row_names_answers_of_its_question():
+    for row in ENGINE_ROWS:
+        answers = TYPES[row.stem].answers
+        assert set(row.holds) < set(answers), row.row
+
+
+def test_profile_is_plain_data():
+    import json
+    posed = pose(half)
+    g = _on(posed, "execution.accurate")
+    s = score_posed(posed, [Evidence(g.id, DRAWS, draws_indicator(
+        g, [("stable",)]), n=3, source="hand", property_id="p")])
+    data = profile(s)
+    assert json.loads(json.dumps(data)) == data
+    assert data["clarity"] == pytest.approx(s.clarity)
+    assert sum(a["posed"] for a in data["aspects"].values()) \
+        == pytest.approx(s.posed)
+    (moved,) = [x for x in data["groups"] if x["evidence"]]
+    assert moved["evidence"][0]["n"] == 3
+    pooled = profile(pool([s]))
+    assert pooled["figure"]["posed"] == pytest.approx(s.posed)
+
+
+# Engine-backed: the example shop codebase
+
+_SHOP = pathlib.Path(__file__).parent / "fixtures" / "clarity_bits_shop.py"
+
+
+@functools.lru_cache(maxsize=None)
+def _shop():
+    spec = importlib.util.spec_from_file_location("clarity_bits_shop", _SHOP)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["clarity_bits_shop"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@functools.lru_cache(maxsize=None)
+def _scored(name):
+    return score_function(getattr(_shop(), name))
+
+
+SHOP_NAMES = [f.__name__ for f in _shop().FUNCTIONS]
+
+
+@pytest.mark.parametrize("name", SHOP_NAMES)
+def test_clarity_lies_in_the_unit_interval_for_every_shop_function(name):
+    s = _scored(name)
+    assert s.posed > 0
+    assert -1e-9 <= s.settled <= s.posed + 1e-9
+    assert 0.0 <= s.clarity <= 1.0
+    summed = _shares_sum(s)
+    assert summed.posed == pytest.approx(s.posed)
+    assert summed.settled == pytest.approx(s.settled)
+
+
+def _kinds(s, gid):
+    (g,) = [g for g in s.groups if g.id == gid]
+    return sorted((e.kind, e.source.split(",")[1].strip())
+                  for e in g.evidence)
+
+
+def test_line_total_reads_examined_effects_declared_kinds_and_a_policy_run():
+    s = _scored("line_total")
+    assert _kinds(s, "effects.opening") == [
+        (PROOF, "row is_state_safe (proven)")]
+    assert _kinds(s, "effects.determinism") == [
+        (PROOF, "row is_deterministic (proven)")]
+    assert _kinds(s, "domain.kind[qty]") == [
+        (DECLARATION, "parameter qty declared number")]
+    (run,) = [e for g in s.groups if g.id == "domain.missing[qty]"
+              for e in g.evidence]
+    assert run.kind == POLICY_RUN and "nan=propagates" in run.source
+    direction = [g for g in s.groups
+                 if "character.direction[qty]" in g.question_ids]
+    assert (WITNESS, "row monotonic_increasing[qty] (falsified")  \
+        in [(e.kind, e.source.split(",")[1].strip())
+            for g in direction for e in g.evidence]
+
+
+def test_the_empty_input_is_one_value_so_its_run_settles_the_question():
+    sub = _scored("subtotal")
+    assert _kinds(sub, "domain.empty[amounts]")[0][0] == GUARD
+    avg = _scored("average_line")
+    assert _kinds(avg, "domain.empty[amounts]") == [
+        (WITNESS, "row is_empty_safe[amounts] (falsified")]
+
+
+def test_every_member_of_a_literal_run_is_a_guard_on_refusal():
+    s = score_function(pick)
+    assert _kinds(s, "domain.refuses") == [
+        (GUARD, "row is_language_defined[mode] (holds")]
+    assert s.finite_sets == (("mode", ("'a'", "'b'")),)
