@@ -487,6 +487,31 @@ def test_a_copy_or_a_method_with_no_out_is_still_pure(name):
     assert _state(fn) == "proven", (name, examine(fn).unknowns)
 
 
+def w_method_sum_out(a: np.ndarray, b: np.ndarray):
+    return a.sum(0, None, b)
+
+
+def test_an_out_passed_by_position_to_a_tabled_method_is_a_write():
+    # ndarray.sum's `out` is its third parameter past the receiver,
+    # read from its signature or, where python reads none, from the
+    # effect table's layout
+    assert _state(w_method_sum_out) == "write", examine(w_method_sum_out)
+
+
+def u_void_getfield(v: np.void):
+    return v.getfield(np.int8, 0)
+
+
+def test_a_numpy_method_with_no_signature_and_no_layout_is_unknown():
+    import inspect
+
+    from mathema import _effect_table
+    with pytest.raises((TypeError, ValueError)):
+        inspect.signature(np.void.getfield)
+    assert "numpy.void#getfield" not in _effect_table.SIGNATURES
+    assert _state(u_void_getfield) == "unknown", examine(u_void_getfield)
+
+
 # the data an aliasing constructor wraps, given by keyword, and any
 # argument it is handed through `*` or `**`, or an `out` held in a name
 # that holds a display
