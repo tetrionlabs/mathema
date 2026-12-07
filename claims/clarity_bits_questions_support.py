@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from mathema._clarity_bits import _measure as M
 from mathema._clarity_bits._questions import (
-    RESULTS7_IMPLICATIONS, Posed, pose,
+    RESULTS7_IMPLICATIONS, Posed, pose, rollup,
 )
 from mathema._clarity_bits._types import Figure
 
@@ -31,16 +31,9 @@ def _of_arity(n: int):
 
 
 def _uniform(p: Posed) -> Figure:
-    parents = {g.parent for g in p.gates}
-    whole = M.total(M.group_figure(p.group(g), []) for g in p.top
-                    if g not in parents)
-    for gate in p.gates:
-        parent = p.group(gate.parent)
-        children = [M.total(M.group_figure(p.group(c), [])
-                            for c in gate.children(a))
-                    for a in parent.allowed]
-        whole = whole + M.gated_rollup(M.posterior(parent, []), children)
-    return whole
+    posts = {g.parent: M.posterior(p.group(g.parent), []) for g in p.gates}
+    figs = {g.id: M.group_figure(g, []) for g in p.groups}
+    return rollup(p, posts, figs)
 
 
 def character_tuples(n: int) -> int:
@@ -48,16 +41,18 @@ def character_tuples(n: int) -> int:
     first parameter of a function of n parameters, n >= 1."""
     p = pose(_of_arity(_count(n, 1)))
     g = p.group_of("character.direction[p0]",
-                   under=("domain.kind[p0]", "number"))
+                   under={"domain.kind[p0]": "number"})
     return g.size
 
 
 def measured_profiles() -> int:
     """The number of allowed profiles of the group holding direction
-    under kind number, for one parameter and the measured table."""
+    when the parameter and the result are numbers, for one parameter
+    and the measured table."""
     p = pose(_of_arity(1), RESULTS7_IMPLICATIONS)
     return p.group_of("character.direction[p0]",
-                      under=("domain.kind[p0]", "number")).size
+                      under={"domain.kind[p0]": "number",
+                             "mapping.result_kind": "number"}).size
 
 
 def uniform_settled(n: int) -> float:
@@ -75,3 +70,13 @@ def parameter_step(n: int) -> float:
     with no evidence."""
     n = _count(n, 0)
     return uniform_posed(n + 1) - uniform_posed(n)
+
+
+def extra_bits_over_regions(n: int) -> float:
+    """Posed bits of a function of n parameters with no evidence and
+    the measured table, posed over several regions, less the same posed
+    as one region."""
+    g = _of_arity(n)
+    many = _uniform(pose(g, RESULTS7_IMPLICATIONS, single_region=False))
+    one = _uniform(pose(g, RESULTS7_IMPLICATIONS))
+    return many.posed - one.posed
