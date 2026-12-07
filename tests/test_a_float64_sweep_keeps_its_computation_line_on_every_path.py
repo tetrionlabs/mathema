@@ -154,9 +154,8 @@ def test_a_nan_where_the_exact_reading_holds_shows_both_lines():
 
 
 @pytest.mark.parametrize("text", [
-    "for x in {1}, f(x) != f(x + 1)",
     "for x in {1}, f(x) < f(x + 1)",
-], ids=["not equal", "less"])
+], ids=["less"])
 def test_an_overflow_with_no_exact_reading_falsifies_only_once_reproduced(text):
     rows = _rows(huge, claim(text, name="c"))
     assert rows["c"].verdict == "falsified", (rows["c"].verdict, rows["c"].note)
@@ -340,3 +339,94 @@ def test_a_both_lines_miss_in_a_local_function_marks_its_computation_line():
     assert line.verdict == "falsified", line.note
     assert (line.meta or {}).get("mathema.not_reproduced") == (
         "not re-run in a fresh process: it is defined inside another function")
+
+
+def test_a_claim_resting_on_a_premise_whose_lines_split_splits_the_same_way():
+    rows = _rows(cancel,
+                 claim("for x in {1}, f(x) == x", name="a"),
+                 claim("assuming a is proven, for x in {2}, f(x) == x", name="b"))
+    assert rows["a"].verdict == "proven" and rows["a[float]"].verdict == "falsified"
+    assert rows["b"].verdict == "proven", (rows["b"].verdict, rows["b"].note)
+    line = rows["b[float]"]
+    assert line.verdict == "unknown", (line.verdict, line.note)
+    assert "a[float]" in (line.note or ""), line.note
+    text = repr(mathema.check(cancel, claims=[
+        mathema.claim("for x in {1}, f(x) == x", name="a"),
+        mathema.claim("assuming a is proven, for x in {2}, f(x) == x", name="b")]))
+    head = [ln for ln in text.splitlines() if ln.lstrip().startswith("b ")]
+    assert head and head[0].rstrip().endswith("unknown"), text
+
+
+def huge_complex(x: float) -> complex:
+    _spin()
+    return complex(x * BIG * TEN, 0.0)
+
+
+def huge_mixed(x: float) -> list:
+    _spin()
+    return [x * BIG * TEN, "a"]
+
+
+@pytest.mark.parametrize("fn", [huge, huge_complex, huge_mixed],
+                         ids=["float", "complex", "mixed list"])
+def test_not_equal_at_a_float_equality_with_no_exact_reading_is_unknown(fn):
+    rows = _rows(fn, claim("for x in {1}, f(x) != f(x + 1)", name="c"))
+    assert rows["c"].verdict == "unknown", (rows["c"].verdict, rows["c"].note)
+
+
+@pytest.mark.parametrize("fn, text", [
+    (huge_complex, "for x in {1}, f(x) == 0"),
+    (huge, "for x in {1}, f(x) == 0"),
+], ids=["complex", "float"])
+def test_a_float_falsification_is_reproduced_only_where_a_child_ran(fn, text):
+    rows = _rows(fn, claim(text, name="c"))
+    row = rows["c"]
+    assert row.verdict == "falsified", (row.verdict, row.note)
+    assert row.meta.get("mathema.reproduced_in") == "a child process", row.meta
+
+
+def test_a_declared_tolerance_on_a_strict_ordering_is_read_by_the_probe_too():
+    for law in ("for x in [1, 2], f(x) < x", "f(1) < 1"):
+        rows = _rows(half_more, claim(law, name="c", tolerance=1.0, route="probe"))
+        assert rows["c"].verdict == "holds", (law, rows["c"].verdict, rows["c"].note)
+    row = _rows(half_more, claim("for x in {1, 2}, f(x) < x", name="c",
+                                 tolerance=1.0))["c"]
+    found = row.meta["mathema.sweep_precision"]
+    assert (found["largest_delta"], found["allowance"]) == (0.5, 1.0), found
+
+
+def _deco(fn):
+    def inner(x: float) -> float:
+        return fn(x)
+    return inner
+
+
+@_deco
+def decorated_off(x: float) -> float:
+    # a module-level name whose function's qualname is `_deco.<locals>.inner`
+    _spin()
+    return x * K + 1.0
+
+
+def test_a_module_level_function_under_another_qualname_is_re_run():
+    rows = _rows(decorated_off, claim("for x in {1, 3}, f(x) == x", name="c"))
+    assert rows["c"].verdict == "falsified", rows["c"].note
+    assert rows["c"].meta.get("mathema.reproduced_in") == "a child process", \
+        rows["c"].meta
+
+
+def test_the_record_line_marks_an_uncorroborated_falsification():
+    def local_off(x: int):
+        _spin()
+        return x * K + 1.0
+    text = repr(mathema.check(local_off, claims=[mathema.claim(
+        "for x in {1, 2, 3}, f(x) == x", name="offs")]))
+    line = next(ln for ln in text.splitlines() if "offs" in ln)
+    assert "falsified" in line and "uncorroborated" in line, text
+
+
+def test_a_non_finite_computation_line_says_so():
+    rows = _rows(huge_lit, claim("for x in {1}, f(x) < f(x + 1)", name="c"))
+    note = rows["c[float]"].note or ""
+    assert "precision there (0)" not in note, note
+    assert "an infinity or a NaN" in note, note
