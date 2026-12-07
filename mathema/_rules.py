@@ -99,8 +99,9 @@ value  what it changed
        process reproduces the gap; a strict relation failing by no
        more than float64's precision (`!=` at float equality) is
        unknown, and past it needs the same reproduction; a point with
-       an exact reading is
-       decided by it before a float failure its rounding explains;
+       an exact reading is decided by it before a float failure its
+       rounding explains, and one past that rounding, reproduced, is
+       the witness of a falsified computation line beside it;
        only a sweep read exactly at every point is brute_force
 =====  ==========================================================
 

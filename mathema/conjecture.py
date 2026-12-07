@@ -7781,8 +7781,15 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                         # a ground claim that holds at its own call and no
                         # symbolic proof covers: the call decides it
                         ctx.companion = None
-                        out.append(stamp(_ground_probe(ctx, grounded, cj.route),
-                                         _cap=verdict_cap))
+                        grounded_row = _ground_probe(ctx, grounded, cj.route,
+                                                     facts)
+                        out.append(stamp(grounded_row, _cap=verdict_cap))
+                        if ctx.companion is not None:
+                            # the call holds read exactly where its
+                            # computation fails: the computation line
+                            _emit_companion(out, _stamped(
+                                ctx.companion, cj_record,
+                                written=cj.domain or {}), grounded_row.name)
                         continue
                     if derived is not None:
                         derived, lines = _with_empty_input_lines(
@@ -13025,6 +13032,37 @@ def replace_proof(proof, status: str, sketch: str):
                        quantifier=proof.quantifier, meta=dict(proof.meta))
 
 
+def _computation_line(ctx: "_ClaimContext", facts, meta) -> None:
+    """Intent:
+        Set the claim's computation line, `<name>[float]`, from a
+        sweep's `_brute_force.COMPUTATION_WITNESS` (a point the claim
+        holds at read exactly, which its float64 computation fails past
+        the tolerance and float64's precision, reproduced in a child
+        process): `falsified` with that witness, beside a mathematics
+        line the exact reading decides. Nothing when the sweep has none.
+    """
+    from ._brute_force import COMPUTATION_WITNESS
+    from .gates import companion_name, companion_representation
+    from .records import delta_text
+    found = (meta or {}).get(COMPUTATION_WITNESS)
+    if not found:
+        return
+    descriptor, _rep, rep_word = companion_representation(
+        ctx.cj_domain or {}, facts)
+    ctx.companion = Probe(
+        companion_name(ctx.cj.name, descriptor), ctx.statement, "falsified",
+        route="probe", counterexample=found["counterexample"],
+        note=(f"the {rep_word} computation of {ctx.cj.name} misses the "  # :draft
+              f"claim by {delta_text(found['gap'])} at {found['at']}, past "
+              f"the tolerance and {rep_word}'s precision there "
+              f"({delta_text(found['precision'])}), where the claim holds "
+              f"in exact arithmetic; a run in a fresh child process "
+              f"reproduced it"),
+        meta={"mathema.corroboration": "reproduced",
+              "mathema.reproduced_in": "a child process",  # :draft
+              "mathema.witness_executed": True})
+
+
 def _beyond_precision_row(cj, statement: str, note: str,
                           swept) -> "Probe | None":
     """Intent:
@@ -15852,6 +15890,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         swept = _brute_force_fallback()
         beyond = _beyond_precision_row(cj, statement, note, swept)
         if beyond is not None:
+            _computation_line(ctx, facts, swept.meta)
             return beyond
         if swept is not None and swept.meta.get("mathema.sweep_holds") \
                 and swept.meta.get("mathema.sweep_inexact") \
@@ -15870,6 +15909,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         if swept is not None and swept.meta.get("mathema.sweep_holds"):
             # every point executed and agreed, over a function the strict
             # examination could not show pure: holds, never proven
+            _computation_line(ctx, facts, swept.meta)
             return Probe(cj.name, statement, "holds", route="derive:brute_force",
                          sketch=swept.sketch,
                          note=f"{note + '; ' if note else ''}{swept.sketch}",
@@ -15950,10 +15990,13 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             return proven
         # a derive proof is exact arithmetic; the computation is the
         # float companion's claim. A proof by executing every point of a
-        # finite set already is the computation, and spawns none
+        # finite set already is the computation, and spawns none, unless
+        # a point read exactly holds where its computation fails
         if not route.startswith("derive:brute_force"):
             _spawn_float_companion(ctx, proven, fn, facts, bound_funcs,
                                    assumption or [])
+        else:
+            _computation_line(ctx, facts, proof.meta)
         return proven
     if proof.status == "disproven":
         # a brute-force disproof names its own mechanism for the same
@@ -15998,12 +16041,14 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         swept = _brute_force_fallback()
         beyond = _beyond_precision_row(cj, statement, note, swept)
         if beyond is not None:
+            _computation_line(ctx, facts, swept.meta)
             return beyond
         if swept is not None:
             if swept.status == "proven":
                 mechanism = swept.meta.get("mathema.derive_route",
                                            "brute_force")
                 capped = mechanism.endswith(":within_float64")
+                _computation_line(ctx, facts, swept.meta)
                 proven = Probe(cj.name, statement, "proven",
                                sketch=swept.sketch,
                                note=(f"{note}; {swept.sketch}".lstrip("; ")
@@ -16438,7 +16483,8 @@ def _ground_proof_of(ctx: "_ClaimContext", fn, facts):
         return None
 
 
-def _ground_probe(ctx: "_ClaimContext", proof, route: str) -> "Probe":
+def _ground_probe(ctx: "_ClaimContext", proof, route: str,
+                  facts=None) -> "Probe":
     """Intent:
         The record of a ground claim decided at its own call. On the
         probe route: `falsified` with the call as the witness, else
@@ -16475,6 +16521,8 @@ def _ground_probe(ctx: "_ClaimContext", proof, route: str) -> "Probe":
     verdict = ("proven" if proof.status == "proven" and route != "probe"
                else "holds")
     note = f"{note}; {proof.sketch}"
+    if route != "probe" and facts is not None:
+        _computation_line(ctx, facts, proof.meta)
     passed = proof.meta.get("mathema.ground_pass_gap")
     if route == "probe" and passed is not None:
         # the call is the computation line: the gap its pass fell within

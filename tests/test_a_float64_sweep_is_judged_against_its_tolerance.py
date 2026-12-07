@@ -334,3 +334,11 @@ def test_a_strict_failure_no_child_process_can_reproduce_is_unknown():
     row = _row(unimportable, "for x in {1, 3}, f(x) < x")
     assert row.verdict == "unknown", (row.verdict, row.route, row.note)
     assert "child process" in row.note, row.note
+
+
+def test_a_ground_call_read_exactly_against_its_reproduced_failure_shows_both_lines():
+    rows = {p.name: p for p in check_conjectures(cancelled, [claim(
+        "f(1) == 1", name="c")])}
+    assert rows["c"].verdict == "proven", (rows["c"].verdict, rows["c"].note)
+    assert rows["c[float]"].verdict == "falsified", rows["c[float]"].note
+    assert rows["c[float]"].meta.get("mathema.reproduced_in") == "a child process"
