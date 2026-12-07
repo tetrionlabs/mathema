@@ -133,3 +133,87 @@ def test_a_mutating_method_on_an_unknown_object_is_still_a_write():
     e = examine(unknown_append)
     assert any("changes its argument xs" in s.text for s in e.writes), \
         _found(unknown_append)
+
+
+CALLS: list = []
+
+
+class _Ticks:
+    def __get__(self, obj, owner=None):
+        CALLS.append(1)
+        return len(CALLS) > 40
+
+
+class _WithDescriptor:
+    d = _Ticks()
+
+    def go(self, x):
+        return x + self.d
+
+
+class _Meter:
+    @property
+    def ticks(self):
+        CALLS.append(1)
+        return len(CALLS)
+
+    def offset(self, x):
+        return x + (self.ticks > 40)
+
+
+class _Counted:
+    def __init__(self, v):
+        self.v = v
+
+    def __mul__(self, other):
+        CALLS.append(1)
+        return len(CALLS) < 40
+
+
+WITH_DESCRIPTOR = _WithDescriptor()
+METER = _Meter()
+
+
+def descriptor_on_self_of_a_module_object(x: int) -> int:
+    return WITH_DESCRIPTOR.go(x)
+
+
+def property_on_self_of_a_module_object(x: int) -> int:
+    return METER.offset(x)
+
+
+def operator_on_a_made_instance(x: int) -> bool:
+    return _Counted(x) * 2
+
+
+def operator_on_a_typed_parameter(d: _Counted) -> bool:
+    return d * 2
+
+
+@pytest.mark.parametrize("fn", [descriptor_on_self_of_a_module_object,
+                                property_on_self_of_a_module_object],
+                         ids=lambda f: f.__name__)
+def test_a_read_on_self_of_a_module_level_object_is_not_proven(fn):
+    # the descriptor and the property count every read, and the method
+    # reads them on the one object every call shares
+    from mathema.conjecture import check_conjectures, claim
+    CALLS.clear()
+    (p,) = check_conjectures(fn, [claim("for x in {1, 2, 3}, f(x) == x")])
+    assert p.verdict != "proven", (p.verdict, p.route, p.sketch)
+
+
+@pytest.mark.parametrize("fn", [operator_on_a_made_instance,
+                                operator_on_a_typed_parameter],
+                         ids=lambda f: f.__name__)
+def test_an_operator_on_a_project_instance_reads_its_dunder(fn):
+    # `*` runs _Counted.__mul__, which changes the module-level CALLS
+    e = examine(fn)
+    assert e.writes or e.unknowns or e.unknown_writes, _found(fn)
+
+
+def test_an_operator_whose_dunder_has_effects_is_not_proven():
+    from mathema.conjecture import check_conjectures, claim
+    CALLS.clear()
+    (p,) = check_conjectures(operator_on_a_made_instance, [
+        claim("for x in {1, 2, 3}, f(x) == True")])
+    assert p.verdict != "proven", (p.verdict, p.route, p.sketch)

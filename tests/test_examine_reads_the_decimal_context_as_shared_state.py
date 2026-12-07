@@ -245,3 +245,23 @@ PASSED_ON = ["e_dict_dec_key_float_lookup", "e_pandas_sum", "e_map_lambda",
 def test_decimal_values_passed_on_are_not_read_as_pure(name):
     e = examine(globals()[name])
     assert e.writes or e.unknowns or e.unknown_writes, (name, e)
+
+
+_CTX = _loaded_decimal.getcontext()
+
+
+def flags_from_a_module_level_context(x: int) -> int:
+    """x, plus 1 at x = 1 once an earlier call at x = 3 mixed a float in."""
+    if x == 3:
+        _loaded_decimal.Decimal(x) < 1.5
+        return x
+    return x + int(bool(_CTX.flags[_loaded_decimal.FloatOperation]))
+
+
+def test_a_module_level_context_reading_the_flags_is_not_proven():
+    # the context held at module level is the thread's own: a flag one
+    # call sets is read by every later call
+    from mathema.conjecture import check_conjectures, claim
+    (p,) = check_conjectures(flags_from_a_module_level_context, [
+        claim("for x in {1, 2, 3}, f(x) == x")])
+    assert p.verdict != "proven", (p.verdict, p.route, p.sketch)

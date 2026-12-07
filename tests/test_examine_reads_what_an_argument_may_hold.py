@@ -25,6 +25,7 @@ examine must not read any of them as pure:
   ndarray over a buffer) written through change the argument."""
 import contextlib  # noqa: F401
 import decimal  # noqa: F401
+import enum
 import random  # noqa: F401
 from decimal import Decimal  # noqa: F401
 
@@ -652,3 +653,47 @@ def test_an_isinstance_test_of_a_value_type_records_its_assumption():
     e = examine(isinst_list_copy)
     assert not (e.writes or e.unknowns or e.unknown_writes), e.unknowns
     assert any("isinstance" in a for a in e.assumes), e.assumes
+
+
+ENUM_CALLS: list = []
+
+
+class HookedColour(enum.Enum):
+    RED = 1
+    BLUE = 2
+
+    def __getattribute__(self, n):
+        if n == "value":
+            ENUM_CALLS.append(n)
+            if len(ENUM_CALLS) > 50:
+                return 0
+        return object.__getattribute__(self, n)
+
+
+class CountingEnum(enum.Enum):
+    A = 1
+    B = 2
+
+    @property
+    def twice(self):
+        ENUM_CALLS.append(1)
+        return self.value * 2 if len(ENUM_CALLS) < 50 else -1
+
+
+def enum_hooked_value(c: HookedColour) -> int:
+    return c.value.bit_length()
+
+
+def enum_property_read(c: CountingEnum) -> int:
+    return c.twice
+
+
+@pytest.mark.parametrize("fn", [enum_hooked_value, enum_property_read],
+                         ids=lambda f: f.__name__)
+def test_an_enum_member_read_that_runs_code_is_not_proven(fn):
+    # the class's `__getattribute__`, or the property, counts every read
+    # in a list every call shares
+    from mathema.conjecture import check_conjectures, claim
+    ENUM_CALLS.clear()
+    (p,) = check_conjectures(fn, [claim("f(c) >= 1")])
+    assert p.verdict != "proven", (p.verdict, p.route, p.sketch)

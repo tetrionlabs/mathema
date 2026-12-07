@@ -565,3 +565,33 @@ HANDED = ["q_series_kwargs", "q_series_kwargs_var", "q_series_data_kw",
 @pytest.mark.parametrize("name", HANDED)
 def test_data_by_keyword_or_arguments_handed_through_star_are_not_pure(name):
     assert _state(globals()[name]) != "proven", name
+
+
+TALLY = np.zeros(1)
+
+
+def astype_copy_false_by_position_on_a_global(x: int) -> int:
+    r = TALLY.astype(np.float64, "K", "unsafe", True, False)
+    r[0] += 1.0
+    return x + int(r[0] > 40)
+
+
+def astype_copy_false_by_position(a: np.ndarray):
+    r = a.astype(np.float64, "K", "unsafe", True, False)
+    r[0] = 1.0
+    return r
+
+
+def test_astype_given_copy_false_by_position_aliases_its_receiver():
+    # `copy` is astype's fifth parameter past the receiver: False hands
+    # back the array itself when the dtype matches
+    assert _state(astype_copy_false_by_position) == "write", \
+        examine(astype_copy_false_by_position)
+
+
+def test_a_global_changed_through_a_positional_copy_false_is_not_proven():
+    from mathema.conjecture import check_conjectures, claim
+    TALLY[0] = 0.0
+    (p,) = check_conjectures(astype_copy_false_by_position_on_a_global, [
+        claim("for x in {1, 2, 3}, f(x) == x")])
+    assert p.verdict != "proven", (p.verdict, p.route, p.sketch)
