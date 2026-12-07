@@ -931,6 +931,14 @@ def _SHALLOW_COPIES() -> tuple:
     return (list, tuple, sorted, dict, set, frozenset, reversed, copy.copy)
 
 
+#: the name of the dunder each binary operator calls, without its
+#: underscores
+_BINARY_DUNDERS = {
+    ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.MatMult: "matmul",
+    ast.Div: "truediv", ast.FloorDiv: "floordiv", ast.Mod: "mod",
+    ast.Pow: "pow", ast.LShift: "lshift", ast.RShift: "rshift",
+    ast.BitOr: "or", ast.BitXor: "xor", ast.BitAnd: "and"}
+
 #: constructors that wrap the data they are given when asked not to copy
 _WRAP_UNLESS_COPIED = ("numpy.array", "numpy.meshgrid", "pandas.array",
                        "pandas.DataFrame", "pandas.Series", "pandas.Index")
@@ -2989,6 +2997,8 @@ class _Examiner:
                 self.effects.add(Site("hidden_read", f"{self.name} reads "
                                       f"os.environ"))
                 return
+            if isinstance(node.ctx, ast.Load):
+                self._enum_member_read(node)
             self.expr(node.value)
             return
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp,
@@ -3061,6 +3071,8 @@ class _Examiner:
                                       f"{self._shown(node)}, which "
                                       f"{dunder} of {classes[0].__name__} "
                                       f"mathema cannot read"))
+        if isinstance(node, ast.BinOp):
+            self._operator_dunders(node)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.MatMult):
             self.effects.add(Site("order", f"{self.name} computes "
                                   f"{self._shown(node)}, a threaded reduction "
@@ -3071,6 +3083,73 @@ class _Examiner:
                 self.expr(child)
             elif isinstance(child, ast.comprehension):
                 self.expr(child.iter)
+
+    def _operator_dunders(self, node: ast.BinOp) -> None:
+        """A binary operator on an instance of a project class runs the
+        dunder its class defines (`__mul__` for the left operand,
+        `__rmul__` for the right): its body is read, the operand as its
+        self, or, when it is not a project function, it is unknown."""
+        name = _BINARY_DUNDERS[type(node.op)]
+        for operand, other, dunder in (
+                (node.left, node.right, f"__{name}__"),
+                (node.right, node.left, f"__r{name}__")):
+            for cls in self._receiver_classes(operand) or ():
+                owner = next((k for k in _mro(cls) if dunder in vars(k)),
+                             None) if isinstance(cls, type) else None
+                if owner is None or not _project_class(owner):
+                    continue
+                self._member_code(vars(owner)[dunder], operand, dunder,
+                                  [other], f"{cls.__name__}.{dunder}")
+
+    def _enum_member_read(self, node: ast.Attribute) -> None:
+        """An attribute read on a member of an enum, the class known from
+        the receiver or a parameter's annotation: a class other than
+        `enum`'s own that hooks attribute lookup is unknown; one that
+        defines the attribute as a property has its getter read, the
+        member as its self; any other descriptor is unknown."""
+        import enum
+        classes = self._receiver_classes(node.value)
+        if classes is None and isinstance(node.value, ast.Name) and \
+                self.origin.get(node.value.id, ("",))[0] == "param":
+            hint = _static_hint(self.fn, self.origin[node.value.id][1])
+            classes = (hint,) if isinstance(hint, type) else None
+        for cls in classes or ():
+            if not (isinstance(cls, type) and enum.Enum in _mro(cls)):
+                continue
+            own = [k for k in (*_mro(cls), *_mro(type(cls)))
+                   if vars(k).get("__module__") != "enum"
+                   and k not in (object, type)]
+            owner = next((k for k in _mro(cls) if node.attr in vars(k)), None)
+            if any("__getattr__" in vars(k) or "__getattribute__" in vars(k)
+                   for k in own):
+                value = None
+            elif owner not in own:
+                continue
+            else:
+                value = vars(owner)[node.attr]
+                if isinstance(value, (types.FunctionType, staticmethod,
+                                      classmethod)) or \
+                        not hasattr(type(value), "__get__"):
+                    continue
+                value = value.fget if type(value) is property else value
+            self._member_code(value, node.value, node.attr, [],
+                              f"{cls.__name__}.{node.attr}")
+
+    def _member_code(self, fn, bound, attr: str, args: list,
+                     shown: str) -> None:
+        """Code a class runs on `bound` (a dunder, a property's getter):
+        a project function is read, `bound` as its first parameter, and
+        anything else is unknown."""
+        if isinstance(fn, types.FunctionType) and \
+                _project_source(fn) is not None:
+            call = ast.Call(func=ast.Attribute(value=bound, attr=attr,
+                                               ctx=ast.Load()),
+                            args=args, keywords=[])
+            self._reach(fn, ast.fix_missing_locations(
+                ast.copy_location(call, bound)), bound=bound)
+            return
+        self.effects.add(Site("unknown", f"{self.name} runs {shown}, which "
+                              f"mathema cannot read"))
 
     def _load(self, node: ast.Name) -> None:
         if node.id in self.origin:
