@@ -245,3 +245,68 @@ def test_a_claim_the_probe_decides_is_never_proven(fn, text):
     row = _row(fn, text)
     assert (row.route or "").startswith("probe"), (row.route, row.note)
     assert row.verdict != "proven", (row.verdict, row.route, row.note)
+
+
+def one_times(x: float) -> float:
+    # x times a 1.0 read from outside the body: no exact reading
+    _spin()
+    return x * ONE
+
+
+def one_times_literal(x: float) -> float:
+    # read exactly, x * 1.0 is x
+    _spin()
+    return x * 1.0
+
+
+def one_more(x: float) -> float:
+    _spin()
+    return x * ONE + 1.0
+
+
+@pytest.mark.parametrize("text", [
+    # x + 1e-17 rounds to x in float64, so the strict relation fails there
+    # with a miss of 0, though x < x + 1e-17
+    "for x in {1, 3}, f(x) < x + 1e-17",
+    "for x in {1, 3}, f(x) > x - 1e-17",
+    "for x in {1, 3}, f(x) != x + 1e-17",
+], ids=["less", "greater", "not equal"])
+def test_a_strict_failure_rounding_explains_with_no_exact_reading_is_unknown(text):
+    row = _row(one_times, text)
+    assert row.verdict == "unknown", (row.verdict, row.route, row.note)
+    assert "child process" not in (row.note or ""), row.note
+
+
+@pytest.mark.parametrize("text", [
+    "for x in {1, 3}, f(x) < x + 1e-17",
+    "for x in {1, 3}, f(x) != x + 1e-17",
+], ids=["less", "not equal"])
+def test_a_strict_failure_rounding_explains_is_decided_by_the_exact_reading(text):
+    row = _row(one_times_literal, text)
+    assert row.verdict == "proven", (row.verdict, row.route, row.note,
+                                     row.counterexample)
+    assert row.route == "derive:brute_force", row.route
+
+
+def test_a_float_equality_false_read_exactly_falsifies_not_equal():
+    row = _row(one_times_literal, "for x in {1, 3}, f(x) != x")
+    assert row.verdict == "falsified", (row.verdict, row.route, row.note)
+
+
+@pytest.mark.parametrize("text", [
+    "for x in {1, 3}, f(x) < x",
+    "for x in {1, 3}, x > f(x)",
+], ids=["less", "greater"])
+def test_a_strict_failure_past_rounding_falsifies_once_reproduced(text):
+    row = _row(one_more, text)
+    assert row.verdict == "falsified", (row.verdict, row.route, row.note)
+    assert row.meta.get("mathema.reproduced_in") == "a child process", row.meta
+
+
+def test_a_strict_failure_no_child_process_can_reproduce_is_unknown():
+    def unimportable(x: float) -> float:
+        _spin()
+        return x * ONE + 1.0
+    row = _row(unimportable, "for x in {1, 3}, f(x) < x")
+    assert row.verdict == "unknown", (row.verdict, row.route, row.note)
+    assert "child process" in row.note, row.note
