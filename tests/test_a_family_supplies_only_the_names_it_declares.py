@@ -117,7 +117,7 @@ BUILT_IN = (
     "is_pole_safe", "is_positive_definite", "is_positive_semidefinite", "is_precision_safe",
     "is_real", "is_recursion_safe", "is_repeatable", "is_representation_consistent",
     "is_representation_safe", "is_reproducible", "is_skew_symmetric", "is_sorted_output",
-    "is_state_safe", "is_symmetric", "is_upper_triangular", "linear_fold",
+    "is_state_safe", "is_symmetric", "is_upper_triangular", "kind_enforced", "linear_fold",
     "monotonic_decreasing", "monotonic_increasing", "output_never_none")
 
 
