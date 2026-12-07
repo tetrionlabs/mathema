@@ -57,8 +57,10 @@ _POINTS_BUDGET = ("the budget of 24 points was reached before the search "
                   "were tried")
 _NUMPY_2_2 = importlib.util.find_spec("numpy") is not None and \
     importlib.import_module("numpy").__version__.startswith("2.2.")
-_READS_ITSELF = ("rebinds_to_an_object_that_reads_itself rebinds the "
-                 "module-level _held")
+_READS_ITSELF = ("the source shows a line where "
+                 "rebinds_to_an_object_that_reads_itself rebinds the "
+                 "module-level _held, but no run reached it: "
+                 f"`{_ST}` is not proven")
 _FILE = ("a file is opened for writing; whether it is changed is not decided "
          "without running, and file writers are not run")
 _LOCAL_REASON = ("f cannot be run contained (it is defined inside another "
@@ -561,8 +563,9 @@ EXCEPTIONS = [
     # numpy 2.2 lists no reading of view's arguments, so the draw is the
     # reason given there
     (_NUMPY, "returns_an_array_subclass_of_a_draw", _ND, "proven",
-     "returns_an_array_subclass_of_a_draw draws from the shared random "
-     "generator (random.random)" if _NUMPY_2_2
+     "the source shows a line where returns_an_array_subclass_of_a_draw "
+     "draws from the shared random generator (random.random), but no run "
+     f"reached it: `{_ND}` is not proven" if _NUMPY_2_2
      else "(an object keeps state the comparison cannot read)"),
     # a module name no child can import
     (_NAMES, "appends_under_a_module_set_at_run_time", _ST, "proven",

@@ -162,10 +162,18 @@ _MARKED = [
     (returns_an_object_that_reads_itself, _RESULTS, False),
 ]
 
-#: the reason an unproven row gives: its negation is falsified only from
-#: the source, at a line no run executed
-_SOURCE_ONLY = ("the positive claim is falsified only from the source, and "
-                "that line was not executed, so its negation is not proven")
+#: the reason each unproven row gives: its negation is falsified only
+#: from the source, at a line no run reached
+_SOURCE_ONLY = {
+    "rebinds_to_an_object_that_reads_itself": (
+        "the source shows a line where rebinds_to_an_object_that_reads_itself "
+        "rebinds the module-level _held, but no run reached it: "
+        f"`{_STATE}` is not proven"),
+    "returns_an_object_that_reads_itself": (
+        "the source shows a line where returns_an_object_that_reads_itself "
+        "draws from the shared random generator (random.random), but no run "
+        f"reached it: `{_RESULTS}` is not proven"),
+}
 
 
 def _row(fn, text):
@@ -191,7 +199,7 @@ def test_a_type_named_from_an_observed_value_appears_nowhere(fn, text,
         assert "proven by a witness" in p.sketch, p.sketch
     else:
         assert p.verdict == "unknown", (p.verdict, p.sketch, p.note)
-        assert _SOURCE_ONLY in (p.note or ""), p.note
+        assert _SOURCE_ONLY[fn.__name__] in (p.note or ""), p.note
 
 
 def test_an_object_of_a_type_not_listed_is_said_as_an_object():

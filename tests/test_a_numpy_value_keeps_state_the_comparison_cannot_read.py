@@ -18,8 +18,9 @@ _RESULTS = "for x in [0, 1], not is_deterministic(f)"
 _CANNOT = "keeps state the comparison cannot read"
 #: numpy 2.2 lists no reading of view's arguments, so a draw from the
 #: shared generator is the reason given there
-_DRAW = ("returns_an_array_subclass_of_a_draw draws from the shared random "
-         "generator (random.random)")
+_DRAW = ("the source shows a line where returns_an_array_subclass_of_a_draw "
+         "draws from the shared random generator (random.random), but no run "
+         f"reached it: `{_RESULTS}` is not proven")
 _NUMPY_2_2 = numpy.__version__.startswith("2.2.")
 _NOTHING = ("nothing it holds changed", "the two results did not differ")
 
