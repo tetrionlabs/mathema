@@ -71,7 +71,9 @@ FUNCTION = "function"
 """The question posed once for the function; any brackets are ignored."""
 ONLY = "only"
 """The one question of the stem posed for the function, whatever
-parameter it is posed for; nothing when there are several or none."""
+parameter it is posed for; where several are posed, the one for the
+parameter the row's statement transforms (`g(p` or `f(-p`), and
+nothing when that is not one parameter."""
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,8 @@ class RowAnswer:
     `where` how the row finds its question (`PARAMETER`, `FUNCTION`,
     `ONLY`). A falsified row says nothing when `refutes` is False. When
     `exhaustive_alone` is set, a holding row of a one-parameter function
-    covers every value the question asks about.
+    covers every value the question asks about. A row whose statement
+    contains `not_when` states another property and answers nothing.
     """
 
     row: str
@@ -93,6 +96,7 @@ class RowAnswer:
     where: str
     refutes: bool = True
     exhaustive_alone: bool = False
+    not_when: str = ""
 
 
 ENGINE_ROWS: tuple[RowAnswer, ...] = (
@@ -125,7 +129,7 @@ ENGINE_ROWS: tuple[RowAnswer, ...] = (
     RowAnswer("commutative", "character.order", ("does not matter",),
               FUNCTION),
     RowAnswer("scale_equivariant", "character.scaling", ("equivariant",),
-              FUNCTION),
+              FUNCTION, not_when="scale_seq"),
     RowAnswer("permutation_invariant", "character.list_order",
               ("invariant",), ONLY),
     RowAnswer("translation_equivariant", "character.shift",
@@ -335,20 +339,33 @@ def _strongest(rows: Iterable[object]) -> list[object]:
     return list(best.values())
 
 
-def _question_for(answer: RowAnswer, name: str,
+def _transformed(statement: str, parameters: Sequence[str]) -> list[str]:
+    return [p for p in parameters
+            if re.search(rf"(?:\bg\(|\bf\(-){re.escape(p)}\b", statement)]
+
+
+def _question_for(answer: RowAnswer, row: object,
                   posed: Posed) -> str | None:
     stems = dict(posed.stem_of)
+    name = str(getattr(row, "name", ""))
+    statement = str(getattr(row, "statement", "") or "")
+    if answer.not_when and answer.not_when in statement:
+        return None
     p = _bracket(name)
     if p is not None and p not in posed.parameters:
         return None
     if answer.where == PARAMETER:
-        p = _bracket(name)
         qid = f"{answer.stem}[{p}]" if p is not None else None
         return qid if qid in stems else None
     if answer.where == FUNCTION:
         return answer.stem if answer.stem in stems else None
     hits = [q for q, s in posed.stem_of if s == answer.stem]
-    return hits[0] if len(hits) == 1 else None
+    if len(hits) == 1:
+        return hits[0]
+    moved = _transformed(statement, posed.parameters)
+    if len(moved) == 1 and f"{answer.stem}[{moved[0]}]" in hits:
+        return f"{answer.stem}[{moved[0]}]"
+    return None
 
 
 def _row_source(row: object, where: Location, said: str) -> str:
@@ -363,8 +380,8 @@ def read_rows(posed: Posed, rows: Iterable[object],
     """The evidence a function's engine rows give about its posed
     questions.
 
-    `rows` are the engine's records (each with `name`, `verdict`,
-    `route`, `n`, `note`, `counterexample` and `meta`). Nothing is
+    `rows` are the engine's records (each with `name`, `statement`,
+    `verdict`, `route`, `n`, `note`, `counterexample` and `meta`). Nothing is
     run. Each row with an entry in `ENGINE_ROWS` whose question is
     posed is read by its verdict; the executed missing inputs any row
     carries are read as policy runs. The notes name every holding row
@@ -381,7 +398,7 @@ def read_rows(posed: Posed, rows: Iterable[object],
         answer = ROW_ANSWERS.get(_base(name))
         if answer is None:
             continue
-        qid = _question_for(answer, name, posed)
+        qid = _question_for(answer, row, posed)
         if qid is None:
             if verdict in _STRENGTH:
                 notes.append(f"row {name} ({verdict}) answers no posed "

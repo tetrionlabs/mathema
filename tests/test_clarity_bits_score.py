@@ -216,10 +216,11 @@ def test_each_group_weighs_the_posterior_mass_it_is_posed_under():
 
 class Row:
     def __init__(self, name, verdict, route="probe", n=0, note="",
-                 counterexample=None, meta=None):
+                 counterexample=None, meta=None, statement=""):
         self.name, self.verdict, self.route, self.n = name, verdict, route, n
         self.note, self.counterexample = note, counterexample
         self.meta = meta or {}
+        self.statement = statement
 
 
 def test_generated_draws_leave_out_corners_and_forced_points():
@@ -275,6 +276,27 @@ def test_rows_read_by_verdict_with_their_source():
     order = _on(posed, "character.order")
     (refuted,) = [e for e in r.evidence if e.group_id == order.id]
     assert refuted.likelihood == (0.0, 1.0)
+
+
+def total_with(amounts: list[float], vat: float) -> float:
+    return sum(amounts) * (1 + vat)
+
+
+def test_a_row_naming_no_parameter_takes_the_one_its_statement_moves():
+    posed = pose(total_with)
+    r = read_rows(posed, [
+        Row("permutation_invariant", "falsified", counterexample="x",
+            statement="let g = mathema.f.reverse_seq, "
+                      "f(amounts, vat) = f(g(amounts), vat)"),
+        Row("scale_equivariant", "proven", "derive",
+            statement="let g = mathema.f.scale_seq, let c be [-5.0, 5.0], "
+                      "c*f(amounts, vat) = f(g(amounts, c), vat)"),
+    ])
+    assert [e.group_id for e in r.evidence] == [
+        "character.list_order[amounts]"]
+    assert r.evidence[0].kind == WITNESS
+    assert any("scale_equivariant" in n and "no posed question" in n
+               for n in r.notes)
 
 
 def test_executed_missing_inputs_are_policy_runs_leaving_two_answers():
