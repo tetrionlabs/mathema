@@ -954,11 +954,12 @@ def _layout_signature(layout: tuple) -> inspect.Signature:
     return inspect.Signature(params)
 
 
-def _tabled_signature(obj) -> "inspect.Signature | None":
-    """The signature `_effect_table.SIGNATURES` lists for `obj` itself,
-    when the installed library's `major.minor` version is one its layout
-    was checked against, else None."""
-    for name, (layout, (library, versions)) in _tables.SIGNATURES.items():
+def _tabled_entry(obj) -> "tuple | None":
+    """The `(layout, marks)` `_effect_table.SIGNATURES` lists for `obj`
+    itself, when the installed library's `major.minor` version is one
+    its layout was checked against, else None."""
+    for name, (layout, marks, (library, versions)) in \
+            _tables.SIGNATURES.items():
         if _tabled_object(name) is not obj:
             continue
         held = sys.modules.get(library)
@@ -966,8 +967,44 @@ def _tabled_signature(obj) -> "inspect.Signature | None":
         if not isinstance(version, str) or \
                 ".".join(version.split(".")[:2]) not in versions:
             return None
-        return _layout_signature(layout)
+        return layout, marks
     return None
+
+
+def _tabled_signature(obj) -> "inspect.Signature | None":
+    """The signature `_effect_table.SIGNATURES` lists for `obj`
+    (`_tabled_entry`), else None."""
+    entry = _tabled_entry(obj)
+    return _layout_signature(entry[0]) if entry is not None else None
+
+
+def _unmarked_arguments(obj, node: ast.Call, receiver: bool) -> list:
+    """The parameters of `obj`, a callable python reads no signature
+    from, that `node` gives an argument for and its layout in
+    `_effect_table.SIGNATURES` does not mark: each such argument is
+    unknown. A starred argument, a `**` mapping, or an argument the
+    layout has no place for is "*". `receiver` when `node` calls a
+    method, whose receiver is not among its arguments."""
+    try:
+        inspect.signature(obj)
+        return []
+    except (TypeError, ValueError):
+        entry = _tabled_entry(obj)
+    if entry is None:
+        return []
+    P = inspect.Parameter
+    params = list(_layout_signature(entry[0]).parameters.values())
+    params = params[1:] if receiver else params
+    by_position = [p.name for p in params
+                   if p.kind in (P.POSITIONAL_ONLY, P.POSITIONAL_OR_KEYWORD)]
+    by_keyword = {p.name for p in params
+                  if p.kind in (P.POSITIONAL_OR_KEYWORD, P.KEYWORD_ONLY)}
+    given = [by_position[at] if at < len(by_position)
+             and not isinstance(a, ast.Starred) else "*"
+             for at, a in enumerate(node.args)]
+    given += [k.arg if k.arg in by_keyword else "*" for k in node.keywords]
+    return [name for name in dict.fromkeys(given)
+            if entry[1].get(name) not in ("pure", "aliasing", "write")]
 
 
 def _signature_of(obj) -> "inspect.Signature | None":
@@ -1968,11 +2005,8 @@ class _Examiner:
                     owner[1], (types.ModuleType, type))):
                 if func.attr in ("reshape", "ravel", "view", "T", "transpose",
                                  "squeeze", "__getitem__", "__iter__",
-                                 "swapaxes") or func.attr == "astype" and any(
-                        k.arg == "copy" and not (
-                            isinstance(k.value, ast.Constant)
-                            and k.value.value is True)
-                        for k in node.keywords):
+                                 "swapaxes") or func.attr == "astype" and \
+                        self._astype_may_alias(node):
                     return owner
                 if func.attr in _PART_METHODS:
                     return self._part_of(owner)
@@ -2052,6 +2086,30 @@ class _Examiner:
                 # an array over a buffer is a view of it
                 return self._origin_of(buffer)
         return self._made(node, callee)
+
+    def _astype_may_alias(self, node: ast.Call) -> bool:
+        """Whether `x.astype(...)` may hand back `x` itself: `copy` is
+        given, by keyword or at its place in the signature of the
+        receiver's `astype` (`_param_position`), as anything but the
+        literal True. Positional arguments past the dtype, on a receiver
+        whose `astype` has no readable signature, or handed through `*`
+        or `**`, may give `copy` too."""
+        given = [k.value for k in node.keywords if k.arg in ("copy", None)]
+        given += [a for a in node.args if isinstance(a, ast.Starred)]
+        if len(node.args) > 1:
+            for cls in self._receiver_classes(node.func.value) or (None,):
+                method = inspect.getattr_static(cls, "astype", None) \
+                    if isinstance(cls, type) else None
+                # a plain function or a C method lists its receiver first
+                at = _param_position(method, "copy") if isinstance(
+                    method, (types.FunctionType,
+                             types.MethodDescriptorType)) else None
+                if at is None:
+                    given.extend(node.args[1:])
+                elif len(node.args) > at - 1:
+                    given.append(node.args[at - 1])
+        return any(not (isinstance(v, ast.Constant) and v.value is True)
+                   for v in given)
 
     def _made(self, node: ast.Call, callee):
         """The origin of what a library call or a method call makes: a
@@ -3467,6 +3525,7 @@ class _Examiner:
                                   f"match to what it writes or wraps"))
             return
         self._out_keyword(node)
+        self._unmarked(obj, node, receiver=False)
         if self._copied(qualified, node):
             return
         entry = _entry_of(obj, qualified, written)
@@ -4174,6 +4233,7 @@ class _Examiner:
                                           f"parameters mathema cannot "
                                           f"read"))
                 return
+            self._unmarked(found, node, receiver=True)
             at = _out_position(found)
             if at is None or len(node.args) <= at - 1:
                 continue
@@ -4184,6 +4244,19 @@ class _Examiner:
                                       f"({self._shown(node)})",
                                       "state.args"))
             return
+
+    def _unmarked(self, obj, node, receiver: bool) -> None:
+        """Each argument of a call of `obj` that its layout in
+        `_effect_table.SIGNATURES` does not mark is unknown
+        (`_unmarked_arguments`)."""
+        if node is None:
+            return
+        for name in _unmarked_arguments(obj, node, receiver):
+            given = "an argument mathema cannot match to a parameter" \
+                if name == "*" else f"{name}, a parameter mathema has no " \
+                f"reading of"
+            self.effects.add(Site("unknown", f"{self.name} gives "
+                                  f"{self._shown(node.func)} {given}"))
 
     def _changed_effect(self, owner, changed: str) -> str:
         """The effect of a change to an object from outside the call:

@@ -4438,47 +4438,68 @@ IMPORT_PURE_MODULES = frozenset({
 #: under numpy 2.0.2, 2.1.3 and 2.2.6
 _NUMPY_2_0_TO_2_2 = ("numpy", ("2.0", "2.1", "2.2"))
 
+#: what a call does with the argument given for a parameter of a layout
+#: in `SIGNATURES`: "pure" when it only reads it and the result holds no
+#: part of it, "aliasing" when the result may be the argument itself or
+#: a view of its data, "write" when the call writes its result into it.
+#: An argument given for a parameter its entry does not mark is unknown.
+_PURE, _ALIASES, _WRITES = "pure", "aliasing", "write"
+
 #: the parameter layouts of library callables implemented in C, for the
 #: versions where python reads no signature from the callable itself: a
 #: callable by its qualified name, a method as `<type>#<name>`, mapped to
-#: `(layout, (library, versions))`. A layout lists the parameters in
-#: order in the form of a signature: a method's receiver as `self`, "/"
-#: after the parameters given only by position, "*" before those given
-#: only by keyword, `*name` and `**name` for the rest. A layout holds
-#: only for an installed library whose `major.minor` version is listed;
-#: for any other version, and for a callable not listed, the parameters
-#: are unknown.
+#: `(layout, marks, (library, versions))`. A layout lists the parameters
+#: in order in the form of a signature: a method's receiver as `self`,
+#: "/" after the parameters given only by position, "*" before those
+#: given only by keyword, `*name` and `**name` for the rest. `marks` says
+#: what the call does with each parameter's argument (`_PURE`,
+#: `_ALIASES`, `_WRITES`). A layout holds only for an installed library
+#: whose `major.minor` version is listed; for any other version, and for
+#: a callable not listed, the parameters are unknown.
 SIGNATURES = {
     # ndarray.sum(axis=None, dtype=None, out=None, keepdims=False,
     # initial=0, where=True)
     "numpy.ndarray#sum": (
         ("self", "/", "axis", "dtype", "out", "keepdims", "initial",
-         "where"), _NUMPY_2_0_TO_2_2),
+         "where"),
+        {"axis": _PURE, "dtype": _PURE, "out": _WRITES, "keepdims": _PURE,
+         "initial": _PURE, "where": _PURE}, _NUMPY_2_0_TO_2_2),
     # ndarray.clip(min=None, max=None, out=None, **kwargs)
     "numpy.ndarray#clip": (
-        ("self", "/", "min", "max", "out", "**kwargs"), _NUMPY_2_0_TO_2_2),
+        ("self", "/", "min", "max", "out", "**kwargs"),
+        {"min": _PURE, "max": _PURE, "out": _WRITES}, _NUMPY_2_0_TO_2_2),
     # ndarray.take(indices, axis=None, out=None, mode='raise')
     "numpy.ndarray#take": (
-        ("self", "/", "indices", "axis", "out", "mode"), _NUMPY_2_0_TO_2_2),
+        ("self", "/", "indices", "axis", "out", "mode"),
+        {"indices": _PURE, "axis": _PURE, "out": _WRITES, "mode": _PURE},
+        _NUMPY_2_0_TO_2_2),
     # ndarray.astype(dtype, order='K', casting='unsafe', subok=True,
-    # copy=True): no out
+    # copy=True): no out; copy=False hands back the array itself when
+    # no cast is needed
     "numpy.ndarray#astype": (
         ("self", "/", "dtype", "order", "casting", "subok", "copy"),
-        _NUMPY_2_0_TO_2_2),
-    # ndarray.view([dtype][, type]): no out
+        {"dtype": _PURE, "order": _PURE, "casting": _PURE, "subok": _PURE,
+         "copy": _ALIASES}, _NUMPY_2_0_TO_2_2),
+    # ndarray.view([dtype][, type]): no out; either argument may be an
+    # ndarray subclass, whose own code the view runs
     "numpy.ndarray#view": (
-        ("self", "/", "dtype", "type"), _NUMPY_2_0_TO_2_2),
+        ("self", "/", "dtype", "type"), {}, _NUMPY_2_0_TO_2_2),
     # numpy.array(object, dtype=None, *, copy=True, order='K',
     # subok=False, ndmin=0, like=None)
     "numpy.array": (
         ("object", "dtype", "*", "copy", "order", "subok", "ndmin",
-         "like"), _NUMPY_2_0_TO_2_2),
+         "like"),
+        {"object": _ALIASES, "dtype": _PURE, "copy": _ALIASES,
+         "order": _PURE, "ndmin": _PURE}, _NUMPY_2_0_TO_2_2),
     # numpy.asarray(a, dtype=None, order=None, *, device=None,
     # copy=None, like=None)
     "numpy.asarray": (
         ("a", "dtype", "order", "*", "device", "copy", "like"),
-        _NUMPY_2_0_TO_2_2),
-    # numpy.fromiter(iter, dtype, count=-1, *, like=None)
+        {"a": _ALIASES, "dtype": _PURE, "order": _PURE, "device": _PURE,
+         "copy": _ALIASES}, _NUMPY_2_0_TO_2_2),
+    # numpy.fromiter(iter, dtype, count=-1, *, like=None): iterating
+    # `iter` may advance an iterator other code holds
     "numpy.fromiter": (
-        ("iter", "dtype", "count", "*", "like"), _NUMPY_2_0_TO_2_2),
+        ("iter", "dtype", "count", "*", "like"),
+        {"dtype": _PURE, "count": _PURE}, _NUMPY_2_0_TO_2_2),
 }

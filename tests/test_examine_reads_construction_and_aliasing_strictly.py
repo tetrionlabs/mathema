@@ -595,3 +595,15 @@ def test_a_global_changed_through_a_positional_copy_false_is_not_proven():
     (p,) = check_conjectures(astype_copy_false_by_position_on_a_global, [
         claim("for x in {1, 2, 3}, f(x) == x")])
     assert p.verdict != "proven", (p.verdict, p.route, p.sketch)
+
+
+def test_a_tabled_layout_marks_copy_as_aliasing_and_out_as_a_write():
+    # an argument given for a parameter its layout does not mark is
+    # unknown, so each mark names a parameter of the layout
+    from mathema import _effect_table
+    for name, (layout, marks, _versions) in _effect_table.SIGNATURES.items():
+        params = {w.lstrip("*") for w in layout if w not in ("/", "*")}
+        assert set(marks) <= params, (name, set(marks) - params)
+        assert marks.get("copy", "aliasing") == "aliasing", name
+        assert marks.get("out", "write") == "write", name
+        assert "like" not in marks and "type" not in marks, name
