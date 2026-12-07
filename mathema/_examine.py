@@ -380,6 +380,15 @@ def _static_member(obj, name: str):
     property, a Python `__get__`)."""
     if type(obj) is _Unreadable:
         return _UNREAD
+    exits = sys.modules.get("mathema._exits")
+    if exits is not None and type(obj) is exits._ExitsAsRaise:
+        # core's own exit wrapper: its function, read from the wrapper's
+        # own namespace, answers for it
+        inner = object.__getattribute__(obj, "__dict__").get(
+            "__wrapped__", _ABSENT)
+        if name == "__wrapped__" or inner is _ABSENT:
+            return inner
+        return _static_member(inner, name)
     if type(obj) is types.ModuleType or isinstance(obj, types.ModuleType):
         return _module_attribute(obj, name)
     if _hooks_attributes(type(obj)):
