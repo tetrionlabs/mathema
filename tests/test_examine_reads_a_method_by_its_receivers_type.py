@@ -11,6 +11,7 @@ and every other method is unknown: `client.get(url)` may be a dict
 lookup or a network request. A method that takes a callable (`map` on a
 pool, `apply` and `pipe` on a frame) is not pure while the callable is
 not read."""
+from collections import UserList
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -216,4 +217,51 @@ def test_an_operator_whose_dunder_has_effects_is_not_proven():
     CALLS.clear()
     (p,) = check_conjectures(operator_on_a_made_instance, [
         claim("for x in {1, 2, 3}, f(x) == True")])
+    assert p.verdict != "proven", (p.verdict, p.route, p.sketch)
+
+
+class _TrackedList(UserList):
+    def __init__(self, data=None):
+        CALLS.append(1)
+        super().__init__(data)
+
+
+TRACKED = _TrackedList([0])
+
+
+class _Base:
+    def __mul__(self, other):
+        return other
+
+
+class _Sub(_Base):
+    def __mul__(self, other):
+        CALLS.append(1)
+        return other + (len(CALLS) > 40)
+
+
+def _made() -> _Base:
+    return _Sub()
+
+
+def operator_inherited_from_a_library_base(x: int) -> int:
+    # UserList.__add__ builds its result through _TrackedList.__init__
+    return len(TRACKED + [x]) + int(len(CALLS) > 40)
+
+
+def operator_on_a_declared_base(x: int) -> int:
+    # _made is declared to return _Base, and returns a _Sub
+    return _made() * x
+
+
+@pytest.mark.parametrize("fn,law", [
+    (operator_inherited_from_a_library_base, "for x in {1, 2, 3}, f(x) == 2"),
+    (operator_on_a_declared_base, "for x in {1, 2, 3}, f(x) == x"),
+], ids=lambda v: getattr(v, "__name__", None))
+def test_an_operator_the_reading_cannot_pin_down_is_not_proven(fn, law):
+    from mathema.conjecture import check_conjectures, claim
+    e = examine(fn)
+    assert e.writes or e.unknowns or e.unknown_writes, _found(fn)
+    CALLS.clear()
+    (p,) = check_conjectures(fn, [claim(law)])
     assert p.verdict != "proven", (p.verdict, p.route, p.sketch)

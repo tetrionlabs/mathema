@@ -680,6 +680,24 @@ class CountingEnum(enum.Enum):
         return self.value * 2 if len(ENUM_CALLS) < 50 else -1
 
 
+class _NamedAsEnum:
+    __module__ = "enum"
+
+    @property
+    def q(self):
+        ENUM_CALLS.append(1)
+        return 1 if len(ENUM_CALLS) < 50 else -1
+
+
+class MixedInEnum(_NamedAsEnum, enum.Enum):
+    A = 1
+    B = 2
+
+
+def enum_mixin_named_enum(c: MixedInEnum) -> int:
+    return c.q
+
+
 def enum_hooked_value(c: HookedColour) -> int:
     return c.value.bit_length()
 
@@ -688,7 +706,8 @@ def enum_property_read(c: CountingEnum) -> int:
     return c.twice
 
 
-@pytest.mark.parametrize("fn", [enum_hooked_value, enum_property_read],
+@pytest.mark.parametrize("fn", [enum_hooked_value, enum_property_read,
+                                enum_mixin_named_enum],
                          ids=lambda f: f.__name__)
 def test_an_enum_member_read_that_runs_code_is_not_proven(fn):
     # the class's `__getattribute__`, or the property, counts every read
