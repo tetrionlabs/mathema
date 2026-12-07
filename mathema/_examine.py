@@ -346,19 +346,11 @@ def _logger_types() -> tuple:
 
 def _hooks_attributes(cls) -> bool:
     """Whether attribute lookup on an instance of `cls` may run Python
-    code of its own: a class on its method resolution order, other than
-    one of mathema's own (`_core_class`), defines `__getattr__` or a
-    `__getattribute__` in Python."""
+    code of its own: a class on its method resolution order defines
+    `__getattr__`, or a `__getattribute__` other than `object`'s or
+    `type`'s."""
     return any(_own_hook(k, "__getattr__") or _own_hook(k, "__getattribute__")
-               for k in cls.__mro__ if not _core_class(k))
-
-
-def _core_class(cls) -> bool:
-    """Whether `cls` is mathema's own (a wrapper core puts around the
-    function it checks), whose hooks run no subject code."""
-    module = vars(cls).get("__module__") or ""
-    return isinstance(module, str) and (
-        module == "mathema" or module.startswith("mathema."))
+               for k in cls.__mro__)
 
 
 def _own_hook(cls, name: str) -> bool:
