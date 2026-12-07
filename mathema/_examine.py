@@ -946,16 +946,72 @@ _WRAP_UNLESS_COPIED = ("numpy.array", "numpy.meshgrid", "pandas.array",
                        "pandas.DataFrame", "pandas.Series", "pandas.Index")
 
 
+def _tabled_object(name: str):
+    """The object a name in `_effect_table.SIGNATURES` names, read from
+    its loaded module's and type's own dicts, else None."""
+    owner, _, member = name.partition("#")
+    module, _, attr = owner.rpartition(".")
+    held = sys.modules.get(module)
+    found = vars(held).get(attr) if held is not None else None
+    if member:
+        found = vars(found).get(member) if isinstance(found, type) else None
+    return found
+
+
+def _layout_signature(layout: tuple) -> inspect.Signature:
+    """The signature a layout in `_effect_table.SIGNATURES` writes."""
+    P = inspect.Parameter
+    params, kind = [], P.POSITIONAL_OR_KEYWORD
+    for word in layout:
+        if word == "/":
+            params = [p.replace(kind=P.POSITIONAL_ONLY) for p in params]
+        elif word == "*":
+            kind = P.KEYWORD_ONLY
+        elif word.startswith("**"):
+            params.append(P(word[2:], P.VAR_KEYWORD))
+        elif word.startswith("*"):
+            params.append(P(word[1:], P.VAR_POSITIONAL))
+            kind = P.KEYWORD_ONLY
+        else:
+            params.append(P(word, kind))
+    return inspect.Signature(params)
+
+
+def _tabled_signature(obj) -> "inspect.Signature | None":
+    """The signature `_effect_table.SIGNATURES` lists for `obj` itself,
+    when the installed library's `major.minor` version is one its layout
+    was checked against, else None."""
+    for name, (layout, (library, versions)) in _tables.SIGNATURES.items():
+        if _tabled_object(name) is not obj:
+            continue
+        held = sys.modules.get(library)
+        version = vars(held).get("__version__") if held is not None else None
+        if not isinstance(version, str) or \
+                ".".join(version.split(".")[:2]) not in versions:
+            return None
+        return _layout_signature(layout)
+    return None
+
+
+def _signature_of(obj) -> "inspect.Signature | None":
+    """`inspect.signature(obj)`, else the signature the effect table
+    lists for it (`_tabled_signature`), else None: unknown."""
+    try:
+        return inspect.signature(obj)
+    except (TypeError, ValueError):
+        return _tabled_signature(obj)
+
+
 def _param_position(obj, name: str) -> "int | None":
     """The position of a callable's parameter `name`, when it can be
     passed by position, else None, also for a callable whose attribute
     reads may run code (`_reads_run_code`)."""
     if _reads_run_code(obj):
         return None
-    try:
-        params = list(inspect.signature(obj).parameters.values())
-    except (TypeError, ValueError):
+    sig = _signature_of(obj)
+    if sig is None:
         return None
+    params = list(sig.parameters.values())
     for at, param in enumerate(params):
         if param.name == name:
             return at if param.kind in (
@@ -4165,18 +4221,16 @@ class _Examiner:
                     node: ast.Call) -> None:
         """A positional `out` of a numpy method (`ndarray.take`,
         `ndarray.clip`, `ufunc.reduce`, ...), read from the method's
-        signature past its receiver, as a write to that argument; an
-        argument past the receiver of a numpy method whose signature
-        cannot be read is unknown."""
+        signature (`_signature_of`) past its receiver, as a write to that
+        argument; an argument past the receiver of a numpy method whose
+        signature cannot be read is unknown."""
         for cls in classes:
             if getattr(cls, "__module__", "").split(".")[0] != "numpy":
                 continue
             found = getattr(cls, method, None)
             if found is None:
                 continue
-            try:
-                inspect.signature(found)
-            except (TypeError, ValueError):
+            if _signature_of(found) is None:
                 if node.args:
                     self.effects.add(Site("unknown", f"{self.name} calls "
                                           f"{self._shown(node.func)}, whose "

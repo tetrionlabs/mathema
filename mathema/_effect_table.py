@@ -4431,3 +4431,54 @@ IMPORT_PURE_MODULES = frozenset({
     "typing", "warnings",
     "numpy", "numpy.linalg", "numpy.random", "pandas", "sympy",
 })
+
+#: numpy 2.0, 2.1 and 2.2, where python reads no signature from numpy's
+#: C callables; each layout below was checked by hand against the numpy
+#: API reference of each of these versions, and against a call of each
+#: under numpy 2.0.2, 2.1.3 and 2.2.6
+_NUMPY_2_0_TO_2_2 = ("numpy", ("2.0", "2.1", "2.2"))
+
+#: the parameter layouts of library callables implemented in C, for the
+#: versions where python reads no signature from the callable itself: a
+#: callable by its qualified name, a method as `<type>#<name>`, mapped to
+#: `(layout, (library, versions))`. A layout lists the parameters in
+#: order in the form of a signature: a method's receiver as `self`, "/"
+#: after the parameters given only by position, "*" before those given
+#: only by keyword, `*name` and `**name` for the rest. A layout holds
+#: only for an installed library whose `major.minor` version is listed;
+#: for any other version, and for a callable not listed, the parameters
+#: are unknown.
+SIGNATURES = {
+    # ndarray.sum(axis=None, dtype=None, out=None, keepdims=False,
+    # initial=0, where=True)
+    "numpy.ndarray#sum": (
+        ("self", "/", "axis", "dtype", "out", "keepdims", "initial",
+         "where"), _NUMPY_2_0_TO_2_2),
+    # ndarray.clip(min=None, max=None, out=None, **kwargs)
+    "numpy.ndarray#clip": (
+        ("self", "/", "min", "max", "out", "**kwargs"), _NUMPY_2_0_TO_2_2),
+    # ndarray.take(indices, axis=None, out=None, mode='raise')
+    "numpy.ndarray#take": (
+        ("self", "/", "indices", "axis", "out", "mode"), _NUMPY_2_0_TO_2_2),
+    # ndarray.astype(dtype, order='K', casting='unsafe', subok=True,
+    # copy=True): no out
+    "numpy.ndarray#astype": (
+        ("self", "/", "dtype", "order", "casting", "subok", "copy"),
+        _NUMPY_2_0_TO_2_2),
+    # ndarray.view([dtype][, type]): no out
+    "numpy.ndarray#view": (
+        ("self", "/", "dtype", "type"), _NUMPY_2_0_TO_2_2),
+    # numpy.array(object, dtype=None, *, copy=True, order='K',
+    # subok=False, ndmin=0, like=None)
+    "numpy.array": (
+        ("object", "dtype", "*", "copy", "order", "subok", "ndmin",
+         "like"), _NUMPY_2_0_TO_2_2),
+    # numpy.asarray(a, dtype=None, order=None, *, device=None,
+    # copy=None, like=None)
+    "numpy.asarray": (
+        ("a", "dtype", "order", "*", "device", "copy", "like"),
+        _NUMPY_2_0_TO_2_2),
+    # numpy.fromiter(iter, dtype, count=-1, *, like=None)
+    "numpy.fromiter": (
+        ("iter", "dtype", "count", "*", "like"), _NUMPY_2_0_TO_2_2),
+}
