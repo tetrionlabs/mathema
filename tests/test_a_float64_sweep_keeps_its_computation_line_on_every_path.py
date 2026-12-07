@@ -265,3 +265,76 @@ def test_rounding_at_a_subnormal_value_is_never_a_counterexample(text):
     (p,) = check_conjectures(tiny_seven, [claim(text, tolerance=0.0)])
     assert p.verdict != "falsified", (p.verdict, p.route, p.note)
     assert p.verdict == "unknown", (p.verdict, p.route, p.note)
+
+
+#: read from outside a body: no exact reading
+K = 1.0
+
+_IN_MAIN = """
+import json, warnings
+warnings.simplefilter("ignore")
+from mathema.conjecture import check_conjectures, claim
+
+K = 1.0
+
+
+def _spin():
+    i = 0
+    while i < 3:
+        i += 1
+
+
+def off(x: int):
+    _spin()
+    return x * K + 1.0
+
+
+(p,) = check_conjectures(off, [claim("for x in {1, 2, 3}, f(x) == x")])
+print(json.dumps({"verdict": p.verdict, "note": p.note or "",
+                  "not_reproduced": (p.meta or {}).get("mathema.not_reproduced")}))
+"""
+
+
+def test_a_miss_past_the_allowance_in_main_is_falsified_uncorroborated(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+    script = tmp_path / "in_main.py"
+    script.write_text(_IN_MAIN)
+    env = dict(os.environ)
+    done = subprocess.run([sys.executable, str(script)], capture_output=True,
+                          text=True, env=env, cwd=str(tmp_path), timeout=300)
+    assert done.returncode == 0, done.stderr
+    found = json.loads(done.stdout.strip().splitlines()[-1])
+    assert found["verdict"] == "falsified", found
+    said = "not re-run in a fresh process: it is defined in `__main__`"
+    assert found["not_reproduced"] == said, found
+    assert "uncorroborated" in found["note"] and said in found["note"], found
+
+
+def test_a_lambda_or_local_function_miss_is_falsified_uncorroborated():
+    def local_off(x: int):
+        _spin()
+        return x * K + 1.0
+    as_lambda = lambda x: (_spin(), x * K + 1.0)[1]  # noqa: E731
+    for fn, why in ((local_off, "it is defined inside another function"),
+                    (as_lambda, "it is a lambda")):
+        (p,) = check_conjectures(fn, [claim("for x in {1, 2, 3}, f(x) == x")])
+        assert p.verdict == "falsified", (why, p.verdict, p.note)
+        said = f"not re-run in a fresh process: {why}"
+        assert (p.meta or {}).get("mathema.not_reproduced") == said, p.meta
+        assert "uncorroborated" in (p.note or ""), p.note
+
+
+def test_a_both_lines_miss_in_a_local_function_marks_its_computation_line():
+    def local_cancel(x: float) -> float:
+        _spin()
+        return (x + 1e16) - 1e16
+    rows = {p.name: p for p in check_conjectures(local_cancel, [claim(
+        "for x in {1, 3}, f(x) == x", name="c")])}
+    assert rows["c"].verdict == "proven", rows["c"].note
+    line = rows["c[float]"]
+    assert line.verdict == "falsified", line.note
+    assert (line.meta or {}).get("mathema.not_reproduced") == (
+        "not re-run in a fresh process: it is defined inside another function")
