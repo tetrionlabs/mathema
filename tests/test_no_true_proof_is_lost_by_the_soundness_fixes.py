@@ -545,7 +545,8 @@ EXCEPTIONS = [
     # a write at a member no guard names, past the budget of points
     (_HOLD, "writes_where_arithmetic_picks_a_member",
      f"for x in {_MEMBERS}, not is_state_safe(f)", "proven", _POINTS_BUDGET),
-    # an object whose class decides how its attributes are read
+    # a rebinding of a module-level name, read from the source: the
+    # negation is not proven while that line has not run
     (_HOLD, "rebinds_to_an_object_that_reads_itself", _ST, "proven",
      _READS_ITSELF),
     # state the comparison cannot read: a generator, an array of objects

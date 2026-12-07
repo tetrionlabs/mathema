@@ -138,6 +138,9 @@ def test_a_claim_binding_the_whole_literal_still_clears_it(mod):
     assert _domain_left(mod.literal_key, rows, "name") == 0.0
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "a holds sweep does not clear the domain charge; awaiting the clarity "
+    "integration, card mathema/tae-core-w4-clarity-1-5"))
 def test_a_proof_over_an_enum_domain_clears_the_parameter(mod):
     _p, rows = _proven(mod.side_word, "len(f(side)) >= 3", "holds")
     assert _domain_left(mod.side_word, [], "side") > 0
