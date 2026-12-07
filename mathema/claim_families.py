@@ -1923,6 +1923,38 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
     return None
 
 
+def _kind_enforced_derive(fn, facts, lhs_src: str, rhs_src: str,
+                          relation: str, domain: dict | None = None,
+                          tolerance: float | None = None):
+    """Intent:
+        kind_enforced[param]: every call whose argument for param is not
+        of the outer kind its annotation declares (a number, text, a
+        sequence or a mapping, None only where the annotation admits it)
+        is refused before the body runs. Proven when the function is the
+        wrapper `enforce_domain(kinds=True)` built
+        (`authoring._built_by_enforcement`) and that wrapper holds param
+        to a kind (`__mathema_enforced_kinds__`); undecided (None)
+        otherwise, which nothing runs the function to settle.
+
+    Notes:
+        rhs_src/relation/domain/tolerance kept for protocol uniformity.
+    """
+    from .authoring import _KIND_WORDS, _built_by_enforcement
+    from .symbolic import ProofResult
+    param = lhs_src
+    if not _built_by_enforcement(fn):
+        return None
+    held = getattr(fn, "__mathema_enforced_kinds__", None) or {}
+    kind = held.get(param)
+    if kind is None:
+        return None
+    return ProofResult(
+        "proven",
+        sketch=f"refusal by construction: the enforce_domain wrapper "
+               f"checks that {param} is {_KIND_WORDS.get(kind, kind)} before "
+               f"the body ever runs")
+
+
 def _enforced_inside(enforced, stated) -> bool:
     """Intent:
         Whether every number the enforced domain admits is in the
@@ -7055,6 +7087,10 @@ def _register_builtin_claim_families() -> None:
     _families.register("excluded_outside_domain", SafetyFamily(
         "excluded_outside_domain", derive=_excluded_outside_domain_derive,
         probe=_runs_the_function(_excluded_probe)))
+    # kind_enforced is declared only by enforce_domain(kinds=True) and
+    # decided from the wrapper alone
+    _families.register("kind_enforced", SafetyFamily(
+        "kind_enforced", derive=_kind_enforced_derive))
     # the stateless cluster's name-keyed members (claim NAMES, not
     # predicate relations), decided by examining the source only:
     # is_deterministic (what flows in), is_reproducible (the same up to

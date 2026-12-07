@@ -550,8 +550,122 @@ def _explicit_bound(bounds):
     return bounds
 
 
+#: the outer kind `enforce_domain(kinds=True)` guards for each parameter
+#: kind `analysis.annotation_kind` reads from an annotation
+_GUARDED_KINDS = {"scalar": "number", "int": "number", "complex": "number",
+                  "string": "text", "sequence": "sequence", "dict": "mapping"}
+
+#: each kind as a value of it is named in a refusal
+_KIND_WORDS = {"number": "a number", "text": "text", "sequence": "a sequence",
+               "mapping": "a mapping"}
+
+
+def _iterated(value) -> bool:
+    """Whether `enforce_domain` reads `value` as a sequence: a list or
+    a tuple, or any other iterable that is not a string, bytes or a
+    dict."""
+    return isinstance(value, (list, tuple)) or (
+        hasattr(value, "__iter__") and not isinstance(value, (str, bytes, dict)))
+
+
+def _declared_kind(annotation, default) -> "tuple[str, bool] | None":
+    """Intent:
+        The outer kind a parameter's annotation declares, with whether
+        it admits None: `("number", False)` for `float`, `("sequence",
+        True)` for `Optional[list[float]]`. The kind is read from the
+        outer type alone by `analysis.annotation_kind`, so `list[float]`
+        is a sequence whatever its elements. None is admitted by
+        `Optional[X]`, `X | None`, `Union[X, None]` or a default of
+        None. Returns None when the annotation declares none of the four
+        kinds: no annotation, `Any`, `object`, `bool`, a `Literal`, a
+        union of two types other than None, or any type of no guarded
+        kind.
+    """
+    import inspect
+
+    from ._annotation_text import annotation_text
+    from .analysis import _top_level_split, annotation_kind
+    if annotation is inspect.Parameter.empty:
+        return None
+    text = annotation_text(annotation).strip().lower()
+    admits_none = default is None
+    while True:
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+            text = text[1:-1].strip()
+            continue
+        if text.startswith("typing."):
+            text = text[len("typing."):]
+            continue
+        if text.startswith("optional[") and text.endswith("]"):
+            text, admits_none = text[len("optional["):-1].strip(), True
+            continue
+        members = (_top_level_split(text[len("union["):-1], ",")
+                   if text.startswith("union[") and text.endswith("]")
+                   else _top_level_split(text, "|"))
+        if len(members) > 1:
+            present = [m for m in members if m not in ("none", "nonetype")]
+            if len(present) != 1:
+                return None
+            text, admits_none = present[0], True
+            continue
+        break
+    kind = _GUARDED_KINDS.get(annotation_kind(text) or "")
+    return None if kind is None else (kind, admits_none)
+
+
+def _given_kind(value) -> str:
+    """Intent:
+        The outer kind of one argument as the kind guard names it:
+        "absent" for None or an absence sentinel, "a bool" for a Python
+        or numpy bool, "a number" for any number `domain.plain_number`
+        reads (an int, a float, a complex, a Fraction, a Decimal, a
+        numpy scalar), "text" for a string, "a mapping", "a sequence"
+        (what `_iterated` reads as one), else the type's own name.
+    """
+    from collections.abc import Mapping
+    from fractions import Fraction
+
+    from .domain import is_absent, plain_number
+    if is_absent(value):
+        return "absent"
+    number = plain_number(value)
+    if isinstance(number, bool):
+        return "a bool"
+    if isinstance(number, (int, float, complex, Fraction)):
+        return "a number"
+    if isinstance(value, str):
+        return "text"
+    if isinstance(value, Mapping):
+        return "a mapping"
+    if not isinstance(value, (bytes, bytearray)) and _iterated(value):
+        return "a sequence"
+    return f"a {type(value).__name__}"
+
+
+def _kind_violation(value, declared: "tuple[str, bool]") -> "str | None":
+    """Intent:
+        Why `value` is refused by a parameter that declares the outer
+        kind `declared` (`_declared_kind`), or None when it is let
+        through: a value of that kind; None or an absence where the
+        annotation admits None; and a missing value (NaN, a hole
+        sentinel), which the domain judges as it does without the guard.
+    """
+    from .domain import is_absent, is_missing
+    kind, admits_none = declared
+    if is_absent(value):
+        if admits_none:
+            return None
+    elif is_missing(value):
+        return None
+    given = _given_kind(value)
+    if given == _KIND_WORDS[kind]:
+        return None
+    return (f"={value!r} is {given}, outside its declared kind, "
+            f"{_KIND_WORDS[kind]}")
+
+
 def enforce_domain(domain: dict | None = None, key: str | None = None,
-                   root: str = "."):
+                   root: str = ".", *, kinds: bool = False):
     """Decorator: wrap a function so a call with an out-of-domain
     parameter value raises `ValueError` before the real function ever
     runs, instead of silently proceeding on data its own declared
@@ -586,7 +700,23 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     explicitly. A parameter no source says
     anything about is left unchecked; this only ever narrows what a
     function accepts, never widens it, so composing it with the
-    function's own existing guards (if any) is always safe."""
+    function's own existing guards (if any) is always safe.
+
+    With `kinds=True` each annotated parameter is also held to the outer
+    kind its annotation declares, a number, text, a sequence or a
+    mapping, before the body runs: `x: float` refuses `'a'`, `[1]` and
+    `None`; `xs: list[float]` refuses `'ab'` and `3` and takes any
+    sequence, whatever its elements. Only the outer kind is read: an
+    `int` parameter takes `2.5`, and `list[float]` takes `['a']`. None
+    and absence are refused unless the annotation is `Optional[X]` or
+    `X | None`, or the default is None. A bool is not a number, so
+    `x: float` refuses `True`; a `bool` parameter is not checked. A
+    parameter with no annotation, or one of no guarded kind (`Any`,
+    `object`, a union of two types, `bytes`, a `Literal`), is not
+    checked, and a missing value such as NaN is judged by the domain
+    alone. A refusal is a `DomainError` naming the parameter, the kind
+    given and the kind declared; each parameter the guard holds gets a
+    `kind_enforced(p)` claim, proven by construction."""
     def decorator(fn):
         import functools
 
@@ -608,6 +738,21 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
                          **domain_from_signature(fn, guards=False),
                          **declared_domain, **explicit}
         sig = callable_signature(fn)
+        guarded_kinds: dict = {}
+        if kinds:
+            import inspect
+            import typing
+            try:
+                hints = typing.get_type_hints(fn)
+            except Exception:
+                hints = {}
+            for p, param in sig.parameters.items():
+                if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+                    continue
+                default = None if param.default is None else inspect.Parameter.empty
+                declared = _declared_kind(hints.get(p, param.annotation), default)
+                if declared is not None:
+                    guarded_kinds[p] = declared
 
         def _check_scalar(value, bounds, slot: bool = False) -> bool:
             """`True` when `value` is a candidate this `bounds` shape
@@ -651,6 +796,11 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             return domain_contains(value, bounds)
 
         def _violation(name: str, value) -> str | None:
+            declared = guarded_kinds.get(name)
+            if declared is not None:
+                problem = _kind_violation(value, declared)
+                if problem is not None:
+                    return problem
             bounds = merged_domain.get(name)
             if bounds is None:
                 return None
@@ -675,8 +825,7 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             # missing element is exempt (allowed unless the domain
             # explicitly excludes it); this loop doesn't special-case
             # missingness at all, it's just one more value to check.
-            if isinstance(value, (list, tuple)) or (
-                    hasattr(value, "__iter__") and not isinstance(value, (str, bytes, dict))):
+            if _iterated(value):
                 for i, el in enumerate(value):
                     if not _check_scalar(el, bounds, slot=True):
                         return (f"={value!r} has element {i} ({el!r}) outside its declared "
@@ -694,6 +843,8 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             bound = sig.bind(*args, **kwargs)
             bound.apply_defaults()
             for name, value in bound.arguments.items():
+                if name not in merged_domain and name not in guarded_kinds:
+                    continue
                 problem = _violation(name, value)
                 if problem is not None:
                     raise DomainError(f"{fn.__name__}(): {name}{problem}")
@@ -718,12 +869,14 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             return fn(*args, **kwargs)
 
         wrapper.__mathema_enforced_domain__ = merged_domain
+        wrapper.__mathema_enforced_kinds__ = {p: k for p, (k, _) in guarded_kinds.items()}
         _ENFORCING_WRAPPERS.add(wrapper)
         if not policies:
             # the check the wrapper makes before calling `fn`, which then
             # returns as it is
             wrapper.__mathema_domain_check__ = _check
         _declare_exclusions(wrapper, fn, sorted(merged_domain), "enforce_domain")
+        _declare_kinds(wrapper, fn, sorted(guarded_kinds))
         return wrapper
     return decorator
 
@@ -1017,6 +1170,25 @@ def _declare_exclusions(wrapper, fn, params, ref_surface: str) -> None:
         d = _declare(_claim(f"excluded_outside_domain({p})"))
         d["authored"] = _authored_entry(fn, "decorator",
                                         ref_surface=ref_surface)
+        auto_declared.append(d)
+    existing = list(getattr(wrapper, "__mathema_claims__", []) or [])
+    by_name = {c.get("name"): c for c in existing}
+    by_name.update({c.get("name"): c for c in auto_declared})
+    wrapper.__mathema_claims__ = list(by_name.values())
+
+
+def _declare_kinds(wrapper, fn, params) -> None:
+    """One `kind_enforced(p)` claim per parameter whose outer kind the
+    `enforce_domain` wrapper checks, joined to the decorator claims
+    surface beside `excluded_outside_domain`, so `check()` adjudicates
+    the kind guard as a declared claim, proven by construction."""
+    if not params:
+        return
+    auto_declared = []
+    for p in params:
+        d = _declare(_claim(f"kind_enforced({p})"))
+        d["authored"] = _authored_entry(fn, "decorator",
+                                        ref_surface="enforce_domain")
         auto_declared.append(d)
     existing = list(getattr(wrapper, "__mathema_claims__", []) or [])
     by_name = {c.get("name"): c for c in existing}
