@@ -2,14 +2,14 @@
 # Copyright 2026 Tetrion Ltd
 """A claim decided on the route `derive:brute_force:within_float64`
 (every point of a finite set run in float64, some point with no exact
-value) is `holds` where some point met the relation only within the
-float allowance: the float sweep is the computation's result and does
-not prove the mathematics. With zero miss at every point it is `proven`
-on that route, true of the float64 computation. The route, the measurement and the note are
-kept, and the note of an equality offers the tolerant relation `~=`. A
-sweep whose every point has an exact value stays `proven` on
-`derive:brute_force`. What rests on a row decided within float64 holds
-too, and its `[float]` computation row keeps its own verdict.
+value) is `proven` there, true of the float64 computation, only where
+the float64 result lands on a relation with no tolerance exactly at
+every such point. Any miss leaves it `unknown` on `derive:brute_force`:
+the result names the largest miss and its point and offers `~=` with an
+ε that covers it, saying when the default does. A sweep whose every
+point has an exact value stays `proven` on `derive:brute_force`. What
+rests on a row proven within float64 is capped there, what rests on one
+that holds holds, and a `[float]` computation row keeps its own verdict.
 """
 from __future__ import annotations
 
@@ -64,26 +64,27 @@ def test_the_claim_is_false_in_exact_arithmetic_and_true_in_float64_at_one_point
     assert tiny(2) - 1 == 2.220446049250313e-16
 
 
-def test_a_sweep_within_float64_holds_and_keeps_its_route_and_note():
+def test_a_sweep_with_a_nonzero_miss_is_unknown_naming_the_miss_and_its_point():
     p = _check(tiny, "for n in {1, 2, 3}, f(n) == 1")
-    assert (p.verdict, p.route) == ("holds", WITHIN), (p.verdict, p.route, p.note)
+    assert (p.verdict, p.route) == ("unknown", "derive:brute_force"), \
+        (p.verdict, p.route, p.note)
     note = p.note or ""
-    assert "all 3 points were run in float64 and the claim held at each" in note
-    assert "capped at within_float64" in note, note
-    assert "a difference below 2.2e-16 would not show" in note, note
+    assert "all 3 points were run in float64" in note, note
+    assert "at n = 2 the float64 computation misses the relation by 2.2e-16" \
+        in note, note
     precision = p.meta["mathema.sweep_precision"]
     assert precision["points"] == 3 and precision["representation"] == "float64"
+    assert precision["at"] == "n = 2", precision
     assert p.meta["mathema.sweep_inexact"]["points"] == 3, p.meta
 
 
-def test_the_note_of_an_equality_offers_the_tolerant_relation():
-    p = _check(tiny, "for n in {1, 2, 3}, f(n) == 1")
-    assert (p.note or "").endswith(
-        "to state the value within a tolerance, write the claim with ~= in "
-        "place of ==")
-    q = _check(tiny_unread, "for n in {1, 2, 3}, f(n) <= 1")
-    assert (q.verdict, q.route) == ("holds", WITHIN), (q.verdict, q.route)
-    assert "~=" not in (q.note or ""), q.note
+def test_the_note_offers_the_tolerant_relation_and_says_the_default_covers_it():
+    for fn, law in ((tiny, "for n in {1, 2, 3}, f(n) == 1"),
+                    (tiny_unread, "for n in {1, 2, 3}, f(n) <= 1")):
+        p = _check(fn, law)
+        assert p.verdict == "unknown", (law, p.verdict, p.route)
+        assert ("write the claim as ~= with ε = 1e-9, the default, so ~= as "
+                "written covers it") in (p.note or ""), p.note
 
 
 def test_the_tolerant_relation_is_proven_as_written():
@@ -112,22 +113,20 @@ def test_a_membership_sweep_within_float64_with_zero_miss_is_proven():
     assert p.meta["mathema.sweep_precision"]["largest_delta"] == 0.0
 
 
-def test_the_record_line_says_holds_with_the_points_and_the_largest_delta():
+def test_the_record_line_says_unknown():
     text = repr(mathema.check(tiny, claims=[mathema.claim(
         "for n in {1, 2, 3}, f(n) == 1", name="ones")]))
-    assert re.search(r"holds +ones: .*\(all 3 points in float64, "
-                     r"largest delta 2\.2e-16\)", text), text
-    assert not re.search(r"proven +ones", text), text
+    assert re.search(r"unknown +ones: ", text), text
+    assert not re.search(r"(proven|holds) +ones", text), text
 
 
-def test_what_rests_on_a_row_within_float64_holds():
+def test_what_rests_on_an_unknown_row_is_not_proven():
     out = {p.name: p for p in check_conjectures(tiny, [
         claim("for n in {1, 2, 3}, f(n) == 1", name="ones"),
         claim("assuming ones is proven, for n in {0}, f(n) >= 1", name="rests")])}
-    assert (out["ones"].verdict, out["ones"].route) == ("holds", WITHIN)
+    assert out["ones"].verdict == "unknown", out["ones"].verdict
     rests = out["rests"]
-    assert rests.verdict == "holds", (rests.verdict, rests.route, rests.note)
-    assert (rests.route or "").endswith(":within_float64"), rests.route
+    assert rests.verdict == "unknown", (rests.verdict, rests.route, rests.note)
 
 
 def _rest_on(stored_verdict, route):
@@ -163,12 +162,14 @@ def test_a_sweep_within_float64_has_no_float_row_of_its_own():
     assert "ones" in names and "ones[float]" not in names, names
 
 
-def test_a_row_within_float64_holds_only_where_the_allowance_was_used():
-    rows = [_check(tiny, "for n in {1, 2, 3}, f(n) == 1"),
-            _check(tiny_unread, "for n in {1, 2, 3}, f(n) >= 1"),
-            _check(tiny_unread, "f(2) == 1"),
-            _check(halve, "for x in {1, 2}, f(x) in {0.5, 1}"),
-            _rest_on("proven", WITHIN)["rests"]]
-    assert all((p.route or "").endswith(":within_float64") for p in rows), \
-        [p.route for p in rows]
-    assert [p.verdict for p in rows] == ["holds", "proven", "holds", "proven", "proven"]
+def test_a_row_is_proven_within_float64_only_where_it_lands_exactly():
+    landed = [_check(tiny_unread, "for n in {1, 2, 3}, f(n) >= 1"),
+              _check(halve, "for x in {1, 2}, f(x) in {0.5, 1}"),
+              _rest_on("proven", WITHIN)["rests"]]
+    assert all((p.route or "").endswith(":within_float64") for p in landed), \
+        [p.route for p in landed]
+    assert [p.verdict for p in landed] == ["proven", "proven", "proven"]
+    missed = [_check(tiny, "for n in {1, 2, 3}, f(n) == 1"),
+              _check(tiny_unread, "f(2) == 1")]
+    assert [p.verdict for p in missed] == ["unknown", "unknown"], \
+        [(p.verdict, p.route) for p in missed]

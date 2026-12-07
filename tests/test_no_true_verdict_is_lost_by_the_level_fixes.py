@@ -3,12 +3,13 @@
 """Two fixes lower a reported level: a library's policy row inherited
 through a body that is more than the one library call, and a result
 decided within float64 that met the relation only within the float
-allowance. A row proven within float64 with zero miss stays proven on
-that route (`WITHIN_ZERO_MISS`). This table holds ordinary true claims of varied
+allowance, which now leaves it unknown. A row proven within float64
+with zero miss stays proven on that route (`WITHIN_ZERO_MISS`). This table holds ordinary true claims of varied
 shapes with the verdict of every row each produced before those fixes
 (`UNCHANGED`, recorded from the tree the fixes were made on), and
 asserts each row has the same verdict now. The rows the fixes move, each
-from `proven` to `holds`, are listed apart in `MOVED` with the reason.
+from `proven` to `holds` or `unknown`, are listed apart in `MOVED` with
+the reason.
 """
 from __future__ import annotations
 
@@ -335,8 +336,9 @@ MOVED = [
      "proven", "holds",
      "the body converts what the library call gives back, which is not read"),
     (tiny, "for n in {1, 2, 3}, f(n) == 1", "c",
-     "proven", "holds",
-     "every point ran in float64; exp(1e-16 n) is not 1"),
+     "proven", "unknown",
+     "every point ran in float64 and exp(1e-16 n) misses 1, which a claim "
+     "with no tolerance is proven within float64 only without"),
 ]
 
 
@@ -353,7 +355,7 @@ def test_every_row_of_a_true_claim_keeps_its_verdict(name, fn, law):
 
 @pytest.mark.parametrize("fn, law, row, before, now, why", MOVED,
                          ids=[f"{m[0].__name__}:{m[2]}" for m in MOVED])
-def test_a_moved_row_goes_from_proven_to_holds_and_no_lower(fn, law, row, before,
-                                                           now, why):
-    assert (before, now) == ("proven", "holds") and why
+def test_a_moved_row_goes_from_proven_to_a_weaker_word(fn, law, row, before,
+                                                       now, why):
+    assert before == "proven" and now in ("holds", "unknown") and why
     assert rows_of(fn, law)[row] == now

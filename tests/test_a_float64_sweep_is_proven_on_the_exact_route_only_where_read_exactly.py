@@ -1,16 +1,14 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
-"""Three tiers for a finite sweep. Where the exact evaluation reads
-every point, or the outcome is a raise of the named exception, the
-claim is proven on the exact route `derive:brute_force`. Where some
-point has no exact reading and the float64 computation meets the
-relation with zero miss there, the claim is proven on
-`derive:brute_force:within_float64`: true of the float64 computation,
-and never labelled exact, whatever the result's type. Where some point
-met the relation only within the float allowance (a nonzero delta in
-its `mathema.sweep_precision` record), the claim holds on that route.
-Each body but one runs a `while` loop so derive cannot read it and the
-sweep decides the claim."""
+"""A finite sweep is proven on the exact route `derive:brute_force` only
+where the exact evaluation reads every point, or the outcome is a raise
+of the named exception. Where some point has no exact reading and the
+float64 computation lands on the relation there exactly, the claim is
+proven on `derive:brute_force:within_float64`: true of the float64
+computation, and never labelled exact, whatever the result's type.
+Where some such point misses the relation at all, the claim is
+unknown. Each body but one runs a `while` loop so derive cannot read it
+and the sweep decides the claim."""
 import math
 
 import pytest
@@ -83,8 +81,8 @@ def test_a_zero_miss_with_no_exact_reading_is_proven_within_float64(fn, text):
     assert row.route == "derive:brute_force:within_float64", (row.route, row.note)
 
 
-def test_a_point_met_only_within_the_allowance_holds():
+def test_a_point_that_misses_at_all_is_unknown():
     row = _row(drifting, "for n in {1, 2, 3}, f(n) == 1")
-    assert row.verdict == "holds", (row.verdict, row.route, row.note)
-    assert row.route == "derive:brute_force:within_float64", row.route
+    assert row.verdict == "unknown", (row.verdict, row.route, row.note)
+    assert row.route == "derive:brute_force", row.route
     assert drifting(2) != 1

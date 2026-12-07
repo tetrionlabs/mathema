@@ -44,7 +44,23 @@ from .domain import _as_domain, _set_sentinels, finite_members
 from .probing import ExecutedMissing, LastCall, executed_missing, with_executed
 from .symbolic import ProofResult
 
-__all__ = ["BRUTE_FORCE_POINT_BUDGET", "brute_force_proof", "ground_proof"]
+__all__ = ["BEYOND_PRECISION", "BRUTE_FORCE_POINT_BUDGET", "brute_force_proof",
+           "ground_proof"]
+
+#: the meta key of a sweep where some point with no exact value missed
+#: the relation beyond float64's precision there, for a claim with no
+#: `~=` and no declared tolerance: `largest_delta`, `at`, `precision`
+#: and `offer`, the ε a `~=` would need to cover that miss
+BEYOND_PRECISION = "mathema.sweep_beyond_precision"  # :draft
+
+#: why a point with no exact value leaves a sweep unknown: its float64
+#: result misses a relation with no tolerance at all, its gap is past
+#: the tolerance by no more than float64's precision there, or its gap
+#: past the tolerance and that precision was not reproduced by a run in
+#: a child process
+NONZERO_MISS = "nonzero miss"  # :draft
+WITHIN_ROUNDING = "within rounding"  # :draft
+NOT_REPRODUCED = "not reproduced"  # :draft
 
 #: the most points one claim's sweep will visit. A domain larger than
 #: this declines rather than being truncated: the budget bounds the work
@@ -380,14 +396,16 @@ class _Precision:
         self.allowance = None
         self.at = None
         # at the points with no exact value: `(miss, precision, where,
-        # words)`
-        # of the largest miss within float64's precision, and of the
-        # first miss beyond it (`_allowance.precision_miss`)
+        # words, detail)` of the largest miss within float64's precision
+        # (`_allowance.precision_miss`)
         self.within = None
-        self.beyond = None
-        # the points with no exact value whose float64 pass rests on
-        # the default allowance alone (`_uncounted_at`), each by its text
-        self.uncounted: list = []
+        # the points with no exact value that leave the sweep unknown:
+        # `(why, gap, precision, where, tolerance, reason)`, `why` one
+        # of `NONZERO_MISS`, `WITHIN_ROUNDING`, `NOT_REPRODUCED`
+        self.held_back: list = []
+        # the largest float64 precision over the points with no exact
+        # value
+        self.widest = None
 
     def add(self, measured, where) -> None:
         """Count a point's `(miss, allowance)`, `where` its text or a
@@ -407,34 +425,13 @@ class _Precision:
         if measured is None:
             return
         miss, bound, words, detail = measured
-        if miss > bound:
-            if self.beyond is None:
-                self.beyond = (miss, bound,
-                               where() if callable(where) else where, words)
-        elif self.within is None or miss > self.within[0]:
+        if self.widest is None or bound > self.widest:
+            self.widest = bound
+        if miss <= bound and (self.within is None or miss > self.within[0]):
             self.within = (miss, bound, where() if callable(where) else where,
                            words, detail)
 
-    def beyond_words(self, ran: str, call: str) -> str:
-        """Intent:
-            The sketch of a sweep whose float64 computation misses the
-            relation beyond float64's precision at a point with no exact
-            value: the swept points (`ran`) ran in float64 and passed
-            within the computation's allowance, the point, its miss and
-            float64's precision there, and the call (`call`) that could
-            not be computed exactly.
-        """
-        from .records import delta_text
-        miss, bound, where, words = self.beyond
-        return (f"{ran} in float64 and the claim held at each within the "
-                f"computation's allowance; at {where} the float64 "
-                f"computation misses the relation by {delta_text(miss)}, "
-                f"beyond float64's precision there ({delta_text(bound)}, "
-                f"{words}), "
-                f"and the value could not be computed exactly ({call}), so "
-                f"the sweep is evidence, not a proof")
-
-    def meta(self, proven: bool = False) -> dict:
+    def meta(self, proven: bool = False, cj=None) -> dict:
         """The `mathema.sweep_precision` record; for a sweep `proven`
         within float64 it also carries `precision`, float64's precision
         at the point with no exact value whose miss was largest
@@ -447,9 +444,85 @@ class _Precision:
                  "representation": "float64"}
         if proven and self.within is not None:
             found["precision"] = dict(self.within[4])
+        if proven and cj is not None:
+            used = tolerance_used(cj, self.widest)
+            if used is not None:
+                found["tolerance"] = used
         return {"mathema.sweep_precision": found}
 
-    def capped_words(self, ran: str, point: str, call: str) -> str:
+    def hold_back(self, why: str, gap: float, bound: float, where,
+                  tolerance: "float | None" = None,
+                  reason: "str | None" = None) -> None:
+        """Count a point with no exact value that leaves the sweep
+        unknown (`held_back`), `where` its text or a callable giving it."""
+        self.held_back.append((why, gap, bound,
+                               where() if callable(where) else where,
+                               tolerance, reason))
+
+    def held_back_meta(self) -> dict:
+        """The `BEYOND_PRECISION` record and the `mathema.sweep_precision`
+        record at the largest gap of a point held back."""
+        why, gap, bound, where, tolerance, _reason = max(
+            self.held_back, key=lambda h: h[1])
+        return {BEYOND_PRECISION: {"why": why, "largest_delta": gap,
+                                   "at": where, "precision": bound,
+                                   "tolerance": tolerance,
+                                   "offer": covering_epsilon(
+                                       gap, above=tolerance)},
+                "mathema.sweep_precision": {
+                    "points": self.points, "largest_delta": gap,
+                    "allowance": self.allowance, "at": where,
+                    "representation": "float64"}}
+
+    def held_back_words(self, ran: str) -> str:
+        """Intent:
+            The sketch of a sweep left unknown by points with no exact
+            value (`held_back`): for each reason, its largest gap and
+            its point, and what would let the claim state the value: for
+            a relation with no tolerance, the `~=` whose ε covers the
+            miss (saying when the default does); past ε by no more than
+            float64's precision, a larger ε; and, for a gap a child
+            process did not reproduce, why.
+        """
+        from .records import delta_text
+        clauses = []
+        for why in (NONZERO_MISS, WITHIN_ROUNDING, NOT_REPRODUCED):
+            found = [h for h in self.held_back if h[0] == why]
+            if not found:
+                continue
+            _w, gap, bound, where, tolerance, reason = max(
+                found, key=lambda h: h[1])
+            offer = covering_epsilon(gap, above=tolerance)
+            if why == NONZERO_MISS:
+                default = (", the default, so ~= as written covers it"  # :draft
+                           if offer == _default_epsilon() else "")
+                clauses.append(
+                    f"at {where} the float64 computation misses the "  # :draft
+                    f"relation by {delta_text(gap)} and the value has no "
+                    f"exact reading, and a relation with no tolerance is "
+                    f"proven within float64 only where the computation "
+                    f"lands on it exactly; to state the value within a "
+                    f"tolerance, write the claim as ~= with ε = "
+                    f"{_epsilon_text(offer)}{default}")
+            elif why == WITHIN_ROUNDING:
+                clauses.append(
+                    f"at {where} the float64 gap of {delta_text(gap)} is "  # :draft
+                    f"past the tolerance {_epsilon_text(tolerance)} by no "
+                    f"more than float64's precision there "
+                    f"({delta_text(bound)}), so the rounding of the float64 "
+                    f"run may explain it; raise ε to cover it (ε = "
+                    f"{_epsilon_text(offer)})")
+            else:
+                clauses.append(
+                    f"at {where} the float64 gap of {delta_text(gap)} is "  # :draft
+                    f"past the tolerance {_epsilon_text(tolerance)} and "
+                    f"float64's precision there ({delta_text(bound)}), but "
+                    f"a run of that call in a fresh child process did not "
+                    f"reproduce it ({reason}), so it is no counterexample")
+        return (f"{ran} in float64; " + "; ".join(clauses)  # :draft
+                + ", so the sweep proves nothing")
+
+    def capped_words(self, ran: str, point: str, call: str, cj=None) -> str:
         """Intent:
             The sketch of a sweep proven within float64, stating the cap
             for a reader downstream: the swept points (`ran`, `all 3
@@ -458,7 +531,8 @@ class _Precision:
             largest miss at a point with no exact value against
             float64's precision there, and the `point` (its `call`) that
             could not be computed exactly, below which delta a
-            difference would not show.
+            difference would not show, and, given the claim `cj`, the
+            tolerance its points were judged by (`tolerance_words`).
         """
         from .records import delta_text
         delta = delta_text(self.miss)
@@ -478,7 +552,9 @@ class _Precision:
                 f"{within}. The "
                 f"value at {point} could not be computed exactly ({call}), "
                 f"so this proof is capped at within_float64: a difference "
-                f"{below} would not show")
+                f"{below} would not show"
+                + (f"; the tolerance used is {tolerance_words(cj)}"  # :draft
+                   if cj is not None and self.within is not None else ""))
 
 
 class _Kappa:
@@ -564,6 +640,105 @@ def _f_arguments(cj, params) -> "list | None":
     return found
 
 
+def _declared_slack(cj) -> float:
+    """Intent:
+        The declared tolerance a claim's relation other than `~=` takes
+        on the computation line, as a float: a point's float64 miss is
+        read past it, as a `~=` miss is read past ε. 0.0 with no bare
+        declared tolerance, and for `~=`, whose ε `precision_miss`
+        already takes.
+    """
+    from ._tolerance import ToleranceKind
+    declared = getattr(cj, "tolerance", None)
+    if declared is None or isinstance(declared, ToleranceKind) \
+            or cj.relation == "~=":
+        return 0.0
+    try:
+        return float(declared)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def tolerance_used(cj, widest: "float | None") -> "dict | None":
+    """Intent:
+        The tolerance a sweep judged its points with no exact value by,
+        as the `tolerance` entry of `mathema.sweep_precision`: `source`
+        (`epsilon` for `~=`, `declared` for a declared tolerance on any
+        other relation, `none` otherwise, where the float64 result must
+        land on the relation exactly), `value` (ε, the declared
+        tolerance, or 0) and `precision` (the largest float64 precision
+        over those points, which a tolerance is read with). None when
+        no point was measured.
+    """
+    from ._tolerance import ToleranceKind
+    if widest is None:
+        return None
+    declared = getattr(cj, "tolerance", None)
+    if isinstance(declared, ToleranceKind):
+        return None
+    if cj.relation == "~=":
+        from .conjecture import DEFAULT_TOLERANCE
+        value = float(declared) if declared is not None else DEFAULT_TOLERANCE
+        return {"source": "epsilon", "value": value, "precision": widest}
+    if declared is not None:
+        return {"source": "declared", "value": float(declared),
+                "precision": widest}
+    return {"source": "none", "value": 0.0, "precision": widest}
+
+
+def tolerance_words(cj) -> str:
+    """The tolerance of `tolerance_used` in words, as a sketch names it."""
+    declared = getattr(cj, "tolerance", None)
+    at = "float64's precision at each point"
+    if cj.relation == "~=":
+        from .conjecture import DEFAULT_TOLERANCE
+        if declared is None:
+            return (f"ε = {_epsilon_text(DEFAULT_TOLERANCE)} (the default) "  # :draft
+                    f"plus {at}")
+        return f"ε = {_epsilon_text(float(declared))} (declared) plus {at}"  # :draft
+    if declared is not None:
+        return (f"the declared tolerance {_epsilon_text(float(declared))} "  # :draft
+                f"plus {at}, on the computation line")
+    return ("none: the float64 result lands on the relation at every "  # :draft
+            "point")
+
+
+def _default_epsilon() -> float:
+    from .conjecture import DEFAULT_TOLERANCE
+    return DEFAULT_TOLERANCE
+
+
+def covering_epsilon(miss: float, above: "float | None" = None) -> float:
+    """Intent:
+        The ε a `~=` offer names for a float64 gap `miss`: the default
+        1e-9 where that covers it and is above `above` (a tolerance the
+        claim already has), else the least power of ten at or above the
+        miss and above `above`.
+    """
+    default = _default_epsilon()
+    if miss <= default and (above is None or default > above):
+        return default
+    power = math.ceil(math.log10(miss)) if miss > 0 else -9
+    while 10.0 ** power < miss or (above is not None
+                                   and 10.0 ** power <= above):
+        power += 1
+    return 10.0 ** power
+
+
+def _gap_text(value: float) -> str:
+    from .records import delta_text
+    return delta_text(value)
+
+
+def _epsilon_text(value: float) -> str:
+    """A tolerance as a claim would write it: `1e-9`, `1e-11`, `0.5`."""
+    if value > 0:
+        power = round(math.log10(value))
+        if 10.0 ** power == value and power < -3:
+            return f"1e{power}"
+    return f"{value:g}"
+
+
 def _float64_at(cj, computed, point: dict,
                 kappa: "_Kappa | None" = None,
                 returned=None) -> "tuple | None":
@@ -582,18 +757,22 @@ def _float64_at(cj, computed, point: dict,
         `returned`, the claim's sides on exact values the code returned
         (`evaluate.returned_exactly`), the miss is theirs, exactly, and
         the precision 0: an exact value has no rounding to explain a
-        miss. None when there are no sides or no numbers to compare.
+        miss. A bare tolerance the claim declares on a relation other
+        than `~=` is taken off the miss (`_declared_slack`), as ε is
+        for `~=`. None when there are no sides or no numbers to compare.
     """
     from ._allowance import PRECISION_FACTOR, precision_miss, reference_side
     from ._conditioning import short
     if computed is None:
         return None
     side = reference_side(cj)
+    slack = _declared_slack(cj)
     if returned is not None:
         found = precision_miss(returned[0], returned[1], cj.relation,
                                cj.tolerance, side)
         if found is not None:
-            return (found[0], 0.0, "0, the code returned an exact value",
+            return (max(0.0, found[0] - slack), 0.0,
+                    "0, the code returned an exact value",
                     {"bound": 0.0, "factor": PRECISION_FACTOR,
                      "magnitude": found[2], "kappa": None,
                      "returned": None})
@@ -602,6 +781,7 @@ def _float64_at(cj, computed, point: dict,
     if found is None:
         return None
     miss, bound, magnitude = found
+    miss = max(0.0, miss - slack)
     words = f"{PRECISION_FACTOR} unit roundoffs of {short(magnitude)}"
     detail = {"bound": bound, "factor": PRECISION_FACTOR,
               "magnitude": magnitude, "kappa": None, "returned": None}
@@ -618,6 +798,7 @@ def _float64_at(cj, computed, point: dict,
                                    returned=returned)
             if again is not None:
                 miss, bound, magnitude = again
+                miss = max(0.0, miss - slack)
                 words = (f"{PRECISION_FACTOR} unit roundoffs of "
                          f"{short(magnitude)} plus κ ≈ {short(k)} times "
                          f"the value f returned, {short(returned)}")
@@ -656,17 +837,152 @@ def _rounded_miss_words(sides, reason=None) -> str:
             f"rounding of the final values to the context's precision can account for")
 
 
-def _uncounted_at(cj, measured) -> bool:
+#: the relations whose float64 sides are judged by their gap: the
+#: strict orderings and `!=` are decided by the float run as it stands
+_GAP_RELATIONS = frozenset({"==", "~=", "<=", ">="})
+
+
+def _tolerated(cj) -> bool:
+    """Whether the claim's points are judged past a tolerance: `~=`, or
+    a bare tolerance the claim declares on another relation."""
+    from ._tolerance import ToleranceKind
+    declared = getattr(cj, "tolerance", None)
+    return cj.relation == "~=" or (declared is not None and
+                                   not isinstance(declared, ToleranceKind))
+
+
+def _gap_and_tolerance(cj, computed) -> "tuple | None":
     """Intent:
-        Whether a point with no exact value, at its `(miss, precision,
-        words, detail)` (`_float64_at`), is not counted: its float64 sides miss
-        the relation beyond float64's precision there and the claim
-        declares no tolerance, so the pass rests on the default
-        allowance alone and is no evidence either way, as on the probe
-        route.
+        `(gap, tolerance)` of a claim's float64 sides: the gap between
+        them (`_allowance.float_miss`, `~=` read as `abs(a - b)`) and
+        the tolerance a point may miss by before its float64 result is
+        past it: ε for `~=` (the declared tolerance, else the default),
+        a declared tolerance on any other relation, else the default
+        computation allowance there. None for a relation not judged by
+        its gap, a tolerance kind, or sides that are not numbers.
     """
-    return cj.tolerance is None and measured is not None \
-        and measured[0] > measured[1]
+    from ._allowance import float_miss, reference_side
+    from ._tolerance import ToleranceKind
+    declared = getattr(cj, "tolerance", None)
+    if cj.relation not in _GAP_RELATIONS or computed is None \
+            or isinstance(declared, ToleranceKind):
+        return None
+    side = reference_side(cj)
+    lv, rv = computed[0], computed[1]
+    if cj.relation == "~=":
+        found = float_miss(lv, rv, "==", 0.0, 0.0, side)
+        tolerance = float(declared) if declared is not None \
+            else _default_epsilon()
+    elif declared is not None:
+        found = float_miss(lv, rv, cj.relation, 0.0, 0.0, side)
+        tolerance = float(declared)
+    else:
+        found = float_miss(lv, rv, cj.relation, None, 0.0, side)
+        tolerance = found[1] if found is not None else None
+    if found is None or tolerance is None:
+        return None
+    return found[0], tolerance
+
+
+def _failure_reading(cj, evaluate, point: dict,
+                     kappa: "_Kappa | None") -> "tuple | None":
+    """Intent:
+        How a point whose float64 sides fail the relation is read: None
+        where the failure is not a gap past a tolerance (a raise, a
+        value that is not a number, a strict ordering, a claim false at
+        the point read exactly), which decides it as it stands;
+        `("exact", reading)` where the gap is past the tolerance by no
+        more than float64's precision there (`_float64_at`) and the
+        point's exact reading (`_exactly_at`) holds, which then decides
+        it; `("rounding", (gap, precision, tolerance))` for such a gap
+        at a point with no exact reading; and `("computed", (gap,
+        precision, tolerance))` for a gap past the tolerance and that
+        precision, a counterexample once a child process reproduces it.
+    """
+    computed = evaluate.sides()
+    found = _gap_and_tolerance(cj, computed)
+    if found is None:
+        return None
+    measured = _float64_at(cj, computed, point, kappa)
+    if measured is None:
+        return None
+    reading = _exactly_at(cj, evaluate, point)
+    if reading[0] is False:
+        return None
+    gap, tolerance = found
+    bound = measured[1]
+    if gap <= tolerance + bound:
+        return (("exact", reading) if reading[0] is True
+                else ("rounding", (gap, bound, tolerance)))
+    return "computed", (gap, bound, tolerance)
+
+
+def _pass_reading(cj, computed, measured) -> "tuple | None":
+    """Intent:
+        How a point with no exact value whose float64 sides passed is
+        read, from its `_float64_at` measure: None where it proves
+        (no miss, a strict ordering or `!=`, a tolerance kind, or
+        nothing measured); `(NONZERO_MISS, (gap, precision, None))` for
+        any miss of a relation with no tolerance; and, past a tolerance
+        (`_tolerated`), `(WITHIN_ROUNDING, ...)` by no more than
+        float64's precision there, `("computed", ...)` by more.
+    """
+    if measured is None or cj.relation not in _GAP_RELATIONS:
+        return None
+    miss, bound = measured[0], measured[1]
+    if miss <= 0:
+        return None
+    if not _tolerated(cj):
+        return NONZERO_MISS, (miss, bound, None)
+    found = _gap_and_tolerance(cj, computed)
+    if found is None:
+        return None
+    gap, tolerance = found
+    return (WITHIN_ROUNDING if miss <= bound else "computed"), \
+        (gap, bound, tolerance)
+
+
+def _original_function(fn):
+    """`fn` with mathema's own call wrappers (`runtime_types.calling`)
+    taken off: the function a child process imports."""
+    from ._exits import _ExitsAsRaise
+    from .runtime_types import _Realising
+    while isinstance(fn, (_ExitsAsRaise, _Realising)):
+        inner = getattr(fn, "__wrapped__", None) or getattr(fn, "_fn", None)
+        if inner is None:
+            break
+        fn = inner
+    return fn
+
+
+def _reproduced(cj, fn, domain: dict, assumption, point: dict,
+                limit: float, ground: bool = False) -> "tuple[bool, str]":
+    """Intent:
+        Whether a run of the call at `point` in a fresh child process
+        (`_contained.reproduce_gap`) reproduces a float64 gap past
+        `limit`, the tolerance plus float64's precision there: `(True,
+        "")`, or `(False, why)` when no child can run it or its gap is
+        not past `limit`.
+    """
+    from . import _contained
+    from .records import delta_text
+    if getattr(cj, "funcs", None):
+        return False, "the claim binds other functions, which a child " \
+                      "process is not given"  # :draft
+    original = _original_function(fn)
+    why = _contained.not_importable(original)
+    if why is not None:
+        return False, f"no child process can import the function: {why}"  # :draft
+    seen = _contained.reproduce_gap(original, cj, domain, list(assumption or []),
+                                    point, ground)
+    if "failed" in seen:
+        return False, seen["failed"]
+    gap = seen.get("gap")
+    if gap is None:
+        return False, "the child's run gave no gap to compare"  # :draft
+    if not gap > limit:
+        return False, (f"the child's run missed by {delta_text(gap)}")  # :draft
+    return True, ""
 
 
 def _call_words(fn, facts, point: dict) -> str:
@@ -1072,18 +1388,24 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
         the float evaluation agrees there, and so does the claim decided
         in exact arithmetic (`_exactly_at`: the point read as written,
         the function run on its exact values), unless neither side holds
-        a number. `disproven` with the witnessing point when the float
-        evaluation fails at one, or when one is false in exact
-        arithmetic while the float computation agrees there within its
-        allowance (`mathema.exact_witness` records it). `undecided` with
-        `mathema.sweep_holds` and `mathema.sweep_inexact` when every
-        point agrees in floats but some point has no exact value and
-        its float64 computation misses the relation beyond float64's
-        own precision there (`_allowance.precision_miss`): the
-        computation holds, and nothing proves the mathematics. Every
-        point agreeing, with each point that has no exact value within
-        float64's precision, is `proven` on
-        `brute_force:within_float64`.
+        a number. `disproven` with the witnessing point when one is
+        false in exact arithmetic (`mathema.exact_witness` records it
+        where the float computation agrees), or when the float
+        evaluation fails at one other than by a gap past a tolerance (a
+        raise, a value that is not a number, a strict ordering). A
+        float64 gap past the tolerance (`_gap_and_tolerance`) by no
+        more than float64's precision there leaves the point to its
+        exact reading where it has one; a gap past both is a
+        counterexample only once a run of the call in a fresh child
+        process reproduces it (`_reproduced`). At a point with no exact
+        value the float64 result proves the point where it lands on a
+        relation with no tolerance exactly, or within ε for `~=` and a
+        declared tolerance (`_pass_reading`). `undecided` with
+        `BEYOND_PRECISION` when some point is held back: a miss of a
+        relation with no tolerance, a gap past the tolerance by no more
+        than float64's precision, or a gap past both that no child
+        process reproduced. Every point decided, some with no exact
+        value, is `proven` on `brute_force:within_float64`.
 
     Raises:
         Nothing. A claim this route cannot decide comes back `None` and
@@ -1199,6 +1521,32 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                 _corrections.record_miss(evaluate.sides(), point)
             empty_failures.append((point, evaluate.sides()))
             continue
+        # the point's exact reading, once taken
+        reading = None
+        # the meta a counterexample a child process reproduced carries
+        reproduced: dict = {}
+        failure = (_failure_reading(cj, evaluate, point, kappa)
+                   if verdict is False and not empty_failures else None)
+        if failure is not None:
+            kind, found = failure
+            if kind == "exact":
+                # past the tolerance by no more than the float run's
+                # rounding explains, and true read exactly: the exact
+                # reading decides the point
+                verdict, reading = True, found
+            else:
+                gap, bound, tolerance = found
+                ok, why = ((False, "") if kind == "rounding" else
+                           _reproduced(cj, fn, cj_domain, assumption, point,
+                                       tolerance + bound))
+                if not ok:
+                    checked += 1
+                    precision.hold_back(
+                        WITHIN_ROUNDING if kind == "rounding" else NOT_REPRODUCED,
+                        gap, bound, _fmt_point(point, names), tolerance, why)
+                    continue
+                reproduced = {"mathema.corroboration": "reproduced",
+                              "mathema.reproduced_in": "a child process"}  # :draft
         if verdict is False and empty_failures:
             other_failure = point
             break
@@ -1232,7 +1580,7 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                 meta=with_executed(
                     {"mathema.derive_route": "brute_force",
                      "mathema.witness_executed": True, **_tried(grid),
-                     **counted, **also,
+                     **counted, **also, **reproduced,
                      # a value a listed sentinel stands for is only
                      # reproduced by calling with that same value
                      **({"mathema.witness_executed": True}
@@ -1247,14 +1595,50 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
         # sides with no number in them (a string, a bool, a missing
         # value) are decided exactly too: the body read exactly may have
         # reached them through a decision it does not take
-        said, sides = _exactly_at(cj, evaluate, point)
+        said, sides = reading or _exactly_at(cj, evaluate, point)
         if said is None:
             inexact.append(point)
             measured = _float64_at(cj, computed, point, kappa,
                                    _returned_at(evaluate, point))
             precision.inexact(measured, lambda: _fmt_point(point, names))
-            if _uncounted_at(cj, measured):
-                precision.uncounted.append(_fmt_point(point, names))
+            band = _pass_reading(cj, computed, measured)
+            if band is not None and band[0] == "computed":
+                gap, bound, tolerance = band[1]
+                ok, why = _reproduced(cj, fn, cj_domain, assumption, point,
+                                      tolerance + bound)
+                if ok:
+                    if computed is not None:
+                        _corrections.record_miss(computed, point)
+                    literal = _literal_arguments(cj, facts.params, names)
+                    shown_point = {**point, **literal}
+                    shown_names = [*names, *literal]
+                    return ProofResult(
+                        "disproven",
+                        sketch=(f"the claim fails at "
+                                f"{_fmt_point(shown_point, shown_names)}: "  # :draft
+                                f"the float64 gap of {_gap_text(gap)} is past "
+                                f"the tolerance {_epsilon_text(tolerance)} and "
+                                f"float64's precision there, and a run in a "
+                                f"fresh child process reproduced it, "
+                                f"found by checking every point of a finite "
+                                f"domain"),
+                        counterexample=_witness_at(shown_point, shown_names,
+                                                   computed,
+                                                   evaluate.no_value()),
+                        witness=dict(point),
+                        meta=with_executed(
+                            {"mathema.derive_route": "brute_force",
+                             "mathema.witness_executed": True,
+                             "mathema.corroboration": "reproduced",
+                             "mathema.reproduced_in": "a child process",  # :draft
+                             **_tried(grid), **counted},
+                            executed_missing(deps)))
+                precision.hold_back(NOT_REPRODUCED, gap, bound,
+                                    _fmt_point(point, names), tolerance, why)
+            elif band is not None:
+                gap, bound, tolerance = band[1]
+                precision.hold_back(band[0], gap, bound,
+                                    _fmt_point(point, names), tolerance)
         elif said is False and exact_miss is None:
             exact_miss = (point, sides, _exact_witness_words(
                 _fmt_point(point, names), sides, evaluate.sides()))
@@ -1311,6 +1695,19 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
     no_exact = ({"mathema.sweep_inexact": {
         "points": len(inexact), "first": _fmt_point(inexact[0], names)},
         **precision.meta()} if inexact else {})
+    if precision.held_back:
+        # a point with no exact value whose float64 result misses a
+        # relation with no tolerance, or is past a tolerance by no more
+        # than float64's precision, or past it by more with no run in a
+        # child process reproducing that: unknown, never holds
+        return ProofResult(
+            "undecided",
+            sketch=precision.held_back_words(
+                _Scope(cj, names).ran(total)) + outside,
+            meta=with_executed({"mathema.derive_route": "brute_force",
+                                **_tried(grid), **counted, **no_exact,
+                                **precision.held_back_meta()},
+                               executed_missing(deps)))
     if unexamined is not None:
         return ProofResult(
             "undecided",
@@ -1319,33 +1716,6 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                     f"pure: {unexamined}; a body whose every call the "
                     f"examination reads, or a purity entry for that call, "
                     f"would make the sweep a proof"),
-            meta=with_executed({"mathema.derive_route": "brute_force",
-                                "mathema.sweep_holds": True, **_tried(grid),
-                                **counted, **no_exact},
-                               executed_missing(deps)))
-    if precision.uncounted:
-        # a point with no exact value that passed only within the
-        # default allowance is not counted, as on the probe route: the
-        # sweep decides nothing
-        n = len(precision.uncounted)
-        return ProofResult(
-            "undecided",
-            sketch=(f"{n} point{'s' if n != 1 else ''} passed only within "
-                    f"the tolerance and could not be evaluated in exact "
-                    f"arithmetic, first at {precision.uncounted[0]}, so "
-                    f"{'they are' if n != 1 else 'it is'} not counted and "
-                    f"the sweep decides nothing"),
-            meta=with_executed({"mathema.derive_route": "brute_force",
-                                **_tried(grid), **counted, **no_exact},
-                               executed_missing(deps)))
-    if inexact and precision.beyond is not None:
-        # a point with no exact value whose float64 computation misses
-        # the relation beyond float64's precision there: evidence only
-        return ProofResult(
-            "undecided",
-            sketch=precision.beyond_words(
-                _Scope(cj, names).ran(total),
-                _call_words(fn, facts, inexact[0])) + outside,
             meta=with_executed({"mathema.derive_route": "brute_force",
                                 "mathema.sweep_holds": True, **_tried(grid),
                                 **counted, **no_exact},
@@ -1359,12 +1729,12 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
             "proven",
             sketch=precision.capped_words(
                 scope.ran(total), _fmt_point(inexact[0], names),
-                _call_words(fn, facts, inexact[0])) + outside,
+                _call_words(fn, facts, inexact[0]), cj) + outside,
             quantifier=scope.quantifier(names, total),
             meta=with_executed({"mathema.derive_route":
                                     "brute_force:within_float64",
                                 **_tried(grid), **counted, **no_exact,
-                                **precision.meta(proven=True)},
+                                **precision.meta(proven=True, cj=cj)},
                                executed_missing(deps)))
     return ProofResult(
         "proven",
@@ -1493,10 +1863,13 @@ def ground_proof(cj, fn, facts, bound_funcs):
         when it fails there, the calls as the witness (`x = nan: raised
         ValueError`, `xs = []: 0.0 vs 1`), or when it is false there in
         exact arithmetic while the float computation agrees
-        (`mathema.exact_witness`); `proven` when it holds exactly and
-        the function is shown pure; `undecided` with
-        `mathema.sweep_holds` when it holds but purity is not shown, or
-        when its value has no exact reading (`mathema.sweep_inexact`).
+        (`mathema.exact_witness`), or when its float64 gap past the
+        tolerance and float64's precision is reproduced by a run in a
+        fresh child process; `proven` when it holds exactly and the
+        function is shown pure, or holds in float64 as `brute_force_proof`
+        reads a point with no exact value; `undecided` with
+        `BEYOND_PRECISION` when that reading holds the call back, and
+        with `mathema.sweep_holds` when it holds but purity is not shown.
         None when the claim is not ground or the evaluation cannot
         decide it. A result that is not `disproven` carries, under
         `mathema.ground_pass_gap`, the gap its comparison passed with
@@ -1537,6 +1910,37 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
     if verdict is None or not calls:
         return None
     witness = _ground_witness(fn, facts, calls)
+    ran_one = f"every point of the claim's own call ({_points(1)}) was run"
+    kappa = _Kappa(cj, fn, facts)
+    reading = None
+    reproduced: dict = {}
+    failure = (_failure_reading(cj, evaluate, {}, kappa)
+               if verdict is False else None)
+    if failure is not None:
+        kind, found = failure
+        if kind == "exact":
+            # past the tolerance by no more than the float run's rounding
+            # explains, and true read exactly: the exact reading decides
+            verdict, reading = True, found
+        else:
+            gap, bound, tolerance = found
+            ok, why = ((False, "") if kind == "rounding" else
+                       _reproduced(cj, fn, {}, (), {}, tolerance + bound,
+                                   ground=True))
+            if not ok:
+                held = _Precision()
+                held.hold_back(WITHIN_ROUNDING if kind == "rounding"
+                               else NOT_REPRODUCED, gap, bound, witness,
+                               tolerance, why)
+                return ProofResult(
+                    "undecided", sketch=held.held_back_words(ran_one),
+                    meta=with_executed({"mathema.derive_route": "brute_force",
+                                        "mathema.sweep_inexact": {
+                                            "points": 1, "first": witness},
+                                        **held.held_back_meta()},
+                                       executed_missing(deps)))
+            reproduced = {"mathema.corroboration": "reproduced",
+                          "mathema.reproduced_in": "a child process"}  # :draft
     if verdict is False:
         detail = _ground_failure(deps, {})
         if evaluate.sides() is not None:
@@ -1547,10 +1951,11 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
             counterexample=f"{witness}: {detail}",
             witness={},
             meta=with_executed({"mathema.derive_route": "brute_force",
-                                "mathema.witness_executed": True},
+                                "mathema.witness_executed": True,
+                                **reproduced},
                                executed_missing(deps)))
     computed = evaluate.sides()
-    said, sides = _exactly_at(cj, evaluate, {})
+    said, sides = reading or _exactly_at(cj, evaluate, {})
     if said is False:
         found = _exact_witness_words(witness, sides, computed)
         return ProofResult(
@@ -1573,14 +1978,42 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
     precision = _Precision()
     if inexact:
         precision.add(evaluate.last_precision(), witness)
-        measured = _float64_at(cj, computed, {}, _Kappa(cj, fn, facts),
+        measured = _float64_at(cj, computed, {}, kappa,
                                _returned_at(evaluate, {}))
         precision.inexact(measured, witness)
-        if _uncounted_at(cj, measured):
-            # the call passed only within the allowance, beyond float64's
-            # precision, and has no exact value: not counted, nothing
-            # decided
-            return None
+        band = _pass_reading(cj, computed, measured)
+        if band is not None:
+            gap, bound, tolerance = band[1]
+            why = None
+            if band[0] == "computed":
+                ok, why = _reproduced(cj, fn, {}, (), {}, tolerance + bound,
+                                      ground=True)
+                if ok:
+                    return ProofResult(
+                        "disproven",
+                        sketch=(f"the claim fails at its own call, {witness}: "  # :draft
+                                f"the float64 gap of {_gap_text(gap)} is past "
+                                f"the tolerance {_epsilon_text(tolerance)} and "
+                                f"float64's precision there, and a run in a "
+                                f"fresh child process reproduced it"),
+                        counterexample=f"{witness}: {_ground_failure(deps, {})}",
+                        witness={},
+                        meta=with_executed({"mathema.derive_route": "brute_force",
+                                            "mathema.witness_executed": True,
+                                            "mathema.corroboration": "reproduced",
+                                            "mathema.reproduced_in":
+                                                "a child process"},  # :draft
+                                           executed_missing(deps)))
+            precision.hold_back(NOT_REPRODUCED if band[0] == "computed"
+                                else band[0], gap, bound, witness,
+                                tolerance, why)
+            return ProofResult(
+                "undecided", sketch=precision.held_back_words(ran_one),
+                meta=with_executed({"mathema.derive_route": "brute_force",
+                                    "mathema.sweep_inexact": {
+                                        "points": 1, "first": witness},
+                                    **precision.held_back_meta()},
+                                   executed_missing(deps)))
     if facts.is_pure is not True or _examination_obstacle(fn) is not None:
         return ProofResult(
             "undecided",
@@ -1592,20 +2025,6 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
                                         "points": 1, "first": witness},
                                     **precision.meta()} if inexact else {})},
                                executed_missing(deps)))
-    if inexact and precision.beyond is not None:
-        # the call's float64 computation misses the relation beyond
-        # float64's precision, and its value has no exact reading
-        return ProofResult(
-            "undecided",
-            sketch=precision.beyond_words(
-                f"every point of the claim's own call ({_points(1)}) was run",
-                witness),
-            meta=with_executed({"mathema.derive_route": "brute_force",
-                                "mathema.sweep_holds": True,
-                                "mathema.sweep_inexact": {
-                                    "points": 1, "first": witness},
-                                **precision.meta()},
-                               executed_missing(deps)))
     if inexact:
         # the call ran and the claim held in float64, within float64's
         # precision; its value has no exact reading, so the proof is
@@ -1614,12 +2033,12 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
             "proven",
             sketch=precision.capped_words(
                 f"every point of the claim's own call ({_points(1)}) was run",
-                witness, witness),
+                witness, witness, cj),
             meta=with_executed({"mathema.derive_route":
                                     "brute_force:within_float64",
                                 "mathema.sweep_inexact": {
                                     "points": 1, "first": witness},
-                                **precision.meta(proven=True)},
+                                **precision.meta(proven=True, cj=cj)},
                                executed_missing(deps)))
     return ProofResult(
         "proven", sketch=sketch,

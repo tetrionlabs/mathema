@@ -642,6 +642,90 @@ def witness(fn, kind: str, points: list, watched: list,
 _ANSWER = "mathema-witness:"
 
 
+def reproduce_gap(fn, cj, domain: dict, assumption: list, point: dict,
+                  ground: bool = False) -> dict:
+    """Intent:
+        How far a fresh child process finds the claim `cj` missed at
+        `point`, its relation decided by the same point evaluator a
+        sweep uses (`gates._point_evaluator` over `domain` under
+        `assumption`; a ground claim's own calls with `ground`). The
+        answer is `{"verdict": True | False | None, "gap": float |
+        None}`: the relation's verdict there and the float gap between
+        the claim's two sides (`_allowance.float_miss`, `~=` read as
+        `abs(a - b)`), a measurement of the sides and never a value
+        the called code made; or `{"failed": reason}` as `witness`
+        gives it.
+
+    Notes:
+        `fn` must be importable (`not_importable(fn) is None`).
+    """
+    module = sys.modules[fn.__module__]
+    try:
+        packed = base64.b64encode(pickle.dumps({
+            "claim": cj, "domain": domain, "assumption": list(assumption),
+            "point": dict(point), "ground": bool(ground), "points": [],
+            "declared": None})).decode()
+    except Exception as exc:
+        return {"failed": f"the claim and its point could not be sent to "  # :draft
+                          f"a child process ({an_exception(exc)})"}
+    request = {"sys_path": list(sys.path), "module": fn.__module__,
+               "file": os.path.abspath(str(module.__file__)),
+               "qualname": fn.__qualname__, "kind": "gap",
+               "watched": [], "packed": packed}
+    try:
+        done = subprocess.run([sys.executable, "-c", _BOOTSTRAP],
+                              input=json.dumps(request), capture_output=True,
+                              text=True, timeout=FAILSAFE_WALL_CLOCK_SECONDS)
+    except subprocess.TimeoutExpired:
+        return {"failed": "the run did not finish within its budget "  # :draft
+                          "and was stopped"}
+    except Exception as exc:
+        return {"failed": f"no child process could be started "
+                          f"({an_exception(exc)})"}
+    for line in reversed(done.stdout.splitlines()):
+        if line.startswith(_ANSWER):
+            try:
+                answer = json.loads(line[len(_ANSWER):])
+            except ValueError:
+                break
+            if isinstance(answer, dict):
+                return answer
+            break
+    return {"failed": f"the child process that called it ended without an "
+                      f"answer (exit status {done.returncode})"}
+
+
+def _gap_seen(run, fn, sent: dict) -> dict:
+    """The child's side of `reproduce_gap`: the claim decided at its
+    point, and the gap between its sides there."""
+    from ._allowance import float_miss, reference_side
+    from .analysis import effective_facts
+    from .gates import _point_evaluator
+    cj = sent["claim"]
+    try:
+        deps = _point_evaluator(cj, run, effective_facts(fn), sent["domain"],
+                                {}, sent["assumption"],
+                                sequences=sent["ground"])
+    except Exception as exc:
+        return {"failed": f"a child process could not evaluate the claim "  # :draft
+                          f"({an_exception(exc)})"}
+    if deps is None:
+        return {"failed": "a child process could not evaluate the claim"}  # :draft
+    try:
+        verdict = deps["evaluate"](sent["point"])
+        sides = deps["evaluate"].sides()
+    except Exception as exc:
+        return {"failed": f"evaluating the claim in a child process raised "  # :draft
+                          f"{an_exception(exc)}"}
+    gap = None
+    if sides is not None:
+        relation = "==" if cj.relation == "~=" else cj.relation
+        found = float_miss(sides[0], sides[1], relation, 0.0, 0.0,
+                           reference_side(cj))
+        gap = found[0] if found is not None else None
+    return {"verdict": verdict, "gap": gap}
+
+
 def _child(request: dict) -> None:
     """The child's side of `witness`: import, call, observe, answer."""
     answer_to = os.fdopen(os.dup(1), "w")
@@ -689,6 +773,8 @@ def _observed(request: dict) -> dict:
     except BaseException as exc:
         return {"failed": f"a child process could not prepare the call "
                           f"({an_exception(exc)})"}
+    if request["kind"] == "gap":
+        return _gap_seen(run, fn, sent)
     unread: dict = {}
     # values compared whose snapshot left a part unread, with the reason
     partly: dict = {}
