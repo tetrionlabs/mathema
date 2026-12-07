@@ -81,7 +81,8 @@ value  what it changed
        a numpy function with none as unknown; reads a body import only
        through a loaded module on its list of import-pure modules, any
        other as unknown; reads attributes statically, a property,
-       descriptor or attribute hook as unknown; reads a construction
+       descriptor or attribute hook as unknown, and annotation text
+       without evaluating it; reads a construction
        by its `__init__` only when no metaclass `__call__`, `__new__`,
        `__del__`, `__setattr__`, `__getattr__` or storing descriptor
        runs, and a copy that may run code as unknown; reads `copy` and
