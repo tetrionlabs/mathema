@@ -733,3 +733,21 @@ def test_a_shared_parent_counts_its_bits_once():
     twice = gated_rollup(parent, first) + gated_rollup(parent, second)
     assert twice.posed - both.posed == pytest.approx(math.log2(5))
     assert twice.open - both.open == pytest.approx(entropy_bits(parent))
+
+
+# Rules for region weights
+
+
+def test_integers_default_to_magnitude_bands():
+    assert Rules().integer_measure == "magnitude_bands"
+    assert Rules(integer_measure="int64_count").integer_measure == \
+        "int64_count"
+
+
+def test_an_unknown_integer_measure_is_refused():
+    with pytest.raises(ValueError):
+        Rules(integer_measure="float64_count")
+
+
+def test_rules_carry_no_non_numeric_share():
+    assert not hasattr(Rules(), "non_numeric_share")

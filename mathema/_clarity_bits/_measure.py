@@ -411,7 +411,8 @@ def with_remainder(regions: Sequence[Region], weight_error: float = 0.0,
     1 - sum_r w_r, so that all weights sum to 1.
 
     The regions given are those whose path returns; a region whose path
-    ends in a raise carries no weight here.
+    ends in a raise carries no weight here, and neither does the None
+    case of an optional parameter.
     """
     if any(r.id == REMAINDER for r in regions):
         raise ValueError("the remainder is added once")
