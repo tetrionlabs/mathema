@@ -206,22 +206,18 @@ class Rules:
     False, draws leave such a group unchanged. `kinds` is the closed
     answer set of the kind question.
 
-    The remaining fields describe regions: `interval_measure` is the
-    measure on a stated bounded interval, `integer_measure` the measure
-    on integers, `non_numeric_share` how text, collections and the None
-    branch of an optional share what the numeric parameters leave, and
-    `raise_trace_settles` whether one traced raising call settles a
-    region that ends in a raise.
+    The remaining fields describe region weights: `integer_measure` is
+    the measure on integers, and `non_numeric_share` how text,
+    collections and the None branch of an optional share what the
+    numeric parameters leave.
     """
 
     r_declared: float = 0.5
     draws_many_answers: bool = True
     kinds: tuple[str, ...] = ("number", "text", "sequence", "mapping",
                               "other")
-    interval_measure: str = "length"
     integer_measure: str = "float64_count"
     non_numeric_share: str = "equal"
-    raise_trace_settles: bool = False
 
     def __post_init__(self) -> None:
         if not 0.0 < self.r_declared < 1.0:

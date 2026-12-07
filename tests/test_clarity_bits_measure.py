@@ -11,7 +11,8 @@ import random
 import pytest
 
 from mathema._clarity_bits._measure import (
-    ContradictoryEvidence, binary_entropy_bits, declaration_likelihood,
+    ContradictoryEvidence, binary_entropy_bits, shapley_shares,
+    weighted_children, declaration_likelihood,
     declared_factor, draws_factor, draws_indicator, draws_likelihood,
     entropy_bits, evidence_in_region, gate_figure, gated_rollup,
     group_figure, guard_likelihood, holds_after_draws, open_bits,
@@ -106,11 +107,10 @@ def test_draws_for_one_property_and_region_are_pooled_into_one_n():
     assert posterior(HOLDS_G, split)[1] == pytest.approx(1 / 12)
 
 
-def test_draws_over_different_regions_or_properties_are_not_pooled():
-    two_regions = [holds_draws(3, "r1"), holds_draws(7, "r2")]
-    assert len(pool_draws(two_regions)) == 2
+def test_draws_over_different_properties_are_not_pooled():
     two_props = [holds_draws(3),
                  draws(HOLDS_G, [("holds",)], 7, prop="U")]
+    assert len(pool_draws(two_props, per_region=True)) == 2
     assert len(pool_draws(two_props)) == 2
 
 
@@ -125,7 +125,7 @@ def test_draws_on_one_property_disagreeing_on_where_it_holds_are_refused():
 
 def test_declared_kind_has_half_and_each_other_an_eighth():
     lik = declaration_likelihood(KIND_G, ("number",))
-    assert lik == (4.0, 1.0, 1.0, 1.0, 1.0)
+    assert lik == (1.0, 0.25, 0.25, 0.25, 0.25)
     e = Evidence(KIND_G.id, DECLARATION, lik)
     p = posterior(KIND_G, [e])
     assert p == pytest.approx((1 / 2, 1 / 8, 1 / 8, 1 / 8, 1 / 8))
@@ -478,3 +478,258 @@ def test_entropy_refuses_an_entry_that_is_not_a_probability(p):
 def test_binary_entropy_of_nan_is_refused():
     with pytest.raises(ValueError):
         binary_entropy_bits(float("nan"))
+
+
+# Declarations inside a joint group
+
+SHAPE = Question("shape", "mapping", "function", ("a", "b"))
+
+
+def _marginal(group, post, question, answer):
+    at = group.question_ids.index(question.id)
+    return math.fsum(p for t, p in zip(group.allowed, post)
+                     if t[at] == answer)
+
+
+@pytest.mark.parametrize("declared", KIND.answers)
+def test_a_declared_kind_in_a_joint_group_spread_evenly_has_marginal_r(
+        declared):
+    g = Group("j", ("kind", "shape"),
+              tuple(itertools.product(KIND.answers, SHAPE.answers)))
+    lik = declaration_likelihood(g, declared, question=KIND)
+    assert all(0.0 <= v <= 1.0 for v in lik)
+    post = posterior(g, [Evidence("j", DECLARATION, lik)])
+    assert _marginal(g, post, KIND, declared) == pytest.approx(0.5)
+
+
+def test_a_declared_kind_in_a_joint_group_spread_unevenly():
+    # (number, b) is not allowed: number has prior marginal 1/9, each
+    # other kind 2/9. With L = 1 on number and 1/4 elsewhere the
+    # posterior on number is (1/9) / (1/9 + (8/9) / 4) = 1/3.
+    tuples = tuple(t for t in itertools.product(KIND.answers, SHAPE.answers)
+                   if t != ("number", "b"))
+    g = Group("j", ("kind", "shape"), tuples)
+    post = posterior(g, [Evidence(
+        "j", DECLARATION, declaration_likelihood(g, "number", question=KIND))])
+    assert _marginal(g, post, KIND, "number") == pytest.approx(1 / 3)
+    post = posterior(g, [Evidence(
+        "j", DECLARATION, declaration_likelihood(g, "text", question=KIND))])
+    assert _marginal(g, post, KIND, "text") == pytest.approx(
+        (2 / 9) / (2 / 9 + (7 / 9) / 4))
+
+
+def test_k_counts_only_the_answers_that_occur_in_the_allowed_set():
+    # Only number and text occur, so k = 2 and the factor off d is 1.
+    g = Group("j", ("kind", "shape"),
+              (("number", "a"), ("text", "a"), ("text", "b")))
+    lik = declaration_likelihood(g, "number", question=KIND)
+    assert lik == (1.0, 1.0, 1.0)
+
+
+def test_a_question_with_one_answer_present_gets_factor_one():
+    g = Group("j", ("kind", "shape"), (("number", "a"), ("number", "b")))
+    assert declaration_likelihood(g, "number", question=KIND) == (1.0, 1.0)
+
+
+def test_a_joint_group_needs_the_question_named():
+    g = Group("j", ("kind", "shape"),
+              tuple(itertools.product(KIND.answers, SHAPE.answers)))
+    with pytest.raises(ValueError):
+        declaration_likelihood(g, ("number", "a"))
+
+
+def test_every_built_likelihood_lies_in_the_unit_interval():
+    for r in (0.1, 0.5, 0.9):
+        lik = declaration_likelihood(KIND_G, ("text",), Rules(r_declared=r))
+        assert all(0.0 <= v <= 1.0 for v in lik)
+
+
+# Draws pool across regions for a whole-function group
+
+
+def test_whole_function_draws_pool_across_regions():
+    ev = [holds_draws(3, "r1"), holds_draws(7, "r2")]
+    assert len(pool_draws(ev)) == 1
+    assert pool_draws(ev)[0].n == 10
+    assert pool_draws(ev)[0].region is None
+    assert posterior(HOLDS_G, ev) == posterior(HOLDS_G, [holds_draws(10)])
+
+
+def test_region_scoped_draws_pool_per_region():
+    ev = [holds_draws(3, "r1"), holds_draws(7, "r2")]
+    assert len(pool_draws(ev, per_region=True)) == 2
+    assert posterior(HOLDS_G, ev, per_region=True)[1] == pytest.approx(
+        (1 / 4) * (1 / 8) / (1 + (1 / 4) * (1 / 8)))
+
+
+def test_contradictory_evidence_is_named_in_the_posterior_docstring():
+    assert "ContradictoryEvidence" in posterior.__doc__
+
+
+# Shapley shares across aspects
+
+ASPECT_OF = {"kind": "domain", "shape": "mapping", "dir": "character"}
+
+
+def _sum(shares):
+    return total(shares.values())
+
+
+def test_shapley_shares_sum_to_the_group_figure():
+    tuples = tuple(t for t in itertools.product(KIND.answers, SHAPE.answers)
+                   if t != ("number", "b"))
+    g = Group("j", ("kind", "shape"), tuples)
+    post = posterior(g, [Evidence(
+        "j", DECLARATION, declaration_likelihood(g, "text", question=KIND))])
+    shares = shapley_shares(g, ASPECT_OF, post)
+    assert set(shares) == {"domain", "mapping"}
+    whole = _sum(shares)
+    assert whole.posed == pytest.approx(posed_bits(g))
+    assert whole.open == pytest.approx(entropy_bits(post))
+
+
+def test_a_group_in_one_aspect_gives_that_aspect_everything():
+    g = Group("j", ("kind", "shape"),
+              tuple(itertools.product(KIND.answers, SHAPE.answers)))
+    one = {"kind": "domain", "shape": "domain"}
+    shares = shapley_shares(g, one)
+    assert list(shares) == ["domain"]
+    assert shares["domain"].posed == pytest.approx(posed_bits(g))
+    assert shares["domain"].open == pytest.approx(posed_bits(g))
+
+
+def test_two_independent_questions_in_two_aspects_get_their_own_bits():
+    g = Group("j", ("kind", "shape"),
+              tuple(itertools.product(KIND.answers, SHAPE.answers)))
+    proof = Evidence("j", PROOF, tuple(
+        1.0 if t[1] == "a" else 0.0 for t in g.allowed))
+    shares = shapley_shares(g, ASPECT_OF, posterior(g, [proof]))
+    assert shares["domain"].posed == pytest.approx(math.log2(5))
+    assert shares["mapping"].posed == pytest.approx(1.0)
+    assert shares["domain"].open == pytest.approx(math.log2(5))
+    assert shares["mapping"].open == pytest.approx(0.0, abs=ROUND)
+
+
+def _random_joint(rng):
+    sizes = [rng.randint(1, 4) for _ in range(3)]
+    full = list(itertools.product(*[[str(i) for i in range(k)]
+                                    for k in sizes]))
+    keep = rng.sample(full, rng.randint(1, len(full)))
+    return Group("j", ("kind", "shape", "dir"), tuple(keep))
+
+
+def _random_posterior(rng, g):
+    w = [rng.choice([0.0, rng.random()]) for _ in g.allowed]
+    if not any(w):
+        w[rng.randrange(len(w))] = 1.0
+    z = math.fsum(w)
+    return tuple(x / z for x in w)
+
+
+def test_posed_shares_are_never_negative_under_random_allowed_sets():
+    rng = random.Random(61)
+    for _ in range(2000):
+        g = _random_joint(rng)
+        aspects = {q: rng.choice(["domain", "mapping", "character"])
+                   for q in g.question_ids}
+        shares = shapley_shares(g, aspects, _random_posterior(rng, g))
+        for f in shares.values():
+            assert f.posed >= -ROUND
+            assert f.open >= -ROUND
+        whole = _sum(shares)
+        assert whole.posed == pytest.approx(posed_bits(g), abs=1e-9)
+
+
+def negative_settled_share_search(seed=2026, cases=5000):
+    """The first seeded random case with a negative settled share, as
+    (group, aspects, posterior, shares), or None."""
+    rng = random.Random(seed)
+    for _ in range(cases):
+        g = _random_joint(rng)
+        aspects = dict(ASPECT_OF)
+        post = _random_posterior(rng, g)
+        shares = shapley_shares(g, aspects, post)
+        if any(f.settled < -1e-9 for f in shares.values()):
+            return g, aspects, post, shares
+    return None
+
+
+def test_the_seeded_search_finds_a_negative_settled_share():
+    found = negative_settled_share_search()
+    assert found is not None
+    _, _, _, shares = found
+    assert min(f.settled for f in shares.values()) < 0.0
+    assert _sum(shares).settled >= -ROUND
+
+
+def test_a_negative_settled_share_when_the_settled_question_has_more_answers():
+    # The domain question has two answers, the mapping question four,
+    # and the domain answer 1 allows only one mapping answer. Evidence
+    # leaves (0, 0) and (1, 0) equally likely: the mapping question is
+    # settled and the domain question is wholly open. The domain posed
+    # share is (1 + log2 5 - 2) / 2 = 0.66 bits, its open share is 1 bit,
+    # so its settled share is -0.34 bits; the group's settled total,
+    # log2 5 - 1, is not negative.
+    g = Group("j", ("kind", "shape"),
+              (("0", "0"), ("0", "1"), ("0", "2"), ("0", "3"), ("1", "0")))
+    shares = shapley_shares(g, ASPECT_OF, (0.5, 0.0, 0.0, 0.0, 0.5))
+    assert shares["domain"].posed == pytest.approx(
+        (1 + math.log2(5) - 2) / 2)
+    assert shares["domain"].open == pytest.approx(1.0)
+    assert shares["domain"].settled == pytest.approx(
+        (math.log2(5) - 3) / 2)
+    assert _sum(shares).settled == pytest.approx(math.log2(5) - 1)
+
+
+# Children weighted without a parent term
+
+
+def test_weighted_children_is_the_weighted_sum_of_child_figures():
+    f = weighted_children([0.5, 0.25], [Figure(2.0, 1.0), Figure(4.0, 4.0)])
+    assert f == Figure(2.0, 1.5)
+
+
+@pytest.mark.parametrize("weights", [[-0.1, 0.5], [0.6, 0.6]])
+def test_weighted_children_refuses_bad_weights(weights):
+    with pytest.raises(ValueError):
+        weighted_children(weights, [Figure(1, 1), Figure(1, 1)])
+
+
+def test_weighted_children_refuses_a_length_mismatch():
+    with pytest.raises(ValueError):
+        weighted_children([0.5], [Figure(1, 1), Figure(1, 1)])
+
+
+def test_two_parents_with_children_under_pairs_equal_the_joint_entropy():
+    # Parents K1 (3 answers) and K2 (2 answers) uniform and independent;
+    # under each pair (i, j) a child with its own posterior. The parents'
+    # own figures plus the children weighted by p_i q_j give the entropy
+    # of (K1, K2, child) enumerated outright.
+    p = (1 / 3,) * 3
+    q = (0.5, 0.5)
+    child_post = {(0, 0): (0.5, 0.5), (0, 1): (1.0,), (1, 0): (0.9, 0.1),
+                  (1, 1): (0.25,) * 4, (2, 0): (1.0,), (2, 1): (0.2, 0.8)}
+    pairs = sorted(child_post)
+    weights = [p[i] * q[j] for i, j in pairs]
+    children = [Figure(math.log2(len(child_post[k])),
+                       entropy_bits(child_post[k])) for k in pairs]
+    k1 = Figure(math.log2(3), entropy_bits(p))
+    k2 = Figure(math.log2(2), entropy_bits(q))
+    f = k1 + k2 + weighted_children(weights, children)
+    joint = [p[i] * q[j] * c for (i, j) in pairs for c in child_post[(i, j)]]
+    assert f.open == pytest.approx(entropy_bits(joint))
+    assert f.posed == pytest.approx(
+        math.log2(6) + sum(w * c.posed for w, c in zip(weights, children)))
+
+
+def test_a_shared_parent_counts_its_bits_once():
+    parent = posterior(KIND_G, [Evidence(
+        KIND_G.id, DECLARATION, declaration_likelihood(KIND_G, ("text",)))])
+    first = [Figure(1.0, 0.5)] * 5
+    second = [Figure(2.0, 2.0)] * 5
+    both = gated_rollup(parent, first) + weighted_children(parent, second)
+    assert both.posed == pytest.approx(math.log2(5) + 1.0 + 2.0)
+    assert both.open == pytest.approx(entropy_bits(parent) + 0.5 + 2.0)
+    twice = gated_rollup(parent, first) + gated_rollup(parent, second)
+    assert twice.posed - both.posed == pytest.approx(math.log2(5))
+    assert twice.open - both.open == pytest.approx(entropy_bits(parent))
