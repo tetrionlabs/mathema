@@ -16,6 +16,12 @@ numpy = pytest.importorskip("numpy")
 _STATE = "for x in [0, 1], not is_state_safe(f)"
 _RESULTS = "for x in [0, 1], not is_deterministic(f)"
 _CANNOT = "keeps state the comparison cannot read"
+#: numpy 2.2 lists no reading of view's arguments, so a draw from the
+#: shared generator is the reason given there
+_DRAW = ("the source shows a line where returns_an_array_subclass_of_a_draw "
+         "draws from the shared random generator (random.random), but no run "
+         f"reached it: `{_RESULTS}` is not proven")
+_NUMPY_2_2 = numpy.__version__.startswith("2.2.")
 _NOTHING = ("nothing it holds changed", "the two results did not differ")
 
 _objects = numpy.array([1, "a"], dtype=object)
@@ -57,13 +63,15 @@ def test_a_value_kept_as_state_the_comparison_cannot_read_is_unknown(fn,
     assert why in (p.note or ""), p.note
 
 
-@pytest.mark.parametrize("fn, text", [
-    (writes_into_an_array_subclass, _STATE),
-    (returns_an_array_subclass_of_a_draw, _RESULTS),
+@pytest.mark.parametrize("fn, text, reason", [
+    (writes_into_an_array_subclass, _STATE, _CANNOT),
+    (returns_an_array_subclass_of_a_draw, _RESULTS,
+     _DRAW if _NUMPY_2_2 else _CANNOT),
 ])
-def test_state_left_unread_is_said_and_not_called_unchanged(fn, text):
+def test_state_left_unread_is_said_and_not_called_unchanged(fn, text,
+                                                           reason):
     p = _row(fn, text)
     said = f"{p.sketch} {p.note}"
     assert p.verdict == "unknown", (p.verdict, p.sketch, p.note)
-    assert _CANNOT in said, said
+    assert reason in said, said
     assert not any(words in said for words in _NOTHING), said

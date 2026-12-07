@@ -20,7 +20,7 @@ Over a large finite set the points come first from the numbers the
 function's own tests compare the parameter with, then from the set's
 members up to the budget of points; a row whose budget ran out before
 the set did says so, and how many members were tried. A row whose calls
-ran and changed nothing says that, not that a line was not executed."""
+ran and changed nothing says that, not that no run reached a line."""
 import array
 import collections
 import datetime
@@ -162,6 +162,19 @@ _MARKED = [
     (returns_an_object_that_reads_itself, _RESULTS, False),
 ]
 
+#: the reason each unproven row gives: its negation is falsified only
+#: from the source, at a line no run reached
+_SOURCE_ONLY = {
+    "rebinds_to_an_object_that_reads_itself": (
+        "the source shows a line where rebinds_to_an_object_that_reads_itself "
+        "rebinds the module-level _held, but no run reached it: "
+        f"`{_STATE}` is not proven"),
+    "returns_an_object_that_reads_itself": (
+        "the source shows a line where returns_an_object_that_reads_itself "
+        "draws from the shared random generator (random.random), but no run "
+        f"reached it: `{_RESULTS}` is not proven"),
+}
+
 
 def _row(fn, text):
     rows = check_conjectures(fn, [claim(text)])
@@ -186,7 +199,7 @@ def test_a_type_named_from_an_observed_value_appears_nowhere(fn, text,
         assert "proven by a witness" in p.sketch, p.sketch
     else:
         assert p.verdict == "unknown", (p.verdict, p.sketch, p.note)
-        assert "could not be compared" in (p.note or ""), p.note
+        assert _SOURCE_ONLY[fn.__name__] in (p.note or ""), p.note
 
 
 def test_an_object_of_a_type_not_listed_is_said_as_an_object():
@@ -497,4 +510,13 @@ def change_the_directory(x):
 def test_a_function_that_is_not_run_still_says_its_line_was_not_executed():
     p = _row(change_the_directory, _STATE)
     assert p.verdict == "unknown", (p.verdict, p.sketch, p.note)
-    assert "not executed" in (p.note or ""), p.note
+    assert "but no run reached it" in (p.note or ""), p.note
+
+
+def test_a_negation_falsified_only_from_the_source_says_no_run_reached_it():
+    p = _row(rebinds_to_an_object_that_reads_itself, _STATE)
+    assert p.verdict == "unknown", (p.verdict, p.sketch, p.note)
+    assert p.note == (
+        "the source shows a line where rebinds_to_an_object_that_reads_itself "
+        "rebinds the module-level _held, but no run reached it: "
+        "`for x in [0, 1], not is_state_safe(f)` is not proven"), p.note

@@ -13213,18 +13213,19 @@ def _executed_disproof(proof, by_core: bool = True) -> bool:
     return witness_was_run(proof.meta, by_core)
 
 
-def _unexecuted_negation(proof):
+def _unexecuted_negation(proof, cj):
     """Intent:
-        The not-form of a claim whose positive was disproven without an
-        executed witness (a line read from the source, which may sit in
-        a branch no call reaches): undecided, saying so, never proven.
+        The not-form `cj` of a claim whose positive was disproven without
+        an executed witness (a line read from the source, which may sit
+        in a branch no call reaches): undecided, saying so, never proven.
     """
     from .symbolic._proof_support import ProofResult
     return ProofResult(
         "undecided",
-        sketch=("the positive claim is falsified only from the source, "  # :draft
-                "and that line was not executed, so its negation is not "
-                "proven: " + (proof.counterexample or proof.sketch or "")),
+        sketch=("the source shows a line where "  # :draft
+                + (proof.counterexample or proof.sketch or "")
+                + ", but no run reached it: `"
+                + (cj.written or cj.raw) + "` is not proven"),
         meta=dict(proof.meta or {}))
 
 
@@ -13991,7 +13992,7 @@ def _adjudicate_examined(ctx: "_ClaimContext", fn, facts) -> "Probe":
         elif proof.status == "disproven" \
                 and not _executed_disproof(proof, families._is_core(derive)):
             proof = (_negation_witnessed(ctx, fn, facts, proof)
-                     or _unexecuted_negation(proof))
+                     or _unexecuted_negation(proof, cj))
         elif proof.status == "disproven":
             proof = replace_proof(proof, "proven",
                                   "the positive claim is falsified, and that "
@@ -15631,7 +15632,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                                          "negation is falsified: " + (family_proof.sketch or ""))
         elif (family_proof.status == "disproven"
               and not _executed_disproof(family_proof, by_core)):
-            family_proof = _unexecuted_negation(family_proof)
+            family_proof = _unexecuted_negation(family_proof, cj)
         elif family_proof.status == "disproven":
             family_proof = replace_proof(family_proof, "proven",
                                          "the positive claim is falsified, and that "

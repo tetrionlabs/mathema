@@ -15,7 +15,7 @@ from mathema import lexicon_checks
 from mathema.interfaces import extension
 
 
-def shout(s):
+def shout(s: str):
     """Upper case."""
     return s.upper()
 
