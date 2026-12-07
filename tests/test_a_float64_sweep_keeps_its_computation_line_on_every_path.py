@@ -541,3 +541,87 @@ def test_an_uncorroborated_non_finite_computation_line_says_so():
     note = rows["c[float]"].note or ""
     assert "an infinity or a NaN" in note and "uncorroborated" in note, note
     assert not note.rstrip().endswith(";"), note
+
+
+def as_dict(x: float) -> dict:
+    _spin()
+    return {"v": x * K}
+
+
+def as_set(x: float) -> frozenset:
+    _spin()
+    return frozenset({x * K})
+
+
+def as_nested(x: float):
+    _spin()
+    return [("k", {"v": x * K})]
+
+
+@pytest.mark.parametrize("fn, text", [
+    (as_dict, 'for x in {1, 3}, f(x) != {"v": x + 1e-17}'),
+    (as_set, "for x in {1, 3}, f(x) != f(x + 1e-17)"),
+    (as_nested, 'for x in {1, 3}, f(x) != [("k", {"v": x + 1e-17})]'),
+], ids=["dict", "frozenset", "nested"])
+def test_not_equal_on_a_container_holding_a_float_is_never_a_float_equality(fn, text):
+    rows = _rows(fn, claim(text, name="c"))
+    assert rows["c"].verdict == "unknown", (rows["c"].verdict, rows["c"].note)
+
+
+SCALE = 1.0
+
+
+def _tagged(fn):
+    tags = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta"}
+
+    def inner(x: float) -> float:
+        if not tags:
+            return 0.0
+        return fn(x)
+    return inner
+
+
+@_tagged
+def tagged_scaled(x: float) -> float:
+    _spin()
+    return x * SCALE
+
+
+def test_a_child_giving_other_values_from_the_same_code_reproduces_nothing(
+        monkeypatch):
+    import sys
+    # a fresh child has SCALE = 1.0 and so gives other values; its code is
+    # the same, whatever the set the decorator closes over hashes to
+    monkeypatch.setattr(sys.modules[__name__], "SCALE", 2.0)
+    rows = _rows(tagged_scaled, claim("for x in {1, 3}, f(x) == x", name="c"))
+    row = rows["c"]
+    assert row.verdict == "unknown", (row.verdict, row.note)
+    assert row.meta.get("mathema.not_reproduced") is None, row.meta
+    assert "other values" in (row.note or ""), row.note
+
+
+_IDENTITY = """
+import json, sys
+sys.path.insert(0, {tests!r})
+import test_a_float64_sweep_keeps_its_computation_line_on_every_path as t
+from mathema import _contained
+print(json.dumps(_contained.object_identity(t.tagged_scaled)))
+"""
+
+
+def test_a_function_reads_as_itself_under_any_hash_seed(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    script = tmp_path / "identity.py"
+    script.write_text(_IDENTITY.format(tests=here))
+    seen = []
+    for seed in ("1", "2"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        done = subprocess.run([sys.executable, str(script)], capture_output=True,
+                              text=True, env=env, timeout=300)
+        assert done.returncode == 0, done.stderr
+        seen.append(json.loads(done.stdout.strip().splitlines()[-1]))
+    assert seen[0] == seen[1], seen
