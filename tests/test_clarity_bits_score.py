@@ -389,6 +389,7 @@ def _kinds(s, gid):
 def test_line_total_reads_examined_effects_declared_kinds_and_a_policy_run():
     s = _scored("line_total")
     assert _kinds(s, "effects.opening") == [
+        (PROOF, "no effect site stated"),
         (PROOF, "row is_state_safe (proven)")]
     assert _kinds(s, "effects.determinism") == [
         (PROOF, "row is_deterministic (proven)")]
