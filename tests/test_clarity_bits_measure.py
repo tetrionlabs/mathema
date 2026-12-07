@@ -30,8 +30,8 @@ ROUND = 1e-12
 
 HOLDS = Question("holds", "mapping", "region", ("holds", "fails"))
 HOLDS_G = single(HOLDS)
-KIND = Question("kind", "domain", "function", Rules().kinds)
-KIND_G = single(KIND)
+LIKENESS = Question("likeness", "domain", "function", Rules().likenesses)
+LIKENESS_G = single(LIKENESS)
 POLICY = Question("policy", "domain", "function",
                   ("propagates", "drops", "raises", "converts",
                    "introduces", "mixed"))
@@ -123,16 +123,16 @@ def test_draws_on_one_property_disagreeing_on_where_it_holds_are_refused():
 # Section 2: the other likelihoods
 
 
-def test_declared_kind_has_half_and_each_other_an_eighth():
-    lik = declaration_likelihood(KIND_G, ("number",))
+def test_declared_likeness_has_half_and_each_other_an_eighth():
+    lik = declaration_likelihood(LIKENESS_G, ("number",))
     assert lik == (1.0, 0.25, 0.25, 0.25, 0.25)
-    e = Evidence(KIND_G.id, DECLARATION, lik)
-    p = posterior(KIND_G, [e])
+    e = Evidence(LIKENESS_G.id, DECLARATION, lik)
+    p = posterior(LIKENESS_G, [e])
     assert p == pytest.approx((1 / 2, 1 / 8, 1 / 8, 1 / 8, 1 / 8))
-    assert open_bits(KIND_G, [e]) == pytest.approx(2.0)
-    assert posed_bits(KIND_G) == pytest.approx(math.log2(5))
-    assert round(posed_bits(KIND_G), 2) == 2.32
-    share = settled_bits(KIND_G, [e]) / posed_bits(KIND_G)
+    assert open_bits(LIKENESS_G, [e]) == pytest.approx(2.0)
+    assert posed_bits(LIKENESS_G) == pytest.approx(math.log2(5))
+    assert round(posed_bits(LIKENESS_G), 2) == 2.32
+    share = settled_bits(LIKENESS_G, [e]) / posed_bits(LIKENESS_G)
     assert round(share, 2) == 0.14
 
 
@@ -183,9 +183,9 @@ def test_proof_guard_witness_and_points_shapes():
 
 
 def test_a_proof_settles_the_group_when_s_is_one_answer():
-    e = Evidence(KIND_G.id, PROOF, proof_likelihood(KIND_G, [("text",)]))
-    assert settled_bits(KIND_G, [e]) == pytest.approx(math.log2(5))
-    assert open_bits(KIND_G, [e]) == 0.0
+    e = Evidence(LIKENESS_G.id, PROOF, proof_likelihood(LIKENESS_G, [("text",)]))
+    assert settled_bits(LIKENESS_G, [e]) == pytest.approx(math.log2(5))
+    assert open_bits(LIKENESS_G, [e]) == 0.0
 
 
 def test_a_refutation_counts_as_known():
@@ -195,9 +195,9 @@ def test_a_refutation_counts_as_known():
 
 
 def test_draws_on_many_answers_follow_the_rule_switch():
-    on = draws_likelihood(KIND_G, [("number",)], 3)
+    on = draws_likelihood(LIKENESS_G, [("number",)], 3)
     assert on == (1.0, 0.25, 0.25, 0.25, 0.25)
-    off = draws_likelihood(KIND_G, [("number",)], 3,
+    off = draws_likelihood(LIKENESS_G, [("number",)], 3,
                            Rules(draws_many_answers=False))
     assert off == (1.0,) * 5
     two = draws_likelihood(HOLDS_G, [("holds",)], 3,
@@ -214,7 +214,7 @@ def test_evidence_ruling_out_every_answer_is_refused():
 
 
 def test_evidence_about_another_group_is_ignored():
-    other = Evidence(KIND_G.id, PROOF, proof_likelihood(KIND_G, [("text",)]))
+    other = Evidence(LIKENESS_G.id, PROOF, proof_likelihood(LIKENESS_G, [("text",)]))
     assert posterior(HOLDS_G, [other]) == (0.5, 0.5)
 
 
@@ -298,26 +298,26 @@ def test_gated_settled_lies_between_zero_and_posed_under_random_evidence():
 # Section 3: gated questions
 
 
-def _kind_children():
-    # The figure of the groups posed under each kind, nothing settled.
+def _likeness_children():
+    # The figure of the groups posed under each likeness, nothing settled.
     return {"number": Figure(3.0, 3.0), "text": Figure(1.0, 1.0),
             "sequence": Figure(2.0, 2.0), "mapping": Figure(2.0, 2.0),
             "other": Figure(0.0, 0.0)}
 
 
-def test_gated_with_no_evidence_weighs_each_kind_by_one_fifth():
-    c = _kind_children()
-    f = gated_rollup(posterior(KIND_G, []), [c[k] for k in KIND.answers])
+def test_gated_with_no_evidence_weighs_each_likeness_by_one_fifth():
+    c = _likeness_children()
+    f = gated_rollup(posterior(LIKENESS_G, []), [c[k] for k in LIKENESS.answers])
     assert f.posed == pytest.approx(math.log2(5) + (3 + 1 + 2 + 2) / 5)
     assert f.open == pytest.approx(f.posed)
     assert f.settled == pytest.approx(0.0, abs=ROUND)
 
 
 def test_gated_open_is_the_joint_entropy_by_the_chain_rule():
-    # Child posteriors under each kind, and the parent posterior after a
-    # declaration; the gated open equals H over (kind, child answer).
-    parent = posterior(KIND_G, [Evidence(
-        KIND_G.id, DECLARATION, declaration_likelihood(KIND_G, ("text",)))])
+    # Child posteriors under each likeness, and the parent posterior after a
+    # declaration; the gated open equals H over (likeness, child answer).
+    parent = posterior(LIKENESS_G, [Evidence(
+        LIKENESS_G.id, DECLARATION, declaration_likelihood(LIKENESS_G, ("text",)))])
     child_post = [(0.5, 0.5), (0.9, 0.1), (1.0,), (0.25, 0.25, 0.5), (1.0,)]
     children = [Figure(math.log2(len(q)), entropy_bits(q))
                 for q in child_post]
@@ -326,35 +326,35 @@ def test_gated_open_is_the_joint_entropy_by_the_chain_rule():
     assert f.open == pytest.approx(entropy_bits(joint))
 
 
-def test_declared_kind_children_weigh_one_half_and_one_eighth():
-    decl = Evidence(KIND_G.id, DECLARATION,
-                    declaration_likelihood(KIND_G, ("number",)))
-    c = _kind_children()
-    gate = Gate.of(KIND_G.id, {(k,): (k,) for k in KIND.answers})
-    f = gate_figure(gate, KIND_G, [decl], c)
+def test_declared_likeness_children_weigh_one_half_and_one_eighth():
+    decl = Evidence(LIKENESS_G.id, DECLARATION,
+                    declaration_likelihood(LIKENESS_G, ("number",)))
+    c = _likeness_children()
+    gate = Gate.of(LIKENESS_G.id, {(k,): (k,) for k in LIKENESS.answers})
+    f = gate_figure(gate, LIKENESS_G, [decl], c)
     want_posed = math.log2(5) + c["number"].posed / 2 + sum(
-        c[k].posed / 8 for k in KIND.answers if k != "number")
+        c[k].posed / 8 for k in LIKENESS.answers if k != "number")
     want_open = 2.0 + c["number"].open / 2 + sum(
-        c[k].open / 8 for k in KIND.answers if k != "number")
+        c[k].open / 8 for k in LIKENESS.answers if k != "number")
     assert f.posed == pytest.approx(want_posed)
     assert f.open == pytest.approx(want_open)
     assert 0.0 <= f.settled <= f.posed
     assert f.settled == pytest.approx(math.log2(5) - 2.0)
 
 
-def test_when_the_kind_settles_only_its_children_remain():
-    proof = Evidence(KIND_G.id, PROOF,
-                     proof_likelihood(KIND_G, [("sequence",)]))
-    c = _kind_children()
-    gate = Gate.of(KIND_G.id, {(k,): (k,) for k in KIND.answers})
-    f = gate_figure(gate, KIND_G, [proof], c)
+def test_when_the_likeness_settles_only_its_children_remain():
+    proof = Evidence(LIKENESS_G.id, PROOF,
+                     proof_likelihood(LIKENESS_G, [("sequence",)]))
+    c = _likeness_children()
+    gate = Gate.of(LIKENESS_G.id, {(k,): (k,) for k in LIKENESS.answers})
+    f = gate_figure(gate, LIKENESS_G, [proof], c)
     assert f.posed == pytest.approx(math.log2(5) + c["sequence"].posed)
     assert f.open == pytest.approx(c["sequence"].open)
 
 
 def test_an_answer_with_no_children_poses_nothing_beyond_the_parent():
-    gate = Gate.of(KIND_G.id, {("number",): ("number",)})
-    f = gate_figure(gate, KIND_G, [], {"number": Figure(5.0, 5.0)})
+    gate = Gate.of(LIKENESS_G.id, {("number",): ("number",)})
+    f = gate_figure(gate, LIKENESS_G, [], {"number": Figure(5.0, 5.0)})
     assert f.posed == pytest.approx(math.log2(5) + 1.0)
 
 
@@ -491,56 +491,56 @@ def _marginal(group, post, question, answer):
                      if t[at] == answer)
 
 
-@pytest.mark.parametrize("declared", KIND.answers)
-def test_a_declared_kind_in_a_joint_group_spread_evenly_has_marginal_r(
+@pytest.mark.parametrize("declared", LIKENESS.answers)
+def test_a_declared_likeness_in_a_joint_group_spread_evenly_has_marginal_r(
         declared):
-    g = Group("j", ("kind", "shape"),
-              tuple(itertools.product(KIND.answers, SHAPE.answers)))
-    lik = declaration_likelihood(g, declared, question=KIND)
+    g = Group("j", ("likeness", "shape"),
+              tuple(itertools.product(LIKENESS.answers, SHAPE.answers)))
+    lik = declaration_likelihood(g, declared, question=LIKENESS)
     assert all(0.0 <= v <= 1.0 for v in lik)
     post = posterior(g, [Evidence("j", DECLARATION, lik)])
-    assert _marginal(g, post, KIND, declared) == pytest.approx(0.5)
+    assert _marginal(g, post, LIKENESS, declared) == pytest.approx(0.5)
 
 
-def test_a_declared_kind_in_a_joint_group_spread_unevenly():
+def test_a_declared_likeness_in_a_joint_group_spread_unevenly():
     # (number, b) is not allowed: number has prior marginal 1/9, each
-    # other kind 2/9. With L = 1 on number and 1/4 elsewhere the
+    # other likeness 2/9. With L = 1 on number and 1/4 elsewhere the
     # posterior on number is (1/9) / (1/9 + (8/9) / 4) = 1/3.
-    tuples = tuple(t for t in itertools.product(KIND.answers, SHAPE.answers)
+    tuples = tuple(t for t in itertools.product(LIKENESS.answers, SHAPE.answers)
                    if t != ("number", "b"))
-    g = Group("j", ("kind", "shape"), tuples)
+    g = Group("j", ("likeness", "shape"), tuples)
     post = posterior(g, [Evidence(
-        "j", DECLARATION, declaration_likelihood(g, "number", question=KIND))])
-    assert _marginal(g, post, KIND, "number") == pytest.approx(1 / 3)
+        "j", DECLARATION, declaration_likelihood(g, "number", question=LIKENESS))])
+    assert _marginal(g, post, LIKENESS, "number") == pytest.approx(1 / 3)
     post = posterior(g, [Evidence(
-        "j", DECLARATION, declaration_likelihood(g, "text", question=KIND))])
-    assert _marginal(g, post, KIND, "text") == pytest.approx(
+        "j", DECLARATION, declaration_likelihood(g, "text", question=LIKENESS))])
+    assert _marginal(g, post, LIKENESS, "text") == pytest.approx(
         (2 / 9) / (2 / 9 + (7 / 9) / 4))
 
 
 def test_k_counts_only_the_answers_that_occur_in_the_allowed_set():
     # Only number and text occur, so k = 2 and the factor off d is 1.
-    g = Group("j", ("kind", "shape"),
+    g = Group("j", ("likeness", "shape"),
               (("number", "a"), ("text", "a"), ("text", "b")))
-    lik = declaration_likelihood(g, "number", question=KIND)
+    lik = declaration_likelihood(g, "number", question=LIKENESS)
     assert lik == (1.0, 1.0, 1.0)
 
 
 def test_a_question_with_one_answer_present_gets_factor_one():
-    g = Group("j", ("kind", "shape"), (("number", "a"), ("number", "b")))
-    assert declaration_likelihood(g, "number", question=KIND) == (1.0, 1.0)
+    g = Group("j", ("likeness", "shape"), (("number", "a"), ("number", "b")))
+    assert declaration_likelihood(g, "number", question=LIKENESS) == (1.0, 1.0)
 
 
 def test_a_joint_group_needs_the_question_named():
-    g = Group("j", ("kind", "shape"),
-              tuple(itertools.product(KIND.answers, SHAPE.answers)))
+    g = Group("j", ("likeness", "shape"),
+              tuple(itertools.product(LIKENESS.answers, SHAPE.answers)))
     with pytest.raises(ValueError):
         declaration_likelihood(g, ("number", "a"))
 
 
 def test_every_built_likelihood_lies_in_the_unit_interval():
     for r in (0.1, 0.5, 0.9):
-        lik = declaration_likelihood(KIND_G, ("text",), Rules(r_declared=r))
+        lik = declaration_likelihood(LIKENESS_G, ("text",), Rules(r_declared=r))
         assert all(0.0 <= v <= 1.0 for v in lik)
 
 
@@ -568,7 +568,7 @@ def test_contradictory_evidence_is_named_in_the_posterior_docstring():
 
 # Shapley shares across aspects
 
-ASPECT_OF = {"kind": "domain", "shape": "mapping", "dir": "character"}
+ASPECT_OF = {"likeness": "domain", "shape": "mapping", "dir": "character"}
 
 
 def _sum(shares):
@@ -576,11 +576,11 @@ def _sum(shares):
 
 
 def test_shapley_shares_sum_to_the_group_figure():
-    tuples = tuple(t for t in itertools.product(KIND.answers, SHAPE.answers)
+    tuples = tuple(t for t in itertools.product(LIKENESS.answers, SHAPE.answers)
                    if t != ("number", "b"))
-    g = Group("j", ("kind", "shape"), tuples)
+    g = Group("j", ("likeness", "shape"), tuples)
     post = posterior(g, [Evidence(
-        "j", DECLARATION, declaration_likelihood(g, "text", question=KIND))])
+        "j", DECLARATION, declaration_likelihood(g, "text", question=LIKENESS))])
     shares = shapley_shares(g, ASPECT_OF, post)
     assert set(shares) == {"domain", "mapping"}
     whole = _sum(shares)
@@ -589,9 +589,9 @@ def test_shapley_shares_sum_to_the_group_figure():
 
 
 def test_a_group_in_one_aspect_gives_that_aspect_everything():
-    g = Group("j", ("kind", "shape"),
-              tuple(itertools.product(KIND.answers, SHAPE.answers)))
-    one = {"kind": "domain", "shape": "domain"}
+    g = Group("j", ("likeness", "shape"),
+              tuple(itertools.product(LIKENESS.answers, SHAPE.answers)))
+    one = {"likeness": "domain", "shape": "domain"}
     shares = shapley_shares(g, one)
     assert list(shares) == ["domain"]
     assert shares["domain"].posed == pytest.approx(posed_bits(g))
@@ -599,8 +599,8 @@ def test_a_group_in_one_aspect_gives_that_aspect_everything():
 
 
 def test_two_independent_questions_in_two_aspects_get_their_own_bits():
-    g = Group("j", ("kind", "shape"),
-              tuple(itertools.product(KIND.answers, SHAPE.answers)))
+    g = Group("j", ("likeness", "shape"),
+              tuple(itertools.product(LIKENESS.answers, SHAPE.answers)))
     proof = Evidence("j", PROOF, tuple(
         1.0 if t[1] == "a" else 0.0 for t in g.allowed))
     shares = shapley_shares(g, ASPECT_OF, posterior(g, [proof]))
@@ -615,7 +615,7 @@ def _random_joint(rng):
     full = list(itertools.product(*[[str(i) for i in range(k)]
                                     for k in sizes]))
     keep = rng.sample(full, rng.randint(1, len(full)))
-    return Group("j", ("kind", "shape", "dir"), tuple(keep))
+    return Group("j", ("likeness", "shape", "dir"), tuple(keep))
 
 
 def _random_posterior(rng, g):
@@ -670,7 +670,7 @@ def test_a_negative_settled_share_when_the_settled_question_has_more_answers():
     # share is (1 + log2 5 - 2) / 2 = 0.66 bits, its open share is 1 bit,
     # so its settled share is -0.34 bits; the group's settled total,
     # log2 5 - 1, is not negative.
-    g = Group("j", ("kind", "shape"),
+    g = Group("j", ("likeness", "shape"),
               (("0", "0"), ("0", "1"), ("0", "2"), ("0", "3"), ("1", "0")))
     shares = shapley_shares(g, ASPECT_OF, (0.5, 0.0, 0.0, 0.0, 0.5))
     assert shares["domain"].posed == pytest.approx(
@@ -723,8 +723,8 @@ def test_two_parents_with_children_under_pairs_equal_the_joint_entropy():
 
 
 def test_a_shared_parent_counts_its_bits_once():
-    parent = posterior(KIND_G, [Evidence(
-        KIND_G.id, DECLARATION, declaration_likelihood(KIND_G, ("text",)))])
+    parent = posterior(LIKENESS_G, [Evidence(
+        LIKENESS_G.id, DECLARATION, declaration_likelihood(LIKENESS_G, ("text",)))])
     first = [Figure(1.0, 0.5)] * 5
     second = [Figure(2.0, 2.0)] * 5
     both = gated_rollup(parent, first) + weighted_children(parent, second)

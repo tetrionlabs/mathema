@@ -37,11 +37,11 @@ def _uniform(p: Posed) -> Figure:
 
 
 def character_tuples(n: int) -> int:
-    """The number of allowed Character tuples under kind number for the
+    """The number of allowed Character tuples under likeness number for the
     first parameter of a function of n parameters, n >= 1."""
     p = pose(_of_arity(_count(n, 1)))
     g = p.group_of("character.direction[p0]",
-                   under={"domain.kind[p0]": "number"})
+                   under={"domain.likeness[p0]": "number"})
     return g.size
 
 
@@ -51,8 +51,8 @@ def measured_profiles() -> int:
     and the measured table."""
     p = pose(_of_arity(1), RESULTS7_IMPLICATIONS)
     return p.group_of("character.direction[p0]",
-                      under={"domain.kind[p0]": "number",
-                             "mapping.result_kind": "number"}).size
+                      under={"domain.likeness[p0]": "number",
+                             "mapping.result_likeness": "number"}).size
 
 
 def uniform_settled(n: int) -> float:

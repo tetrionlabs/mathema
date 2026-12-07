@@ -207,8 +207,9 @@ class Rules:
     `r_declared` is the posterior an unchecked declaration gives the
     answer it names, from a uniform prior. `draws_many_answers` applies
     the draws likelihood to groups of more than two answers; when
-    False, draws leave such a group unchanged. `kinds` is the closed
-    answer set of the kind question.
+    False, draws leave such a group unchanged. `likenesses` is the
+    closed answer set of the likeness question: mathema's grouping of
+    values.
 
     `integer_measure` is the measure on an integer parameter, one of
     `INTEGER_MEASURES`. Under "magnitude_bands" the integers fall into
@@ -219,7 +220,7 @@ class Rules:
 
     r_declared: float = 0.5
     draws_many_answers: bool = True
-    kinds: tuple[str, ...] = ("number", "text", "sequence", "mapping",
+    likenesses: tuple[str, ...] = ("number", "text", "sequence", "mapping",
                               "other")
     integer_measure: str = "magnitude_bands"
 

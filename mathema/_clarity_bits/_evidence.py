@@ -37,17 +37,19 @@ The effects examining the source states for the function
 (`mathema.effects` on the check's record: the sites a call with its
 defaults reaches, and which of them write) are located witnesses on the
 opening Effects question: a write site leaves "writes" alone, a site
-that only reads rules out "nothing outside". A record stating no site
-gives nothing, since sites examining cannot read are not listed there;
-the proof that nothing is written is the `is_state_safe` row. The
+that only reads rules out "nothing outside". A record stating no site,
+with `is_state_safe` and `is_deterministic` both proven, is a proof of
+"nothing outside" (nothing written, nothing read that can differ
+between calls); a record stating no site gives nothing otherwise. The
 record names no effect family, so the family questions get nothing.
 
-Annotations are declarations: a parameter's annotation names the kind
-of the parameter, the return annotation the kind of the result. A
+Annotations are declarations: a parameter's annotation names the
+likeness of the parameter (mathema's grouping of values), the return
+annotation the likeness of the result. A
 `Literal` or `Enum` annotation also fixes a finite set of values for its
 parameter, recorded in `Reading.finite_sets`. A row
 `excluded_outside_domain` the engine proves is a guard: the function
-refuses some input of its declared kind.
+refuses some input of its declared likeness.
 
 `engine_reading` and `evidence_for` are the only functions here that
 run the engine; `read_rows` and `read_annotations` read records and
@@ -67,7 +69,7 @@ from mathema._clarity_bits._measure import (
     declaration_likelihood, draws_indicator, policy_run_likelihood,
     proof_likelihood, witness_likelihood,
 )
-from mathema._clarity_bits._questions import KINDS, POLICIES, Posed
+from mathema._clarity_bits._questions import LIKENESSES, POLICIES, Posed
 from mathema._clarity_bits._types import (
     DECLARATION, DRAWS, GUARD, POLICY_RUN, PROOF, WITNESS, Evidence,
     Group, Rules,
@@ -559,15 +561,16 @@ def finite_values(tp: object) -> tuple[str, ...] | None:
     return None
 
 
-def kind_of_annotation(tp: object) -> str | None:
-    """The kind an annotation names, one of the five kinds, or None when
-    there is no annotation.
+def likeness_of_annotation(tp: object) -> str | None:
+    """The likeness an annotation names, one of `LIKENESSES`, or None
+    when there is no annotation.
 
     Numbers are int, float, complex and the numbers ABCs; text is str
     and bytes; sequences are list, tuple, set and frozenset, typed or
     bare, and the collection ABCs that are not mappings; mappings are
-    dict and the mapping ABCs. A Literal takes the kind of its values
-    when they share one, and an Optional the kind of what it wraps.
+    dict and the mapping ABCs. A Literal takes the likeness of its
+    values when they share one, and an Optional the likeness of what it
+    wraps.
     bool, None, an Enum and everything else are "other".
     """
     import collections.abc as cabc
@@ -579,8 +582,9 @@ def kind_of_annotation(tp: object) -> str | None:
     tp = _strip_optional(tp)
     origin = typing.get_origin(tp)
     if origin is typing.Literal:
-        kinds = {kind_of_annotation(type(v)) for v in typing.get_args(tp)}
-        return kinds.pop() if len(kinds) == 1 else "other"
+        found = {likeness_of_annotation(type(v))
+                 for v in typing.get_args(tp)}
+        return found.pop() if len(found) == 1 else "other"
     base = origin if origin is not None else tp
     if base is bool or base is None or base is type(None):
         return "other"
@@ -613,8 +617,8 @@ def _hints(fn: Callable[..., object]) -> dict[str, object]:
 
 def read_annotations(fn: Callable[..., object], posed: Posed,
                      rules: Rules = Rules()) -> Reading:
-    """The declarations a function's annotations make about the kind of
-    each parameter and of the result, and the finite sets its `Literal`
+    """The declarations a function's annotations make about the likeness
+    of each parameter and of the result, and the finite sets its `Literal`
     and `Enum` annotations fix. `fn` is never called."""
     where = location_of(fn)
     hints = _hints(fn)
@@ -624,25 +628,26 @@ def read_annotations(fn: Callable[..., object], posed: Posed,
     for p in posed.parameters:
         if p not in hints:
             continue
-        kind = kind_of_annotation(hints[p])
+        likeness = likeness_of_annotation(hints[p])
         values = finite_values(hints[p])
         if values is not None:
             finite.append((p, values))
-        qid = f"domain.kind[{p}]"
-        if kind is None or qid not in stems or kind not in KINDS:
+        qid = f"domain.likeness[{p}]"
+        if likeness is None or qid not in stems \
+                or likeness not in LIKENESSES:
             continue
         extra = (f", a finite set of {len(values)}" if values is not None
                  else "")
         evidence += declared_on(
-            posed, qid, kind,
-            f"annotation, parameter {p} declared {kind}{extra}, "
+            posed, qid, likeness,
+            f"annotation, parameter {p} declared {likeness}{extra}, "
             f"{where.text()}", rules)
-    if "return" in hints and "mapping.result_kind" in stems:
-        kind = kind_of_annotation(hints["return"])
-        if kind in KINDS:
+    if "return" in hints and "mapping.result_likeness" in stems:
+        likeness = likeness_of_annotation(hints["return"])
+        if likeness in LIKENESSES:
             evidence += declared_on(
-                posed, "mapping.result_kind", kind,
-                f"annotation, result declared {kind}, {where.text()}",
+                posed, "mapping.result_likeness", likeness,
+                f"annotation, result declared {likeness}, {where.text()}",
                 rules)
     return Reading(tuple(evidence), tuple(finite), ())
 

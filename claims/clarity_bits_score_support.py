@@ -47,7 +47,7 @@ def declared_result_settled() -> float:
     """Bits settled by declaring the result of a function of no
     parameters a number."""
     posed = pose(_constant)
-    g = posed.group_of("mapping.result_kind")
+    g = posed.group_of("mapping.result_likeness")
     return score_posed(posed, [Evidence(
         g.id, DECLARATION, declaration_likelihood(g, ("number",)))]).settled
 
@@ -55,14 +55,14 @@ def declared_result_settled() -> float:
 def aspect_gap(n: int) -> float:
     """How far the summed aspect figures of `a + b` stand from the
     function's figure, in posed plus open bits, with n passing draws on
-    the direction in a under a declared number kind of a."""
+    the direction in a under a declared number likeness of a."""
     n = _count(n, 0)
     posed = pose(_add)
-    kind = posed.group_of("domain.kind[a]")
-    g = posed.group_of("character.direction[a]", {kind.id: "number"})
+    likeness = posed.group_of("domain.likeness[a]")
+    g = posed.group_of("character.direction[a]", {likeness.id: "number"})
     at = g.question_ids.index("character.direction[a]")
-    ev = [Evidence(kind.id, DECLARATION,
-                   declaration_likelihood(kind, ("number",))),
+    ev = [Evidence(likeness.id, DECLARATION,
+                   declaration_likelihood(likeness, ("number",))),
           Evidence(g.id, DRAWS, tuple(1.0 if t[at] in ("up", "both")
                                       else 0.0 for t in g.allowed),
                    n=n, property_id="up")]

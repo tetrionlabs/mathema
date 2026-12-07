@@ -19,8 +19,8 @@ from mathema._clarity_bits._measure import (
     gated_rollup, group_figure, posed_bits, posterior, total,
 )
 from mathema._clarity_bits._questions import (
-    CHARACTER_RULES, KIND_QUESTIONS, KINDS, PAIR_QUESTIONS,
-    QUESTION_TYPES, RESULT_KIND_QUESTIONS, RESULTS7_IMPLICATIONS, VERSION,
+    CHARACTER_RULES, LIKENESS_QUESTIONS, LIKENESSES, PAIR_QUESTIONS,
+    QUESTION_TYPES, RESULT_LIKENESS_QUESTIONS, RESULTS7_IMPLICATIONS, VERSION,
     Posed, allowed_tuples, pose, rollup,
 )
 from mathema._clarity_bits._types import Figure
@@ -28,7 +28,7 @@ from mathema._clarity_bits._types import Figure
 L = math.log2
 CHAR = ("character.direction", "character.curvature",
         "character.mirrored", "character.applied_twice")
-RK = "mapping.result_kind"
+RK = "mapping.result_likeness"
 
 
 def helper(xs):
@@ -118,7 +118,7 @@ def _joint(p: Posed, parents: tuple[str, ...],
     return gate.children(answers)
 
 
-NUM = {"domain.kind[x]": "number", RK: "number"}
+NUM = {"domain.likeness[x]": "number", RK: "number"}
 
 
 # The list
@@ -131,7 +131,7 @@ def test_the_list_carries_its_version():
 
 def test_every_question_type_has_a_finite_answer_set_of_the_listed_size():
     sizes = {t.stem: len(t.answers) for t in QUESTION_TYPES}
-    assert sizes["domain.kind"] == 5
+    assert sizes["domain.likeness"] == 5
     assert sizes["domain.missing"] == sizes["domain.absent"] == 6
     assert sizes["mapping.form"] == 5
     assert sizes["mapping.pieces"] == 4
@@ -150,17 +150,17 @@ def test_every_question_type_has_a_finite_answer_set_of_the_listed_size():
         assert sizes[stem] == 2, stem
 
 
-def test_every_kind_lists_its_questions():
-    assert tuple(KIND_QUESTIONS) == KINDS
-    assert tuple(RESULT_KIND_QUESTIONS) == KINDS
-    assert KIND_QUESTIONS["other"] == RESULT_KIND_QUESTIONS["other"] == ()
+def test_every_likeness_lists_its_questions():
+    assert tuple(LIKENESS_QUESTIONS) == LIKENESSES
+    assert tuple(RESULT_LIKENESS_QUESTIONS) == LIKENESSES
+    assert LIKENESS_QUESTIONS["other"] == RESULT_LIKENESS_QUESTIONS["other"] == ()
 
 
-def test_the_kind_of_result_gates_bounds_form_and_size():
-    assert RESULT_KIND_QUESTIONS["number"] == ("mapping.bounded_below",
+def test_the_likeness_of_result_gates_bounds_form_and_size():
+    assert RESULT_LIKENESS_QUESTIONS["number"] == ("mapping.bounded_below",
                                                "mapping.bounded_above")
     for r in ("text", "sequence", "mapping"):
-        assert RESULT_KIND_QUESTIONS[r] == ()
+        assert RESULT_LIKENESS_QUESTIONS[r] == ()
     assert PAIR_QUESTIONS[("number", "number")] == ("mapping.form",)
     tsm = ("text", "sequence", "mapping")
     assert {k for k, v in PAIR_QUESTIONS.items()
@@ -234,11 +234,11 @@ def test_the_331_profiles_project_onto_the_33_character_tuples():
         == set(allowed_tuples(CHAR, CHARACTER_RULES))
 
 
-def test_a_result_of_another_kind_leaves_the_33_character_tuples():
+def test_a_result_of_another_likeness_leaves_the_33_character_tuples():
     p = pose(double, RESULTS7_IMPLICATIONS)
     for r in ("text", "sequence", "mapping", "other"):
         g = p.group_of("character.direction[x]",
-                       under={"domain.kind[x]": "number", RK: r})
+                       under={"domain.likeness[x]": "number", RK: r})
         assert g.size == 33
 
 
@@ -276,21 +276,21 @@ def test_a_missing_policy_that_raises_refuses_some_input():
 
 def test_double_with_an_empty_table_poses_these_bits():
     p = pose(double)
-    assert _parents(p) == ["domain.kind[x]", RK, "effects.opening"]
+    assert _parents(p) == ["domain.likeness[x]", RK, "effects.opening"]
     assert p.top == (
-        "domain.kind[x]", "domain.absent[x]", "domain.refuses", RK,
+        "domain.likeness[x]", "domain.absent[x]", "domain.refuses", RK,
         "mapping.no_value", "mapping.pieces", "effects.opening",
         "execution.accurate")
-    assert _single(p, "domain.kind[x]", "number") == (
+    assert _single(p, "domain.likeness[x]", "number") == (
         "domain.missing[x]", "+".join(f"{s}[x]" for s in CHAR),
         "execution.representable[x]")
-    assert _single(p, "domain.kind[x]", "text") == (
+    assert _single(p, "domain.likeness[x]", "text") == (
         "domain.empty[x]", "character.applied_twice[x]")
-    assert _single(p, "domain.kind[x]", "other") == ()
+    assert _single(p, "domain.likeness[x]", "other") == ()
     assert _single(p, RK, "number") == ("mapping.bounded_below",
                                         "mapping.bounded_above")
     assert _single(p, RK, "text") == ()
-    pair = ("domain.kind[x]", RK)
+    pair = ("domain.likeness[x]", RK)
     assert _joint(p, pair, ("number", "number")) == ("mapping.form[x]",)
     assert _joint(p, pair, ("text", "sequence")) == ("mapping.size[x]",)
     assert _joint(p, pair, ("number", "text")) == ()
@@ -298,10 +298,10 @@ def test_double_with_an_empty_table_poses_these_bits():
     # Top, not gate parents: absent 6, refuses, no value and accurate 2
     # each, pieces 4.
     top = L(6) + 5
-    # Under the kind of x, uniform: number 6 * 33 * 2; text and mapping
+    # Under the likeness of x, uniform: number 6 * 33 * 2; text and mapping
     # 2 * 2; sequence 6 * 2 * 2 * 2 * 2; other nothing.
-    kind = (2 * L(6) + L(33) + 1 + 2 + 4 + 2) / 5
-    # Under the kind of result: number poses the two bounds.
+    likeness = (2 * L(6) + L(33) + 1 + 2 + 4 + 2) / 5
+    # Under the likeness of result: number poses the two bounds.
     result = 2 / 5
     # Under the pair: form (5) at (number, number), size (4) at the nine
     # pairs of text, sequence and mapping; each pair weighs 1/25.
@@ -312,18 +312,18 @@ def test_double_with_an_empty_table_poses_these_bits():
     parents = L(5) + L(5) + L(3)
     f = _uniform_figure(p)
     assert f.posed == pytest.approx(
-        parents + top + kind + result + pair_bits + effects)
+        parents + top + likeness + result + pair_bits + effects)
     assert f.open == pytest.approx(f.posed)
 
 
 def test_double_with_the_measured_table_poses_these_bits():
     p = pose(double, RESULTS7_IMPLICATIONS)
-    assert p.top == ("domain.kind[x]", "domain.absent[x]", RK,
+    assert p.top == ("domain.likeness[x]", "domain.absent[x]", RK,
                      "mapping.no_value", "effects.opening",
                      "execution.accurate")
     top = L(6) + 2
-    # Under (kind of x, kind of result), each pair weighing 1/25; per
-    # kind of x the bits posed whatever the result, then the mean over
+    # Under (likeness of x, likeness of result), each pair weighing 1/25; per
+    # likeness of x the bits posed whatever the result, then the mean over
     # the five results of what each adds.
     number = L(11) + 1 + (L(331) + 4 * (L(33) + 2)) / 5
     text = (1 + 1 + 1 + 2) + (2 + 3 * 2) / 5      # empty, twice, refuses, pieces
@@ -345,7 +345,7 @@ def test_two_parameters_pose_order_scaling_and_no_applied_twice():
     assert not any(i.startswith("character.applied_twice") for i in ids)
     for x in "ab":
         g = p.group_of(f"character.direction[{x}]",
-                       under={f"domain.kind[{x}]": "number"})
+                       under={f"domain.likeness[{x}]": "number"})
         # Direction, curvature and mirror in x for every value of the
         # other parameter: zero 1, constant and not zero 1, even and not
         # constant 3 (neither direction, curvature not both), odd 6
@@ -356,7 +356,7 @@ def test_two_parameters_pose_order_scaling_and_no_applied_twice():
 def test_two_parameters_with_the_measured_table_tie_form_in_each():
     p = pose(add, RESULTS7_IMPLICATIONS)
     g = p.group_of("mapping.form[a]",
-                   under={"domain.kind[a]": "number", RK: "number"})
+                   under={"domain.likeness[a]": "number", RK: "number"})
     assert set(g.question_ids) == {"mapping.form[a]",
                                    "character.direction[a]",
                                    "character.curvature[a]",
@@ -368,7 +368,7 @@ def test_two_parameters_with_the_measured_table_tie_form_in_each():
     assert any("R3" in n and "R15" in n for n in p.notes)
 
 
-def test_a_function_of_no_parameters_poses_no_kind_gate():
+def test_a_function_of_no_parameters_poses_no_likeness_gate():
     p = pose(answer)
     assert p.parameters == ()
     assert _parents(p) == [RK, "effects.opening"]
@@ -545,7 +545,7 @@ def _witnessed():
 
 def test_no_two_parameter_witness_shows_an_excluded_character_tuple():
     allowed = set(pose(add).group_of(
-        "character.direction[a]", under={"domain.kind[a]": "number"})
+        "character.direction[a]", under={"domain.likeness[a]": "number"})
         .allowed)
     bad = {n: t[1:] for n, t in _witnessed().items()
            if t[1:] not in allowed}
@@ -554,7 +554,7 @@ def test_no_two_parameter_witness_shows_an_excluded_character_tuple():
 
 def test_no_two_parameter_witness_shows_an_excluded_form_profile():
     g = pose(add, RESULTS7_IMPLICATIONS).group_of(
-        "mapping.form[a]", under={"domain.kind[a]": "number", RK: "number"})
+        "mapping.form[a]", under={"domain.likeness[a]": "number", RK: "number"})
     order = [g.question_ids.index(f"{s}[a]") for s in (
         "mapping.form", "character.direction", "character.curvature",
         "character.mirrored")]
@@ -566,11 +566,11 @@ def test_no_two_parameter_witness_shows_an_excluded_form_profile():
 def test_the_witnesses_show_every_allowed_tuple():
     seen = set(_witnessed().values())
     char = set(pose(add).group_of(
-        "character.direction[a]", under={"domain.kind[a]": "number"})
+        "character.direction[a]", under={"domain.likeness[a]": "number"})
         .allowed)
     assert {t[1:] for t in seen} == char
     g = pose(add, RESULTS7_IMPLICATIONS).group_of(
-        "mapping.form[a]", under={"domain.kind[a]": "number", RK: "number"})
+        "mapping.form[a]", under={"domain.likeness[a]": "number", RK: "number"})
     order = [g.question_ids.index(f"{s}[a]") for s in (
         "mapping.form", "character.direction", "character.curvature",
         "character.mirrored")]
@@ -720,9 +720,9 @@ def test_uniform_parents_reproduce_the_joint_entropy(fn, table, one):
     assert f.settled == pytest.approx(0.0, abs=1e-9)
 
 
-def test_each_kind_weighs_one_fifth_under_uniform_kinds():
+def test_each_likeness_weighs_one_fifth_under_uniform_likenesses():
     p = pose(double)
-    gate = next(g for g in p.gates if g.parent == "domain.kind[x]")
+    gate = next(g for g in p.gates if g.parent == "domain.likeness[x]")
     parent = p.group(gate.parent)
     children = [total(Figure(posed_bits(p.group(c)), posed_bits(p.group(c)))
                       for c in gate.children(a)) for a in parent.allowed]
@@ -731,11 +731,11 @@ def test_each_kind_weighs_one_fifth_under_uniform_kinds():
 
 
 def test_a_pair_gate_weighs_by_the_product_of_its_parents():
-    # Kind of x at 1/2 on number, 1/8 elsewhere; kind of result certain
+    # Likeness of x at 1/2 on number, 1/8 elsewhere; likeness of result certain
     # number: form at (number, number) weighs 1/2 * 1.
     p = pose(double)
     posts = {g: posterior(p.group(g), []) for g in _parents(p)}
-    posts["domain.kind[x]"] = (0.5, 0.125, 0.125, 0.125, 0.125)
+    posts["domain.likeness[x]"] = (0.5, 0.125, 0.125, 0.125, 0.125)
     posts[RK] = (1.0, 0.0, 0.0, 0.0, 0.0)
     zero = {g.id: Figure(0.0, 0.0) for g in p.groups}
     form = dict(zero, **{"mapping.form[x]": Figure(L(5), L(5))})

@@ -50,7 +50,7 @@ TOLERANCE = 1e-9
 
 DERIVED = "derived"
 """Settled by what mathema derives on every run: a seam from the
-dependency chain, a kind from a proven guard, anything read from the
+dependency chain, a likeness from a proven guard, anything read from the
 region structure."""
 CLAIM = "claim"
 """Settled by a check that could be written as a claim."""
@@ -61,11 +61,11 @@ _DERIVED_SOURCES = ("dependency chain", "region structure")
 def origin(item: Evidence) -> str:
     """Whether an evidence item is derived by mathema on every run
     (`DERIVED`) or a check that could be written as a claim (`CLAIM`).
-    A guard on a kind question is derived; so is evidence whose source
+    A guard on a likeness question is derived; so is evidence whose source
     is the dependency chain or the region structure."""
-    kind_question = (item.group_id.startswith("domain.kind[")
-                     or item.group_id == "mapping.result_kind")
-    if item.kind == GUARD and kind_question:
+    likeness_question = (item.group_id.startswith("domain.likeness[")
+                     or item.group_id == "mapping.result_likeness")
+    if item.kind == GUARD and likeness_question:
         return DERIVED
     if item.source.startswith(_DERIVED_SOURCES):
         return DERIVED
@@ -338,7 +338,7 @@ def profile(score: FunctionScore | Pooled) -> dict[str, object]:
 
 
 REASONS = ("not asked", "already settled", "points only",
-           "under an open kind", "nearly settled")
+           "under an open likeness", "nearly settled")
 """Why a held claim or row did not move the function's open bits by its
 full amount."""
 
@@ -385,7 +385,7 @@ def unmoved(score: FunctionScore, held: Iterable[object],
     - "already settled": removing it leaves its group's open bits as
       they are, the other evidence having said the same;
     - "nearly settled": it removed less than `NEARLY` bits;
-    - "under an open kind": its group's weight is below 1, because a
+    - "under an open likeness": its group's weight is below 1, because a
       parent is not settled, so it moved the function by weight times
       what it moved the group.
 
@@ -420,7 +420,7 @@ def unmoved(score: FunctionScore, held: Iterable[object],
             elif moved < NEARLY:
                 reason = "nearly settled"
             elif g.weight < 1.0 - TOLERANCE:
-                reason = "under an open kind"
+                reason = "under an open likeness"
             else:
                 best = None
                 break

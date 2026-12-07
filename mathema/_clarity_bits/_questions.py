@@ -15,13 +15,15 @@ effect family or once per call site.
   answer tuples that can occur together. Questions are joined into a
   group when an implication rule links them, and a group's allowed
   tuples are those every rule over its questions allows;
-- the gates. The kind of each parameter gates the questions that
-  exist only under a kind (`KIND_QUESTIONS`, and `SOLO_KIND_QUESTIONS`
-  for a function of one parameter); the kind of the result gates the
-  bounds (`RESULT_KIND_QUESTIONS`); the opening Effects question gates
+- the gates. The likeness of each parameter gates the questions that
+  exist only under a likeness (`LIKENESS_QUESTIONS`, and
+  `SOLO_LIKENESS_QUESTIONS` for a function of one parameter); the
+  likeness of the result gates the
+  bounds (`RESULT_LIKENESS_QUESTIONS`); the opening Effects question gates
   the effect families and determinism (`EFFECT_QUESTIONS`). A question
-  that exists only under a pair of answers, the kind of a parameter and
-  the kind of the result (`PAIR_QUESTIONS`: form, size), sits under a
+  that exists only under a pair of answers, the likeness of a
+  parameter and the likeness of the result (`PAIR_QUESTIONS`: form,
+  size), sits under a
   joint gate over both parents, weighted by the product of their
   posteriors. `rollup` gives the figure of the whole.
 
@@ -54,8 +56,9 @@ from mathema._clarity_bits._types import Figure, Gate, Group, Question, Rules
 VERSION = "draft-1"
 """The version of the question list and of the posing rules."""
 
-KINDS = Rules().kinds
-"""The five kinds of a parameter or of a result."""
+LIKENESSES = Rules().likenesses
+"""The likenesses of a parameter or of a result: mathema's grouping
+of values."""
 
 POLICIES = ("propagates", "drops", "raises", "converts", "introduces",
             "mixed")
@@ -93,8 +96,8 @@ class QuestionType:
 
 QUESTION_TYPES: tuple[QuestionType, ...] = (
     # Domain
-    QuestionType("domain.kind", "domain", WHOLE, PARAMETER, KINDS,
-                 "What kind of value is the parameter?"),
+    QuestionType("domain.likeness", "domain", WHOLE, PARAMETER, LIKENESSES,
+                 "Which likeness is the parameter's value?"),
     QuestionType("domain.missing", "domain", WHOLE, PARAMETER, POLICIES,
                  "What does the function do with a hole in the "
                  "parameter (a nan, a None element)?"),
@@ -107,10 +110,10 @@ QUESTION_TYPES: tuple[QuestionType, ...] = (
     QuestionType("domain.refuses", "domain", WHOLE, FUNCTION,
                  ("refuses some", "accepts all"),
                  "Does the function refuse some input of its declared "
-                 "kind?"),
+                 "likeness?"),
     # Mapping
-    QuestionType("mapping.result_kind", "mapping", WHOLE, FUNCTION, KINDS,
-                 "What kind of value is the result?"),
+    QuestionType("mapping.result_likeness", "mapping", WHOLE, FUNCTION, LIKENESSES,
+                 "Which likeness is the result's value?"),
     QuestionType("mapping.form", "mapping", REGION, PARAMETER,
                  ("constant", "straight line", "polynomial", "pieces",
                   "other"),
@@ -192,7 +195,7 @@ EFFECT_FAMILIES = ("state", "env", "files", "net", "proc", "code", "msg")
 """The families of the effect vocabulary, one `effects.kind` question
 each."""
 
-KIND_QUESTIONS: Mapping[str, tuple[str, ...]] = {
+LIKENESS_QUESTIONS: Mapping[str, tuple[str, ...]] = {
     "number": ("domain.missing", "character.direction",
                "character.curvature", "character.mirrored",
                "execution.representable"),
@@ -202,34 +205,39 @@ KIND_QUESTIONS: Mapping[str, tuple[str, ...]] = {
     "mapping": ("domain.empty",),
     "other": (),
 }
-"""The per-parameter questions posed under each kind of the parameter."""
+"""The per-parameter questions posed under each likeness of the
+parameter."""
 
-SOLO_KIND_QUESTIONS: Mapping[str, tuple[str, ...]] = {
+SOLO_LIKENESS_QUESTIONS: Mapping[str, tuple[str, ...]] = {
     "number": ("character.applied_twice",),
     "text": ("character.applied_twice",),
     "sequence": ("character.applied_twice",),
     "mapping": ("character.applied_twice",),
     "other": (),
 }
-"""The per-parameter questions posed under each kind when the function
+"""The per-parameter questions posed under each likeness when the
+function
 has exactly one parameter."""
 
-UNGATED_PARAMETER_QUESTIONS = ("domain.kind", "domain.absent")
-"""The per-parameter questions posed whatever the parameter's kind."""
+UNGATED_PARAMETER_QUESTIONS = ("domain.likeness", "domain.absent")
+"""The per-parameter questions posed whatever the parameter's
+likeness."""
 
-FUNCTION_QUESTIONS = ("domain.refuses", "mapping.result_kind",
+FUNCTION_QUESTIONS = ("domain.refuses", "mapping.result_likeness",
                       "mapping.no_value", "mapping.pieces",
                       "execution.accurate")
-"""The questions posed once for every function whatever any kind."""
+"""The questions posed once for every function whatever any
+likeness."""
 
-RESULT_KIND_QUESTIONS: Mapping[str, tuple[str, ...]] = {
+RESULT_LIKENESS_QUESTIONS: Mapping[str, tuple[str, ...]] = {
     "number": ("mapping.bounded_below", "mapping.bounded_above"),
     "text": (),
     "sequence": (),
     "mapping": (),
     "other": (),
 }
-"""The function questions posed under each kind of the result."""
+"""The function questions posed under each likeness of the
+result."""
 
 _SIZED = ("text", "sequence", "mapping")
 
@@ -237,8 +245,9 @@ PAIR_QUESTIONS: Mapping[tuple[str, str], tuple[str, ...]] = {
     ("number", "number"): ("mapping.form",),
     **{(k, r): ("mapping.size",) for k in _SIZED for r in _SIZED},
 }
-"""The per-parameter questions posed under a pair of answers, the kind
-of the parameter and the kind of the result; a pair not listed poses
+"""The per-parameter questions posed under a pair of answers, the
+likeness of the parameter and the likeness of the result; a pair not
+listed poses
 none."""
 
 MANY_PARAMETER_QUESTIONS = ("character.order", "character.scaling")
@@ -401,13 +410,13 @@ RESULTS7_IMPLICATIONS: tuple[Implication, ...] = (
          solo=True),
     _imp("R15", "MI RF",
          "missing policy raises: the function refuses some input of its "
-         "declared kind",
+         "declared likeness",
          lambda a: _a(a, "MI") != "raises"
          or _a(a, "RF") == "refuses some"),
 )
 """The implications across questions measured on the example
 functions, stated on the whole real line. No rule here links the
-questions of two parameters, and none ties the kind of the result to
+questions of two parameters, and none ties the likeness of the result to
 whether it can be no value."""
 
 
@@ -679,7 +688,7 @@ def _calls(fn: Callable[..., object], node: ast.AST) -> _Calls:
 # Posing
 
 
-RESULT = "mapping.result_kind"
+RESULT = "mapping.result_likeness"
 OPENING = "effects.opening"
 
 
@@ -823,7 +832,8 @@ def pose(fn: Callable[..., object],
     within an aspect always apply. `single_region` says the function is
     posed as one region; when False, a rule tying a per-region question
     to a whole-function one is not applied. Annotations do not change
-    what is posed: a declared kind is evidence about the kind question.
+    what is posed: a declared likeness is evidence about the likeness
+    question.
     """
     notes: list[str] = []
     name = getattr(fn, "__qualname__", None) or repr(fn)
@@ -872,14 +882,14 @@ def pose(fn: Callable[..., object],
         pool += _slots(("execution.recursion_ends",), None)
     pool += [_Slot(_question("dependencies.seam", s), "dependencies.seam")
              for s in calls.seams]
-    kind_of = {p: _qid("domain.kind", p) for p in params}
-    parent_ids = [kind_of[p] for p in params] + [RESULT, OPENING]
-    answers_of = {q: KINDS for q in parent_ids}
+    likeness_of = {p: _qid("domain.likeness", p) for p in params}
+    parent_ids = [likeness_of[p] for p in params] + [RESULT, OPENING]
+    answers_of = {q: LIKENESSES for q in parent_ids}
     answers_of[OPENING] = TYPES[OPENING].answers
     free = [s for s in pool if s.question.id not in parent_ids]
 
     # The questions posed under answers of parents, by block: one block
-    # per parameter, one for the kind of result, one for effects.
+    # per parameter, one for the likeness of result, one for effects.
     conds: dict[str, _Cond] = {}
     block_of: dict[str, str] = {}
 
@@ -894,14 +904,14 @@ def pose(fn: Callable[..., object],
             block_of[s.question.id] = block
 
     for p in params:
-        for k in KINDS:
-            stems = KIND_QUESTIONS[k] + (SOLO_KIND_QUESTIONS[k]
+        for k in LIKENESSES:
+            stems = LIKENESS_QUESTIONS[k] + (SOLO_LIKENESS_QUESTIONS[k]
                                          if ctx.solo else ())
-            cond(_slots(stems, p), (kind_of[p],), (k,), p)
+            cond(_slots(stems, p), (likeness_of[p],), (k,), p)
         for (k, r), stems in PAIR_QUESTIONS.items():
-            cond(_slots(stems, p), (kind_of[p], RESULT), (k, r), p)
-    for r in KINDS:
-        cond(_slots(RESULT_KIND_QUESTIONS[r], None), (RESULT,), (r,),
+            cond(_slots(stems, p), (likeness_of[p], RESULT), (k, r), p)
+    for r in LIKENESSES:
+        cond(_slots(RESULT_LIKENESS_QUESTIONS[r], None), (RESULT,), (r,),
              RESULT)
     for a, stems in EFFECT_QUESTIONS.items():
         cond(_slots(stems, None), (OPENING,), (a,), OPENING)

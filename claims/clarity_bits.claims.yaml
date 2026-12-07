@@ -44,9 +44,9 @@ claims.clarity_bits_support.settled_share_after_draws:
       statement: 'for n in [0, 100000] subset Z, 0 <= f(n) <= 1'
     - name: more_passing_draws_never_settle_less
       statement: 'for n in [0, 100000] subset Z, f(n + 1) >= f(n)'
-claims.clarity_bits_support.declared_kind_share:
+claims.clarity_bits_support.declared_likeness_share:
   claims:
-    - name: a_declared_kind_settles_fourteen_percent
+    - name: a_declared_likeness_settles_fourteen_percent
       statement: '0.135 <= f() < 0.145'
 claims.clarity_bits_support.settled_from_one:
   claims:

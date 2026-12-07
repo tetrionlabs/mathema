@@ -6,7 +6,7 @@ from the engine and the annotations, rolled up to a score.
 The hand-worked tests pose small functions and supply their evidence
 directly, so no engine runs. A function of no parameters with no calls
 poses five whole-function bits (refuses 1, can be no value 1, pieces 2,
-accurate 1), the kind of its result (log2 5, with the two bounds under
+accurate 1), the likeness of its result (log2 5, with the two bounds under
 "number"), and the opening Effects question (log2 3, with the seven
 effect families counted jointly, 127 tuples, and determinism under
 "reads only" and "writes").
@@ -115,13 +115,13 @@ def test_ten_passing_draws_on_accuracy_settle_one_bit_less_hb_of_one_twelfth():
     assert s.settled == pytest.approx(0.5862, abs=1e-4)
 
 
-def test_a_declared_result_kind_settles_log2_5_less_two_bits():
+def test_a_declared_result_likeness_settles_log2_5_less_two_bits():
     posed = pose(third)
-    g = _on(posed, "mapping.result_kind")
+    g = _on(posed, "mapping.result_likeness")
     ev = [Evidence(g.id, DECLARATION,
                    declaration_likelihood(g, ("number",)), source="hand")]
     s = score_posed(posed, ev)
-    # posterior 1/2 on number and 1/8 on each other kind: open 2 bits of
+    # posterior 1/2 on number and 1/8 on each other likeness: open 2 bits of
     # log2 5, and the two bounds under number weigh 1/2
     assert s.posed == pytest.approx(_posed_no_parameters(1 / 2, 2 / 3))
     assert s.open == pytest.approx(
@@ -186,10 +186,11 @@ def test_aspect_shares_sum_to_the_function_figure_across_joint_groups():
     posed = pose(add)
     ev = []
     for p in ("a", "b"):
-        kind = _on(posed, f"domain.kind[{p}]")
-        ev.append(Evidence(kind.id, PROOF, proof_likelihood(
-            kind, [("number",)]), source="hand"))
-        g = posed.group_of(f"character.direction[{p}]", {kind.id: "number"})
+        likeness = _on(posed, f"domain.likeness[{p}]")
+        ev.append(Evidence(likeness.id, PROOF, proof_likelihood(
+            likeness, [("number",)]), source="hand"))
+        g = posed.group_of(f"character.direction[{p}]",
+                           {likeness.id: "number"})
         at = g.question_ids.index(f"character.direction[{p}]")
         ev.append(Evidence(g.id, PROOF, tuple(
             1.0 if t[at] == "up" else 0.0 for t in g.allowed),
@@ -207,8 +208,8 @@ def test_each_group_weighs_the_posterior_mass_it_is_posed_under():
     posed = pose(add)
     s = score_posed(posed, ())
     weights = {g.id: g.weight for g in s.groups}
-    assert weights["domain.kind[a]"] == 1.0
-    # form in a is posed under kind of a and kind of result both number
+    assert weights["domain.likeness[a]"] == 1.0
+    # form in a is posed under likeness of a and likeness of result both number
     assert weights["mapping.form[a]"] == pytest.approx(1 / 25)
     assert weights["effects.determinism"] == pytest.approx(2 / 3)
 
@@ -319,8 +320,8 @@ def test_executed_missing_inputs_are_policy_runs_leaving_two_answers():
 def test_a_literal_or_enum_annotation_fixes_a_finite_set():
     r = read_annotations(pick, pose(pick))
     assert r.finite_sets == (("mode", ("'a'", "'b'")),)
-    (kind_of_mode, result) = r.evidence
-    assert "declared text, a finite set of 2" in kind_of_mode.source
+    (likeness_of_mode, result) = r.evidence
+    assert "declared text, a finite set of 2" in likeness_of_mode.source
     r = read_annotations(width, pose(width))
     assert r.finite_sets == (("size", ("Size.SMALL", "Size.LARGE")),)
 
@@ -387,14 +388,14 @@ def _kinds(s, gid):
                   for e in g.evidence)
 
 
-def test_line_total_reads_examined_effects_declared_kinds_and_a_policy_run():
+def test_line_total_reads_examined_effects_declared_likenesses_and_a_policy_run():
     s = _scored("line_total")
     assert _kinds(s, "effects.opening") == [
         (PROOF, "no effect site stated"),
         (PROOF, "row is_state_safe (proven)")]
     assert _kinds(s, "effects.determinism") == [
         (PROOF, "row is_deterministic (proven)")]
-    assert _kinds(s, "domain.kind[qty]") == [
+    assert _kinds(s, "domain.likeness[qty]") == [
         (DECLARATION, "parameter qty declared number")]
     (run,) = [e for g in s.groups if g.id == "domain.missing[qty]"
               for e in g.evidence]
@@ -530,23 +531,24 @@ def test_appending_to_a_module_list_or_printing_settles_writes():
 # Derived or claimable
 
 
-def test_a_kind_from_a_proven_guard_is_derived_and_a_check_is_a_claim():
+def test_a_likeness_from_a_proven_guard_is_derived_and_a_check_is_a_claim():
     posed = pose(third)
-    kind = _on(posed, "mapping.result_kind")
+    likeness = _on(posed, "mapping.result_likeness")
     acc = _on(posed, "execution.accurate")
-    guard = Evidence(kind.id, GUARD, proof_likelihood(kind, [("number",)]),
+    guard = Evidence(likeness.id, GUARD,
+                     proof_likelihood(likeness, [("number",)]),
                      source="engine derive, row excluded_outside_domain")
     proof = Evidence(acc.id, PROOF, proof_likelihood(acc, [("stable",)]),
                      source="engine derive, row is_numerically_stable")
-    declared = Evidence(kind.id, DECLARATION,
-                        declaration_likelihood(kind, ("number",)),
+    declared = Evidence(likeness.id, DECLARATION,
+                        declaration_likelihood(likeness, ("number",)),
                         source="annotation, result declared number")
     assert origin(guard) == DERIVED
     assert origin(proof) == CLAIM
     assert origin(declared) == CLAIM
     data = profile(score_posed(posed, [guard, proof]))
     by = {g["id"]: g for g in data["groups"]}
-    assert by["mapping.result_kind"]["settled_by"] == [DERIVED]
+    assert by["mapping.result_likeness"]["settled_by"] == [DERIVED]
     assert by["execution.accurate"]["settled_by"] == [CLAIM]
     assert by["mapping.no_value"]["settled_by"] == []
     assert by["execution.accurate"]["evidence"][0]["origin"] == CLAIM
@@ -576,11 +578,11 @@ def test_unmoved_rows_each_get_one_reason():
     reasons = {(u.row, u.reason) for u in out}
     assert ("associative", "not asked") in reasons
     assert ("is_numerically_stable", "points only") in reasons
-    assert ("affine[b]", "under an open kind") in reasons
+    assert ("affine[b]", "under an open likeness") in reasons
     (form,) = [u for u in out if u.row == "affine[b]"]
     assert form.weight == pytest.approx(1 / 25)
     (mono,) = [u for u in out if u.row == "monotonic_increasing[a]"]
-    assert mono.reason == "under an open kind"
+    assert mono.reason == "under an open likeness"
     assert mono.weight == pytest.approx(1 / 5)
     assert not any(u.row == "commutative" for u in out)
 
