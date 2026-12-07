@@ -990,6 +990,10 @@ def _failure_reading(cj, evaluate, point: dict,
         # decides it, and where that holds an infinity or a NaN from
         # finite inputs is the computation line's
         reading = _exactly_at(cj, evaluate, point)
+        if reading[1] is not None and (_holds_float(reading[1][0])
+                                       or _holds_float(reading[1][1])):
+            # sides that still hold a binary float were not read exactly
+            reading = (None, None)
         if reading[0] is False:
             return None
         if reading[0] is True:
@@ -1031,13 +1035,15 @@ def _failure_reading(cj, evaluate, point: dict,
     return "computed", (gap, bound, tolerance), reading
 
 
-def _holds_float(value) -> bool:
+def _holds_float(value, seen: "set | None" = None) -> bool:
     """Whether a claim side is, or holds, a binary float: a float, a
-    complex, or a list, tuple, set, frozenset, dict (by its keys and
-    values) or array with one inside, at any depth; the sides whose
-    float64 equality rounding can make of distinct values. An object
-    with an equality of its own is read by that equality, not looked
-    inside."""
+    complex, or any mapping (by its keys and values) or collection other
+    than text with one inside, at any depth, each container read once;
+    the sides whose float64 equality rounding can make of distinct
+    values. An object with an equality of its own (a dataclass, any
+    other object) is read by that equality, not looked inside."""
+    import collections.abc
+    import numbers
     from .probing import plain_value
     try:
         value = plain_value(value)
@@ -1048,12 +1054,20 @@ def _holds_float(value) -> bool:
         if kind in ("f", "c"):
             return True
         value = value.tolist()
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return any(_holds_float(v) for v in value)
-    if isinstance(value, dict):
-        return any(_holds_float(k) or _holds_float(v)
-                   for k, v in value.items())
-    import numbers
+    if isinstance(value, (str, bytes, bytearray)):
+        return False
+    if isinstance(value, (collections.abc.Mapping, collections.abc.Collection)):
+        seen = set() if seen is None else seen
+        if id(value) in seen:
+            return False
+        seen.add(id(value))
+        try:
+            if isinstance(value, collections.abc.Mapping):
+                return any(_holds_float(k, seen) or _holds_float(v, seen)
+                           for k, v in value.items())
+            return any(_holds_float(v, seen) for v in value)
+        except Exception:
+            return False
     if isinstance(value, bool):
         return False
     return isinstance(value, (float, complex)) or (
