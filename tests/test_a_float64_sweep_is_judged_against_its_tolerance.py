@@ -177,8 +177,32 @@ def test_an_exact_reading_decides_before_a_float_rounding_falsifies(text, tolera
     assert row.route == "derive:brute_force", row.route
 
 
-def test_a_float_failure_rounding_cannot_explain_falsifies_once_reproduced():
-    row = _row(cancelled, "for x in {1, 3}, f(x) == x")
+def test_a_float_failure_past_rounding_where_the_exact_reading_holds_shows_both_lines():
+    # read exactly (x + 1e16) - 1e16 is x; float64 gives 0.0 at x = 1
+    rows = {p.name: p for p in check_conjectures(cancelled, [claim(
+        "for x in {1, 3}, f(x) == x", name="c")])}
+    assert rows["c"].verdict == "proven", (rows["c"].verdict, rows["c"].note)
+    assert rows["c"].route == "derive:brute_force", rows["c"].route
+    computation = rows["c[float]"]
+    assert computation.verdict == "falsified", (computation.verdict,
+                                                computation.note)
+    assert computation.route.startswith("probe"), computation.route
+    assert "x = 1" in (computation.counterexample or ""), computation.counterexample
+    assert computation.meta.get("mathema.reproduced_in") == "a child process", \
+        computation.meta
+
+
+def test_the_record_of_both_lines_is_falsified_and_shows_each():
+    import mathema
+    text = repr(mathema.check(cancelled, claims=[mathema.claim(
+        "for x in {1, 3}, f(x) == x", name="c")]))
+    assert "falsified at x = 1" in text, text
+    assert re.search(r"proven +mathematics", text), text
+    assert re.search(r"falsified +computation", text), text
+
+
+def test_a_float_failure_past_rounding_with_no_exact_reading_falsifies_once_reproduced():
+    row = _row(one_more, "for x in {1, 3}, f(x) == x")
     assert row.verdict == "falsified", (row.verdict, row.route, row.note)
     assert row.counterexample and "x = 1" in row.counterexample, row.counterexample
     assert row.meta.get("mathema.reproduced_in") == "a child process", row.meta
