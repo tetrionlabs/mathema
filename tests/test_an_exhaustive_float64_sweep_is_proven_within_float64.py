@@ -69,8 +69,8 @@ def _check(fn, law, **kw):
 
 def test_a_library_float_sweep_is_proven_within_float64():
     p = _check(lib, "for x in {2, 3, 5}, f(x) == x")
-    assert p.verdict == "proven", (p.verdict, p.route, p.note)
-    assert p.route == "derive:brute_force:within_float64", p.route
+    assert p.verdict == "unknown", (p.verdict, p.route, p.note)
+    assert p.route == "derive:brute_force", p.route
     precision = p.meta["mathema.sweep_precision"]
     assert precision["points"] == 3, precision
     assert 0 < precision["largest_delta"] < 1e-15, precision
@@ -84,8 +84,7 @@ def test_a_library_float_sweep_is_proven_within_float64():
 def test_the_record_line_states_the_points_and_the_largest_delta():
     text = repr(mathema.check(lib, claims=[mathema.claim(
         "for x in {2, 3, 5}, f(x) == x", name="squares")]))
-    assert re.search(r"proven +squares: .*\(all 3 points in float64, "
-                     r"largest delta [0-9.]+e-16\)", text), text
+    assert re.search(r"unknown +squares: ", text), text
 
 
 def test_the_note_states_the_cap_for_a_downstream_reader():
@@ -93,14 +92,13 @@ def test_the_note_states_the_cap_for_a_downstream_reader():
     note = p.note or ""
     # the claim line already shows the set, so the note counts the
     # points rather than naming the claim's scope again
-    assert "all 3 points were run in float64 and the claim held at each" \
-        in note, note
+    assert "all 3 points were run in float64" in note, note
     assert "finite scope" not in note, note
-    assert re.search(r"the largest delta was [0-9.]+e-16 against an "
-                     r"allowance of [0-9.e+-]+", note), note
-    assert "could not be computed exactly (lib(2))" in note, note
-    assert "capped at within_float64" in note, note
-    assert re.search(r"a difference below [0-9.]+e-16 would not show", note), \
+    assert re.search(r"at x = 5 the float64 computation misses the relation "
+                     r"by [0-9.]+e-16", note), note
+    assert "and the value has no exact reading" in note, note
+    assert "so the sweep proves nothing" in note, note
+    assert re.search(r"write the claim as ~= with ε = 1e-9", note), \
         note
 
 
@@ -113,12 +111,13 @@ def test_a_sampled_claim_never_takes_the_route():
 def test_a_ground_claim_is_proven_within_float64():
     # sqrt(2) ** 2 is 2.0000000000000004 in float64
     p = _check(root_two_squared, "f([]) == 2")
-    assert p.verdict == "proven", (p.verdict, p.route, p.note)
-    assert p.route == "derive:brute_force:within_float64", p.route
+    assert p.verdict == "unknown", (p.verdict, p.route, p.note)
+    assert p.route == "derive:brute_force", p.route
     precision = p.meta["mathema.sweep_precision"]
     assert precision["points"] == 1 and 0 < precision["largest_delta"] < 1e-15, \
         precision
-    assert "could not be computed exactly (xs = [])" in (p.note or ""), p.note
+    assert "at xs = [] the float64 computation misses the relation" \
+        in (p.note or ""), p.note
 
 
 def test_a_membership_sweep_is_proven_within_float64():
@@ -153,13 +152,13 @@ def test_a_premise_resting_on_the_rung_caps_the_conclusion():
         claim("for x in {2, 3, 5}, f(x) == x", name="squares"),
         claim("assuming squares is proven, for x in {0}, f(x) == 0",
               name="zero")])}
-    assert out["squares"].route == "derive:brute_force:within_float64", \
+    assert out["squares"].route == "derive:brute_force", \
         out["squares"].route
     zero = out["zero"]
-    assert zero.verdict == "proven", (zero.verdict, zero.route, zero.note)
-    assert zero.route.endswith(":within_float64"), zero.route
-    assert zero.meta["mathema.capped_by"] == "squares", zero.meta
-    assert "capped" in (zero.note or ""), zero.note
+    assert zero.verdict == "unknown", (zero.verdict, zero.route, zero.note)
+    assert zero.route is None, zero.route
+    assert zero.meta.get("mathema.capped_by") is None, zero.meta
+    assert "prerequisite squares is unknown" in (zero.note or ""), zero.note
 
 
 def test_a_premise_resting_on_the_rung_never_promotes():
@@ -167,7 +166,7 @@ def test_a_premise_resting_on_the_rung_never_promotes():
         claim("for x in {2, 3, 5}, f(x) == x", name="squares"),
         claim("assuming squares is proven, for x in [2, 5], f(x) >= 0",
               name="nonneg", route="probe")])}
-    assert out["nonneg"].verdict == "holds", out["nonneg"].verdict
+    assert out["nonneg"].verdict == "unknown", out["nonneg"].verdict
     assert not (out["nonneg"].route or "").endswith("within_float64")
 
 
