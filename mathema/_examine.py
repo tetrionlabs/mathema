@@ -931,6 +931,24 @@ def _SHALLOW_COPIES() -> tuple:
     return (list, tuple, sorted, dict, set, frozenset, reversed, copy.copy)
 
 
+_TYPE_SUBCLASSES = type.__dict__["__subclasses__"]
+
+
+def _subclasses(cls) -> "list | None":
+    """Every class defined so far that inherits from `cls`, read by
+    `type`'s own `__subclasses__`, or None when they cannot be listed."""
+    found, todo = [], [cls]
+    try:
+        while todo:
+            for sub in _TYPE_SUBCLASSES(todo.pop()):
+                if sub not in found:
+                    found.append(sub)
+                    todo.append(sub)
+    except TypeError:
+        return None
+    return found
+
+
 #: the name of the dunder each binary operator calls, without its
 #: underscores
 _BINARY_DUNDERS = {
@@ -3086,20 +3104,51 @@ class _Examiner:
 
     def _operator_dunders(self, node: ast.BinOp) -> None:
         """A binary operator on an instance of a project class runs the
-        dunder its class defines (`__mul__` for the left operand,
-        `__rmul__` for the right): its body is read, the operand as its
-        self, or, when it is not a project function, it is unknown."""
+        dunder its class has (`__mul__` for the left operand, `__rmul__`
+        for the right): a project function is read, the operand as its
+        self; one a type `_effect_table` lists that dunder for changes
+        nothing; any other is unknown. When the operand's class is only
+        declared (an annotation, a declared return), not made in the
+        body, a subclass may override the dunder: one that does, or
+        subclasses that cannot be listed, make the operator unknown."""
         name = _BINARY_DUNDERS[type(node.op)]
         for operand, other, dunder in (
                 (node.left, node.right, f"__{name}__"),
                 (node.right, node.left, f"__r{name}__")):
-            for cls in self._receiver_classes(operand) or ():
+            made = self._origin_of(operand)[0] in ("instance", "value")
+            for cls in self._receiver_classes(operand) or \
+                    self._declared_return(operand) or ():
+                if not (isinstance(cls, type) and any(
+                        _project_class(k) for k in _mro(cls))):
+                    continue
+                shown = f"{cls.__name__}.{dunder}"
+                below = None if made else _subclasses(cls)
+                if not made and (below is None or any(
+                        dunder in vars(k) for k in below)):
+                    self.effects.add(Site(
+                        "unknown", f"{self.name} computes "
+                        f"{self._shown(node)}, where a subclass of "
+                        f"{cls.__name__} may run its own {dunder}"))
+                    continue
                 owner = next((k for k in _mro(cls) if dunder in vars(k)),
-                             None) if isinstance(cls, type) else None
-                if owner is None or not _project_class(owner):
+                             None)
+                if owner is None or not _project_class(owner) and \
+                        dunder in _tables.TYPE_METHODS.get(
+                            _type_key(owner), ()):
                     continue
                 self._member_code(vars(owner)[dunder], operand, dunder,
-                                  [other], f"{cls.__name__}.{dunder}")
+                                  [other], shown)
+
+    def _declared_return(self, node) -> "tuple | None":
+        """The types the return annotation of the project function `node`
+        calls admits, or None."""
+        callee = self._origin_of(node.func) if isinstance(
+            node, ast.Call) else ("",)
+        if callee[0] != "value" or not isinstance(
+                callee[1], types.FunctionType) or \
+                _project_source(callee[1]) is None:
+            return None
+        return _hint_classes(_static_hint(callee[1], "return"))
 
     def _enum_member_read(self, node: ast.Attribute) -> None:
         """An attribute read on a member of an enum, the class known from
