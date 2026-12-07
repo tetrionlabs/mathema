@@ -13,6 +13,14 @@ value  what it changed
 0      the fingerprint before the reasoning version existed
 1      canonical statement text: each string literal respelled from
        its value, and a negated relation in its parentheses
+2      the named missing value reading: a None or nan the claim
+       names in a set or a union is judged at that point; where the
+       function returns None or nan there its return annotation
+       judges it, and a listed value is run at every value of the
+       other parameters the premises admit. A value a type clause
+       admits is run there too and reported on its policy row
+2      the canonical text reading: a missing value named beside an
+       interval or a named type stays in the canonical text
 2      the missing argument reading: a call that passes `None` or
        nan as written is run at that value, or read exactly, never
        derived as a real number
@@ -101,6 +109,7 @@ change a verdict adds its own entry under the release's value.
 """
 from __future__ import annotations
 
+# :draft the wording of the value-2 rows of the table above
 REASONING_VERSION = 2
 RULES = REASONING_VERSION  # :draft alias, kept for one release: the old name of REASONING_VERSION
 

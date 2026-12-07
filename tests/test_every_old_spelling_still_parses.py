@@ -18,7 +18,7 @@ from mathema.domain import (InvalidDomain, MissingDefaults, _parse_binding, comp
 @pytest.mark.parametrize("old, canonical", [
     ("[0.0, 1.0]:float|missing", "[0.0, 1.0] : float|missing"),
     ("[0, 1] ⊂ ℝ ∪ {∅}", "[0.0, 1.0] : float|missing"),
-    ("[0, 1] | {missing} ⊂ R", "[0.0, 1.0] : float|missing"),
+    ("[0, 1] | {missing} ⊂ R", "[0.0, 1.0] | {missing} : float|missing"),
     ("[0.0, 1.0] \\ {missing}:float", "[0.0, 1.0] : float"),
     ("[0, 1] \\ {∅}", "[0.0, 1.0] : float"),
     ('{"a"} ∪ {∅}', '{"a", missing}'),

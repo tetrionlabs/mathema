@@ -664,6 +664,7 @@ THIRD_EXPECTED = {
     'cases3[6]': 'falsified',
     'cases3[7]': 'proven',
     'cases3[8]': 'falsified',
+    'cases3[9]': 'falsified',
     'cases3[10]': 'proven',
     'cases3[11]': 'falsified',
     'cases3[12]': 'proven',
@@ -671,6 +672,9 @@ THIRD_EXPECTED = {
     'cases3[14]': 'skipped',
     'cases4[0]': 'holds',
     'cases4[1]': 'falsified',
+    'cases4[2]': 'holds',
+    'cases4[3]': 'falsified',
+    'cases4[4]': 'falsified',
     'cases5[0]': 'falsified',
     'cases5[1]': 'holds',
     'cases5[2]': 'falsified',
@@ -695,16 +699,9 @@ THIRD_EXPECTED = {
     'cases8[1]': 'proven',
 }
 
-#: cases whose verdict is a wrong `proven` today: a missing
-#: value a finite set lists is run only at the other parameter's corners,
-#: so f(None, 0.5) == 1.0 is never seen. Each is expected not proven, and
-#: fails strictly until that is so
-THIRD_KNOWN_WRONG = {
-    'cases3[9]': "a missing value a finite set lists is run only at the other parameter's corners",
-    'cases4[2]': "a missing value a finite set lists is run only at the other parameter's corners",
-    'cases4[3]': "a missing value a finite set lists is run only at the other parameter's corners",
-    'cases4[4]': "a missing value a finite set lists is run only at the other parameter's corners",
-}
+#: cases whose verdict is a wrong `proven` today. Each is expected not
+#: proven, and fails strictly until that is so
+THIRD_KNOWN_WRONG: dict = {}
 
 
 #: cases where check_conjectures itself raises today
