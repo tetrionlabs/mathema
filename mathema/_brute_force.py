@@ -414,6 +414,9 @@ class _Precision:
         # `(why, gap, precision, where, tolerance, reason)`, `why` one
         # of `NONZERO_MISS`, `WITHIN_ROUNDING`, `NOT_REPRODUCED`
         self.held_back: list = []
+        # float64's precision at each point with no exact value measured,
+        # by its text: `_float64_at`'s detail
+        self.details: dict = {}
         # the largest float64 precision over the points with no exact
         # value
         self.widest = None
@@ -436,6 +439,9 @@ class _Precision:
         if measured is None:
             return
         miss, bound, words, detail = measured
+        at = where() if callable(where) else where
+        self.details[at] = dict(detail)
+        where = at
         if self.widest is None or bound > self.widest:
             self.widest = bound
         if miss <= bound and (self.within is None or miss > self.within[0]):
@@ -483,7 +489,9 @@ class _Precision:
                 "mathema.sweep_precision": {
                     "points": self.points, "largest_delta": gap,
                     "allowance": self.allowance, "at": where,
-                    "representation": "float64"}}
+                    "representation": "float64",
+                    **({"precision": self.details[where]}
+                       if where in self.details else {})}}
 
     def held_back_words(self, ran: str) -> str:
         """Intent:
