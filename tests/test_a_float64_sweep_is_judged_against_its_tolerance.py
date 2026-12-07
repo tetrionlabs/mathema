@@ -1,19 +1,26 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """A sweep that tries every point of a finite domain decides each point
-with no exact reading by its float64 computation, against a tolerance
-t. For `==`, the orderings and `!=`, t is float64's own precision at
-the point. For `~=`, t is the larger of ε (the declared tolerance, else
-1e-9) and that precision. Every point within t proves the claim on
+with no exact reading by its float64 computation, against a tolerance.
+For `==`, the orderings and `!=` with no declared tolerance it is
+float64's own precision at the point. For `~=` it is ε (the declared
+tolerance, else 1e-9) plus that precision, and a declared tolerance on
+any other relation is read the same way, on the computation line only.
+Every point within its tolerance proves the claim on
 `derive:brute_force:within_float64`, naming the tolerance used. A
-point of a claim with no `~=` that misses by more than float64's
-precision leaves the claim unknown, even inside mathema's default
-computation allowance: the result names the largest miss and its
-point, and offers `~=` with an ε that covers it. Sampling proves
-nothing: a claim the probe decides is never proven.
+point of a claim with no `~=` and no declared tolerance that misses by
+more than float64's precision leaves the claim unknown, even inside
+mathema's default computation allowance: the result names the largest
+miss and its point, and offers `~=` with an ε that covers it. Where a
+point has an exact reading, that reading decides it before a float
+failure the rounding of the float run explains can falsify it. A claim
+resting on a premise proven within float64 is capped there, and one
+resting on a premise that holds holds. Sampling proves nothing: a claim
+the probe decides is never proven.
 
-Each body reads its factor from a module constant, which has no exact
-reading, and runs a `while` loop so derive cannot read it."""
+Each body runs a `while` loop so derive cannot read it, and all but
+the exact ones read their factor from a module constant, which has no
+exact reading."""
 import re
 
 import pytest
@@ -52,6 +59,19 @@ def big_tenth(x: float) -> float:
     return x * TENTH * ONE
 
 
+def tenth_literal(x: float) -> float:
+    # read exactly, x * 0.1 is x / 10; in float64, 3 * 0.1 misses 3/10
+    # by 5.55e-17
+    _spin()
+    return x * 0.1
+
+
+def cancelled(x: float) -> float:
+    # read exactly, (x + 1e16) - 1e16 is x; in float64 it is 0.0 at x = 1
+    _spin()
+    return (x + 1e16) - 1e16
+
+
 def _row(fn, text, **kw):
     (row,) = check_conjectures(fn, [claim(text, **kw)])
     return row
@@ -87,7 +107,7 @@ def test_a_miss_beyond_float64s_precision_is_unknown_and_offers_approx(text):
     assert "x = 7" in row.note, row.note
 
 
-def test_approx_takes_its_default_epsilon_where_that_is_larger():
+def test_approx_names_its_default_epsilon():
     row = _row(off_tenth, "for x in {1, 3, 7}, f(x) ~= x / 10")
     assert row.verdict == "proven", (row.verdict, row.route, row.note)
     assert row.route == "derive:brute_force:within_float64", row.route
@@ -96,14 +116,15 @@ def test_approx_takes_its_default_epsilon_where_that_is_larger():
     assert used.get("value") == 1e-9, used
 
 
-def test_approx_takes_float64s_precision_where_that_is_larger():
+def test_approx_names_float64s_precision_beside_its_epsilon():
     # near 1e9 float64's precision is about 1e-7, above the default ε
     row = _row(big_tenth, "for x in {1e10, 3e10}, f(x) ~= x / 10")
     assert row.verdict == "proven", (row.verdict, row.route, row.note)
     assert row.route == "derive:brute_force:within_float64", row.route
     used = _tolerance(row)
-    assert used.get("source") == "float64 precision", row.meta
-    assert used.get("value") > 1e-9, used
+    assert used.get("source") == "epsilon", row.meta
+    assert used.get("value") == 1e-9, used
+    assert used.get("precision") > 1e-9, used
 
 
 def test_a_declared_epsilon_is_the_tolerance_of_approx():
@@ -112,6 +133,58 @@ def test_a_declared_epsilon_is_the_tolerance_of_approx():
     used = _tolerance(row)
     assert used.get("source") == "epsilon", row.meta
     assert used.get("value") == 1e-10, used
+
+
+@pytest.mark.parametrize("text", [
+    "for x in {1, 3, 7}, f(x) == x / 10",
+    "for x in {1, 3, 7}, f(x) <= x / 10",
+], ids=["equality", "ordering"])
+def test_a_declared_tolerance_on_the_computation_line_is_proven_naming_it(text):
+    row = _row(off_tenth, text, tolerance=1e-10)
+    assert row.verdict == "proven", (row.verdict, row.route, row.note)
+    assert row.route == "derive:brute_force:within_float64", row.route
+    used = _tolerance(row)
+    assert used.get("source") == "declared", row.meta
+    assert used.get("value") == 1e-10, used
+    assert "1e-10" in row.note, row.note
+
+
+@pytest.mark.parametrize("text, tolerance", [
+    ("for x in {1, 3, 7}, f(x) ~= x / 10", 5e-17),
+    ("for x in {1, 3, 7}, f(x) == x / 10", 1e-20),
+], ids=["approx", "equality"])
+def test_an_exact_reading_decides_before_a_float_rounding_falsifies(text, tolerance):
+    row = _row(tenth_literal, text, tolerance=tolerance)
+    assert row.verdict == "proven", (row.verdict, row.route, row.note,
+                                     row.counterexample)
+    assert row.route == "derive:brute_force", row.route
+
+
+def test_a_float_failure_rounding_cannot_explain_still_falsifies():
+    row = _row(cancelled, "for x in {1, 3}, f(x) == x")
+    assert row.verdict == "falsified", (row.verdict, row.route, row.note)
+    assert row.counterexample and "x = 1" in row.counterexample, row.counterexample
+
+
+def _rest_on(verdict, route):
+    known = {"other.tenth": {"verdict": verdict, "key": "other",
+                             "provenance": "other/tenth", "route": route}}
+    (row,) = check_conjectures(tenth_literal, [claim(
+        f"assuming other.tenth {'is proven' if verdict == 'proven' else 'holds'}, "
+        "for x in {0}, f(x) == 0")], known_premises=known)
+    return row
+
+
+def test_a_claim_resting_on_a_premise_proven_within_float64_is_capped_there():
+    row = _rest_on("proven", "derive:brute_force:within_float64")
+    assert row.verdict == "proven", (row.verdict, row.route, row.note)
+    assert row.route.endswith(":within_float64"), row.route
+    assert row.meta["mathema.capped_by"] == "other/tenth", row.meta
+
+
+def test_a_claim_resting_on_a_premise_that_holds_holds():
+    row = _rest_on("holds", "probe")
+    assert row.verdict == "holds", (row.verdict, row.route, row.note)
 
 
 @pytest.mark.parametrize("fn, text", [
