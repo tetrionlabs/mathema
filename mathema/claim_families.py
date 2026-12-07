@@ -1928,10 +1928,11 @@ def _kind_enforced_derive(fn, facts, lhs_src: str, rhs_src: str,
                           tolerance: float | None = None):
     """Intent:
         kind_enforced[param]: every call whose argument for param is not
-        of the outer kind its annotation declares (a number, text, a
-        sequence or a mapping, None only where the annotation admits it)
+        of the outer kind its annotation declares (a number, a bool
+        counting as one, text, a sequence or a mapping, None only where
+        the annotation admits it)
         is refused before the body runs. Proven when the function is the
-        wrapper `enforce_domain(kinds=True)` built
+        wrapper `enforce_domain` built with its kind guard
         (`authoring._built_by_enforcement`) and that wrapper holds param
         to a kind (`__mathema_enforced_kinds__`); undecided (None)
         otherwise, which nothing runs the function to settle.
@@ -7087,7 +7088,7 @@ def _register_builtin_claim_families() -> None:
     _families.register("excluded_outside_domain", SafetyFamily(
         "excluded_outside_domain", derive=_excluded_outside_domain_derive,
         probe=_runs_the_function(_excluded_probe)))
-    # kind_enforced is declared only by enforce_domain(kinds=True) and
+    # kind_enforced is declared only by the enforce_domain kind guard and
     # decided from the wrapper alone
     _families.register("kind_enforced", SafetyFamily(
         "kind_enforced", derive=_kind_enforced_derive))

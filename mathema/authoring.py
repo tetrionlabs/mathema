@@ -550,7 +550,7 @@ def _explicit_bound(bounds):
     return bounds
 
 
-#: the outer kind `enforce_domain(kinds=True)` guards for each parameter
+#: the outer kind the `enforce_domain` kind guard holds for each parameter
 #: kind `analysis.annotation_kind` reads from an annotation
 _GUARDED_KINDS = {"scalar": "number", "int": "number", "complex": "number",
                   "string": "text", "sequence": "sequence", "dict": "mapping"}
@@ -647,8 +647,9 @@ def _kind_violation(value, declared: "tuple[str, bool]") -> "str | None":
         Why `value` is refused by a parameter that declares the outer
         kind `declared` (`_declared_kind`), or None when it is let
         through: a value of that kind; None or an absence where the
-        annotation admits None; and a missing value (NaN, a hole
-        sentinel), which the domain judges as it does without the guard.
+        annotation admits None; a bool where a number is declared; and a
+        missing value (NaN, a hole sentinel), which the domain judges as
+        it does without the guard.
     """
     from .domain import is_absent, is_missing
     kind, admits_none = declared
@@ -658,14 +659,14 @@ def _kind_violation(value, declared: "tuple[str, bool]") -> "str | None":
     elif is_missing(value):
         return None
     given = _given_kind(value)
-    if given == _KIND_WORDS[kind]:
+    if given == _KIND_WORDS[kind] or (given == "a bool" and kind == "number"):
         return None
     return (f"={value!r} is {given}, outside its declared kind, "
             f"{_KIND_WORDS[kind]}")
 
 
 def enforce_domain(domain: dict | None = None, key: str | None = None,
-                   root: str = ".", *, kinds: bool = False):
+                   root: str = ".", *, kinds: bool = True):
     """Decorator: wrap a function so a call with an out-of-domain
     parameter value raises `ValueError` before the real function ever
     runs, instead of silently proceeding on data its own declared
@@ -702,15 +703,16 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     function accepts, never widens it, so composing it with the
     function's own existing guards (if any) is always safe.
 
-    With `kinds=True` each annotated parameter is also held to the outer
-    kind its annotation declares, a number, text, a sequence or a
-    mapping, before the body runs: `x: float` refuses `'a'`, `[1]` and
+    Each annotated parameter is also held to the outer kind its
+    annotation declares, a number, text, a sequence or a mapping, before
+    the body runs (`kinds=False` turns this off): `x: float` refuses `'a'`, `[1]` and
     `None`; `xs: list[float]` refuses `'ab'` and `3` and takes any
     sequence, whatever its elements. Only the outer kind is read: an
     `int` parameter takes `2.5`, and `list[float]` takes `['a']`. None
     and absence are refused unless the annotation is `Optional[X]` or
-    `X | None`, or the default is None. A bool is not a number, so
-    `x: float` refuses `True`; a `bool` parameter is not checked. A
+    `X | None`, or the default is None. A bool counts as a number, so
+    `x: float` takes `True`, while `t: str` refuses it; a `bool`
+    parameter is not checked. A
     parameter with no annotation, or one of no guarded kind (`Any`,
     `object`, a union of two types, `bytes`, a `Literal`), is not
     checked, and a missing value such as NaN is judged by the domain
