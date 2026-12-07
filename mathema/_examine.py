@@ -3138,7 +3138,6 @@ class _Examiner:
         self.effects.module_writes |= found.module_writes
         self.effects.assumes |= found.assumes
         self.effects.module_reads |= found.module_reads
-        self.effects.flag_writes |= found.flag_writes
         callee = getattr(fn, "__name__", "f")
         for p, site in found.arg_writes:
             arg = _argument_for(fn, node, p, bound, constructing)
@@ -4118,14 +4117,6 @@ class _Examiner:
             self.effects.add(Site("unknown", f"{self.name} calls {shown}, "
                                   f"whose lookup runs code mathema does "
                                   f"not run"))
-            return
-        if owner[0] == "value" and isinstance(found, types.MethodType) \
-                and found.__self__ is owner[1] and isinstance(
-                    found.__func__, types.FunctionType) and \
-                _project_source(found.__func__) is not None:
-            # a method of a project class on an object the body names:
-            # its body is read, the object as its first parameter
-            self._reach(found.__func__, node, bound=node.func.value)
             return
         if owner[0] == "value" and found is not _ABSENT and \
                 _draws_shared_generator(found):
