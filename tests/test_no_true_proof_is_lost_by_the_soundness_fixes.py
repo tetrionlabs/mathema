@@ -65,8 +65,11 @@ _FILE = ("a file is opened for writing; whether it is changed is not decided "
          "without running, and file writers are not run")
 _LOCAL_REASON = ("f cannot be run contained (it is defined inside another "
                  "function")
-_UNWATCHED = ("the positive claim is falsified only from the source, and "
-              "that line was not executed, so its negation is not proven")
+def _unwatched(site: str) -> str:
+    """The reason a negation falsified only from the source gives, at a
+    line where `site` that no run reached."""
+    return (f"the source shows a line where {site}, but no run reached it: "
+            f"`{_ST}` is not proven")
 
 
 def one_unless_y_is_a_number(x, y=0.0):
@@ -530,15 +533,25 @@ EXCEPTIONS = [
     # process state no witness watches, and a write beside something
     # the examination cannot read: the function is not run
     (_STATE, "change_dir",
-     "for x in [0, 1], not is_state_safe(f)", "proven", _UNWATCHED),
+     "for x in [0, 1], not is_state_safe(f)", "proven",
+     _unwatched("change_dir calls os.chdir, which changes the environment "
+                "or the working folder")),
     (_STATE, "extend_path",
-     "for x in [0, 1], not is_state_safe(f)", "proven", _UNWATCHED),
+     "for x in [0, 1], not is_state_safe(f)", "proven",
+     _unwatched("extend_path changes sys.path "
+                "(sys.path.append(f'/nowhere/{x}'))")),
     (_STATE, "reseed",
-     "for x in [0, 1], not is_state_safe(f)", "proven", _UNWATCHED),
+     "for x in [0, 1], not is_state_safe(f)", "proven",
+     _unwatched("reseed calls random.seed, which changes process-wide "
+                "state")),
     (_STATE, "put_env",
-     "for x in [0, 1], not is_state_safe(f)", "proven", _UNWATCHED),
+     "for x in [0, 1], not is_state_safe(f)", "proven",
+     _unwatched("put_env calls os.putenv, which changes the environment "
+                "or the working folder")),
     (_SHOWN, "appends_after_an_exec",
-     "for x in [0, 1], not is_state_safe(f)", "proven", _UNWATCHED),
+     "for x in [0, 1], not is_state_safe(f)", "proven",
+     _unwatched("appends_after_an_exec changes the module-level _log "
+                "(_log.append(x))")),
     (_CHILD, "writes_then_never_returns",
      "for x in [0, 1], not is_state_safe(f)", "proven",
      "the run did not finish within its budget"),
