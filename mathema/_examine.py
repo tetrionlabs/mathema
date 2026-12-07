@@ -454,6 +454,19 @@ def _static_member(obj, name: str):
             else _ABSENT
         # what neither the wrapper nor its function holds is unknown
         return _UNREAD if found is _ABSENT else found
+    realising = sys.modules.get("mathema.runtime_types")
+    if realising is not None and type(obj) is realising._Realising:
+        # core's wrapper that realises drawn arguments: its own namespace,
+        # then its class, then, as its `__getattr__` does, the function
+        own = object.__getattribute__(obj, "__dict__")
+        if name in own:
+            return own[name]
+        if any(name in vars(k) for k in _mro(realising._Realising)):
+            found = inspect.getattr_static(obj, name)
+            return types.MethodType(found, obj) if isinstance(
+                found, types.FunctionType) else found
+        return _static_member(own["_fn"], name) if "_fn" in own \
+            else _UNREAD
     if type(obj) is types.ModuleType or isinstance(obj, types.ModuleType):
         return _module_attribute(obj, name)
     if _hooks_attributes(type(obj)) or (
