@@ -61,6 +61,10 @@ BEYOND_PRECISION = "mathema.sweep_beyond_precision"  # :draft
 NONZERO_MISS = "nonzero miss"  # :draft
 WITHIN_ROUNDING = "within rounding"  # :draft
 NOT_REPRODUCED = "not reproduced"  # :draft
+#: why a point with no exact value whose float64 sides fail a strict
+#: relation (`<`, `>`, `!=`) by no more than float64's precision there
+#: leaves a sweep unknown: rounding can make distinct values one float
+STRICT_ROUNDING = "strict within rounding"  # :draft
 
 #: the most points one claim's sweep will visit. A domain larger than
 #: this declines rather than being truncated: the budget bounds the work
@@ -486,7 +490,8 @@ class _Precision:
         """
         from .records import delta_text
         clauses = []
-        for why in (NONZERO_MISS, WITHIN_ROUNDING, NOT_REPRODUCED):
+        for why in (NONZERO_MISS, WITHIN_ROUNDING, STRICT_ROUNDING,
+                    NOT_REPRODUCED):
             found = [h for h in self.held_back if h[0] == why]
             if not found:
                 continue
@@ -504,6 +509,14 @@ class _Precision:
                     f"lands on it exactly; to state the value within a "
                     f"tolerance, write the claim as ~= with ε = "
                     f"{_epsilon_text(offer)}{default}")
+            elif why == STRICT_ROUNDING:
+                clauses.append(
+                    f"at {where} the float64 sides fail the strict relation "  # :draft
+                    f"by {delta_text(gap)}, no more than float64's "
+                    f"precision there ({delta_text(bound)}), and the value "
+                    f"has no exact reading, so the rounding of the float64 "
+                    f"run may explain it: distinct values can round to one "
+                    f"float")
             elif why == WITHIN_ROUNDING:
                 clauses.append(
                     f"at {where} the float64 gap of {delta_text(gap)} is "  # :draft
@@ -837,9 +850,14 @@ def _rounded_miss_words(sides, reason=None) -> str:
             f"rounding of the final values to the context's precision can account for")
 
 
-#: the relations whose float64 sides are judged by their gap: the
-#: strict orderings and `!=` are decided by the float run as it stands
+#: the relations whose float64 sides passing are judged by their gap
 _GAP_RELATIONS = frozenset({"==", "~=", "<=", ">="})
+#: the strict relations, whose float64 sides failing are judged by how
+#: far they fail: `a < b` by `a - b`, `a > b` by `b - a`, `a != b` by 0
+#: at float equality
+_STRICT_RELATIONS = frozenset({"<", ">", "!="})
+#: the relation whose violation measures a strict one's failure
+_FAILED_AS = {"<": "<=", ">": ">=", "!=": "=="}
 
 
 def _tolerated(cj) -> bool:
@@ -854,22 +872,26 @@ def _tolerated(cj) -> bool:
 def _gap_and_tolerance(cj, computed) -> "tuple | None":
     """Intent:
         `(gap, tolerance)` of a claim's float64 sides: the gap between
-        them (`_allowance.float_miss`, `~=` read as `abs(a - b)`) and
-        the tolerance a point may miss by before its float64 result is
-        past it: ε for `~=` (the declared tolerance, else the default),
-        a declared tolerance on any other relation, else the default
-        computation allowance there. None for a relation not judged by
-        its gap, a tolerance kind, or sides that are not numbers.
+        them (`_allowance.float_miss`, `~=` read as `abs(a - b)`, a
+        strict relation as how far it fails, `_FAILED_AS`) and the
+        tolerance a point may miss by before its float64 result is past
+        it: ε for `~=` (the declared tolerance, else the default), a
+        declared tolerance on any other relation, 0 for a strict one
+        with none, else the default computation allowance there. None
+        for a tolerance kind, or sides that are not numbers.
     """
     from ._allowance import float_miss, reference_side
     from ._tolerance import ToleranceKind
     declared = getattr(cj, "tolerance", None)
-    if cj.relation not in _GAP_RELATIONS or computed is None \
-            or isinstance(declared, ToleranceKind):
+    if cj.relation not in _GAP_RELATIONS | _STRICT_RELATIONS \
+            or computed is None or isinstance(declared, ToleranceKind):
         return None
     side = reference_side(cj)
     lv, rv = computed[0], computed[1]
-    if cj.relation == "~=":
+    if cj.relation in _STRICT_RELATIONS:
+        found = float_miss(lv, rv, _FAILED_AS[cj.relation], 0.0, 0.0, side)
+        tolerance = float(declared) if declared is not None else 0.0
+    elif cj.relation == "~=":
         found = float_miss(lv, rv, "==", 0.0, 0.0, side)
         tolerance = float(declared) if declared is not None \
             else _default_epsilon()
@@ -889,13 +911,14 @@ def _failure_reading(cj, evaluate, point: dict,
     """Intent:
         How a point whose float64 sides fail the relation is read: None
         where the failure is not a gap past a tolerance (a raise, a
-        value that is not a number, a strict ordering, a claim false at
-        the point read exactly), which decides it as it stands;
-        `("exact", reading)` where the gap is past the tolerance by no
-        more than float64's precision there (`_float64_at`) and the
-        point's exact reading (`_exactly_at`) holds, which then decides
-        it; `("rounding", (gap, precision, tolerance))` for such a gap
-        at a point with no exact reading; and `("computed", (gap,
+        value that is not a number, a claim false at the point read
+        exactly), which decides it as it stands; `("exact", reading)`
+        where the gap is past the tolerance by no more than float64's
+        precision there (`_float64_at`) and the point's exact reading
+        (`_exactly_at`) holds, which then decides it; `("rounding",
+        (gap, precision, tolerance))` for such a gap at a point with no
+        exact reading (`("strict", ...)` for a strict relation, whose
+        float equality is always such a gap); and `("computed", (gap,
         precision, tolerance))` for a gap past the tolerance and that
         precision, a counterexample once a child process reproduces it.
     """
@@ -911,10 +934,18 @@ def _failure_reading(cj, evaluate, point: dict,
         return None
     gap, tolerance = found
     bound = measured[1]
-    if gap <= tolerance + bound:
-        return (("exact", reading) if reading[0] is True
-                else ("rounding", (gap, bound, tolerance)))
+    if gap <= tolerance + bound or cj.relation == "!=":
+        if reading[0] is True:
+            return "exact", reading
+        return ("strict" if cj.relation in _STRICT_RELATIONS
+                else "rounding"), (gap, bound, tolerance)
     return "computed", (gap, bound, tolerance)
+
+
+#: the reason a point `_failure_reading` holds back leaves the sweep
+#: unknown, by the kind of reading
+_HELD_AS = {"rounding": WITHIN_ROUNDING, "strict": STRICT_ROUNDING,
+            "computed": NOT_REPRODUCED}
 
 
 def _pass_reading(cj, computed, measured) -> "tuple | None":
@@ -1536,14 +1567,14 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                 verdict, reading = True, found
             else:
                 gap, bound, tolerance = found
-                ok, why = ((False, "") if kind == "rounding" else
+                ok, why = ((False, "") if kind != "computed" else
                            _reproduced(cj, fn, cj_domain, assumption, point,
                                        tolerance + bound))
                 if not ok:
                     checked += 1
-                    precision.hold_back(
-                        WITHIN_ROUNDING if kind == "rounding" else NOT_REPRODUCED,
-                        gap, bound, _fmt_point(point, names), tolerance, why)
+                    precision.hold_back(_HELD_AS[kind], gap, bound,
+                                        _fmt_point(point, names), tolerance,
+                                        why)
                     continue
                 reproduced = {"mathema.corroboration": "reproduced",
                               "mathema.reproduced_in": "a child process"}  # :draft
@@ -1924,13 +1955,12 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
             verdict, reading = True, found
         else:
             gap, bound, tolerance = found
-            ok, why = ((False, "") if kind == "rounding" else
+            ok, why = ((False, "") if kind != "computed" else
                        _reproduced(cj, fn, {}, (), {}, tolerance + bound,
                                    ground=True))
             if not ok:
                 held = _Precision()
-                held.hold_back(WITHIN_ROUNDING if kind == "rounding"
-                               else NOT_REPRODUCED, gap, bound, witness,
+                held.hold_back(_HELD_AS[kind], gap, bound, witness,
                                tolerance, why)
                 return ProofResult(
                     "undecided", sketch=held.held_back_words(ran_one),

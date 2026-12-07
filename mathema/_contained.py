@@ -652,7 +652,8 @@ def reproduce_gap(fn, cj, domain: dict, assumption: list, point: dict,
         answer is `{"verdict": True | False | None, "gap": float |
         None}`: the relation's verdict there and the float gap between
         the claim's two sides (`_allowance.float_miss`, `~=` read as
-        `abs(a - b)`), a measurement of the sides and never a value
+        `abs(a - b)`, `<` as how far `a` passes `b`, `>` the reverse), a
+        measurement of the sides and never a value
         the called code made; or `{"failed": reason}` as `witness`
         gives it.
 
@@ -719,7 +720,8 @@ def _gap_seen(run, fn, sent: dict) -> dict:
                           f"{an_exception(exc)}"}
     gap = None
     if sides is not None:
-        relation = "==" if cj.relation == "~=" else cj.relation
+        relation = {"~=": "==", "<": "<=", ">": ">="}.get(cj.relation,
+                                                          cj.relation)
         found = float_miss(sides[0], sides[1], relation, 0.0, 0.0,
                            reference_side(cj))
         gap = found[0] if found is not None else None

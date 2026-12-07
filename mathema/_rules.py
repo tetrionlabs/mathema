@@ -96,7 +96,10 @@ value  what it changed
        claim unknown, offering ~=; ~= and a declared tolerance are met
        within ε, unknown past it by no more than float64's precision,
        and falsified past both only where a run in a fresh child
-       process reproduces the gap; a point with an exact reading is
+       process reproduces the gap; a strict relation failing by no
+       more than float64's precision (`!=` at float equality) is
+       unknown, and past it needs the same reproduction; a point with
+       an exact reading is
        decided by it before a float failure its rounding explains;
        only a sweep read exactly at every point is brute_force
 =====  ==========================================================
