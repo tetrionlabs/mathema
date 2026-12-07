@@ -609,3 +609,14 @@ def test_a_row_moving_less_than_a_hundredth_of_a_bit_is_nearly_settled():
     (u,) = [u for u in unmoved(s, [Row("b", "holds")]) if u.row == "b"]
     assert u.reason == "nearly settled"
     assert u.moved < 0.01
+
+
+def test_a_row_about_a_question_its_parent_rules_out_is_not_asked():
+    posed = pose(half)
+    rows = [Row("is_state_safe", "proven", "examine"),
+            Row("is_deterministic", "proven", "examine")]
+    r = read_rows(posed, rows) + read_effects(posed, _QUIET, rows=rows)
+    s = score_posed(posed, r)
+    (u,) = [u for u in unmoved(s, rows) if u.row == "is_deterministic"]
+    assert u.reason == "not asked"
+    assert u.weight == 0.0

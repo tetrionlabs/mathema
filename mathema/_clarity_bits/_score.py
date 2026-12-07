@@ -377,7 +377,9 @@ def unmoved(score: FunctionScore, held: Iterable[object],
     reason, checked in this order:
 
     - "not asked": it gave no evidence about any posed question (no
-      table entry, a family the table does not map, a companion row);
+      table entry, a family the table does not map, a companion row),
+      or only about questions of weight 0, posed under parent answers
+      the evidence rules out;
     - "points only": it held at points that do not separate generated
       draws, which contradict no answer;
     - "already settled": removing it leaves its group's open bits as
@@ -401,6 +403,11 @@ def unmoved(score: FunctionScore, held: Iterable[object],
             out.append(Unmoved(name, "points only" if points
                                else "not asked"))
             continue
+        if all(g.weight <= TOLERANCE for g in mine):
+            g = mine[0]
+            out.append(Unmoved(name, "not asked", g.id, g.weight))
+            continue
+        mine = [g for g in mine if g.weight > TOLERANCE]
         best: Unmoved | None = None
         for g in mine:
             if g.group is None:
