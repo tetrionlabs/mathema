@@ -248,7 +248,7 @@ def _entry_of(obj, qualified: str, written: "str | None" = None):
 def _instances_callable(cls) -> bool:
     """Whether an instance of `cls` can be called: its class defines
     `__call__`."""
-    return any("__call__" in vars(k) for k in getattr(cls, "__mro__", ())
+    return any("__call__" in vars(k) for k in (_mro(cls) if isinstance(cls, type) else ())
                if k is not object)
 
 
@@ -288,6 +288,16 @@ def _module_named(name: str):
 
 #: a module's own namespace, read without its type's attribute lookup
 _MODULE_DICT = types.ModuleType.__dict__["__dict__"]
+#: a class's method resolution order, module and qualified name, read by
+#: `type`'s own descriptors rather than through its metaclass
+_TYPE_MRO = type.__dict__["__mro__"]
+_TYPE_MODULE = type.__dict__["__module__"]
+_TYPE_QUALNAME = type.__dict__["__qualname__"]
+
+
+def _mro(cls) -> tuple:
+    """`cls`'s method resolution order, read by `type`'s descriptor."""
+    return _TYPE_MRO.__get__(cls)
 _ABSENT = object()
 
 
@@ -304,7 +314,7 @@ def _module_attribute(module, name: str):
         return _ABSENT
     if type(module) is not types.ModuleType and any(
             name in vars(k) or _own_hook(k, "__getattribute__")
-            for k in type(module).__mro__
+            for k in _mro(type(module))
             if k not in (types.ModuleType, object)):
         # a module whose own class defines the name, or hooks lookup,
         # may answer with code of its own
@@ -350,7 +360,7 @@ def _hooks_attributes(cls) -> bool:
     `__getattr__`, or a `__getattribute__` other than `object`'s or
     `type`'s."""
     return any(_own_hook(k, "__getattr__") or _own_hook(k, "__getattribute__")
-               for k in cls.__mro__)
+               for k in _mro(cls))
 
 
 def _own_hook(cls, name: str) -> bool:
@@ -359,6 +369,31 @@ def _own_hook(cls, name: str) -> bool:
     held = vars(cls).get(name)
     return held is not None and not isinstance(
         held, (types.WrapperDescriptorType, types.MethodDescriptorType))
+
+
+def _type_tests_run_code(value) -> bool:
+    """Whether a type test on `value` (`isinstance`) may run Python code
+    of its own: its class defines `__getattribute__` or `__class__`,
+    which the test reads when the type does not match."""
+    return any(_own_hook(k, "__getattribute__") or (
+        k is not object and "__class__" in vars(k))
+        for k in _mro(type(value)))
+
+
+def _annotation_text(fn, param: str) -> str:
+    """The text of `fn`'s annotation of `param`: the text as written, or
+    the rendering of a plain class or a typing form, whose rendering
+    runs no code of the program's; "" for anything else."""
+    try:
+        note = inspect.signature(fn).parameters[param].annotation
+    except (TypeError, ValueError, KeyError):
+        return ""
+    if type(note) is str:
+        return note
+    if type(note) is type or _TYPE_MODULE.__get__(type(note)) in (
+            "typing", "types"):
+        return str(note)
+    return ""
 
 
 def _reads_run_code(obj) -> bool:
@@ -372,7 +407,7 @@ def _reads_run_code(obj) -> bool:
         return True
     if not isinstance(obj, type):
         return False
-    for k in meta.__mro__:
+    for k in _mro(meta):
         if k in (type, object):
             continue
         for value in vars(k).values():
@@ -407,14 +442,22 @@ def _static_member(obj, name: str):
     if exits is not None and type(obj) is exits._ExitsAsRaise:
         # core's own exit wrapper: its function, read from the wrapper's
         # own namespace, answers for it
-        inner = object.__getattribute__(obj, "__dict__").get(
-            "__wrapped__", _ABSENT)
-        if name == "__wrapped__" or inner is _ABSENT:
-            return inner
-        return _static_member(inner, name)
+        own = object.__getattribute__(obj, "__dict__")
+        if name in own:
+            return own[name]
+        if name in vars(exits._ExitsAsRaise):
+            found = inspect.getattr_static(obj, name)
+            return types.MethodType(found, obj) if isinstance(
+                found, types.FunctionType) else found
+        inner = own.get("__wrapped__", _ABSENT)
+        found = _static_member(inner, name) if inner is not _ABSENT \
+            else _ABSENT
+        # what neither the wrapper nor its function holds is unknown
+        return _UNREAD if found is _ABSENT else found
     if type(obj) is types.ModuleType or isinstance(obj, types.ModuleType):
         return _module_attribute(obj, name)
-    if _hooks_attributes(type(obj)):
+    if _hooks_attributes(type(obj)) or (
+            isinstance(obj, type) and _reads_run_code(obj)):
         return _UNREAD
     try:
         value = inspect.getattr_static(obj, name)
@@ -427,7 +470,7 @@ def _static_member(obj, name: str):
     is_class = isinstance(obj, type)
     owner = obj if is_class else type(obj)
     if is_class and not any(vars(k).get(name, _ABSENT) is value
-                            for k in obj.__mro__):
+                            for k in _mro(obj)):
         # found on the metaclass: it binds to the class as an instance
         is_class, owner = False, type(obj)
     if isinstance(value, staticmethod):
@@ -435,7 +478,7 @@ def _static_member(obj, name: str):
     if isinstance(value, classmethod):
         return types.MethodType(value.__func__, owner)
     if isinstance(value, types.FunctionType):
-        on_class = any(vars(k).get(name) is value for k in owner.__mro__)
+        on_class = any(vars(k).get(name) is value for k in _mro(owner))
         return types.MethodType(value, obj) if on_class and not is_class \
             else value
     if isinstance(value, _C_DESCRIPTORS):
@@ -460,15 +503,15 @@ def _static_hint(fn, param: str):
     if type(annotations) is not dict:
         return None
     raw = annotations.get(param)
-    if raw is None or not isinstance(raw, str):
+    if raw is None or _type_tests_run_code(raw):
+        return None
+    if type(raw) is not str:
         return raw
     names = _static_value(fn, "__globals__")
     if type(names) is not dict:
         return None
     return _hint_node(raw, names, 0)
 
-
-_TYPE_MODULE = type.__dict__["__module__"]
 
 #: modules whose generic types and special forms build a hint by
 #: subscription without running project code
@@ -492,13 +535,29 @@ def _hint_node(node, names: dict, depth: int):
     if isinstance(node, ast.Constant):
         if node.value is None:
             return type(None)
+        if node.value is Ellipsis:
+            return Ellipsis
         if isinstance(node.value, str):
             return _hint_node(node.value, names, depth + 1)
         return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        import typing
+        sides = [_hint_node(node.left, names, depth + 1),
+                 _hint_node(node.right, names, depth + 1)]
+        # built only from plain types and typing's own forms, so no
+        # metaclass `__or__` runs
+        if any(side is None or not (
+                type(side) is type or _TYPE_MODULE.__get__(type(side))
+                in ("typing", "types")) for side in sides):
+            return None
+        try:
+            return typing.Union[sides[0], sides[1]]
+        except Exception:
+            return None
     if isinstance(node, ast.Name):
-        if node.id in names:
-            return names[node.id]
-        return vars(builtins).get(node.id)
+        found = names[node.id] if node.id in names \
+            else vars(builtins).get(node.id)
+        return None if _type_tests_run_code(found) else found
     if isinstance(node, ast.Attribute):
         base = _hint_node(node.value, names, depth + 1)
         if base is None:
@@ -666,7 +725,7 @@ def _construction_unread(cls) -> "str | None":
         return "whose metaclass defines __call__"
     if getattr(cls, "__new__", None) is not object.__new__:
         return "whose __new__ runs when it is built"
-    if any("__del__" in vars(k) for k in cls.__mro__ if k is not object):
+    if any("__del__" in vars(k) for k in _mro(cls) if k is not object):
         return "whose __del__ runs when the object is dropped"
     return None
 
@@ -682,7 +741,7 @@ def _store_hooks(cls) -> "str | None":
         return "whose __setattr__ runs at each store"
     if _hooks_attributes(cls):
         return "whose attribute lookup runs its own code"
-    for k in cls.__mro__:
+    for k in _mro(cls):
         if k is object:
             continue
         for value in vars(k).values():
@@ -718,7 +777,7 @@ def _dataclass_unread(cls) -> "str | None":
             params, "frozen", False):
         return "whose __setattr__ runs at each field it stores"
     for f in dataclasses.fields(cls):
-        for k in cls.__mro__:
+        for k in _mro(cls):
             if f.name in vars(k):
                 if hasattr(type(vars(k)[f.name]), "__set__"):
                     return (f"whose field {f.name} is a descriptor that "
@@ -943,8 +1002,8 @@ def _distinct(origins) -> tuple:
 def _type_key(cls) -> str:
     """The qualified name a type is listed under in `_effect_table`:
     `builtins.str`, `pathlib.Path`, `pandas.DataFrame`."""
-    if getattr(cls, "__module__", None) == "builtins":
-        return f"builtins.{cls.__qualname__}"
+    if isinstance(cls, type) and _TYPE_MODULE.__get__(cls) == "builtins":
+        return f"builtins.{_TYPE_QUALNAME.__get__(cls)}"
     return _qualified(cls) or ""
 
 
@@ -962,12 +1021,12 @@ def _class_entry(cls, method: str) -> "str | None":
     on its method resolution order that lists the method, provided a
     subclass from another package does not override it there."""
     import inspect as _inspect
-    top = (getattr(cls, "__module__", "") or "").split(".")[0]
-    for base in getattr(cls, "__mro__", (cls,)):
+    top = (_TYPE_MODULE.__get__(cls) or "").split(".")[0]
+    for base in _mro(cls):
         table = _tables.TYPE_METHODS.get(_type_key(base))
         if table is None or method not in table:
             continue
-        if base is not cls and (getattr(base, "__module__", "") or "").split(
+        if base is not cls and (_TYPE_MODULE.__get__(base) or "").split(
                 ".")[0] != top and _inspect.getattr_static(
                 cls, method, None) is not _inspect.getattr_static(
                 base, method, None):
@@ -989,7 +1048,7 @@ def _member_kinds(classes: tuple, method: str) -> "tuple | None":
     """The vocabulary ids `TABLE` gives `method` on the first of
     `classes` whose resolution order lists it, or None."""
     for cls in classes:
-        for base in getattr(cls, "__mro__", (cls,)):
+        for base in _mro(cls):
             found = _tables.TABLE.get(f"{_type_key(base)}#{method}")
             if found is not None and found.entry:
                 return found.effect_kinds()
@@ -1003,7 +1062,7 @@ def _method_result(classes: tuple, method: str) -> "tuple | None":
     out = []
     for cls in classes:
         found = None
-        for base in getattr(cls, "__mro__", (cls,)):
+        for base in _mro(cls):
             key = _type_key(base)
             named = _tables.METHOD_RETURNS.get(key, {}).get(method)
             if named is not None:
@@ -1025,7 +1084,7 @@ def _attribute_classes(classes: tuple, attr: str) -> "tuple | None":
     out = []
     for cls in classes:
         found = None
-        for base in getattr(cls, "__mro__", (cls,)):
+        for base in _mro(cls):
             named = _tables.ATTRIBUTES.get(_type_key(base), {}).get(attr)
             if named is not None:
                 found = cls if named == _type_key(base) else _type_named(named)
@@ -1042,6 +1101,10 @@ def _hint_classes(hint) -> "tuple | None":
     one of them is not a type."""
     import typing
     if hint is None or hint is typing.Any:
+        return None
+    if isinstance(hint, type) and _reads_run_code(hint):
+        # a class whose metaclass answers attribute reads with its own
+        # code is not read
         return None
     origin = typing.get_origin(hint)
     if origin is typing.Annotated:
@@ -1556,9 +1619,7 @@ class _Examiner:
         except (TypeError, ValueError):
             pass
         for key, value in list(self.scope.items()):
-            if any(_own_hook(k, "__getattribute__") or (
-                    k is not object and "__class__" in vars(k))
-                   for k in type(value).__mro__):
+            if _type_tests_run_code(value):
                 self.scope[key] = _Unreadable(key)
         self.module = self.scope.get("__name__", "")
         self.origin: dict = {}      # local name -> ("param", p) | ("global", n)
@@ -1616,10 +1677,7 @@ class _Examiner:
         self.text_sets: set = set()
         self.numeric_params: set = set()
         for p in params:
-            try:
-                note = str(inspect.signature(self.fn).parameters[p].annotation)
-            except (TypeError, ValueError, KeyError):
-                note = ""
+            note = _annotation_text(self.fn, p)
             inner = re.search(r"\[([^\]]*)\]", note)
             numeric = bool(inner) and all(
                 word.strip().split(".")[-1] in ("int", "float", "bool",
@@ -1792,11 +1850,7 @@ class _Examiner:
                 return "numbers"
             return None
         if origin[0] == "param":
-            try:
-                note = str(inspect.signature(self.fn).parameters[
-                    origin[1]].annotation)
-            except (TypeError, ValueError, KeyError):
-                return None
+            note = _annotation_text(self.fn, origin[1])
             if any(word in note for word in ("ndarray", "numpy", "np.",
                                              "DataFrame", "Series",
                                              "Tensor", "Array")):
@@ -2021,7 +2075,7 @@ class _Examiner:
                         name].annotation
                 except (TypeError, ValueError, KeyError):
                     note = inspect.Parameter.empty
-                if isinstance(note, str):
+                if type(note) is str:
                     word = re.split(r"[\[|]", note.strip("'\" "))[0].strip()
                     named = _ANNOTATION_WORDS.get(word.rsplit(".", 1)[-1])
                     cls = _type_named(named) if named else None
@@ -3311,7 +3365,7 @@ class _Examiner:
         if classes is not None and not any(
                 any(h in vars(k) for h in hooks)
                 for c in classes if isinstance(c, type)
-                for k in c.__mro__ if k.__module__ != "builtins"):
+                for k in _mro(c) if _TYPE_MODULE.__get__(k) != "builtins"):
             return False
         self.effects.add(Site("unknown", f"{self.name} copies "
                               f"{self._shown(node.args[0])}, whose copy may "
