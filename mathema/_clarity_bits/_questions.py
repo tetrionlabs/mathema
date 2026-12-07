@@ -46,7 +46,9 @@ import textwrap
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from mathema._clarity_bits._measure import gated_rollup, total
+from mathema._clarity_bits._measure import (
+    gated_rollup, total, weighted_children,
+)
 from mathema._clarity_bits._types import Figure, Gate, Group, Question, Rules
 
 VERSION = "draft-1"
@@ -538,10 +540,12 @@ def rollup(posed: Posed, posteriors: Mapping[str, Sequence[float]],
                 for a in parent.allowed]
         whole = whole + gated_rollup(posteriors[gate.parent], kids)
     for jg in posed.joint_gates:
-        for answers, ids in jg.children_by_answer:
-            w = math.prod(posteriors[q][posed.group(q).index((a,))]
-                          for q, a in zip(jg.parents, answers))
-            whole = whole + total(figures[c] for c in ids).scaled(w)
+        weights = [math.prod(posteriors[q][posed.group(q).index((a,))]
+                             for q, a in zip(jg.parents, answers))
+                   for answers, _ in jg.children_by_answer]
+        kids = [total(figures[c] for c in ids)
+                for _, ids in jg.children_by_answer]
+        whole = whole + weighted_children(weights, kids)
     return whole
 
 
