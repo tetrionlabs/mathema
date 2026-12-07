@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""A float64 failure a finite sweep finds is never lost. Where the exact
+reading holds and the float64 computation fails past rounding, the claim
+shows its mathematics line and a falsified computation line `[float]`
+on every path that decides it by a sweep: a ground claim, a claim that
+passes None as written, and a sweep over a function whose purity is not
+shown. On the probe route the float run is the result, so such a ground
+claim is falsified. A side that is infinite or not a number fails only
+through the same reading: the exact reading first, then a run in a
+fresh child process that gives the same values. `!=` is never falsified
+by a float64 equality. A tolerance declared on a strict ordering is read
+as ε, as for the other relations. A tolerance that is not a finite,
+non-negative number is refused. A premise proven within float64 caps
+what rests on it, along a chain and under a ground claim, and the
+record line of such a proof states its points and largest delta.
+
+Each body runs a `while` loop so derive cannot read it."""
+import functools
+import operator
+import re
+
+import pytest
+
+import mathema
+from mathema.conjecture import InvalidConjecture, check_conjectures, claim
+
+#: read from outside a body: no exact reading
+TENTH = 0.1
+HALF = 0.5
+BIG = 1e308
+TEN = 10.0
+OFFSET = 5e-10
+ONE = 1.0
+
+
+def _spin():
+    i = 0
+    while i < 3:
+        i += 1
+
+
+def cancel(x: float) -> float:
+    # read exactly (x + 1e16) - 1e16 is x; float64 gives 0.0 at x = 1
+    _spin()
+    return (x + 1e16) - 1e16
+
+
+def cancel_flag(x: float, flag=None) -> float:
+    _spin()
+    if flag is None:
+        return (x + 1e16) - 1e16
+    return x
+
+
+def huge(x: float) -> float:
+    _spin()
+    return x * BIG * TEN
+
+
+def huge_lit(x: float) -> float:
+    # read exactly 1e309 * x, finite; float64 overflows to inf
+    _spin()
+    return x * 1e308 * 10.0
+
+
+def big_nan(x: float) -> float:
+    # read exactly y*y - y*y is 0; float64 gives inf - inf = nan
+    _spin()
+    y = x * 1e200
+    return y * y - y * y
+
+
+def half_more(x: float) -> float:
+    _spin()
+    return x + HALF
+
+
+def guarded_tenth(x: float) -> float:
+    # x = 0 returns the literal 0.0, read exactly; elsewhere x * 0.1 read
+    # from outside the body
+    _spin()
+    if x == 0:
+        return 0.0
+    return x * TENTH
+
+
+def tenth(x: float) -> float:
+    _spin()
+    return x * TENTH
+
+
+def offset(n: int) -> float:
+    _spin()
+    return n + OFFSET
+
+
+def unread_cancel(x: float) -> float:
+    # a call the examination has no purity entry for; at x = 1 the body
+    # is read exactly and float64 cancels, at x = 2 it reads a module
+    # constant
+    _spin()
+    y = functools.reduce(operator.add, [x])
+    if y == 1:
+        return (y + 1e16) - 1e16
+    return y * ONE
+
+
+def _rows(fn, *claims, **kw):
+    return {p.name: p for p in check_conjectures(fn, list(claims), **kw)}
+
+
+def test_a_ground_claim_on_the_probe_route_takes_the_float_run_as_its_result():
+    rows = _rows(cancel, claim("f(1) == 1", name="c", route="probe"))
+    assert rows["c"].verdict == "falsified", (rows["c"].verdict, rows["c"].note)
+    assert rows["c"].route == "probe", rows["c"].route
+
+
+@pytest.mark.parametrize("text", [
+    "for x in {1}, f(x, None) == x",
+    "f(1, None) == 1",
+], ids=["sweep", "ground"])
+def test_a_claim_passing_none_as_written_keeps_its_computation_line(text):
+    rows = _rows(cancel_flag, claim(text, name="c"))
+    assert rows["c"].verdict == "proven", (rows["c"].verdict, rows["c"].note)
+    assert rows["c[float]"].verdict == "falsified", rows
+    assert rows["c[float]"].meta.get("mathema.reproduced_in") == "a child process"
+
+
+@pytest.mark.parametrize("route", ["derive", "best"])
+def test_a_sweep_over_an_unexamined_function_keeps_its_computation_line(route):
+    rows = _rows(unread_cancel, claim("for x in {1, 2}, f(x) == x", name="c",
+                                      route=route))
+    assert rows["c"].verdict != "proven", (rows["c"].verdict, rows["c"].note)
+    assert rows["c[float]"].verdict == "falsified", rows
+
+
+@pytest.mark.parametrize("text", [
+    "for x in {1}, f(x) != f(x + 1)",
+    "for x in {1}, f(x) < f(x + 1)",
+], ids=["not equal", "less"])
+def test_an_overflow_where_the_exact_reading_holds_shows_both_lines(text):
+    rows = _rows(huge_lit, claim(text, name="c"))
+    assert rows["c"].verdict == "proven", (rows["c"].verdict, rows["c"].note)
+    assert rows["c"].route == "derive:brute_force", rows["c"].route
+    assert rows["c[float]"].verdict == "falsified", rows
+    assert rows["c[float]"].meta.get("mathema.reproduced_in") == "a child process"
+
+
+def test_a_nan_where_the_exact_reading_holds_shows_both_lines():
+    rows = _rows(big_nan, claim("for x in {1.5}, f(x) == 0", name="c"))
+    assert rows["c"].verdict == "proven", (rows["c"].verdict, rows["c"].note)
+    assert rows["c[float]"].verdict == "falsified", rows
+
+
+@pytest.mark.parametrize("text", [
+    "for x in {1}, f(x) != f(x + 1)",
+    "for x in {1}, f(x) < f(x + 1)",
+], ids=["not equal", "less"])
+def test_an_overflow_with_no_exact_reading_falsifies_only_once_reproduced(text):
+    rows = _rows(huge, claim(text, name="c"))
+    assert rows["c"].verdict == "falsified", (rows["c"].verdict, rows["c"].note)
+    assert rows["c"].meta.get("mathema.reproduced_in") == "a child process", \
+        rows["c"].meta
+
+
+def test_a_declared_tolerance_on_a_strict_ordering_is_read_as_epsilon():
+    rows = _rows(half_more, claim("for x in {1, 2}, f(x) < x", name="c",
+                                  tolerance=1.0))
+    row = rows["c"]
+    assert row.verdict == "proven", (row.verdict, row.note)
+    assert row.route == "derive:brute_force:within_float64", row.route
+    used = row.meta["mathema.sweep_precision"]["tolerance"]
+    assert (used["source"], used["value"]) == ("declared", 1.0), used
+    assert "no more than float64's precision" not in (row.note or ""), row.note
+
+
+@pytest.mark.parametrize("tolerance", [float("inf"), float("nan"), -1.0])
+def test_a_tolerance_that_is_not_finite_and_non_negative_is_refused(tolerance):
+    with pytest.raises(InvalidConjecture, match="tolerance"):
+        claim("for x in {1, 2}, f(x) ~= x / 10", tolerance=tolerance)
+
+
+def test_a_child_run_giving_other_values_reproduces_nothing(monkeypatch):
+    from mathema import _contained
+
+    def other_values(*_a, **_k):
+        return {"verdict": False, "gap": 2.0, "sides": ["-1.0", "1.0"]}
+    monkeypatch.setattr(_contained, "reproduce_gap", other_values)
+    rows = _rows(cancel, claim("for x in {1, 3}, f(x) == x", name="c"))
+    assert "c[float]" not in rows, rows
+    assert rows["c"].verdict == "unknown", (rows["c"].verdict, rows["c"].note)
+    assert "did not reproduce" in (rows["c"].note or ""), rows["c"].note
+
+
+def test_a_ground_note_names_its_call():
+    rows = _rows(cancel, claim("f(1) == 1", name="c"))
+    note = rows["c[float]"].note or ""
+    assert "at ," not in note, note
+    assert "x = 1" in note, note
+    landed = _rows(tenth, claim("f(2) == 0.2", name="g"))["g"]
+    assert landed.verdict == "proven", (landed.verdict, landed.note)
+    assert "tenth()" not in (landed.note or ""), landed.note
+    assert "tenth(2)" in (landed.note or ""), landed.note
+
+
+def test_a_premise_proven_within_float64_caps_a_chain_and_a_ground_claim():
+    rows = _rows(guarded_tenth,
+                 claim("for x in {1, 2}, f(x) == x / 10", name="a"),
+                 claim("assuming a is proven, for x in {0}, f(x) == 0", name="b"),
+                 claim("assuming b is proven, for x in {0}, f(x) <= 0", name="c"),
+                 claim("assuming a is proven, f(0) == 0", name="g"))
+    assert (rows["a"].verdict, rows["a"].route) == (
+        "proven", "derive:brute_force:within_float64"), rows["a"].note
+    for name, rests_on in (("b", "a"), ("c", "b"), ("g", "a")):
+        row = rows[name]
+        assert row.verdict == "proven", (name, row.verdict, row.note)
+        assert row.route.endswith(":within_float64"), (name, row.route)
+        assert row.meta["mathema.capped_by"] == rests_on, (name, row.meta)
+
+
+def test_a_declared_tolerance_premise_caps_what_rests_on_it():
+    rows = _rows(offset,
+                 claim("for n in {1, 2}, f(n) == n", name="a", tolerance=1e-9),
+                 claim("assuming a is proven, for n in {0}, f(n) >= 0", name="b"))
+    assert (rows["a"].verdict, rows["a"].route) == (
+        "proven", "derive:brute_force:within_float64"), rows["a"].note
+    assert rows["b"].route.endswith(":within_float64"), rows["b"].route
+
+
+def test_the_record_line_states_the_points_and_the_largest_delta():
+    text = repr(mathema.check(offset, claims=[mathema.claim(
+        "for n in {0, 1, 2, 3}, f(n) == n", name="offsets", tolerance=1e-9)]))
+    assert re.search(r"proven +offsets: .*\(all 4 points in float64, "
+                     r"largest delta 5e-10\)", text), text
+
+
+@pytest.mark.parametrize("module", [
+    "test_within_float64_means_float64_precision_at_the_point",
+    "test_a_finite_sweep_proves_only_what_holds_exactly",
+])
+def test_the_drift_approx_falsification_was_reproduced_in_a_child(module):
+    import importlib
+    drift_global = importlib.import_module(module).drift_global
+    (p,) = check_conjectures(drift_global, [claim("for x in {1, 2}, f(x) ~= x")])
+    assert p.verdict == "falsified", (p.verdict, p.note)
+    assert p.meta.get("mathema.reproduced_in") == "a child process", p.meta
