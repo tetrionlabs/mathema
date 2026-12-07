@@ -977,7 +977,8 @@ def _tabled_object(name: str):
 def _layout_signature(layout: tuple) -> inspect.Signature:
     """The signature a layout in `_effect_table.SIGNATURES` writes."""
     P = inspect.Parameter
-    params, kind = [], P.POSITIONAL_OR_KEYWORD
+    params: list[inspect.Parameter] = []
+    kind = P.POSITIONAL_OR_KEYWORD
     for word in layout:
         if word == "/":
             params = [p.replace(kind=P.POSITIONAL_ONLY) for p in params]
