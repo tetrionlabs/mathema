@@ -1124,16 +1124,6 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
     unexamined = _examination_obstacle(fn)
     if unexamined is _STATEFUL:
         return None
-    if unexamined is _FLAGS:
-        # every point of the value sweep runs in a fresh copy of the
-        # decimal context (`_decimal_rounding.watched`), so the flags one
-        # point sets are gone before the next; a raise or a membership
-        # is read from calls made in the caller's own context
-        if cj.relation == "raises" or (
-                cj.relation in ("in", "not in")
-                and getattr(cj, "rhs_bound", None) is not None):
-            return None
-        unexamined = None
     # read at call time, not bound as a default, so the budget stays one
     # knob rather than a value frozen when this module was imported
     budget = BRUTE_FORCE_POINT_BUDGET if budget is None else budget
@@ -1386,9 +1376,6 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
 
 
 _STATEFUL = object()
-#: an examination whose only findings are writes that set decimal's
-#: context flags (`_examine.Effects.flag_writes`)
-_FLAGS = object()
 
 #: the relations a ground claim is evaluated for: a value relation the
 #: point evaluator decides
@@ -1648,21 +1635,17 @@ def _examination_obstacle(fn):
         and `_STATEFUL` when it finds a write, a hidden read or an
         order-sensitive reduction, where a call's result can depend on
         the calls before it and no point of the sweep stands alone.
-        `_FLAGS` when it finds nothing but writes that set decimal's
-        context flags: a call's result depends on those flags only
-        through a read of the context it is made in.
     """
     from ._examine import examine
     effects = examine(fn)
-    writes = [s for s in effects.writes if s not in effects.flag_writes]
-    if (writes or effects.hidden_reads or effects.order_sensitive
+    if (effects.writes or effects.hidden_reads or effects.order_sensitive
             or effects.unknown_writes):
         return _STATEFUL
     fixed = {text for _module, _name, text in effects.module_reads}
     for site in effects.unknowns:
         if site.text not in fixed:
             return str(site.text)
-    return _FLAGS if effects.writes else None
+    return None
 
 
 def _point_cost(trial: list, run) -> float:

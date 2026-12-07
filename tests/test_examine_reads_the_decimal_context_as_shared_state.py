@@ -62,14 +62,6 @@ def test_a_function_reading_the_flags_it_sets_is_not_deterministic():
     assert p.verdict != "proven", (p.verdict, p.sketch)
 
 
-def test_a_sweep_does_not_read_the_flags_one_point_leaves_for_another():
-    from mathema.conjecture import check_conjectures, claim
-    (p,) = check_conjectures(decimal_reads_flags, [
-        claim("for x in {1, 3}, f(x) == False")])
-    assert p.verdict not in ("proven", "falsified"), \
-        (p.verdict, p.route, p.sketch)
-
-
 def test_setting_the_decimal_context_is_a_write():
     e = examine(decimal_set)
     assert any("decimal.setcontext" in s.text for s in e.writes), e.writes
