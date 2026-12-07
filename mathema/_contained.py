@@ -755,36 +755,43 @@ def _gap_seen(run, fn, sent: dict) -> dict:
             "identity": object_identity(fn)}
 
 
-def object_identity(obj, depth: int = 3) -> "list | None":
+def object_identity(obj, depth: int = 4) -> "list | None":
     """Intent:
-        What a function is, as both processes write it alike: its code's
-        file, first line and a hash of its bytecode, and what each cell
-        of its closure holds (a function by its own identity, anything
-        else by its repr with memory addresses taken out). None for an
-        object with no code of its own.
+        What a function is, as both processes write it alike, by its code
+        alone: the file, first line and a hash of the bytecode of its
+        code, and the same for each function its code reaches, through
+        the cells of its closure, the code objects among its constants
+        and `__wrapped__`. What a closure holds that is not a function
+        (a set, a cache, a list) takes no part, since its text can change
+        from one process to the next. None for an object with no code.
     """
-    import hashlib
-    import re
     code = getattr(obj, "__code__", None)
     if code is None:
         return None
-    cells = []
+    reached = []
     for cell in getattr(obj, "__closure__", None) or ():
         try:
             held = cell.cell_contents
         except ValueError:
-            cells.append("<empty>")
             continue
         if depth > 0 and getattr(held, "__code__", None) is not None:
-            cells.append(object_identity(held, depth - 1))
-            continue
-        try:
-            text = repr(held)
-        except Exception:
-            text = type(held).__name__
-        cells.append(re.sub(r" at 0x[0-9a-fA-F]+", "", text))
+            reached.append(object_identity(held, depth - 1))
+    wrapped = getattr(obj, "__wrapped__", None)
+    if depth > 0 and getattr(wrapped, "__code__", None) is not None:
+        reached.append(object_identity(wrapped, depth - 1))
+    return [*_code_identity(code, depth), reached]
+
+
+def _code_identity(code, depth: int) -> list:
+    """A code object's file, first line and bytecode hash, with those of
+    the code objects among its constants (nested functions, lambdas,
+    comprehensions)."""
+    import hashlib
+    import types
+    nested = ([_code_identity(c, depth - 1) for c in code.co_consts
+               if isinstance(c, types.CodeType)] if depth > 0 else [])
     return [code.co_filename, code.co_firstlineno,
-            hashlib.sha256(code.co_code).hexdigest(), cells]
+            hashlib.sha256(code.co_code).hexdigest(), nested]
 
 
 def side_text(value) -> str:

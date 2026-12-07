@@ -1034,8 +1034,11 @@ def _failure_reading(cj, evaluate, point: dict,
 
 def _holds_float(value) -> bool:
     """Whether a claim side is, or holds, a binary float: a float, a
-    complex, or a list, tuple or array with one inside; the sides whose
-    float64 equality rounding can make of distinct values."""
+    complex, or a list, tuple, set, frozenset, dict (by its keys and
+    values) or array with one inside, at any depth; the sides whose
+    float64 equality rounding can make of distinct values. An object
+    with an equality of its own is read by that equality, not looked
+    inside."""
     from .probing import plain_value
     try:
         value = plain_value(value)
@@ -1046,8 +1049,11 @@ def _holds_float(value) -> bool:
         if kind in ("f", "c"):
             return True
         value = value.tolist()
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, set, frozenset)):
         return any(_holds_float(v) for v in value)
+    if isinstance(value, dict):
+        return any(_holds_float(k) or _holds_float(v)
+                   for k, v in value.items())
     import numbers
     if isinstance(value, bool):
         return False
