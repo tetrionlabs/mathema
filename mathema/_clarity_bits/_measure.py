@@ -35,11 +35,12 @@ the enumerated regions leave so that the weights sum to 1.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from itertools import combinations
 
 from mathema._clarity_bits._types import (
     DRAWS, REMAINDER, ZERO, Answer, Evidence, Figure, Gate,
-    Group, Region, Rules,
+    Group, Question, Region, Rules,
 )
 
 WEIGHT_TOLERANCE = 1e-9
@@ -85,21 +86,26 @@ def draws_factor(n: int) -> float:
     return 1.0 / (n + 1)
 
 
-def declared_factor(size: int, r: float = 0.5) -> float:
-    """The likelihood an unchecked declaration gives the answer it names,
-    r / (1 - r) * (size - 1), against 1 on every other answer.
+def declared_factor(k: int, r: float = 0.5) -> float:
+    """The ratio of the likelihood an unchecked declaration gives every
+    answer it does not name to the one it names, (1 - r) / (r (k - 1)).
 
-    From a uniform prior over `size` answers it leaves posterior r on
-    the named answer and (1 - r) / (size - 1) on each other. With one
-    answer there is nothing to declare and the factor is 1.
+    From a uniform prior over k answers it leaves posterior r on the
+    named answer and (1 - r) / (k - 1) on each other. With one answer
+    there is nothing to declare and the factor is 1.
     """
-    if size < 1:
-        raise ValueError("a group has at least one answer")
+    if k < 1:
+        raise ValueError("a question has at least one answer")
     if not 0.0 < r < 1.0:
         raise ValueError("r lies strictly between 0 and 1")
-    if size == 1:
+    if k == 1:
         return 1.0
-    return r / (1.0 - r) * (size - 1)
+    return (1.0 - r) / (r * (k - 1))
+
+
+def _on_and_off(k: int, r: float) -> tuple[float, float]:
+    off = declared_factor(k, r)
+    return (1.0, off) if off <= 1.0 else (1.0 / off, 1.0)
 
 
 def holds_after_draws(n: int, prior_holds: float = 0.5) -> float:
@@ -169,13 +175,46 @@ def draws_likelihood(group: Group, holds: Iterable[Answer], n: int,
     return tuple(1.0 if i in on else fail for i in range(group.size))
 
 
-def declaration_likelihood(group: Group, declared: Answer,
-                           rules: Rules = Rules()) -> tuple[float, ...]:
-    """An unchecked declaration naming answer d: r / (1 - r) * (|A| - 1)
-    on d and 1 elsewhere, r = `rules.r_declared`."""
-    d = group.index(tuple(declared))
-    lift = declared_factor(group.size, rules.r_declared)
-    return tuple(lift if i == d else 1.0 for i in range(group.size))
+def declaration_likelihood(group: Group, declared: Answer | str,
+                           rules: Rules = Rules(),
+                           question: Question | None = None
+                           ) -> tuple[float, ...]:
+    """An unchecked declaration naming answer d of one question: 1 on
+    every tuple whose answer to that question is d, and
+    c = (1 - r) / (r (k - 1)) on every other tuple, with r =
+    `rules.r_declared` and k the number of that question's answers
+    occurring in the group's allowed tuples. When c > 1 (r < 1 / k) the
+    pair is rescaled to 1 / c on d and 1 elsewhere.
+
+    On a group of one question, `declared` is its answer tuple and the
+    question may be left out. In a joint group, `question` names the
+    question declared about and `declared` is that question's answer.
+
+    When the allowed tuples are spread evenly across the question's
+    answers (each occurs in |A| / k tuples), the question's marginal
+    posterior on d from the uniform prior is r. When they are not, d
+    has prior marginal m_d = (tuples holding d) / |A| and the posterior
+    marginal on d is m_d / (m_d + (1 - m_d) c), with c the factor off d:
+    above r when d occurs in more than its even share, below r when in
+    fewer. Every entry lies in [0, 1].
+    """
+    if question is None:
+        if len(group.question_ids) != 1:
+            raise ValueError(f"group {group.id!r} is joint: name the "
+                             f"question the declaration is about")
+        d = group.index(tuple(declared))
+        on, off = _on_and_off(group.size, rules.r_declared)
+        return tuple(on if i == d else off for i in range(group.size))
+    if question.id not in group.question_ids:
+        raise ValueError(f"question {question.id!r} is not in group "
+                         f"{group.id!r}")
+    at = group.question_ids.index(question.id)
+    present = {a[at] for a in group.allowed}
+    if declared not in present:
+        raise ValueError(f"{declared!r} is not an allowed answer of "
+                         f"question {question.id!r} in group {group.id!r}")
+    on, off = _on_and_off(len(present), rules.r_declared)
+    return tuple(on if a[at] == declared else off for a in group.allowed)
 
 
 def draws_indicator(group: Group, holds: Iterable[Answer]) -> tuple[float, ...]:
@@ -187,21 +226,30 @@ def draws_indicator(group: Group, holds: Iterable[Answer]) -> tuple[float, ...]:
 # Posterior
 
 
-def pool_draws(evidence: Iterable[Evidence]) -> tuple[Evidence, ...]:
-    """The evidence with all draws for one group, property and region
-    merged into one item whose n is the sum of theirs. Other items are
-    kept as they are, in order; a pooled item takes the place of the
-    first draw it absorbs."""
+def pool_draws(evidence: Iterable[Evidence],
+               per_region: bool = False) -> tuple[Evidence, ...]:
+    """The evidence with all draws for one group and property merged
+    into one item whose n is the sum of theirs.
+
+    For a whole-function group (`per_region` False) draws pool across
+    regions and the pooled item has region None; for a group posed once
+    per region they pool per region. Other items are kept as they are,
+    in order; a pooled item takes the place of the first draw it
+    absorbs."""
     out: list[Evidence] = []
     at: dict[tuple[str, str, str | None], int] = {}
     for item in evidence:
         if item.kind != DRAWS:
             out.append(item)
             continue
-        key = (item.group_id, item.property_id, item.region)
+        region = item.region if per_region else None
+        key = (item.group_id, item.property_id, region)
         if key not in at:
             at[key] = len(out)
-            out.append(item)
+            out.append(Evidence(
+                group_id=item.group_id, kind=DRAWS,
+                likelihood=item.likelihood, n=item.n, region=region,
+                source=item.source, property_id=item.property_id))
             continue
         first = out[at[key]]
         if first.likelihood != item.likelihood:
@@ -240,17 +288,19 @@ def likelihood_of(group: Group, item: Evidence,
 
 
 def posterior(group: Group, evidence: Iterable[Evidence],
-              rules: Rules = Rules()) -> tuple[float, ...]:
+              rules: Rules = Rules(),
+              per_region: bool = False) -> tuple[float, ...]:
     """P(a | E) over `group.allowed`: the uniform prior times the
     product of the likelihoods of the items about this group, with
-    draws pooled first, normalised to sum to 1.
+    draws pooled first (across regions, or per region when
+    `per_region`), normalised to sum to 1.
 
     Items about other groups are ignored. Raises ContradictoryEvidence
     when the product is zero on every answer.
     """
     weight = [1.0] * group.size
     mine = [e for e in evidence if e.group_id == group.id]
-    for item in pool_draws(mine):
+    for item in pool_draws(mine, per_region):
         for i, v in enumerate(likelihood_of(group, item, rules)):
             weight[i] *= v
     z = math.fsum(weight)
@@ -261,21 +311,23 @@ def posterior(group: Group, evidence: Iterable[Evidence],
 
 
 def open_bits(group: Group, evidence: Iterable[Evidence],
-              rules: Rules = Rules()) -> float:
+              rules: Rules = Rules(), per_region: bool = False) -> float:
     """open(G) = H(P(. | E)) in bits."""
-    return entropy_bits(posterior(group, evidence, rules))
+    return entropy_bits(posterior(group, evidence, rules, per_region))
 
 
 def settled_bits(group: Group, evidence: Iterable[Evidence],
-                 rules: Rules = Rules()) -> float:
+                 rules: Rules = Rules(), per_region: bool = False) -> float:
     """settled(G) = posed(G) - open(G), in bits."""
-    return posed_bits(group) - open_bits(group, evidence, rules)
+    return posed_bits(group) - open_bits(group, evidence, rules,
+                                         per_region)
 
 
 def group_figure(group: Group, evidence: Iterable[Evidence],
-                 rules: Rules = Rules()) -> Figure:
+                 rules: Rules = Rules(), per_region: bool = False) -> Figure:
     """Posed and open bits of one group under the evidence."""
-    return Figure(posed_bits(group), open_bits(group, evidence, rules))
+    return Figure(posed_bits(group),
+                  open_bits(group, evidence, rules, per_region))
 
 
 def total(figures: Iterable[Figure]) -> Figure:
@@ -336,7 +388,11 @@ def gate_figure(gate: Gate, parent: Group, evidence: Iterable[Evidence],
 def with_remainder(regions: Sequence[Region], weight_error: float = 0.0,
                    cause: str = "not enumerated") -> tuple[Region, ...]:
     """The regions with the remainder appended, its weight
-    1 - sum_r w_r, so that all weights sum to 1."""
+    1 - sum_r w_r, so that all weights sum to 1.
+
+    The regions given are those whose path returns; a region whose path
+    ends in a raise carries no weight here.
+    """
     if any(r.id == REMAINDER for r in regions):
         raise ValueError("the remainder is added once")
     rest = 1.0 - math.fsum(r.weight for r in regions)
@@ -376,5 +432,104 @@ def regional_figure(group: Group, regions: Sequence[Region],
     posterior from the evidence reaching it, weighted by w_r."""
     items = tuple(evidence)
     return region_rollup([
-        (r, group_figure(group, evidence_in_region(items, r.id), rules))
+        (r, group_figure(group, evidence_in_region(items, r.id), rules,
+                         per_region=True))
         for r in regions])
+
+
+# Shares of a group across aspects
+
+
+def shapley(players: Sequence[str],
+            value: Callable[[frozenset[str]], float]) -> dict[str, float]:
+    """The Shapley value of each player of the game `value`:
+
+        phi_i = sum over S not holding i of
+                |S|! (n - |S| - 1)! / n! * (v(S + i) - v(S))
+
+    The values sum to v(all players) - v(empty set).
+    """
+    n = len(players)
+    if len(set(players)) != n:
+        raise ValueError("players are distinct")
+    memo: dict[frozenset[str], float] = {}
+
+    def v(s: frozenset[str]) -> float:
+        if s not in memo:
+            memo[s] = value(s)
+        return memo[s]
+
+    out = {}
+    for p in players:
+        rest = [q for q in players if q != p]
+        phi = []
+        for size in range(n):
+            w = (math.factorial(size) * math.factorial(n - size - 1)
+                 / math.factorial(n))
+            for s in combinations(rest, size):
+                c = frozenset(s)
+                phi.append(w * (v(c | {p}) - v(c)))
+        out[p] = math.fsum(phi)
+    return out
+
+
+def _projection(group: Group, aspect_of: Mapping[str, str],
+                aspects: frozenset[str]) -> list[int]:
+    return [i for i, q in enumerate(group.question_ids)
+            if aspect_of[q] in aspects]
+
+
+def projected_posed(group: Group, aspect_of: Mapping[str, str],
+                    aspects: frozenset[str]) -> float:
+    """log2 of the number of distinct allowed tuples projected onto the
+    questions whose aspect is in `aspects`; 0 for no question."""
+    at = _projection(group, aspect_of, aspects)
+    return math.log2(len({tuple(a[i] for i in at) for a in group.allowed}))
+
+
+def projected_open(group: Group, aspect_of: Mapping[str, str],
+                   aspects: frozenset[str],
+                   post: Sequence[float]) -> float:
+    """The entropy of the posterior's marginal on the questions whose
+    aspect is in `aspects`; 0 for no question."""
+    at = _projection(group, aspect_of, aspects)
+    marginal: dict[tuple[str, ...], list[float]] = {}
+    for a, p in zip(group.allowed, post):
+        marginal.setdefault(tuple(a[i] for i in at), []).append(p)
+    return entropy_bits([min(1.0, math.fsum(ps))
+                         for ps in marginal.values()])
+
+
+def shapley_shares(group: Group, aspects_of_question: Mapping[str, str],
+                   posterior: Sequence[float] | None = None
+                   ) -> dict[str, Figure]:
+    """Each aspect's share of a group's posed and open bits, by Shapley
+    over the aspects the group's questions belong to, exact over every
+    subset of aspects.
+
+    For a set S of aspects, v_posed(S) is log2 of the number of distinct
+    allowed tuples projected onto the questions of aspects in S, and
+    v_open(S) the entropy of `posterior`'s marginal on that projection
+    (the uniform prior when `posterior` is None). Both games grow with
+    S, so every posed and open share is >= 0, and the shares sum to
+    posed(G) and to H(posterior). A settled share, posed share minus
+    open share, can be negative.
+
+    `aspects_of_question` maps each question id of the group to its
+    aspect.
+    """
+    missing = [q for q in group.question_ids
+               if q not in aspects_of_question]
+    if missing:
+        raise ValueError(f"no aspect for questions {missing}")
+    post = (tuple([1.0 / group.size] * group.size) if posterior is None
+            else tuple(posterior))
+    if len(post) != group.size:
+        raise ValueError("one posterior entry per allowed tuple")
+    players = list(dict.fromkeys(aspects_of_question[q]
+                                 for q in group.question_ids))
+    posed = shapley(players, lambda s: projected_posed(
+        group, aspects_of_question, s))
+    open_ = shapley(players, lambda s: projected_open(
+        group, aspects_of_question, s, post))
+    return {p: Figure(posed[p], open_[p]) for p in players}

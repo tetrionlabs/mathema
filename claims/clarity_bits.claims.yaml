@@ -27,9 +27,9 @@ mathema._clarity_bits._measure.entropy_bits:
 mathema._clarity_bits._measure.declared_factor:
   claims:
     - name: a_missing_r_is_refused
-      statement: 'missing(f, r) raises(ValueError)'
-    - name: a_declaration_leaves_posterior_r_on_the_named_answer
-      statement: 'for size in [2, 1000] subset Z, r in [0.01, 0.99], f(size, r) / (f(size, r) + size - 1) ~= r'
+      statement: 'assuming k >= 1, missing(f, r) raises(ValueError)'
+    - name: one_on_d_and_the_factor_elsewhere_leave_posterior_r
+      statement: 'for k in [2, 1000] subset Z, r in [0.01, 0.99], 1 / (1 + (k - 1) * f(k, r)) ~= r'
 claims.clarity_bits_support.settled_share_after_draws:
   claims:
     - name: one_draw_settles_eight_percent
