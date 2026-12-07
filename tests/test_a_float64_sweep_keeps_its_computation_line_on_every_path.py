@@ -431,3 +431,112 @@ def test_a_non_finite_computation_line_says_so():
     note = rows["c[float]"].note or ""
     assert "precision there (0)" not in note, note
     assert "an infinity or a NaN" in note, note
+
+
+def _heads(fn, claims):
+    text = repr(mathema.check(fn, claims=claims))
+    return {ln.split()[0]: ln.rstrip().split()[-1] for ln in text.splitlines()
+            if ln.startswith("  ") and not ln.startswith("    ")
+            and len(ln.split()) > 1}, text
+
+
+def test_a_split_carries_through_a_chain_to_its_root_cause():
+    claims = [claim("for x in {1}, f(x) == x", name="a"),
+              claim("assuming a is proven, for x in {2}, f(x) == x", name="b"),
+              claim("assuming b is proven, for x in {2}, f(x) == x", name="c"),
+              claim("assuming b holds, for x in {2}, f(x) == x", name="c2"),
+              claim("assuming c is proven, for x in {2}, f(x) == x", name="d"),
+              claim("assuming c is proven, f(2) == 2", name="g")]
+    rows = _rows(cancel, *claims)
+    for name in ("b", "c", "c2", "d", "g"):
+        assert rows[name].verdict == "proven", (name, rows[name].verdict)
+        line = rows[f"{name}[float]"]
+        assert line.verdict == "unknown", (name, line.verdict, line.note)
+        assert line.meta.get("mathema.rests_on_computation") == "a[float]", \
+            (name, line.meta)
+    heads, text = _heads(cancel, claims)
+    for name in ("b", "c", "c2", "d", "g"):
+        assert heads.get(name) == "unknown", (name, text)
+
+
+def test_a_probe_claim_on_a_split_premise_reads_unknown_on_its_own_row():
+    rows = _rows(cancel,
+                 claim("for x in {1}, f(x) == x", name="a"),
+                 claim("assuming a is proven, for x in [2, 2.5], f(x) >= 0",
+                       name="p", route="probe"))
+    assert rows["p"].verdict == "unknown", (rows["p"].verdict, rows["p"].note)
+    assert "a[float]" in (rows["p"].note or ""), rows["p"].note
+    assert "p[float]" not in rows, rows
+
+
+class Pair:
+    def __init__(self, v):
+        self.v = v
+
+    def __eq__(self, other):
+        return isinstance(other, Pair) and other.v == self.v
+
+    def __hash__(self):
+        return hash(self.v)
+
+
+def gives_none(x: int):
+    _spin()
+    return None
+
+
+def gives_tuple(x: int) -> tuple:
+    _spin()
+    return ("a", x)
+
+
+def gives_pair(x: int):
+    _spin()
+    return Pair(x)
+
+
+@pytest.mark.parametrize("fn, text", [
+    (gives_none, "for x in {1}, f(x) != None"),
+    (gives_tuple, 'for x in {1}, f(x) != ("a", x)'),
+    (gives_pair, "for x in {1}, f(x) != f(x)"),
+], ids=["None", "tuple", "custom equality"])
+def test_not_equal_on_sides_holding_no_float_falsifies_as_before(fn, text):
+    rows = _rows(fn, claim(text, name="c"))
+    assert rows["c"].verdict == "falsified", (rows["c"].verdict, rows["c"].note)
+
+
+def add_one(x: float) -> float:
+    _spin()
+    return x * K + 1.0
+
+
+def make_adder(c):
+    def inner(x: float) -> float:
+        _spin()
+        return x * K + c
+    return inner
+
+
+def test_a_child_running_another_object_under_the_name_reproduces_nothing(
+        monkeypatch):
+    import sys
+    module = sys.modules[__name__]
+    other = make_adder(1.0)
+    monkeypatch.setattr(module, "add_one", other)
+    rows = _rows(other, claim("for x in {1, 3}, f(x) == x", name="c"))
+    row = rows["c"]
+    assert row.verdict == "falsified", (row.verdict, row.note)
+    assert row.meta.get("mathema.reproduced_in") is None, row.meta
+    assert row.meta.get("mathema.not_reproduced") == (
+        "not re-run in a fresh process: its module now holds another object "
+        "under that name"), row.meta
+
+
+def test_an_uncorroborated_non_finite_computation_line_says_so():
+    def local_huge(x: float) -> float:
+        _spin()
+        return x * 1e308 * 10.0
+    rows = _rows(local_huge, claim("for x in {1}, f(x) < f(x + 1)", name="c"))
+    note = rows["c[float]"].note or ""
+    assert "an infinity or a NaN" in note and "uncorroborated" in note, note
+    assert not note.rstrip().endswith(";"), note
