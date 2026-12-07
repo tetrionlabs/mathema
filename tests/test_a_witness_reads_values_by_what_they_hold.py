@@ -20,7 +20,7 @@ Over a large finite set the points come first from the numbers the
 function's own tests compare the parameter with, then from the set's
 members up to the budget of points; a row whose budget ran out before
 the set did says so, and how many members were tried. A row whose calls
-ran and changed nothing says that, not that a line was not executed."""
+ran and changed nothing says that, not that no run reached a line."""
 import array
 import collections
 import datetime
