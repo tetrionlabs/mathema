@@ -269,7 +269,7 @@ _EMIT_METHODS = _tables.names(space="method", flag="emit")
 def _draws_shared_generator(obj) -> bool:
     """Whether `obj` is a method of the process-wide generator of
     `random` or of `numpy.random`'s legacy global state."""
-    owner = getattr(obj, "__self__", None)
+    owner = _static_value(obj, "__self__")
     if owner is None:
         return False
     stdlib = sys.modules.get("random")
@@ -361,6 +361,29 @@ def _own_hook(cls, name: str) -> bool:
         held, (types.WrapperDescriptorType, types.MethodDescriptorType))
 
 
+def _reads_run_code(obj) -> bool:
+    """Whether reading attributes of `obj` may run Python code of its
+    own: its type (a class's metaclass) hooks attribute lookup
+    (`_hooks_attributes`), or, for a class, its metaclass defines a
+    property or another descriptor that is not a plain function or a
+    descriptor implemented in C."""
+    meta = type(obj)
+    if _hooks_attributes(meta):
+        return True
+    if not isinstance(obj, type):
+        return False
+    for k in meta.__mro__:
+        if k in (type, object):
+            continue
+        for value in vars(k).values():
+            if isinstance(value, (types.FunctionType, staticmethod,
+                                  classmethod, *_C_DESCRIPTORS)):
+                continue
+            if hasattr(type(value), "__get__"):
+                return True
+    return False
+
+
 def _static_value(obj, name: str, default=None):
     """`_static_member` with `default` in place of `_ABSENT` and
     `_UNREAD`."""
@@ -396,9 +419,17 @@ def _static_member(obj, name: str):
     try:
         value = inspect.getattr_static(obj, name)
     except AttributeError:
+        if type(obj) is types.MethodType:
+            # a bound method answers for its function what it does not
+            # hold itself
+            return _static_member(obj.__func__, name)
         return _ABSENT
     is_class = isinstance(obj, type)
     owner = obj if is_class else type(obj)
+    if is_class and not any(vars(k).get(name, _ABSENT) is value
+                            for k in obj.__mro__):
+        # found on the metaclass: it binds to the class as an instance
+        is_class, owner = False, type(obj)
     if isinstance(value, staticmethod):
         return value.__func__
     if isinstance(value, classmethod):
@@ -699,9 +730,11 @@ def _dataclass_unread(cls) -> "str | None":
 def _project_class(cls) -> bool:
     """Whether a class is defined in project source, outside the
     standard library and the installed packages."""
-    module = sys.modules.get(getattr(cls, "__module__", "") or "")
-    path = getattr(module, "__file__", None)
-    if not path:
+    named = _static_value(cls, "__module__")
+    module = sys.modules.get(named) if isinstance(named, str) else None
+    path = _module_attribute(module, "__file__") if module is not None \
+        else None
+    if not isinstance(path, str) or not path:
         return False
     path = os.path.abspath(path)
     return not any(path.startswith(p + os.sep) for p in _INSTALLED)
@@ -727,9 +760,12 @@ def _qualified(obj) -> "str | None":
         stdlib = sys.modules.get("random")
         base = ("random" if stdlib is not None
                 and owner is getattr(stdlib, "_inst", None) else "numpy.random")
-        return f"{base}.{getattr(obj, '__name__', '')}"
-    module = getattr(obj, "__module__", None) or ""
-    name = getattr(obj, "__qualname__", None) or getattr(obj, "__name__", "")
+        return f"{base}.{_static_value(obj, '__name__', '')}"
+    module = _static_value(obj, "__module__") or ""
+    name = _static_value(obj, "__qualname__") or _static_value(
+        obj, "__name__", "")
+    if not isinstance(module, str) or not isinstance(name, str):
+        return None
     if module in ("posix", "nt"):
         module = "os"
     if module in ("posixpath", "ntpath", "genericpath"):
@@ -825,7 +861,10 @@ _WRAP_UNLESS_COPIED = ("numpy.array", "numpy.meshgrid", "pandas.array",
 
 def _param_position(obj, name: str) -> "int | None":
     """The position of a callable's parameter `name`, when it can be
-    passed by position, else None."""
+    passed by position, else None, also for a callable whose attribute
+    reads may run code (`_reads_run_code`)."""
+    if _reads_run_code(obj):
+        return None
     try:
         params = list(inspect.signature(obj).parameters.values())
     except (TypeError, ValueError):
@@ -839,7 +878,10 @@ def _param_position(obj, name: str) -> "int | None":
 
 
 def _first_parameter(obj) -> "str | None":
-    """The name of a callable's first parameter, or None."""
+    """The name of a callable's first parameter, or None, also for one
+    whose attribute reads may run code (`_reads_run_code`)."""
+    if _reads_run_code(obj):
+        return None
     try:
         params = list(inspect.signature(obj).parameters.values())
     except (TypeError, ValueError):
@@ -1514,7 +1556,8 @@ class _Examiner:
         except (TypeError, ValueError):
             pass
         for key, value in list(self.scope.items()):
-            if any(_own_hook(k, "__getattribute__")
+            if any(_own_hook(k, "__getattribute__") or (
+                    k is not object and "__class__" in vars(k))
                    for k in type(value).__mro__):
                 self.scope[key] = _Unreadable(key)
         self.module = self.scope.get("__name__", "")
@@ -3143,15 +3186,18 @@ class _Examiner:
 
     def _callee(self, obj, shown: str, node: ast.Call, owner=None,
                 written: "str | None" = None) -> None:
-        if type(obj) is _Unreadable:
+        exits = sys.modules.get("mathema._exits")
+        if type(obj) is _Unreadable or (
+                not (exits is not None and type(obj) is exits._ExitsAsRaise)
+                and _reads_run_code(obj)):
             self.effects.add(Site("unknown", f"{self.name} calls {shown}, "
                                   f"whose attribute lookup runs code "
                                   f"mathema does not run"))
             return
         inner = _static_value(obj, "__wrapped__")
         if not isinstance(obj, types.FunctionType) and isinstance(
-                inner, types.FunctionType) and getattr(
-                obj, "__code__", None) is None and \
+                inner, types.FunctionType) and _static_value(
+                obj, "__code__") is None and \
                 _project_source(inner) is not None:
             # a cache wrapper with no Python code of its own
             # (functools.cache, lru_cache): the function it calls runs
@@ -4143,6 +4189,16 @@ def _defaults(fn) -> dict:
             if p.default is not inspect.Parameter.empty}
 
 
+def _plain_literal(value) -> bool:
+    """Whether a default is a value of the language's own literal types
+    exactly (not a subclass), or a tuple of them: reading it runs no
+    code of the program's."""
+    if type(value) is tuple:
+        return all(_plain_literal(v) for v in value)
+    return type(value) in (int, float, complex, str, bytes, bool,
+                           type(None))
+
+
 def reachable_at_defaults(fn, effects: Effects, site: Site) -> bool:
     """Intent:
         Whether a site can happen in a call that leaves every defaulted
@@ -4160,7 +4216,10 @@ def reachable_at_defaults(fn, effects: Effects, site: Site) -> bool:
         except SyntaxError:
             continue
         names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-        if not names or not names <= set(defaults):
+        if not names or not names <= set(defaults) or not all(
+                _plain_literal(defaults[n]) for n in names):
+            # a default that is not a plain literal may run code of its
+            # own when the condition reads it
             continue
         try:
             value = bool(eval(compile(tree, "<guard>", "eval"),
