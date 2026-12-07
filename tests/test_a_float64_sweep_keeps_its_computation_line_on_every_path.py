@@ -625,3 +625,41 @@ def test_a_function_reads_as_itself_under_any_hash_seed(tmp_path):
         assert done.returncode == 0, done.stderr
         seen.append(json.loads(done.stdout.strip().splitlines()[-1]))
     assert seen[0] == seen[1], seen
+
+
+def as_chain(x: float):
+    import collections
+    _spin()
+    return collections.ChainMap({"v": x * K})
+
+
+def as_proxy(x: float):
+    import types
+    _spin()
+    return types.MappingProxyType({"v": x * K})
+
+
+def as_deque(x: float):
+    import collections
+    _spin()
+    return collections.deque([x * K])
+
+
+@pytest.mark.parametrize("fn", [as_chain, as_proxy, as_deque],
+                         ids=["ChainMap", "MappingProxyType", "deque"])
+def test_not_equal_on_any_collection_holding_a_float_is_never_a_float_equality(fn):
+    rows = _rows(fn, claim("for x in {1, 3}, f(x) != f(x + 1e-17)", name="c"))
+    assert rows["c"].verdict == "unknown", (rows["c"].verdict, rows["c"].note)
+
+
+def test_a_self_referencing_container_is_read_once():
+    from mathema._brute_force import _holds_float
+    looped = {"v": 1}
+    looped["me"] = looped
+    assert _holds_float(looped) is False
+    listed = ["a"]
+    listed.append(listed)
+    assert _holds_float(listed) is False
+    floats = [1.0]
+    floats.append(floats)
+    assert _holds_float(floats) is True
