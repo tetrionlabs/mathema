@@ -8,8 +8,8 @@ with zero miss stays proven on that route (`WITHIN_ZERO_MISS`). This table holds
 shapes with the verdict of every row each produced before those fixes
 (`UNCHANGED`, recorded from the tree the fixes were made on), and
 asserts each row has the same verdict now. The rows the fixes move, each
-from `proven` to `holds` or `unknown`, are listed apart in `MOVED` with
-the reason.
+from `proven` to `holds`, are listed apart in `MOVED` with the reason,
+and the one the float sweep rule moves to `unknown` in `MOVED_TO_UNKNOWN`.
 """
 from __future__ import annotations
 
@@ -335,6 +335,10 @@ MOVED = [
     (converted_root, "for x in [0, 1], f(x) >= 0", "missing[x]",
      "proven", "holds",
      "the body converts what the library call gives back, which is not read"),
+]
+
+#: the rows the float sweep rule moves, from `proven` to `unknown`
+MOVED_TO_UNKNOWN = [
     (tiny, "for n in {1, 2, 3}, f(n) == 1", "c",
      "proven", "unknown",
      "every point ran in float64 and exp(1e-16 n) misses 1, which a claim "
@@ -355,7 +359,15 @@ def test_every_row_of_a_true_claim_keeps_its_verdict(name, fn, law):
 
 @pytest.mark.parametrize("fn, law, row, before, now, why", MOVED,
                          ids=[f"{m[0].__name__}:{m[2]}" for m in MOVED])
-def test_a_moved_row_goes_from_proven_to_a_weaker_word(fn, law, row, before,
-                                                       now, why):
-    assert before == "proven" and now in ("holds", "unknown") and why
+def test_a_moved_row_goes_from_proven_to_holds_and_no_lower(fn, law, row, before,
+                                                           now, why):
+    assert (before, now) == ("proven", "holds") and why
+    assert rows_of(fn, law)[row] == now
+
+
+@pytest.mark.parametrize("fn, law, row, before, now, why", MOVED_TO_UNKNOWN,
+                         ids=[f"{m[0].__name__}:{m[2]}" for m in MOVED_TO_UNKNOWN])
+def test_a_row_the_float_sweep_rule_moves_goes_from_proven_to_unknown(
+        fn, law, row, before, now, why):
+    assert (before, now) == ("proven", "unknown") and why
     assert rows_of(fn, law)[row] == now
