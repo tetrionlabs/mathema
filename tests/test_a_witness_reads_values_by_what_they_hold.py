@@ -503,3 +503,12 @@ def test_a_function_that_is_not_run_still_says_its_line_was_not_executed():
     p = _row(change_the_directory, _STATE)
     assert p.verdict == "unknown", (p.verdict, p.sketch, p.note)
     assert "not executed" in (p.note or ""), p.note
+
+
+def test_a_negation_falsified_only_from_the_source_says_no_run_reached_it():
+    p = _row(rebinds_to_an_object_that_reads_itself, _STATE)
+    assert p.verdict == "unknown", (p.verdict, p.sketch, p.note)
+    assert p.note == (
+        "the source shows a line where rebinds_to_an_object_that_reads_itself "
+        "rebinds the module-level _held, but no run reached it: "
+        "`for x in [0, 1], not is_state_safe(f)` is not proven"), p.note
