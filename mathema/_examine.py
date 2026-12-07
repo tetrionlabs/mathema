@@ -3165,9 +3165,9 @@ class _Examiner:
         for cls in classes or ():
             if not (isinstance(cls, type) and enum.Enum in _mro(cls)):
                 continue
+            stdlib = {v for v in vars(enum).values() if isinstance(v, type)}
             own = [k for k in (*_mro(cls), *_mro(type(cls)))
-                   if vars(k).get("__module__") != "enum"
-                   and k not in (object, type)]
+                   if k not in stdlib and k not in (object, type)]
             owner = next((k for k in _mro(cls) if node.attr in vars(k)), None)
             if any("__getattr__" in vars(k) or "__getattribute__" in vars(k)
                    for k in own):
