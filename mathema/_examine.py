@@ -406,19 +406,14 @@ def _reads_run_code(obj) -> bool:
     own: its type (a class's metaclass) hooks attribute lookup
     (`_hooks_attributes`), or, for a class, its metaclass defines a
     property or another descriptor that is not a plain function or a
-    descriptor implemented in C. The standard library's enum metaclass
-    is read: its hooks and its `__members__` property only read the
-    class's own table of members."""
-    import enum
+    descriptor implemented in C."""
     meta = type(obj)
-    stdlib_enum = type(enum.Enum)
-    if any(_own_hook(k, "__getattr__") or _own_hook(k, "__getattribute__")
-           for k in _mro(meta) if k is not stdlib_enum):
+    if _hooks_attributes(meta):
         return True
     if not isinstance(obj, type):
         return False
     for k in _mro(meta):
-        if k in (type, object, stdlib_enum):
+        if k in (type, object):
             continue
         for value in vars(k).values():
             if isinstance(value, (types.FunctionType, staticmethod,
@@ -464,19 +459,6 @@ def _static_member(obj, name: str):
             else _ABSENT
         # what neither the wrapper nor its function holds is unknown
         return _UNREAD if found is _ABSENT else found
-    realising = sys.modules.get("mathema.runtime_types")
-    if realising is not None and type(obj) is realising._Realising:
-        # core's wrapper that realises drawn arguments: its own namespace,
-        # then its class, then, as its `__getattr__` does, the function
-        own = object.__getattribute__(obj, "__dict__")
-        if name in own:
-            return own[name]
-        if any(name in vars(k) for k in _mro(realising._Realising)):
-            found = inspect.getattr_static(obj, name)
-            return types.MethodType(found, obj) if isinstance(
-                found, types.FunctionType) else found
-        return _static_member(own["_fn"], name) if "_fn" in own \
-            else _UNREAD
     if type(obj) is types.ModuleType or isinstance(obj, types.ModuleType):
         return _module_attribute(obj, name)
     if _hooks_attributes(type(obj)) or (
@@ -1162,41 +1144,11 @@ def _method_result(classes: tuple, method: str) -> "tuple | None":
     return tuple(dict.fromkeys(out))
 
 
-def _enum_attribute_classes(cls, attr: str) -> "tuple | None":
-    """The types `name` or `value` holds on a member of the enum `cls`,
-    read from the members the class holds: `str` for the name, the
-    type of each member's value for the value. None when `cls` is no
-    enum with members (one without can be subclassed, and its
-    subclasses' members are not known), or when a class of its own
-    defines the attribute in place of `enum.Enum`'s."""
-    import enum
-    if not (isinstance(cls, type) and issubclass(cls, enum.Enum)) or \
-            attr not in ("name", "value"):
-        return None
-    owner = next((k for k in _mro(cls) if attr in vars(k)), None)
-    members = vars(cls).get("_member_map_")
-    if owner is not enum.Enum or not isinstance(members, dict) or \
-            not members:
-        return None
-    if attr == "name":
-        return (str,)
-    held = [inspect.getattr_static(m, "_value_", _ABSENT)
-            for m in members.values()]
-    if any(v is _ABSENT for v in held):
-        return None
-    return tuple(dict.fromkeys(type(v) for v in held))
-
-
 def _attribute_classes(classes: tuple, attr: str) -> "tuple | None":
     """The types of attribute `attr` of an object of `classes`, where
-    `_effect_table.ATTRIBUTES` lists it, or for the name and value of an
-    enum member, its class's members (`_enum_attribute_classes`)."""
-    out: list = []
+    `_effect_table.ATTRIBUTES` lists it."""
+    out = []
     for cls in classes:
-        member = _enum_attribute_classes(cls, attr)
-        if member is not None:
-            out.extend(member)
-            continue
         found = None
         for base in _mro(cls):
             named = _tables.ATTRIBUTES.get(_type_key(base), {}).get(attr)
