@@ -537,10 +537,9 @@ class _Precision:
                     f"{_epsilon_text(offer)}{default}")
             elif why == STRICT_ROUNDING and gap == 0 and bound == 0:
                 clauses.append(
-                    f"at {where} the two sides are equal in float64 (an "  # :draft
-                    f"infinity or a NaN) and the value has no exact "
-                    f"reading, so the float64 run may have made distinct "
-                    f"values one")
+                    f"at {where} the two sides are equal in float64 and "  # :draft
+                    f"the value has no exact reading, so the float64 run "
+                    f"may have made distinct values one")
             elif why == STRICT_ROUNDING:
                 clauses.append(
                     f"at {where} the float64 sides fail the strict relation "  # :draft
