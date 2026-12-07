@@ -13025,13 +13025,19 @@ def replace_proof(proof, status: str, sketch: str):
                        quantifier=proof.quantifier, meta=dict(proof.meta))
 
 
-def _float_allowance_used(meta) -> bool:
+def _float_allowance_used(meta, cj=None) -> bool:
     """Intent:
         Whether some point of a sweep run in float64 met the claim's
-        relation only within the float allowance: a nonzero largest
-        delta in its `mathema.sweep_precision` record. A sweep that met
-        the relation with zero miss at every point used none.
+        relation only within mathema's float allowance: a nonzero
+        largest delta in its `mathema.sweep_precision` record, for a
+        claim that declares no tolerance. A sweep that met the relation
+        with zero miss at every point used none, and a miss inside a
+        tolerance the claim declares (`~=`, `+- ε`) is what the claim
+        states.
     """
+    if cj is not None and (getattr(cj, "tolerance", None) is not None
+                           or getattr(cj, "relation", None) == "~="):
+        return False
     found = (meta or {}).get("mathema.sweep_precision") or {}
     return bool(found.get("largest_delta"))
 
@@ -15926,7 +15932,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             if mechanism.endswith(":within_float64"):
                 note = (f"{note}; {proof.sketch}".lstrip("; ")
                         + (_tolerant_form_offer(cj)
-                           if _float_allowance_used(proof.meta) else ""))
+                           if _float_allowance_used(proof.meta, cj) else ""))
         else:
             route = ("derive:extensive"
                     if mechanism is not None and mechanism not in ("domain_split", "smt")
@@ -15942,7 +15948,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         # miss is proven of the float64 computation, within float64
         proven = Probe(cj.name, statement,
                        "holds" if route.endswith(":within_float64")
-                       and _float_allowance_used(proof.meta) else "proven",
+                       and _float_allowance_used(proof.meta, cj) else "proven",
                        sketch=proof.sketch, note=note,
                        condition=proof.quantifier, route=route,
                        meta=meta)
@@ -16006,7 +16012,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                 mechanism = swept.meta.get("mathema.derive_route",
                                            "brute_force")
                 capped = mechanism.endswith(":within_float64")
-                missed = capped and _float_allowance_used(swept.meta)
+                missed = capped and _float_allowance_used(swept.meta, cj)
                 proven = Probe(cj.name, statement,
                                "holds" if missed else "proven",
                                sketch=swept.sketch,
@@ -16470,7 +16476,7 @@ def _ground_probe(ctx: "_ClaimContext", proof, route: str) -> "Probe":
                      meta=meta)
     mechanism = proof.meta.get("mathema.derive_route", "brute_force")
     within = (mechanism.endswith(":within_float64")
-              and _float_allowance_used(proof.meta))
+              and _float_allowance_used(proof.meta, cj))
     # a call run in float64 with no exact value, met only within the
     # float allowance, is the computation's result: the row holds
     verdict = ("proven" if proof.status == "proven" and route != "probe"
