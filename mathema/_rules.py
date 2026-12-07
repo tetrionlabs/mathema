@@ -83,6 +83,25 @@ value  what it changed
        any of its parts holds, and a clause whose outermost operator is
        not a comparison is not read as a relation (`k == 2 or k == 1`
        is not `k == (2 or k == 1)`)
+2      examine reads a method by the receiver's known type, so a
+       method on an object of unknown type from outside the call is
+       unknown; reads library calls by their definitions in one table,
+       a numpy function with none as unknown; reads a body import only
+       through a loaded module on its list of import-pure modules, any
+       other as unknown; reads attributes statically, a property,
+       descriptor or attribute hook as unknown, and annotation text
+       without evaluating it; reads a construction
+       by its `__init__` only when no metaclass `__call__`, `__new__`,
+       `__del__`, `__setattr__`, `__getattr__` or storing descriptor
+       runs, and a copy that may run code as unknown; reads `copy` and
+       `out` by position, data by keyword, and arguments handed
+       through `*` or `**` to numpy or pandas as unknown; reads a
+       nested function's defaults, annotations and decorators in the
+       enclosing scope, and a late-bound or generator local result and
+       an untracked `next` as unknown; reads text that may reach sympy
+       as unknown, "now" given to a date type as a clock read, and
+       Decimal arithmetic or comparison with a float as a write to the
+       context flags; examines the callables a call is given
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could

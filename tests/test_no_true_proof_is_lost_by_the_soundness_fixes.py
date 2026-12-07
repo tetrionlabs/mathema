@@ -25,6 +25,7 @@ derive reads the rest of the claim. `for x in {1}, f(nan, 0.5) == 1`
 and `for x in {1}, f(None, 0.5) == 1`: the call is run at that point
 with the value passed as itself."""
 import importlib
+import importlib.util
 
 import pytest
 
@@ -54,15 +55,21 @@ _OVER_BUDGET = ("the comparison's budget of 1000000 values was reached "
 _POINTS_BUDGET = ("the budget of 24 points was reached before the search "
                   "was done, and 24 of the 5000 members of the claim's set "
                   "were tried")
-_READS_ITSELF = ("could not be compared before and after the call (an "
-                 "object has a class that defines how its attributes are "
-                 "read)")
+_NUMPY_2_2 = importlib.util.find_spec("numpy") is not None and \
+    importlib.import_module("numpy").__version__.startswith("2.2.")
+_READS_ITSELF = ("the source shows a line where "
+                 "rebinds_to_an_object_that_reads_itself rebinds the "
+                 "module-level _held, but no run reached it: "
+                 f"`{_ST}` is not proven")
 _FILE = ("a file is opened for writing; whether it is changed is not decided "
          "without running, and file writers are not run")
 _LOCAL_REASON = ("f cannot be run contained (it is defined inside another "
                  "function")
-_UNWATCHED = ("the positive claim is falsified only from the source, and "
-              "that line was not executed, so its negation is not proven")
+def _unwatched(site: str) -> str:
+    """The reason a negation falsified only from the source gives, at a
+    line where `site` that no run reached."""
+    return (f"the source shows a line where {site}, but no run reached it: "
+            f"`{_ST}` is not proven")
 
 
 def one_unless_y_is_a_number(x, y=0.0):
@@ -526,15 +533,25 @@ EXCEPTIONS = [
     # process state no witness watches, and a write beside something
     # the examination cannot read: the function is not run
     (_STATE, "change_dir",
-     "for x in [0, 1], not is_state_safe(f)", "proven", _UNWATCHED),
+     "for x in [0, 1], not is_state_safe(f)", "proven",
+     _unwatched("change_dir calls os.chdir, which changes the environment "
+                "or the working folder")),
     (_STATE, "extend_path",
-     "for x in [0, 1], not is_state_safe(f)", "proven", _UNWATCHED),
+     "for x in [0, 1], not is_state_safe(f)", "proven",
+     _unwatched("extend_path changes sys.path "
+                "(sys.path.append(f'/nowhere/{x}'))")),
     (_STATE, "reseed",
-     "for x in [0, 1], not is_state_safe(f)", "proven", _UNWATCHED),
+     "for x in [0, 1], not is_state_safe(f)", "proven",
+     _unwatched("reseed calls random.seed, which changes process-wide "
+                "state")),
     (_STATE, "put_env",
-     "for x in [0, 1], not is_state_safe(f)", "proven", _UNWATCHED),
+     "for x in [0, 1], not is_state_safe(f)", "proven",
+     _unwatched("put_env calls os.putenv, which changes the environment "
+                "or the working folder")),
     (_SHOWN, "appends_after_an_exec",
-     "for x in [0, 1], not is_state_safe(f)", "proven", _UNWATCHED),
+     "for x in [0, 1], not is_state_safe(f)", "proven",
+     _unwatched("appends_after_an_exec changes the module-level _log "
+                "(_log.append(x))")),
     (_CHILD, "writes_then_never_returns",
      "for x in [0, 1], not is_state_safe(f)", "proven",
      "the run did not finish within its budget"),
@@ -543,7 +560,8 @@ EXCEPTIONS = [
     # a write at a member no guard names, past the budget of points
     (_HOLD, "writes_where_arithmetic_picks_a_member",
      f"for x in {_MEMBERS}, not is_state_safe(f)", "proven", _POINTS_BUDGET),
-    # an object whose class decides how its attributes are read
+    # a rebinding of a module-level name, read from the source: the
+    # negation is not proven while that line has not run
     (_HOLD, "rebinds_to_an_object_that_reads_itself", _ST, "proven",
      _READS_ITSELF),
     # state the comparison cannot read: a generator, an array of objects
@@ -555,8 +573,13 @@ EXCEPTIONS = [
     # subclass, compared by its `__dict__` alone
     (_NUMPY, "writes_into_an_array_subclass", _ST, "proven",
      "(an object keeps state the comparison cannot read)"),
+    # numpy 2.2 lists no reading of view's arguments, so the draw is the
+    # reason given there
     (_NUMPY, "returns_an_array_subclass_of_a_draw", _ND, "proven",
-     "(an object keeps state the comparison cannot read)"),
+     "the source shows a line where returns_an_array_subclass_of_a_draw "
+     "draws from the shared random generator (random.random), but no run "
+     f"reached it: `{_ND}` is not proven" if _NUMPY_2_2
+     else "(an object keeps state the comparison cannot read)"),
     # a module name no child can import
     (_NAMES, "appends_under_a_module_set_at_run_time", _ST, "proven",
      "a child process could not import the function's module "
