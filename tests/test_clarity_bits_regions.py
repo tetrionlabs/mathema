@@ -6,11 +6,12 @@ import pytest
 import sympy
 
 from mathema._clarity_bits._regions import (
-    FINITE_DOUBLES, MAX_ORDINAL, PathRegion, RegionRules, double_of_ordinal,
-    double_ordinal, doubles_between, draw, integers_between, locate,
-    partition, refused_of, regions_of,
+    FINITE_DOUBLES, MAX_ORDINAL, NoneCase, PathRegion, RegionRules,
+    double_of_ordinal, double_ordinal, doubles_between, draw,
+    integers_between, locate, magnitude_band_share, partition, refused_of,
+    regions_of,
 )
-from mathema._clarity_bits._types import REMAINDER, Rules
+from mathema._clarity_bits._types import REMAINDER, Region, Rules
 
 CALLS: list = []
 
@@ -127,6 +128,36 @@ def bands_falling_through(x: float) -> float:
 
 def stepped_count(n: int) -> int:
     if n >= 10:
+        return 1
+    return 0
+
+
+def is_zero(n: int) -> int:
+    if n == 0:
+        return 1
+    return 0
+
+
+def is_one(n: int) -> int:
+    if n == 1:
+        return 1
+    return 0
+
+
+def is_two(n: int) -> int:
+    if n == 2:
+        return 1
+    return 0
+
+
+def is_five(n: int) -> int:
+    if n == 5:
+        return 1
+    return 0
+
+
+def is_int64_min(n: int) -> int:
+    if n == -9223372036854775808:
         return 1
     return 0
 
@@ -258,7 +289,8 @@ CASES = [
     (divides, None), (divides, {"x": (-1, 1), "y": (-1, 1)}),
     (counts_down, None), (literal_tenth, None), (bands, None),
     (bands, {"x": (-10, 10)}), (stepped_count, None),
-    (optional_scale, None), (labelled, None), (sum_above, None),
+    (optional_scale, None), (labelled, None), (is_five, None),
+    (is_int64_min, None), (sum_above, None),
     (sum_above, {"x": (0, 1), "y": (0, 1)}), (fractional_part_inverse, None),
 ]
 
@@ -385,17 +417,62 @@ def test_exact_cells_stay_exact_beside_an_estimated_relation():
 # Integers, Optional, text
 
 
-def test_an_integer_takes_the_measure_the_rules_name():
-    as_doubles = _by_id(regions_of(stepped_count))
-    assert as_doubles["path1"].weight == pytest.approx(
-        doubles_between(10, math.inf) / FINITE_DOUBLES, rel=1e-15)
+def test_an_integer_with_no_stated_range_is_even_across_magnitudes():
+    by_bands = _by_id(regions_of(stepped_count))
+    expected = (sympy.Rational(6, 8) + 59) / 127
+    assert by_bands["path1"].weight == float(expected)
+    assert by_bands["path2"].weight == float(1 - expected)
+
+
+@pytest.mark.parametrize("fn,share", [(is_zero, sympy.Rational(1, 127)),
+                                      (is_one, sympy.Rational(1, 127)),
+                                      (is_two, sympy.Rational(1, 254)),
+                                      (is_five, sympy.Rational(1, 508))])
+def test_an_integer_value_weighs_its_share_of_its_magnitude_band(fn, share):
+    regions = _by_id(regions_of(fn))
+    assert regions["path1"].weight == float(share)
+    assert regions["path2"].weight == float(1 - share)
+
+
+def test_magnitude_bands_are_one_zero_and_63_bands_each_side():
+    assert magnitude_band_share(-sympy.oo, sympy.oo) == 1
+    assert magnitude_band_share(0, 0) == sympy.Rational(1, 127)
+    assert magnitude_band_share(1, 1) == sympy.Rational(1, 127)
+    assert magnitude_band_share(-1, -1) == sympy.Rational(1, 127)
+    assert magnitude_band_share(2, 3) == sympy.Rational(1, 127)
+    assert magnitude_band_share(5, 5) == sympy.Rational(1, 508)
+    assert magnitude_band_share(1, sympy.oo) == sympy.Rational(63, 127)
+    assert magnitude_band_share(0.5, 1.5) == sympy.Rational(1, 127)
+
+
+def test_the_largest_and_smallest_band_ends():
+    top = 2 ** 63 - 1
+    assert magnitude_band_share(2 ** 62, top) == sympy.Rational(1, 127)
+    assert magnitude_band_share(top, top) == sympy.Rational(1, 127 * 2 ** 62)
+    assert magnitude_band_share(-top, -(2 ** 62)) == sympy.Rational(1, 127)
+    assert magnitude_band_share(-top, -top) == sympy.Rational(
+        1, 127 * 2 ** 62)
+
+
+def test_minus_two_to_the_63_lies_outside_every_band():
+    low = -(2 ** 63)
+    assert magnitude_band_share(low, low) == 0
+    assert magnitude_band_share(-sympy.oo, -(2 ** 62)) \
+        == sympy.Rational(1, 127)
+    regions = regions_of(is_int64_min)
+    assert _by_id(regions)["path1"].weight == 0.0
+    assert locate(regions, {"n": low}).id == "path1"
+    points = draw(is_int64_min, None, 2000, 23, Rules())
+    assert all(p["n"] != low for p in points)
+
+
+def test_a_stated_bounded_integer_range_counts_integers():
+    on_domain = _by_id(regions_of(stepped_count, {"n": (0, 99)}))
+    assert on_domain["path1"].weight == 0.9
     as_ints = _by_id(regions_of(stepped_count, None,
                                 RegionRules(integer_measure="int64_count")))
     assert as_ints["path1"].weight == pytest.approx(
         (2 ** 63 - 10) / 2 ** 64, rel=1e-15)
-    on_domain = _by_id(regions_of(stepped_count, {"n": (0, 99)},
-                                  RegionRules(integer_measure="int64_count")))
-    assert on_domain["path1"].weight == pytest.approx(0.9, rel=1e-15)
 
 
 def test_rules_read_the_integer_measure_from_a_plain_rules_record():
@@ -403,19 +480,42 @@ def test_rules_read_the_integer_measure_from_a_plain_rules_record():
                               Rules(integer_measure="int64_count")))
     assert plain["path1"].weight == pytest.approx((2 ** 63 - 10) / 2 ** 64,
                                                   rel=1e-15)
+    default = _by_id(regions_of(stepped_count, None, Rules()))
+    assert default["path1"].weight == float(
+        (sympy.Rational(6, 8) + 59) / 127)
     with pytest.raises(ValueError):
         regions_of(stepped_count, None, Rules(integer_measure="bogus"))
+    with pytest.raises(ValueError):
+        RegionRules(integer_measure="float64_count")
 
 
-def test_the_none_case_of_an_optional_goes_to_the_remainder():
-    regions = regions_of(optional_scale)
-    rem = _remainder(regions)
-    assert rem.weight == 0.5
-    assert "None case of x" in rem.cause
-    assert locate(regions, {"x": None}) is rem
-    one = _remainder(regions_of(optional_scale, None,
-                                Rules(non_numeric_share="one_value")))
-    assert one.weight == pytest.approx(1 / (FINITE_DOUBLES + 1), rel=1e-12)
+def test_integers_are_drawn_from_the_magnitude_bands():
+    n = 6000
+    points = draw(stepped_count, None, n, 29, Rules())
+    values = [p["n"] for p in points]
+    assert all(isinstance(v, int) for v in values)
+    assert all(-(2 ** 63) < v < 2 ** 63 for v in values)
+    se = math.sqrt((1 / 127) * (126 / 127) / n)
+    for lo, hi in ((0, 0), (1, 1), (2, 3), (1024, 2047),
+                   (2 ** 62, 2 ** 63 - 1), (-(2 ** 63 - 1), -(2 ** 62))):
+        landed = sum(1 for v in values if lo <= v <= hi) / n
+        assert abs(landed - 1 / 127) < 5 * se, (lo, hi)
+    positive = sum(1 for v in values if v > 0) / n
+    assert abs(positive - 63 / 127) < 5 * math.sqrt(0.25 / n)
+
+
+def test_the_none_case_of_an_optional_is_reported_apart():
+    p = partition(optional_scale)
+    assert p.none_cases == (NoneCase("x"),)
+    assert _remainder(p.regions).weight == 0.0
+    assert "None" not in _remainder(p.regions).cause
+    assert _by_id(p.regions)["path1"].weight == pytest.approx(
+        doubles_between(1, math.inf, lo_open=True) / FINITE_DOUBLES,
+        rel=1e-15)
+    marker = locate(p.regions, {"x": None})
+    assert marker == NoneCase("x")
+    assert not isinstance(marker, Region)
+    assert partition(step).none_cases == ()
 
 
 def test_a_text_parameter_carries_no_measure():
@@ -531,10 +631,9 @@ def test_draws_come_from_the_measure_of_the_weights(fn, domain):
         assert abs(landed / n - r.weight) < 5 * se
 
 
-def test_an_optional_is_drawn_as_none_with_its_share():
-    points = draw(optional_scale, None, 2000, 3, Rules())
-    nones = sum(1 for p in points if p["x"] is None)
-    assert abs(nones / 2000 - 0.5) < 5 * math.sqrt(0.25 / 2000)
+def test_an_optional_is_drawn_as_real_values_only():
+    points = draw(optional_scale, None, 500, 3, Rules())
+    assert all(isinstance(p["x"], float) for p in points)
 
 
 def test_integers_are_drawn_as_integers_under_the_int64_count():

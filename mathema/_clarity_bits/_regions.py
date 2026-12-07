@@ -15,26 +15,35 @@ negative) from `partiality_walk`.
 - A path that ends in a raise is refused input. It is reported apart,
   as a `Refused` with its share of the whole domain, and carries no
   region weight.
+- The None case of an Optional parameter is not a region either: it is
+  reported apart, as a `NoneCase` naming the parameter, and carries no
+  weight.
 - What the engine does not enumerate or decide (a loop, a condition it
   does not state, a call whose branches it does not follow, a raise walk
-  that stopped early, paths past the bound, the None case of an
-  Optional parameter) is one remainder region, with its causes.
+  that stopped early, paths past the bound) is one remainder region, with
+  its causes.
 
-The measure mu is a product over the numeric parameters. A parameter
-with a stated bounded interval takes length on it. Any other numeric
-parameter takes the counting measure on the finite float64 values, with
--0.0 and 0.0 one value, restricted to a stated half-bounded interval
-where there is one; under `integer_measure="int64_count"` an integer
-parameter takes the counting measure on the 64-bit integers instead
-(within a stated interval, bounded or not). The None case of an
-Optional parameter takes half that parameter's mass under
-`non_numeric_share="equal"`, and the mass of one more value under
-`"one_value"`. Text and collection parameters carry no measure: no
-enumerated guard mentions them.
+The measure mu is a product over the numeric parameters, on their real
+values (None excluded).
+
+- A real parameter with a stated bounded interval takes length on it.
+  Any other real parameter takes the counting measure on the finite
+  float64 values, with -0.0 and 0.0 one value, restricted to a stated
+  half-bounded interval where there is one.
+- An integer parameter with a stated bounded interval takes the
+  counting measure on the integers in it. With no bounded interval it
+  takes the magnitude bands (`integer_measure="magnitude_bands"`): 127
+  equally likely cells, zero and, for each sign, the band of k-bit
+  magnitudes [2**k, 2**(k+1)) for k = 0 to 62, uniform within a band;
+  -2**63 lies in no band and weighs nothing. Under
+  `integer_measure="int64_count"` it takes the counting measure on the
+  64-bit integers instead.
+- Text and collection parameters carry no measure: no enumerated guard
+  mentions them.
 
 The weight of a returning region r is mu(r) / mu(accepted), where the
-accepted inputs are those not refused, and the remainder takes the rest,
-so the returning regions and the remainder sum to 1.
+accepted inputs are the real values not refused, and the remainder takes
+the rest, so the returning regions and the remainder sum to 1.
 
 A share is exact when every relation in the guards involves one
 parameter and its solution set has finitely many ends. The line of each
@@ -199,6 +208,50 @@ def _integer_range(lo: Any, hi: Any, lo_open: bool,
     return max(first, INT64_MIN), min(last, INT64_MAX)
 
 
+MAGNITUDE_BANDS = 127
+"""The cells of the magnitude-band measure: zero, and 63 bands of each
+sign."""
+
+
+def _bands() -> list[tuple[int, int]]:
+    """The magnitude-band cells as (first, last) integer pairs: zero,
+    then for k = 0 to 62 the positive band [2**k, 2**(k+1) - 1] and its
+    negation."""
+    cells = [(0, 0)]
+    for k in range(63):
+        cells.append((2 ** k, 2 ** (k + 1) - 1))
+        cells.append((-(2 ** (k + 1) - 1), -(2 ** k)))
+    return cells
+
+
+_BAND_CELLS = _bands()
+
+
+def _band_overlaps(lo: Any, hi: Any, lo_open: bool,
+                   hi_open: bool) -> list[tuple[int, int, int]]:
+    """For each band the integers between lo and hi fall in: the first
+    and last such integer and the band's size."""
+    first, last = _integer_range(lo, hi, lo_open, hi_open)
+    out = []
+    for a, b in _BAND_CELLS:
+        f, g = max(first, a), min(last, b)
+        if f <= g:
+            out.append((f, g, b - a + 1))
+    return out
+
+
+def magnitude_band_share(lo: Any, hi: Any, lo_open: bool = False,
+                         hi_open: bool = False) -> sympy.Rational:
+    """The share of the magnitude-band measure on the integers between lo
+    and hi: each of the 127 cells weighs 1/127, spread evenly over its
+    integers."""
+    total = sum((sympy.Rational(g - f + 1, size)
+                 for f, g, size in _band_overlaps(lo, hi, lo_open,
+                                                  hi_open)),
+                sympy.Integer(0))
+    return total / MAGNITUDE_BANDS
+
+
 # Records
 
 
@@ -213,6 +266,7 @@ class RegionRules(Rules):
     shares are estimated instead.
     """
 
+    integer_measure: str = "magnitude_bands"
     max_paths: int = 64
     estimate_draws: int = 4000
     seed: int = 20261207
@@ -223,30 +277,26 @@ class RegionRules(Rules):
         if self.integer_measure not in INTEGER_MEASURES:
             raise ValueError(f"unknown integer measure "
                              f"{self.integer_measure!r}")
-        if self.non_numeric_share not in NON_NUMERIC_SHARES:
-            raise ValueError(f"unknown non-numeric share "
-                             f"{self.non_numeric_share!r}")
         if self.max_paths < 1 or self.estimate_draws < 1:
             raise ValueError("max_paths and estimate_draws are positive")
 
 
-INTEGER_MEASURES = ("float64_count", "int64_count")
-"""float64_count: an integer parameter is weighed and drawn as its real
-relaxation, over the finite doubles; int64_count: over the 64-bit
-integers."""
-
-NON_NUMERIC_SHARES = ("equal", "one_value")
-"""equal: the None case of an Optional parameter takes half its mass;
-one_value: None is one more value of the parameter's measure."""
+INTEGER_MEASURES = ("magnitude_bands", "int64_count")
+"""The measures on an integer parameter with no bounded interval:
+magnitude_bands, even across the 127 magnitude cells; int64_count,
+the counting measure on the 64-bit integers."""
 
 
 def region_rules(rules: Rules) -> RegionRules:
     """`rules` with the region parameters at their defaults where it
-    does not carry them."""
+    does not carry them. The integer measure "float64_count", the
+    default of a plain `Rules`, reads as "magnitude_bands"."""
     if isinstance(rules, RegionRules):
         return rules
-    return RegionRules(**{f.name: getattr(rules, f.name)
-                          for f in fields(Rules)})
+    values = {f.name: getattr(rules, f.name) for f in fields(Rules)}
+    if values["integer_measure"] == "float64_count":
+        values["integer_measure"] = "magnitude_bands"
+    return RegionRules(**values)
 
 
 @dataclass(frozen=True)
@@ -256,13 +306,18 @@ class PathRegion(Region):
     `guard` is a sympy condition over the numeric parameters, one real
     symbol per parameter name, true exactly on the inputs of the region.
     `value` is the returned expression where the engine lifted it.
-    `holds_none` says whether inputs with None in an Optional parameter
-    fall here (only the remainder holds them).
     """
 
     guard: Any = sympy.true
     value: Any = None
-    holds_none: bool = False
+
+
+@dataclass(frozen=True)
+class NoneCase:
+    """The inputs with None in the Optional parameter `parameter`. They
+    are not a region and carry no weight."""
+
+    parameter: str
 
 
 @dataclass(frozen=True)
@@ -287,9 +342,10 @@ class Axis:
     """The measure on one numeric parameter.
 
     `form` is "length" (uniform on a bounded interval), "doubles"
-    (counting measure on the finite doubles) or "integers" (counting
-    measure on the 64-bit integers), each within [lo, hi]. `none_share`
-    is the probability of None for an Optional parameter, else 0.
+    (counting measure on the finite doubles), "integers" (counting
+    measure on the 64-bit integers) or "bands" (the magnitude bands),
+    each within [lo, hi]. `optional` says whether the parameter also
+    takes None, which lies outside this measure.
     """
 
     name: str
@@ -299,7 +355,7 @@ class Axis:
     lo_open: bool = False
     hi_open: bool = False
     integer: bool = False
-    none_share: Any = sympy.Integer(0)
+    optional: bool = False
 
     def _clip(self, a: Any, b: Any, a_open: bool,
               b_open: bool) -> tuple[Any, bool, Any, bool]:
@@ -325,6 +381,8 @@ class Axis:
             return sympy.Max(hi - lo, 0)
         if self.form == "integers":
             return sympy.Integer(integers_between(lo, hi, lo_open, hi_open))
+        if self.form == "bands":
+            return magnitude_band_share(lo, hi, lo_open, hi_open)
         return sympy.Integer(doubles_between(lo, hi, lo_open, hi_open))
 
     def point_mass(self, p: Any) -> Any:
@@ -347,12 +405,22 @@ class Axis:
         if self.form == "integers":
             first, last = _integer_range(lo, hi, lo_open, hi_open)
             return rng.randint(first, last)
+        if self.form == "bands":
+            cells = _band_overlaps(lo, hi, lo_open, hi_open)
+            weights = [Fraction(g - f + 1, size) for f, g, size in cells]
+            pick = Fraction(rng.getrandbits(64), 2 ** 64) * sum(weights)
+            for (f, g, _), w in zip(cells, weights):
+                if pick < w:
+                    return rng.randint(f, g)
+                pick -= w
+            f, g, _ = cells[-1]
+            return rng.randint(f, g)
         first = _ceil_ordinal(lo, lo_open)
         last = _floor_ordinal(hi, hi_open)
         return double_of_ordinal(rng.randint(first, last))
 
     def sample(self, rng: random.Random) -> float | int:
-        """One draw from this measure, the None case left out."""
+        """One draw from this measure."""
         return self.sample_in(rng, self.lo, self.hi, self.lo_open,
                               self.hi_open)
 
@@ -362,10 +430,11 @@ class Partition:
     """A function's input domain as the engine divides it.
 
     `regions` are the returning regions and the remainder, weights
-    summing to 1; `refused` the inputs on which a path raises; `axes`
-    the measure on each numeric parameter and `unmeasured` the
-    parameters with none (text, collections); `dropped` the number of
-    paths shown impossible.
+    summing to 1; `refused` the inputs on which a path raises;
+    `none_cases` the None case of each Optional parameter; `axes` the
+    measure on each numeric parameter and `unmeasured` the parameters
+    with none (text, collections); `dropped` the number of paths shown
+    impossible.
     """
 
     regions: tuple[Region, ...]
@@ -373,6 +442,7 @@ class Partition:
     axes: tuple[Axis, ...]
     unmeasured: tuple[str, ...] = ()
     dropped: int = 0
+    none_cases: tuple[NoneCase, ...] = ()
 
 
 # The measure on each parameter
@@ -441,23 +511,18 @@ def _axes(fn: Callable[..., Any], facts: Any,
         else:
             lo, hi, lo_open, hi_open = -sympy.oo, sympy.oo, False, False
         bounded = lo.is_finite and hi.is_finite
-        if integer and rules.integer_measure == "int64_count":
-            form = "integers"
+        if integer:
+            if bounded or rules.integer_measure == "int64_count":
+                form = "integers"
+            else:
+                form = "bands"
         elif bounded:
             form = "length"
             if not _truth(lo < hi):
                 raise ValueError(f"interval for {name!r} has no length")
         else:
             form = "doubles"
-        axis = Axis(name, form, lo, hi, lo_open, hi_open, integer)
-        if optional:
-            if rules.non_numeric_share == "equal":
-                none = sympy.Rational(1, 2)
-            else:
-                total = axis.total()
-                none = sympy.Integer(0) if form == "length" \
-                    else 1 / (total + 1)
-            axis = Axis(name, form, lo, hi, lo_open, hi_open, integer, none)
+        axis = Axis(name, form, lo, hi, lo_open, hi_open, integer, optional)
         if axis.total() == 0:
             raise ValueError(f"the interval for {name!r} holds no value "
                              f"of its measure")
@@ -974,10 +1039,15 @@ def _clamp(w: float) -> float:
     return min(1.0, max(0.0, w))
 
 
+def _none_cases(axes: Sequence[Axis]) -> tuple[NoneCase, ...]:
+    return tuple(NoneCase(a.name) for a in axes if a.optional)
+
+
 def _whole_remainder(cause: str, axes: tuple[Axis, ...],
                      others: tuple[str, ...]) -> Partition:
     return Partition((PathRegion(REMAINDER, 1.0, 0.0, cause, sympy.true,
-                                 None, True),), (), axes, others)
+                                 None),), (), axes, others, 0,
+                     _none_cases(axes))
 
 
 def _analyze(fn: Callable[..., Any]) -> Any:
@@ -1061,21 +1131,14 @@ def partition(fn: Callable[..., Any],
     impossible = [i for i in range(len(guards)) if not shares.possible[i]]
     dropped += sum(1 for i in impossible if i < nk + nc)
 
-    numeric = sympy.Integer(1)
-    for axis in axes:
-        numeric *= 1 - axis.none_share
-    optional = [a.name for a in axes if a.none_share != 0]
-    for name in optional:
-        causes.append(f"the None case of {name}")
+    none_cases = _none_cases(axes)
 
     def overall(i: int) -> Any:
-        m = shares.mass[i]
-        return numeric * m if not isinstance(m, float) \
-            else float(numeric) * m
+        return shares.mass[i]
 
     refused = tuple(
         Refused(g, e, _clamp(_number(overall(nk + nc + j))),
-                float(numeric) * shares.error[nk + nc + j], w)
+                shares.error[nk + nc + j], w)
         for j, (g, e, w) in enumerate(raise_pieces)
         if shares.possible[nk + nc + j])
     refused_mass = sum((overall(nk + nc + j)
@@ -1084,27 +1147,27 @@ def partition(fn: Callable[..., Any],
     if _number(accepted) <= 0.0:
         return Partition((PathRegion(REMAINDER, 1.0, 0.0,
                                      "every input is refused", sympy.false,
-                                     None, bool(optional)),),
-                         refused, axes, others, dropped)
+                                     None),),
+                         refused, axes, others, dropped, none_cases)
     regions: list[Region] = []
     for i, (rid, guard, value) in enumerate(kept):
         if not shares.possible[i]:
             continue
         w = _number(overall(i) / accepted)
-        err = float(numeric) * shares.error[i] / _number(accepted)
+        err = shares.error[i] / _number(accepted)
         regions.append(PathRegion(rid, _clamp(w), err, str(guard), guard,
-                                  value, False))
-    rest = (1 - numeric) + sum((overall(nk + j) for j in range(nc)),
-                               sympy.Integer(0))
-    rest_error = float(numeric) * math.sqrt(
+                                  value))
+    rest = sum((overall(nk + j) for j in range(nc)), sympy.Integer(0))
+    rest_error = math.sqrt(
         sum(shares.error[nk + j] ** 2 for j in range(nc)))
     rest_guard = sympy.Or(*[g for _, g, _ in cut])
     regions.append(PathRegion(
         REMAINDER, _clamp(_number(rest / accepted)),
         rest_error / _number(accepted),
         "; ".join(causes) if causes else "every path enumerated",
-        rest_guard, None, bool(optional)))
-    return Partition(tuple(regions), refused, axes, others, dropped)
+        rest_guard, None))
+    return Partition(tuple(regions), refused, axes, others, dropped,
+                     none_cases)
 
 
 def regions_of(fn: Callable[..., Any],
@@ -1129,8 +1192,9 @@ def draw(fn: Callable[..., Any], domain: Mapping[str, Any] | None,
          n: int, seed: int,
          rules: Rules = Rules()) -> tuple[dict[str, Any], ...]:
     """`n` seeded draws from mu, each a mapping from parameter name to
-    value. An Optional parameter is None with its None share. Parameters
-    with no measure (text, collections) are not in the draws."""
+    value, real values only: an Optional parameter is never None.
+    Parameters with no measure (text, collections) are not in the
+    draws."""
     if n < 0:
         raise ValueError("a number of draws is never negative")
     rr = region_rules(rules)
@@ -1140,10 +1204,7 @@ def draw(fn: Callable[..., Any], domain: Mapping[str, Any] | None,
     for _ in range(n):
         point: dict[str, Any] = {}
         for axis in axes:
-            if axis.none_share != 0 and rng.random() < float(axis.none_share):
-                point[axis.name] = None
-            else:
-                point[axis.name] = axis.sample(rng)
+            point[axis.name] = axis.sample(rng)
         out.append(point)
     return tuple(out)
 
@@ -1162,16 +1223,16 @@ def _holds(guard: Any, point: Mapping[str, Any]) -> bool:
 
 
 def locate(regions: Sequence[Region],
-           point: Mapping[str, Any]) -> Region | None:
+           point: Mapping[str, Any]) -> Region | NoneCase | None:
     """The region `point` falls in, decided from the guards: a
     returning region, the remainder, or None when the point is refused
-    input. A None value of an Optional parameter falls in the
-    remainder."""
+    input. A point with None for a parameter is in that parameter's None
+    case, returned as a `NoneCase` (the first such parameter in the
+    point's order)."""
+    for name, v in point.items():
+        if v is None:
+            return NoneCase(name)
     remainder = next((r for r in regions if r.id == REMAINDER), None)
-    if any(v is None for v in point.values()):
-        if remainder is not None and getattr(remainder, "holds_none", True):
-            return remainder
-        return None
     for r in regions:
         if r.id != REMAINDER and isinstance(r, PathRegion) \
                 and _holds(r.guard, point):
