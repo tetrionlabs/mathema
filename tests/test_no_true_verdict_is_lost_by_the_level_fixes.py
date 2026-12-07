@@ -352,9 +352,24 @@ def test_the_table_holds_at_least_thirty_claims_each_with_a_recorded_verdict():
     assert all(rows["c"] in ("proven", "holds") for rows in UNCHANGED.values())
 
 
+#: the rows a claim gives where the SMT solver (z3, `mathema[smt]`) is
+#: not installed: derive cannot settle the sign of a piecewise body, so
+#: the probe decides it and no proof spawns a `[float]` row
+WITHOUT_SMT = {
+    "relu_nonneg": {"c": "holds", "missing[x]": "falsified"},
+}
+
+
+def _expected(name: str) -> dict:
+    import importlib.util
+    if name in WITHOUT_SMT and importlib.util.find_spec("z3") is None:
+        return WITHOUT_SMT[name]
+    return UNCHANGED[name]
+
+
 @pytest.mark.parametrize("name, fn, law", CLAIMS, ids=[c[0] for c in CLAIMS])
 def test_every_row_of_a_true_claim_keeps_its_verdict(name, fn, law):
-    assert rows_of(fn, law) == UNCHANGED[name]
+    assert rows_of(fn, law) == _expected(name)
 
 
 @pytest.mark.parametrize("fn, law, row, before, now, why", MOVED,
