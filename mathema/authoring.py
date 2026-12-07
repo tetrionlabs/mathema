@@ -555,9 +555,10 @@ def _explicit_bound(bounds):
 _GUARDED_KINDS = {"scalar": "number", "int": "number", "complex": "number",
                   "string": "text", "sequence": "sequence", "dict": "mapping"}
 
-#: each kind as a value of it is named in a refusal
+#: each kind as a refusal names it: the four kinds a parameter can
+#: take, then the two other kinds an argument can be given
 _KIND_WORDS = {"number": "a number", "text": "text", "sequence": "a sequence",
-               "mapping": "a mapping"}
+               "mapping": "a mapping", "bool": "a bool", "absent": "absent"}
 
 
 def _iterated(value) -> bool:
@@ -615,12 +616,13 @@ def _declared_kind(annotation, default) -> "tuple[str, bool] | None":
 
 def _given_kind(value) -> str:
     """Intent:
-        The outer kind of one argument as the kind guard names it:
-        "absent" for None or an absence sentinel, "a bool" for a Python
-        or numpy bool, "a number" for any number `domain.plain_number`
-        reads (an int, a float, a complex, a Fraction, a Decimal, a
-        numpy scalar), "text" for a string, "a mapping", "a sequence"
-        (what `_iterated` reads as one), else the type's own name.
+        The outer kind of one argument, a key of `_KIND_WORDS` or the
+        name of its type: "absent" for None or an absence sentinel,
+        "bool" for a Python or numpy bool, "number" for any number
+        `domain.plain_number` reads (an int, a float, a complex, a
+        Fraction, a Decimal, a numpy scalar), "text" for a string,
+        "mapping", "sequence" (what `_iterated` reads as one), else the
+        type's own name (`bytes`).
     """
     from collections.abc import Mapping
     from fractions import Fraction
@@ -630,22 +632,24 @@ def _given_kind(value) -> str:
         return "absent"
     number = plain_number(value)
     if isinstance(number, bool):
-        return "a bool"
+        return "bool"
     if isinstance(number, (int, float, complex, Fraction)):
-        return "a number"
+        return "number"
     if isinstance(value, str):
         return "text"
     if isinstance(value, Mapping):
-        return "a mapping"
+        return "mapping"
     if not isinstance(value, (bytes, bytearray)) and _iterated(value):
-        return "a sequence"
-    return f"a {type(value).__name__}"
+        return "sequence"
+    return type(value).__name__
 
 
-def _kind_violation(value, declared: "tuple[str, bool]") -> "str | None":
+def _kind_violation(name: str, value, declared: "tuple[str, bool]") -> "str | None":
     """Intent:
-        Why `value` is refused by a parameter that declares the outer
-        kind `declared` (`_declared_kind`), or None when it is let
+        Why `value` is refused by the parameter `name` that declares the
+        outer kind `declared` (`_declared_kind`), as the text that
+        follows the parameter's name in the refusal
+        (`=3 is a number; t takes text`), or None when it is let
         through: a value of that kind; None or an absence where the
         annotation admits None; a bool where a number is declared; and a
         missing value (NaN, a hole sentinel), which the domain judges as
@@ -659,10 +663,10 @@ def _kind_violation(value, declared: "tuple[str, bool]") -> "str | None":
     elif is_missing(value):
         return None
     given = _given_kind(value)
-    if given == _KIND_WORDS[kind] or (given == "a bool" and kind == "number"):
+    if given == kind or (given == "bool" and kind == "number"):
         return None
-    return (f"={value!r} is {given}, outside its declared kind, "
-            f"{_KIND_WORDS[kind]}")
+    return (f"={value!r} is {_KIND_WORDS.get(given, given)}; "
+            f"{name} takes {_KIND_WORDS[kind]}")
 
 
 def enforce_domain(domain: dict | None = None, key: str | None = None,
@@ -717,8 +721,9 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     `object`, a union of two types, `bytes`, a `Literal`), is not
     checked, and a missing value such as NaN is judged by the domain
     alone. A refusal is a `DomainError` naming the parameter, the kind
-    given and the kind declared; each parameter the guard holds gets a
-    `kind_enforced(p)` claim, proven by construction."""
+    given and the kind it takes (`ema(): alpha='a' is text; alpha takes
+    a number`); each parameter the guard holds gets an
+    `excluded_outside_kind(p)` claim, proven by construction."""
     def decorator(fn):
         import functools
 
@@ -800,7 +805,7 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
         def _violation(name: str, value) -> str | None:
             declared = guarded_kinds.get(name)
             if declared is not None:
-                problem = _kind_violation(value, declared)
+                problem = _kind_violation(name, value, declared)
                 if problem is not None:
                     return problem
             bounds = merged_domain.get(name)
@@ -1180,15 +1185,16 @@ def _declare_exclusions(wrapper, fn, params, ref_surface: str) -> None:
 
 
 def _declare_kinds(wrapper, fn, params) -> None:
-    """One `kind_enforced(p)` claim per parameter whose outer kind the
-    `enforce_domain` wrapper checks, joined to the decorator claims
-    surface beside `excluded_outside_domain`, so `check()` adjudicates
-    the kind guard as a declared claim, proven by construction."""
+    """One `excluded_outside_kind(p)` claim per parameter whose outer
+    kind the `enforce_domain` wrapper checks, joined to the decorator
+    claims surface beside `excluded_outside_domain`, so `check()`
+    adjudicates the kind guard as a declared claim, proven by
+    construction."""
     if not params:
         return
     auto_declared = []
     for p in params:
-        d = _declare(_claim(f"kind_enforced({p})"))
+        d = _declare(_claim(f"excluded_outside_kind({p})"))
         d["authored"] = _authored_entry(fn, "decorator",
                                         ref_surface="enforce_domain")
         auto_declared.append(d)
