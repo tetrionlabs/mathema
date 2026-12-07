@@ -417,6 +417,83 @@ def _static_member(obj, name: str):
     return value
 
 
+def _static_hint(fn, param: str):
+    """The type `fn`'s annotation of `param` names, read without
+    evaluating annotation text: an annotation already evaluated is taken
+    as it is; one written as text is parsed, and only names (from the
+    function's globals or the builtins), dotted attributes and
+    subscripts are resolved (`_hint_node`). Anything else, or a name
+    that does not resolve, gives None."""
+    fn = _static_value(fn, "__func__", fn)
+    annotations = _static_value(fn, "__annotations__")
+    if type(annotations) is not dict:
+        return None
+    raw = annotations.get(param)
+    if raw is None or not isinstance(raw, str):
+        return raw
+    names = _static_value(fn, "__globals__")
+    if type(names) is not dict:
+        return None
+    return _hint_node(raw, names, 0)
+
+
+_TYPE_MODULE = type.__dict__["__module__"]
+
+#: modules whose generic types and special forms build a hint by
+#: subscription without running project code
+_HINT_MODULES = frozenset({"builtins", "typing", "collections.abc",
+                           "types", "collections"})
+
+
+def _hint_node(node, names: dict, depth: int):
+    """The value an annotation's syntax names (`_static_hint`), or None:
+    a text is parsed and read again, a name is looked up in `names` then
+    the builtins, an attribute is read by `_static_member`, and a
+    subscript is applied only to a type or special form of the standard
+    library's typing modules (`_HINT_MODULES`)."""
+    if depth > 8:
+        return None
+    if isinstance(node, str):
+        try:
+            node = ast.parse(node.strip(), mode="eval").body
+        except SyntaxError:
+            return None
+    if isinstance(node, ast.Constant):
+        if node.value is None:
+            return type(None)
+        if isinstance(node.value, str):
+            return _hint_node(node.value, names, depth + 1)
+        return None
+    if isinstance(node, ast.Name):
+        if node.id in names:
+            return names[node.id]
+        return vars(builtins).get(node.id)
+    if isinstance(node, ast.Attribute):
+        base = _hint_node(node.value, names, depth + 1)
+        if base is None:
+            return None
+        found = _static_member(base, node.attr)
+        return None if found is _ABSENT or found is _UNREAD else found
+    if isinstance(node, ast.Subscript):
+        base = _hint_node(node.value, names, depth + 1)
+        parts = node.slice.elts if isinstance(node.slice, ast.Tuple) \
+            else [node.slice]
+        args = [_hint_node(p, names, depth + 1) for p in parts]
+        if base is None or any(a is None for a in args):
+            return None
+        # the module a type names for itself, read by `type`'s own
+        # descriptor rather than through the type's attribute lookup
+        module = _TYPE_MODULE.__get__(
+            base if isinstance(base, type) else type(base))
+        if module not in _HINT_MODULES:
+            return None
+        try:
+            return base[tuple(args) if len(args) > 1 else args[0]]
+        except Exception:
+            return None
+    return None
+
+
 def _import_pure(name: str, module) -> bool:
     """Whether a body import of `name`, bound to `module`, is read
     through that module: it is on the list of modules whose import runs
@@ -1894,8 +1971,7 @@ class _Examiner:
     def _param_classes(self, name: str) -> "tuple | None":
         """The types parameter `name`'s annotation admits, or None."""
         if name not in self.param_types:
-            from .analysis import _resolved_hint
-            found = _hint_classes(_resolved_hint(self.fn, name))
+            found = _hint_classes(_static_hint(self.fn, name))
             if found is None:
                 try:
                     note = inspect.signature(self.fn).parameters[
@@ -1911,8 +1987,7 @@ class _Examiner:
         return self.param_types[name]
 
     def _param_hint(self, name: str):
-        from .analysis import _resolved_hint
-        return _resolved_hint(self.fn, name)
+        return _static_hint(self.fn, name)
 
     def _classes_of(self, origin) -> "tuple | None":
         """The types an object of `origin` is known to be, or None."""
