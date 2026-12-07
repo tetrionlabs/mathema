@@ -37,7 +37,9 @@ from mathema._clarity_bits._measure import (
     ContradictoryEvidence, group_figure, posterior, shapley_shares, total,
 )
 from mathema._clarity_bits._questions import Implication, Posed, pose, rollup
-from mathema._clarity_bits._types import ZERO, Evidence, Figure, Rules
+from mathema._clarity_bits._types import (
+    GUARD, ZERO, Evidence, Figure, Group, Rules,
+)
 
 ASPECTS = ("domain", "mapping", "character", "effects", "execution",
            "dependencies")
@@ -45,6 +47,29 @@ ASPECTS = ("domain", "mapping", "character", "effects", "execution",
 
 TOLERANCE = 1e-9
 """How far two sums of the same bits may differ in floating point."""
+
+DERIVED = "derived"
+"""Settled by what mathema derives on every run: a seam from the
+dependency chain, a kind from a proven guard, anything read from the
+region structure."""
+CLAIM = "claim"
+"""Settled by a check that could be written as a claim."""
+
+_DERIVED_SOURCES = ("dependency chain", "region structure")
+
+
+def origin(item: Evidence) -> str:
+    """Whether an evidence item is derived by mathema on every run
+    (`DERIVED`) or a check that could be written as a claim (`CLAIM`).
+    A guard on a kind question is derived; so is evidence whose source
+    is the dependency chain or the region structure."""
+    kind_question = (item.group_id.startswith("domain.kind[")
+                     or item.group_id == "mapping.result_kind")
+    if item.kind == GUARD and kind_question:
+        return DERIVED
+    if item.source.startswith(_DERIVED_SOURCES):
+        return DERIVED
+    return CLAIM
 
 
 @dataclass(frozen=True)
@@ -65,11 +90,20 @@ class GroupScore:
     figure: Figure
     shares: tuple[tuple[str, Figure], ...]
     evidence: tuple[Evidence, ...]
+    group: Group | None = None
 
     @property
     def weighted(self) -> Figure:
         """The group's figure scaled by its weight."""
         return self.figure.scaled(self.weight)
+
+    @property
+    def settled_by(self) -> tuple[str, ...]:
+        """`DERIVED`, `CLAIM` or both, by the origin of the evidence
+        that settled the group; empty when nothing is settled."""
+        if self.figure.settled <= TOLERANCE:
+            return ()
+        return tuple(sorted({origin(e) for e in self.evidence}))
 
 
 @dataclass(frozen=True)
@@ -208,7 +242,7 @@ def score_posed(posed: Posed, reading: Reading | Iterable[Evidence],
             aspects=tuple(dict.fromkeys(aspect_of[q]
                                         for q in g.question_ids)),
             weight=w, figure=figures[g.id], shares=scaled,
-            evidence=used[g.id]))
+            evidence=used[g.id], group=g))
 
     summed = total(g.weighted for g in groups)
     if abs(summed.posed - whole.posed) > TOLERANCE \
@@ -260,6 +294,7 @@ def _figure(f: Figure) -> dict[str, float]:
 
 def _evidence(e: Evidence) -> dict[str, object]:
     out: dict[str, object] = {"kind": e.kind, "source": e.source,
+                              "origin": origin(e),
                               "likelihood": list(e.likelihood)}
     if e.n:
         out["n"] = e.n
@@ -290,9 +325,102 @@ def profile(score: FunctionScore | Pooled) -> dict[str, object]:
             "aspects": list(g.aspects),
             "weight": g.weight,
             "figure": _figure(g.figure),
+            "settled_by": list(g.settled_by),
             "shares": {a: _figure(f) for a, f in g.shares},
             "evidence": [_evidence(e) for e in g.evidence],
         } for g in score.groups],
         "finite_sets": {p: list(v) for p, v in score.finite_sets},
         "notes": list(score.notes),
     }
+
+
+# Held rows that moved nothing
+
+
+REASONS = ("not asked", "already settled", "points only",
+           "under an open kind", "nearly settled")
+"""Why a held claim or row did not move the function's open bits by its
+full amount."""
+
+NEARLY = 0.01
+"""Bits below which a move counts as nearly nothing."""
+
+
+@dataclass(frozen=True)
+class Unmoved:
+    """A held row and why it did not move the function's open bits by
+    its full amount: `reason` is one of `REASONS`, `group` the group it
+    is about (empty when not asked or points only), `weight` that
+    group's weight, `moved` the open bits it removed from the group
+    and `weighted` the same scaled by the weight."""
+
+    row: str
+    reason: str
+    group: str = ""
+    weight: float = 1.0
+    moved: float = 0.0
+    weighted: float = 0.0
+
+
+def _row_name(row: object) -> str:
+    return str(row if isinstance(row, str) else getattr(row, "name", ""))
+
+
+def _mine(e: Evidence, name: str) -> bool:
+    return f"row {name} (" in e.source
+
+
+def unmoved(score: FunctionScore, held: Iterable[object],
+            rules: Rules = Rules()) -> list[Unmoved]:
+    """Each held claim or row (a record with a `name`, or a name) that
+    did not move the function's open bits by its full amount, with one
+    reason, checked in this order:
+
+    - "not asked": it gave no evidence about any posed question (no
+      table entry, a family the table does not map, a companion row);
+    - "points only": it held at points that do not separate generated
+      draws, which contradict no answer;
+    - "already settled": removing it leaves its group's open bits as
+      they are, the other evidence having said the same;
+    - "nearly settled": it removed less than `NEARLY` bits;
+    - "under an open kind": its group's weight is below 1, because a
+      parent is not settled, so it moved the function by weight times
+      what it moved the group.
+
+    A row whose groups all have weight 1 and which moved its group by
+    `NEARLY` bits or more is not listed.
+    """
+    out: list[Unmoved] = []
+    for row in held:
+        name = _row_name(row)
+        mine = [g for g in score.groups
+                if any(_mine(e, name) for e in g.evidence)]
+        if not mine:
+            points = any(n.startswith(f"row {name} (")
+                         and "read as points" in n for n in score.notes)
+            out.append(Unmoved(name, "points only" if points
+                               else "not asked"))
+            continue
+        best: Unmoved | None = None
+        for g in mine:
+            if g.group is None:
+                continue
+            rest = [e for e in g.evidence if not _mine(e, name)]
+            before = group_figure(g.group, rest, rules).open
+            moved = before - g.figure.open
+            if moved < TOLERANCE:
+                reason = "already settled"
+            elif moved < NEARLY:
+                reason = "nearly settled"
+            elif g.weight < 1.0 - TOLERANCE:
+                reason = "under an open kind"
+            else:
+                best = None
+                break
+            item = Unmoved(name, reason, g.id, g.weight, moved,
+                           moved * g.weight)
+            if best is None or item.weighted > best.weighted:
+                best = item
+        if best is not None:
+            out.append(best)
+    return out

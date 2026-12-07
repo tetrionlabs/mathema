@@ -34,7 +34,8 @@ from mathema._clarity_bits._measure import (
 )
 from mathema._clarity_bits._questions import TYPES, pose
 from mathema._clarity_bits._score import (
-    FunctionScore, pool, profile, score_function, score_posed,
+    CLAIM, DERIVED, FunctionScore, origin, pool, profile, score_function,
+    score_posed, unmoved,
 )
 from mathema._clarity_bits._types import (
     DECLARATION, DRAWS, GUARD, POLICY_RUN, PROOF, WITNESS, ZERO, Evidence,
@@ -524,3 +525,87 @@ def test_appending_to_a_module_list_or_printing_settles_writes():
     for name in ("appends", "prints"):
         assert _opening_posterior(name) == pytest.approx(
             {"nothing outside": 0.0, "reads only": 0.0, "writes": 1.0})
+
+
+# Derived or claimable
+
+
+def test_a_kind_from_a_proven_guard_is_derived_and_a_check_is_a_claim():
+    posed = pose(third)
+    kind = _on(posed, "mapping.result_kind")
+    acc = _on(posed, "execution.accurate")
+    guard = Evidence(kind.id, GUARD, proof_likelihood(kind, [("number",)]),
+                     source="engine derive, row excluded_outside_domain")
+    proof = Evidence(acc.id, PROOF, proof_likelihood(acc, [("stable",)]),
+                     source="engine derive, row is_numerically_stable")
+    declared = Evidence(kind.id, DECLARATION,
+                        declaration_likelihood(kind, ("number",)),
+                        source="annotation, result declared number")
+    assert origin(guard) == DERIVED
+    assert origin(proof) == CLAIM
+    assert origin(declared) == CLAIM
+    data = profile(score_posed(posed, [guard, proof]))
+    by = {g["id"]: g for g in data["groups"]}
+    assert by["mapping.result_kind"]["settled_by"] == [DERIVED]
+    assert by["execution.accurate"]["settled_by"] == [CLAIM]
+    assert by["mapping.no_value"]["settled_by"] == []
+    assert by["execution.accurate"]["evidence"][0]["origin"] == CLAIM
+
+
+# Held rows that moved nothing
+
+
+def _unmoved_score(rows):
+    posed = pose(add)
+    reading = read_rows(posed, rows)
+    return score_posed(posed, reading), unmoved(score_posed(posed, reading),
+                                                rows)
+
+
+def test_unmoved_rows_each_get_one_reason():
+    rows = [
+        Row("associative", "proven", "derive"),
+        Row("is_numerically_stable", "holds", "probe:algorithmic", n=32),
+        Row("commutative", "proven", "derive"),
+        Row("commutative", "proven", "examine"),
+        Row("monotonic_increasing[a]", "proven", "derive"),
+        Row("affine[b]", "proven", "derive"),
+        Row("is_deterministic", "proven", "examine"),
+    ]
+    _, out = _unmoved_score(rows)
+    reasons = {(u.row, u.reason) for u in out}
+    assert ("associative", "not asked") in reasons
+    assert ("is_numerically_stable", "points only") in reasons
+    assert ("affine[b]", "under an open kind") in reasons
+    (form,) = [u for u in out if u.row == "affine[b]"]
+    assert form.weight == pytest.approx(1 / 25)
+    (mono,) = [u for u in out if u.row == "monotonic_increasing[a]"]
+    assert mono.reason == "under an open kind"
+    assert mono.weight == pytest.approx(1 / 5)
+    assert not any(u.row == "commutative" for u in out)
+
+
+def test_a_row_saying_what_another_already_settled_is_already_settled():
+    posed = pose(add)
+    rows = [Row("commutative", "proven", "derive"),
+            Row("commutative_twin", "proven", "derive")]
+    reading = read_rows(posed, rows[:1])
+    g = _on(posed, "character.order")
+    twin = Evidence(g.id, PROOF, proof_likelihood(g, [("does not matter",)]),
+                    source="engine derive, row commutative_twin (proven)")
+    s = score_posed(posed, reading.evidence + (twin,))
+    (u,) = [u for u in unmoved(s, rows) if u.row == "commutative_twin"]
+    assert u.reason == "already settled"
+
+
+def test_a_row_moving_less_than_a_hundredth_of_a_bit_is_nearly_settled():
+    posed = pose(half)
+    g = _on(posed, "execution.accurate")
+    big = Evidence(g.id, DRAWS, draws_indicator(g, [("stable",)]), n=100000,
+                   source="engine probe, row a (holds", property_id="a")
+    small = Evidence(g.id, PROOF, (1.0, 0.999),
+                     source="engine probe, row b (holds", property_id="b")
+    s = score_posed(posed, [big, small])
+    (u,) = [u for u in unmoved(s, [Row("b", "holds")]) if u.row == "b"]
+    assert u.reason == "nearly settled"
+    assert u.moved < 0.01
