@@ -66,10 +66,8 @@ def test_a_sweep_does_not_read_the_flags_one_point_leaves_for_another():
     from mathema.conjecture import check_conjectures, claim
     (p,) = check_conjectures(decimal_reads_flags, [
         claim("for x in {1, 3}, f(x) == False")])
-    # a run in a thread whose flags an earlier call set returns True at
-    # x = 3, a real counterexample; the sweep decides nothing here
-    assert p.verdict != "proven" and not (p.route or "").startswith(
-        "derive:brute_force"), (p.verdict, p.route, p.sketch)
+    assert p.verdict not in ("proven", "falsified"), \
+        (p.verdict, p.route, p.sketch)
 
 
 def test_setting_the_decimal_context_is_a_write():
