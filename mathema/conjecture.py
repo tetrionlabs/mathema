@@ -329,6 +329,7 @@ def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
         return None
     mechanism = swept.meta.get("mathema.derive_route", "brute_force")
     capped = mechanism.endswith(":within_float64")
+    _computation_line(ctx, facts, swept.meta)
     return Probe(cj.name, statement, "proven", sketch=swept.sketch,
                  note=(f"{note}; {swept.sketch}".lstrip("; ")
                        if capped else note),
@@ -2246,6 +2247,7 @@ def claim(law: str, name: str | None = None, source: str = "user",
     Inside a run scope (`_run_scope.run_scope`) a claim stated again with
     the same text and arguments is parsed once for the run; each call
     gets its own copy of the parse."""
+    _check_tolerance(tolerance)
     from . import _run_scope
     kept = _run_scope.kept("claims")
     if kept is not None:
@@ -2261,6 +2263,24 @@ def claim(law: str, name: str | None = None, source: str = "user",
             return _claim_copy(hit)
     return _claim_parse(law, name, source, route, grammar, funcs, tolerance,
                         pseudo_infinity, meta, matrix_names, trials)
+
+
+def _check_tolerance(tolerance) -> None:
+    """Refuse a bare declared tolerance that is not a finite number at
+    least 0 (an infinity, a NaN, a negative number), with the reason;
+    a tolerance kind and None pass."""
+    import math as _math
+    if tolerance is None or isinstance(tolerance, (ToleranceKind, dict)) \
+            or isinstance(tolerance, bool):
+        return
+    try:
+        value = float(tolerance)
+    except (TypeError, ValueError, OverflowError):
+        return
+    if not _math.isfinite(value) or value < 0:
+        raise InvalidConjecture(
+            f"a declared tolerance is a finite number at least 0; "  # :draft
+            f"tolerance={tolerance!r} is not")
 
 
 def _claim_copy(cj: Conjecture) -> Conjecture:
@@ -15898,6 +15918,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             # every point executed and agreed, but some only inexactly:
             # no proof, and on the derive route no holds either; the
             # probe's falsifier still runs
+            _computation_line(ctx, facts, swept.meta)
             ctx.derive_undecided = Probe(
                 cj.name, statement, "unknown", route="derive",
                 sketch=swept.sketch,
@@ -16502,6 +16523,13 @@ def _ground_probe(ctx: "_ClaimContext", proof, route: str,
     note = f"{note}; {said}".lstrip("; ")
     meta = {k: v for k, v in _provenance_meta(proof).items()
             if route != "probe" or k != "mathema.derive_route"}
+    from ._brute_force import FLOAT_FAILURE
+    failed = (proof.meta or {}).get(FLOAT_FAILURE)
+    if route == "probe" and failed:
+        # on the probe route the float run is the result: the call
+        # failed its relation in float64
+        return Probe(cj.name, ctx.statement, "falsified", route="probe",
+                     counterexample=failed, note=note, meta=meta)
     if proof.status == "disproven":
         if route != "probe":
             meta["mathema.corroboration"] = "reproduced"

@@ -14,7 +14,9 @@ The points travel to the child pickled; the child answers in JSON only,
 and no answer holds a value the child observed: a changed value is
 named and described by its size and by its type when that is a listed
 built-in or standard-library type (`described`), so nothing the called
-code makes is unpickled here or shown.
+code makes is unpickled here or shown. The one exception is the two
+sides of a claim `reproduce_gap` decides again, sent back as text
+(`side_text`) so the checking process can compare them with its own.
 
 Two values are compared by a structural snapshot (`snapshot`) that
 depends on what they hold and never on which object they are; a value
@@ -652,10 +654,10 @@ def reproduce_gap(fn, cj, domain: dict, assumption: list, point: dict,
         answer is `{"verdict": True | False | None, "gap": float |
         None}`: the relation's verdict there and the float gap between
         the claim's two sides (`_allowance.float_miss`, `~=` read as
-        `abs(a - b)`, `<` as how far `a` passes `b`, `>` the reverse), a
-        measurement of the sides and never a value
-        the called code made; or `{"failed": reason}` as `witness`
-        gives it.
+        `abs(a - b)`, `<` as how far `a` passes `b`, `>` the reverse),
+        and `sides`, the two claim sides as `side_text` writes them, so
+        the checking process can see the same values came back; or
+        `{"failed": reason}` as `witness` gives it.
 
     Notes:
         `fn` must be importable (`not_importable(fn) is None`).
@@ -719,13 +721,35 @@ def _gap_seen(run, fn, sent: dict) -> dict:
         return {"failed": f"evaluating the claim in a child process raised "  # :draft
                           f"{an_exception(exc)}"}
     gap = None
+    shown = ([side_text(sides[0]), side_text(sides[1])]
+             if sides is not None else None)
     if sides is not None:
         relation = {"~=": "==", "<": "<=", ">": ">="}.get(cj.relation,
                                                           cj.relation)
         found = float_miss(sides[0], sides[1], relation, 0.0, 0.0,
                            reference_side(cj))
         gap = found[0] if found is not None else None
-    return {"verdict": verdict, "gap": gap}
+    return {"verdict": verdict, "gap": gap, "sides": shown}
+
+
+def side_text(value) -> str:
+    """A claim side as text both processes write alike: a number by its
+    float or int repr, a sequence or array as a list of those, anything
+    else by its repr; what `reproduce_gap` compares."""
+    from .probing import plain_value
+    value = plain_value(value)
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(side_text(v) for v in value) + "]"
+    if isinstance(value, bool):
+        return repr(value)
+    if isinstance(value, int):
+        return repr(int(value))
+    try:
+        return repr(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return repr(value)
 
 
 def _child(request: dict) -> None:

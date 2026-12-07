@@ -72,6 +72,11 @@ STRICT_ROUNDING = "strict within rounding"  # :draft
 #: `gap`, `tolerance` and `precision`, the witness of the claim's
 #: computation line
 COMPUTATION_WITNESS = "mathema.computation_witness"  # :draft
+#: the meta key of a ground claim whose own call failed its relation in
+#: float64 though the result reads otherwise (the exact reading decided
+#: it, or the failure was held back): the witness, for the probe route,
+#: where the float run is the result
+FLOAT_FAILURE = "mathema.float_failure"  # :draft
 
 #: the most points one claim's sweep will visit. A domain larger than
 #: this declines rather than being truncated: the budget bounds the work
@@ -932,13 +937,24 @@ def _failure_reading(cj, evaluate, point: dict,
         precision there (`_float64_at`) and the point's exact reading
         (`_exactly_at`) holds, which then decides it; `("rounding",
         (gap, precision, tolerance))` for such a gap at a point with no
-        exact reading (`("strict", ...)` for a strict relation, whose
-        float equality is always such a gap); and `("computed", (gap,
-        precision, tolerance))` for a gap past the tolerance and that
-        precision, a counterexample once a child process reproduces it,
+        exact reading (`("strict", ...)` for `!=`, whose float equality
+        is always such a gap, and for `<` and `>` with no tolerance);
+        `("tolerated", None)` for `<` or `>` within a tolerance it
+        declares, read as ε; and `("computed", (gap, precision,
+        tolerance), reading)` for a gap past the tolerance and that
+        precision, or an infinity or NaN from finite inputs, a
+        counterexample once a child process reproduces the same values,
         with the point's exact reading beside it.
     """
     computed = evaluate.sides()
+    if computed is not None and _non_finite(computed) \
+            and not _non_finite((point,)):
+        # an infinity or a NaN from finite inputs: the exact reading
+        # first, then a run in a child process giving the same values
+        reading = _exactly_at(cj, evaluate, point)
+        if reading[0] is False:
+            return None
+        return "computed", (math.inf, 0.0, _declared_slack(cj)), reading
     found = _gap_and_tolerance(cj, computed)
     if found is None:
         return None
@@ -950,12 +966,34 @@ def _failure_reading(cj, evaluate, point: dict,
         return None
     gap, tolerance = found
     bound = measured[1]
+    if cj.relation in ("<", ">") and _tolerated(cj) and gap <= tolerance:
+        # a declared tolerance on a strict ordering is read as ε
+        return ("exact", reading) if reading[0] is True else ("tolerated", None)
     if gap <= tolerance + bound or cj.relation == "!=":
         if reading[0] is True:
             return "exact", reading
-        return ("strict" if cj.relation in _STRICT_RELATIONS
-                else "rounding"), (gap, bound, tolerance)
+        strict = cj.relation == "!=" or (cj.relation in ("<", ">")
+                                         and not _tolerated(cj))
+        return ("strict" if strict else "rounding"), (gap, bound, tolerance)
     return "computed", (gap, bound, tolerance), reading
+
+
+def _non_finite(values) -> bool:
+    """Whether any of `values` (sides or a point's coordinates, numbers
+    or nested lists or arrays of them) holds an infinity or a NaN."""
+    from .probing import holds_inf, holds_nan, plain_value
+    for value in values:
+        if isinstance(value, dict):
+            if _non_finite(tuple(value.values())):
+                return True
+            continue
+        try:
+            plain = plain_value(value)
+            if holds_nan(plain) or holds_inf(plain):
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _computation_witness(cj, facts, names: list, point: dict, evaluate,
@@ -970,7 +1008,7 @@ def _computation_witness(cj, facts, names: list, point: dict, evaluate,
     from .gates import _fmt_point
     literal = _literal_arguments(cj, facts.params, names)
     shown_point, shown_names = {**point, **literal}, [*names, *literal]
-    return {"at": _fmt_point(point, names),
+    return {"at": _fmt_point(shown_point, shown_names),
             "counterexample": _witness_at(shown_point, shown_names,
                                           evaluate.sides(),
                                           evaluate.no_value()),
@@ -1027,13 +1065,12 @@ def _original_function(fn):
 
 
 def _reproduced(cj, fn, domain: dict, assumption, point: dict,
-                limit: float, ground: bool = False) -> "tuple[bool, str]":
+                computed, ground: bool = False) -> "tuple[bool, str]":
     """Intent:
         Whether a run of the call at `point` in a fresh child process
-        (`_contained.reproduce_gap`) reproduces a float64 gap past
-        `limit`, the tolerance plus float64's precision there: `(True,
-        "")`, or `(False, why)` when no child can run it or its gap is
-        not past `limit`.
+        (`_contained.reproduce_gap`) gives the same float64 sides as
+        `computed`, so the same gap: `(True, "")`, or `(False, why)`
+        when no child can run it or its sides differ.
     """
     from . import _contained
     from .records import delta_text
@@ -1048,11 +1085,14 @@ def _reproduced(cj, fn, domain: dict, assumption, point: dict,
                                     point, ground)
     if "failed" in seen:
         return False, seen["failed"]
-    gap = seen.get("gap")
-    if gap is None:
-        return False, "the child's run gave no gap to compare"  # :draft
-    if not gap > limit:
-        return False, (f"the child's run missed by {delta_text(gap)}")  # :draft
+    given = seen.get("sides")
+    if computed is None or given is None:
+        return False, "the child's run gave no values to compare"  # :draft
+    if list(given) != [_contained.side_text(v) for v in computed[:2]]:
+        gap = seen.get("gap")
+        return False, ("the child's run gave other values"  # :draft
+                       + (f", a gap of {delta_text(gap)}" if gap is not None
+                          else ""))
     return True, ""
 
 
@@ -1545,6 +1585,11 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
     evaluate, admits = deps["evaluate"], deps["admits"]
 
     plan = _sweep_plan(cj, fn, facts, names, grid, deps)
+    # a literal the claim fills a parameter with names the point too
+    literal_args = _literal_arguments(cj, facts.params, names)
+
+    def _where(point: dict) -> str:
+        return _fmt_point({**point, **literal_args}, [*names, *literal_args])
     checked = 0
     total = 0
     judged: list = []
@@ -1608,15 +1653,18 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                 # rounding explains, and true read exactly: the exact
                 # reading decides the point
                 verdict, reading = True, found
+            elif kind == "tolerated":
+                # a strict ordering met within the tolerance it declares
+                verdict = True
             else:
                 gap, bound, tolerance = found
                 ok, why = ((False, "") if kind != "computed" else
                            _reproduced(cj, fn, cj_domain, assumption, point,
-                                       tolerance + bound))
+                                       evaluate.sides()))
                 if not ok:
                     checked += 1
                     precision.hold_back(_HELD_AS[kind], gap, bound,
-                                        _fmt_point(point, names), tolerance,
+                                        _where(point), tolerance,
                                         why)
                     continue
                 if failure[2][0] is True:
@@ -1638,7 +1686,7 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
             raised = _raised_at(fn, facts, point)
             also: dict = ({"mathema.exact_witness": {
                 **exact_miss[2], "computation":
-                    f"fails at {_fmt_point(point, names)}"}}
+                    f"fails at {_where(point)}"}}
                     if exact_miss is not None else {})
             if evaluate.sides() is not None:
                 _corrections.record_miss(evaluate.sides(), point)
@@ -1674,7 +1722,7 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
         checked += 1
         judged.append(point)
         precision.add(evaluate.last_precision(),
-                      lambda: _fmt_point(point, names))
+                      lambda: _where(point))
         computed = evaluate.sides()
         # sides with no number in them (a string, a bool, a missing
         # value) are decided exactly too: the body read exactly may have
@@ -1684,12 +1732,12 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
             inexact.append(point)
             measured = _float64_at(cj, computed, point, kappa,
                                    _returned_at(evaluate, point))
-            precision.inexact(measured, lambda: _fmt_point(point, names))
+            precision.inexact(measured, lambda: _where(point))
             band = _pass_reading(cj, computed, measured)
             if band is not None and band[0] == "computed":
                 gap, bound, tolerance = band[1]
                 ok, why = _reproduced(cj, fn, cj_domain, assumption, point,
-                                      tolerance + bound)
+                                      computed)
                 if ok:
                     if computed is not None:
                         _corrections.record_miss(computed, point)
@@ -1718,14 +1766,14 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                              **_tried(grid), **counted},
                             executed_missing(deps)))
                 precision.hold_back(NOT_REPRODUCED, gap, bound,
-                                    _fmt_point(point, names), tolerance, why)
+                                    _where(point), tolerance, why)
             elif band is not None:
                 gap, bound, tolerance = band[1]
                 precision.hold_back(band[0], gap, bound,
-                                    _fmt_point(point, names), tolerance)
+                                    _where(point), tolerance)
         elif said is False and exact_miss is None:
             exact_miss = (point, sides, _exact_witness_words(
-                _fmt_point(point, names), sides, evaluate.sides()))
+                _where(point), sides, evaluate.sides()))
     if empty_failures:
         return _empty_ordering_disproof(cj, empty_failures, other_failure,
                                         judged, exact_miss, names, plan,
@@ -1777,7 +1825,7 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                    f"{plan.coverage.words(checked)}",
             meta={"mathema.sweep_partial": plan.coverage.words(checked)})
     no_exact = ({"mathema.sweep_inexact": {
-        "points": len(inexact), "first": _fmt_point(inexact[0], names)},
+        "points": len(inexact), "first": _where(inexact[0])},
         **precision.meta()} if inexact else {})
     if precision.held_back:
         # a point with no exact value whose float64 result misses a
@@ -1814,8 +1862,8 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
         return ProofResult(
             "proven",
             sketch=precision.capped_words(
-                scope.ran(total), _fmt_point(inexact[0], names),
-                _call_words(fn, facts, inexact[0]), cj) + outside,
+                scope.ran(total), _where(inexact[0]),
+                _call_words(fn, facts, {**inexact[0], **literal_args}), cj) + outside,
             quantifier=scope.quantifier(names, total),
             meta=with_executed({"mathema.derive_route":
                                     "brute_force:within_float64",
@@ -1977,6 +2025,9 @@ def ground_proof(cj, fn, facts, bound_funcs):
             and seen.get("largest") is not None:
         gap, allowance, _at = seen["largest"]
         result.meta["mathema.ground_pass_gap"] = (gap, allowance)
+    if result is not None and result.status != "disproven" \
+            and seen.get("float_failure"):
+        result.meta[FLOAT_FAILURE] = seen["float_failure"]
     return result
 
 
@@ -2005,15 +2056,19 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
                if verdict is False else None)
     computation_failure: dict = {}
     if failure is not None:
+        # the call failed in float64: the witness the probe route takes
+        seen["float_failure"] = f"{witness}: {_ground_failure(deps, {})}"
         kind, found = failure[0], failure[1]
         if kind == "exact":
             # past the tolerance by no more than the float run's rounding
             # explains, and true read exactly: the exact reading decides
             verdict, reading = True, found
+        elif kind == "tolerated":
+            verdict = True
         else:
             gap, bound, tolerance = found
             ok, why = ((False, "") if kind != "computed" else
-                       _reproduced(cj, fn, {}, (), {}, tolerance + bound,
+                       _reproduced(cj, fn, {}, (), {}, evaluate.sides(),
                                    ground=True))
             if not ok:
                 held = _Precision()
@@ -2083,7 +2138,7 @@ def _ground_proof(cj, fn, facts, bound_funcs, seen: dict):
             gap, bound, tolerance = band[1]
             why = None
             if band[0] == "computed":
-                ok, why = _reproduced(cj, fn, {}, (), {}, tolerance + bound,
+                ok, why = _reproduced(cj, fn, {}, (), {}, computed,
                                       ground=True)
                 if ok:
                     return ProofResult(
