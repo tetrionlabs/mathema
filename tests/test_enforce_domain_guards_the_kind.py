@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
-"""`@enforce_domain(kinds=True)` refuses, before the body runs, an
+"""`@enforce_domain()` refuses, before the body runs, an
 argument whose outer kind is not the one its annotation declares: a
 number, text, a sequence or a mapping. Only the outer kind is read
 (`list[float]` is a sequence, whatever its elements), None and absence
 are refused unless the annotation or a default of None admits them, and
-a bool is not a number. An annotation of no such kind is left unchecked,
+a bool counts as a number. `kinds=False` turns the guard off. An annotation of no such kind is left unchecked,
 and a missing value such as NaN is judged by the domain as before. The
 `kind_enforced[p]` row is proven from the guard itself."""
 import math
@@ -92,7 +92,7 @@ _NAN = float("nan")
 # what each parameter is given: refused (False) or let through (True)
 _MATRIX = [
     (number, "a", False), (number, None, False), (number, [1], False),
-    (number, True, False), (number, 2 ** 80, True), (number, 3, True),
+    (number, True, True), (number, 2 ** 80, True), (number, 3, True),
     (number, b"a", False), (number, {1.0}, False), (number, _NAN, True),
     (text, "a", True), (text, None, False), (text, [1], False),
     (text, True, False), (text, 2 ** 80, False), (text, 3, False),
@@ -104,7 +104,7 @@ _MATRIX = [
     (table, True, False), (table, 2 ** 80, False), (table, 3, False),
     (table, b"a", False), (table, {1.0}, False), (table, _NAN, True),
     (maybe, "a", False), (maybe, None, True), (maybe, [1], False),
-    (maybe, True, False), (maybe, 2 ** 80, True), (maybe, 3, True),
+    (maybe, True, True), (maybe, 2 ** 80, True), (maybe, 3, True),
     (maybe, b"a", False), (maybe, {1.0}, False), (maybe, _NAN, True),
 ]
 
@@ -141,11 +141,17 @@ def test_an_int_parameter_takes_any_number_since_only_the_kind_is_read():
 
 
 @pytest.mark.parametrize("value", [True, False, np.bool_(True)])
-def test_a_bool_is_not_a_number(value):
-    with pytest.raises(DomainError):
-        number(value)
-    with pytest.raises(DomainError):
-        count(value)
+def test_a_bool_is_a_number(value):
+    assert number(value) is value
+    assert count(value) is value
+    assert maybe(value) is value
+
+
+@pytest.mark.parametrize("value", [True, False, np.bool_(True)])
+def test_a_bool_is_not_text_a_sequence_or_a_mapping(value):
+    for fn in (text, series, table):
+        with pytest.raises(DomainError):
+            fn(value)
 
 
 def test_a_bool_parameter_is_unchecked():
@@ -239,8 +245,8 @@ def test_the_error_names_the_parameter_and_both_kinds():
     assert "xs=None" in str(e.value) and "absent" in str(e.value) \
         and "sequence" in str(e.value)
     with pytest.raises(DomainError) as e:
-        number(True)
-    assert "bool" in str(e.value)
+        text(True)
+    assert "bool" in str(e.value) and "text" in str(e.value)
 
 
 def test_a_range_is_still_enforced_beside_the_kind():
@@ -309,3 +315,33 @@ def test_a_hand_set_attribute_does_not_prove_the_kind():
     rows = check_conjectures(plain, [claim("kind_enforced(x)")])
     row = next(r for r in rows if r.name.startswith("kind_enforced"))
     assert row.verdict != "proven", (row.verdict, row.note)
+
+
+@enforce_domain()
+def number_by_default(x: float):
+    return _keep(x)
+
+
+@enforce_domain(kinds=False)
+def number_opted_out(x: float):
+    return _keep(x)
+
+
+def test_the_guard_is_on_by_default():
+    with pytest.raises(DomainError):
+        number_by_default("a")
+    with pytest.raises(DomainError):
+        number_by_default(None)
+    assert number_by_default(2.5) == 2.5
+
+
+def test_kinds_false_turns_the_guard_off():
+    assert number_opted_out("a") == "a"
+    assert number_opted_out(None) is None
+
+
+def test_the_kind_row_is_proven_by_default_and_absent_when_opted_out():
+    row = _row(number_by_default, "x")
+    assert row is not None and row.verdict == "proven", row
+    row = _row(number_opted_out, "x")
+    assert row is None or row.verdict == "unknown", row
