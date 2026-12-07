@@ -11,7 +11,8 @@ import random
 import pytest
 
 from mathema._clarity_bits._measure import (
-    ContradictoryEvidence, binary_entropy_bits, shapley_shares, declaration_likelihood,
+    ContradictoryEvidence, binary_entropy_bits, shapley_shares,
+    weighted_children, declaration_likelihood,
     declared_factor, draws_factor, draws_indicator, draws_likelihood,
     entropy_bits, evidence_in_region, gate_figure, gated_rollup,
     group_figure, guard_likelihood, holds_after_draws, open_bits,
@@ -678,3 +679,57 @@ def test_a_negative_settled_share_when_the_settled_question_has_more_answers():
     assert shares["domain"].settled == pytest.approx(
         (math.log2(5) - 3) / 2)
     assert _sum(shares).settled == pytest.approx(math.log2(5) - 1)
+
+
+# Children weighted without a parent term
+
+
+def test_weighted_children_is_the_weighted_sum_of_child_figures():
+    f = weighted_children([0.5, 0.25], [Figure(2.0, 1.0), Figure(4.0, 4.0)])
+    assert f == Figure(2.0, 1.5)
+
+
+@pytest.mark.parametrize("weights", [[-0.1, 0.5], [0.6, 0.6]])
+def test_weighted_children_refuses_bad_weights(weights):
+    with pytest.raises(ValueError):
+        weighted_children(weights, [Figure(1, 1), Figure(1, 1)])
+
+
+def test_weighted_children_refuses_a_length_mismatch():
+    with pytest.raises(ValueError):
+        weighted_children([0.5], [Figure(1, 1), Figure(1, 1)])
+
+
+def test_two_parents_with_children_under_pairs_equal_the_joint_entropy():
+    # Parents K1 (3 answers) and K2 (2 answers) uniform and independent;
+    # under each pair (i, j) a child with its own posterior. The parents'
+    # own figures plus the children weighted by p_i q_j give the entropy
+    # of (K1, K2, child) enumerated outright.
+    p = (1 / 3,) * 3
+    q = (0.5, 0.5)
+    child_post = {(0, 0): (0.5, 0.5), (0, 1): (1.0,), (1, 0): (0.9, 0.1),
+                  (1, 1): (0.25,) * 4, (2, 0): (1.0,), (2, 1): (0.2, 0.8)}
+    pairs = sorted(child_post)
+    weights = [p[i] * q[j] for i, j in pairs]
+    children = [Figure(math.log2(len(child_post[k])),
+                       entropy_bits(child_post[k])) for k in pairs]
+    k1 = Figure(math.log2(3), entropy_bits(p))
+    k2 = Figure(math.log2(2), entropy_bits(q))
+    f = k1 + k2 + weighted_children(weights, children)
+    joint = [p[i] * q[j] * c for (i, j) in pairs for c in child_post[(i, j)]]
+    assert f.open == pytest.approx(entropy_bits(joint))
+    assert f.posed == pytest.approx(
+        math.log2(6) + sum(w * c.posed for w, c in zip(weights, children)))
+
+
+def test_a_shared_parent_counts_its_bits_once():
+    parent = posterior(KIND_G, [Evidence(
+        KIND_G.id, DECLARATION, declaration_likelihood(KIND_G, ("text",)))])
+    first = [Figure(1.0, 0.5)] * 5
+    second = [Figure(2.0, 2.0)] * 5
+    both = gated_rollup(parent, first) + weighted_children(parent, second)
+    assert both.posed == pytest.approx(math.log2(5) + 1.0 + 2.0)
+    assert both.open == pytest.approx(entropy_bits(parent) + 0.5 + 2.0)
+    twice = gated_rollup(parent, first) + gated_rollup(parent, second)
+    assert twice.posed - both.posed == pytest.approx(math.log2(5))
+    assert twice.open - both.open == pytest.approx(entropy_bits(parent))

@@ -350,6 +350,28 @@ def pooled_clarity(figures: Iterable[Figure]) -> float | None:
 # Gated questions
 
 
+def weighted_children(weights: Sequence[float],
+                      children: Sequence[Figure]) -> Figure:
+    """sum_k w_k * figure(C_k), with no term for any parent.
+
+    Each weight is >= 0 and they sum to at most 1: the posterior mass of
+    the parent answer, or answer combination, the child is posed under.
+    A child posed under a pair of answers of two parents, weighed by
+    the product P(k1 | E) * P(k2 | E), treats the two parents as
+    independent. A parent's own bits are counted once, by the gate that
+    owns it, however many sets of children it weighs.
+    """
+    if len(weights) != len(children):
+        raise ValueError("one weight per child figure")
+    for w in weights:
+        if not w >= 0.0:
+            raise ValueError(f"weight {w} is negative")
+    if math.fsum(weights) > 1.0 + WEIGHT_TOLERANCE:
+        raise ValueError("weights sum past 1")
+    return Figure(math.fsum(w * c.posed for w, c in zip(weights, children)),
+                  math.fsum(w * c.open for w, c in zip(weights, children)))
+
+
 def gated_rollup(parent_posterior: Sequence[float],
                  children: Sequence[Figure]) -> Figure:
     """The figure of a parent question K and the groups gated on it.
@@ -362,11 +384,9 @@ def gated_rollup(parent_posterior: Sequence[float],
     """
     if len(parent_posterior) != len(children):
         raise ValueError("one child figure per parent answer")
-    posed = math.log2(len(parent_posterior)) + math.fsum(
-        p * c.posed for p, c in zip(parent_posterior, children))
-    open_ = entropy_bits(parent_posterior) + math.fsum(
-        p * c.open for p, c in zip(parent_posterior, children))
-    return Figure(posed, open_)
+    parent = Figure(math.log2(len(parent_posterior)),
+                    entropy_bits(parent_posterior))
+    return parent + weighted_children(parent_posterior, children)
 
 
 def gate_figure(gate: Gate, parent: Group, evidence: Iterable[Evidence],
