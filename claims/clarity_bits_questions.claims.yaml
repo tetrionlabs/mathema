@@ -1,0 +1,26 @@
+claims.clarity_bits_questions_support.character_tuples:
+  claims:
+    - name: a_missing_count_is_refused
+      statement: 'missing(f, n) raises(ValueError)'
+    - name: one_numeric_parameter_allows_33_character_tuples
+      statement: 'f(1) == 33'
+    - name: with_more_parameters_each_allows_23_character_tuples
+      statement: 'for n in [2, 12] subset Z, f(n) == 23'
+claims.clarity_bits_questions_support.measured_profiles:
+  claims:
+    - name: the_measured_table_allows_331_profiles_for_one_parameter
+      statement: 'f() == 331'
+claims.clarity_bits_questions_support.uniform_settled:
+  claims:
+    - name: a_missing_count_is_refused
+      statement: 'missing(f, n) raises(ValueError)'
+    - name: no_evidence_settles_nothing
+      statement: 'for n in [0, 12] subset Z, -1e-9 <= f(n) <= 1e-9'
+claims.clarity_bits_questions_support.parameter_step:
+  claims:
+    - name: a_missing_count_is_refused
+      statement: 'missing(f, n) raises(ValueError)'
+    - name: each_parameter_past_the_second_adds_the_same_bits
+      statement: 'let first = claims.clarity_bits_questions_support.parameter_step, for n in [2, 12] subset Z, f(n) ~= first(2)'
+    - name: a_parameter_past_the_second_adds_nine_point_seven_one_bits
+      statement: '9.7099 <= f(2) < 9.7100'
