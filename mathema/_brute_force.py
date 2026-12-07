@@ -984,7 +984,8 @@ def _failure_reading(cj, evaluate, point: dict,
     if computed is None or evaluate.no_value():
         return None
     from_finite = _non_finite(computed) and not _non_finite((point,))
-    if cj.relation == "!=":
+    if cj.relation == "!=" and (_holds_float(computed[0])
+                                or _holds_float(computed[1])):
         # `!=` fails only where its sides are equal in float64, which
         # rounding can make of distinct values: only the exact reading
         # decides it, and where that holds an infinity or a NaN from
@@ -1029,6 +1030,30 @@ def _failure_reading(cj, evaluate, point: dict,
                                          and not _tolerated(cj))
         return ("strict" if strict else "rounding"), (gap, bound, tolerance)
     return "computed", (gap, bound, tolerance), reading
+
+
+def _holds_float(value) -> bool:
+    """Whether a claim side is, or holds, a binary float: a float, a
+    complex, or a list, tuple or array with one inside; the sides whose
+    float64 equality rounding can make of distinct values."""
+    from .probing import plain_value
+    try:
+        value = plain_value(value)
+    except Exception:
+        return False
+    if hasattr(value, "dtype") and hasattr(value, "tolist"):
+        kind = getattr(value.dtype, "kind", "")
+        if kind in ("f", "c"):
+            return True
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return any(_holds_float(v) for v in value)
+    import numbers
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, (float, complex)) or (
+        isinstance(value, numbers.Real) and not isinstance(value, numbers.Rational)
+        and type(value).__module__.startswith("numpy"))
 
 
 def _non_finite(values) -> bool:
@@ -1141,6 +1166,10 @@ def _reproduced(cj, fn, domain: dict, assumption, point: dict,
                                     point, ground)
     if "failed" in seen:
         return False, seen["failed"]
+    if seen.get("identity") != _contained.object_identity(original):
+        # the child ran another object under the import path
+        return None, ("not re-run in a fresh process: its module now "  # :draft
+                      "holds another object under that name")
     given = seen.get("sides")
     if computed is None or given is None:
         return False, "the child's run gave no values to compare"  # :draft

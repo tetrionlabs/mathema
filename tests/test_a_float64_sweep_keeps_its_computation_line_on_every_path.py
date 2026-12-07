@@ -184,7 +184,8 @@ def test_a_child_run_giving_other_values_reproduces_nothing(monkeypatch):
     from mathema import _contained
 
     def other_values(*_a, **_k):
-        return {"verdict": False, "gap": 2.0, "sides": ["-1.0", "1.0"]}
+        return {"verdict": False, "gap": 2.0, "sides": ["-1.0", "1.0"],
+                "identity": _contained.object_identity(cancel)}
     monkeypatch.setattr(_contained, "reproduce_gap", other_values)
     rows = _rows(cancel, claim("for x in {1, 3}, f(x) == x", name="c"))
     assert "c[float]" not in rows, rows

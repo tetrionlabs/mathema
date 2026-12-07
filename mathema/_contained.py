@@ -751,7 +751,40 @@ def _gap_seen(run, fn, sent: dict) -> dict:
         found = float_miss(sides[0], sides[1], relation, 0.0, 0.0,
                            reference_side(cj))
         gap = found[0] if found is not None else None
-    return {"verdict": verdict, "gap": gap, "sides": shown}
+    return {"verdict": verdict, "gap": gap, "sides": shown,
+            "identity": object_identity(fn)}
+
+
+def object_identity(obj, depth: int = 3) -> "list | None":
+    """Intent:
+        What a function is, as both processes write it alike: its code's
+        file, first line and a hash of its bytecode, and what each cell
+        of its closure holds (a function by its own identity, anything
+        else by its repr with memory addresses taken out). None for an
+        object with no code of its own.
+    """
+    import hashlib
+    import re
+    code = getattr(obj, "__code__", None)
+    if code is None:
+        return None
+    cells = []
+    for cell in getattr(obj, "__closure__", None) or ():
+        try:
+            held = cell.cell_contents
+        except ValueError:
+            cells.append("<empty>")
+            continue
+        if depth > 0 and getattr(held, "__code__", None) is not None:
+            cells.append(object_identity(held, depth - 1))
+            continue
+        try:
+            text = repr(held)
+        except Exception:
+            text = type(held).__name__
+        cells.append(re.sub(r" at 0x[0-9a-fA-F]+", "", text))
+    return [code.co_filename, code.co_firstlineno,
+            hashlib.sha256(code.co_code).hexdigest(), cells]
 
 
 def side_text(value) -> str:

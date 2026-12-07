@@ -7023,9 +7023,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         return _sampling_cache[0]
 
     out: list[Probe] = []
-    # each claim resting on a premise whose computation line is
-    # falsified beside a mathematics line that is not: the premise names
-    split_on: dict = {}
+    # each claim's premises resolved in this batch, by name
+    rests_on: dict = {}
 
     def _stamped(probe, cj, canonical=True, written=None, restate=None):
         # one statement, every surface: the row, the display, and the
@@ -7508,12 +7507,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                 resolved = [(name, wanted,
                              next(p for p in out if p.name == name))
                             for name, wanted in refs if name in in_batch]
-                split = [name for name, _w, ref in resolved
-                         if ref.verdict != "falsified"
-                         and any((q.meta or {}).get("mathema.companion_of") == name
-                                 and q.verdict == "falsified" for q in out)]
-                if split:
-                    split_on[cj.name] = split
+                rests_on[cj.name] = [name for name, _w, _ref in resolved
+                                     if name in in_batch]
                 resolved += [
                     (name, wanted,
                      Probe(name, name, external[name]["verdict"],
@@ -7976,34 +7971,87 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             rewind()
             del out[kept:]
             out.append(_language_raised_row(claimed, hook, exc))
-    for name, premises in split_on.items():
-        _split_with_premises(out, name, premises)
+    _split_through_premises(out, rests_on, [c.name for c in conjectures])
     out.sort(key=lambda p: _emit_position(p, conjectures, declared_order))
     return out
 
 
-def _split_with_premises(out: list, name: str, premises: list) -> None:
+def _computation_cause(out: list, name: str, inherited: dict) -> "str | None":
     """Intent:
-        Split the claim `name` as the premises it rests on are split:
-        each of `premises` has a falsified computation line beside a
-        mathematics line that is not. The claim's mathematics line rests
-        on theirs and keeps its verdict; its computation line
-        `<name>[float]` is at best `unknown`, naming each premise's
-        falsified line as the cause, so the claim reads `unknown`. A
-        computation line of its own that is falsified stays falsified.
+        Why the claim `name`'s computation line is not a pass while its
+        own row is not falsified: its root cause, the claim it inherited
+        one from (`inherited`), else its own computation line
+        `<name>[float]` where that is falsified or unknown. None when
+        its computation line passes, or its own row fails (a premise
+        whose own row fails leaves what rests on it unmet already).
+    """
+    main = next((p for p in out if p.name == name
+                 and not (p.meta or {}).get("mathema.companion_of")), None)
+    if main is None or main.verdict in ("falsified", "unknown", "skipped") \
+            and not str(main.route or "").startswith("probe"):
+        return inherited.get(name)
+    if name in inherited:
+        return inherited[name]
+    for line in out:
+        if (line.meta or {}).get("mathema.companion_of") == name \
+                and line.verdict in ("falsified", "unknown"):
+            return line.name
+    return None
+
+
+def _split_through_premises(out: list, rests_on: dict, order: list) -> None:
+    """Intent:
+        Split each claim as the premises it rests on are split, through
+        every chain: a premise whose computation line is falsified or
+        unknown beside an own row that is not falsified, whether its own
+        or inherited from a premise of its own, leaves the claim resting
+        on it with a computation line at best `unknown`, naming the root
+        cause, so the claim reads `unknown`. The claim's mathematics row
+        rests on the premise's and keeps its verdict; a claim decided on
+        the probe route has its own row as its computation line, which
+        reads `unknown`. A computation line of its own that is falsified
+        stays falsified.
+    """
+    inherited: dict = {}
+    changed = True
+    while changed:
+        changed = False
+        for name in order:
+            if name in inherited or name not in rests_on:
+                continue
+            causes = []
+            for premise in rests_on[name]:
+                cause = _computation_cause(out, premise, inherited)
+                if cause and cause not in causes:
+                    causes.append(cause)
+            if causes:
+                inherited[name] = ", ".join(causes)
+                _split_with_premises(out, name, inherited[name])
+                changed = True
+
+
+def _split_with_premises(out: list, name: str, causes: str) -> None:
+    """Intent:
+        Give the claim `name` the computation line `_split_through_premises`
+        reads for it: `causes`, the root causes, named on a computation
+        line at best `unknown`.
     """
     from .gates import FLOAT_FAMILY, companion_name
     main = next((p for p in out if p.name == name
                  and not (p.meta or {}).get("mathema.companion_of")), None)
     if main is None:
         return
-    lines = [(q.name for q in out
-              if (q.meta or {}).get("mathema.companion_of") == premise
-              and q.verdict == "falsified") for premise in premises]
-    causes = ", ".join(next(found, f"{premise}[float]")
-                       for found, premise in zip(lines, premises))
-    said = (f"rests on {causes}, which is falsified: the computation "  # :draft
-            f"line this claim rests on fails, so its own is not decided")
+    said = (f"rests on {causes}, which is not a pass: the computation "  # :draft
+            f"line this claim rests on fails or is undecided, so its own "
+            f"is not decided")
+    if str(main.route or "").startswith("probe"):
+        # on the probe route the claim's own row is its computation line
+        if main.verdict != "falsified":
+            main.verdict = "unknown"
+            main.note = f"{main.note}; {said}".lstrip("; ")
+            main.meta = {**(main.meta or {}),
+                         "mathema.rests_on_computation": causes}  # :draft
+        return
     own = [q for q in out if (q.meta or {}).get("mathema.companion_of") == name]
     for line in own:
         if line.verdict != "falsified":
@@ -8022,7 +8070,6 @@ def _split_with_premises(out: list, name: str, premises: list) -> None:
 
 # parameter kinds whose values run along a real direction
 _DIRECTION_KINDS = frozenset({"scalar", "unknown", "int", *SEQUENCE_KINDS})
-
 
 def pseudo_infinity_stamp(cj, facts, parent_domain: "dict | None") -> "dict | None":
     """Intent:
@@ -13122,15 +13169,15 @@ def _computation_line(ctx: "_ClaimContext", facts, meta) -> None:
     ctx.companion = Probe(
         companion_name(ctx.cj.name, descriptor), ctx.statement, "falsified",
         route="probe", counterexample=found["counterexample"],
-        note=((f"the {rep_word} computation of {ctx.cj.name} gives an "  # :draft
-               f"infinity or a NaN at {found['at']}, where the claim holds "
-               f"in exact arithmetic; ")
-              if found["gap"] == float("inf") else
-              f"the {rep_word} computation of {ctx.cj.name} misses the "  # :draft
-              f"claim by {delta_text(found['gap'])} at {found['at']}, past "
-              f"the tolerance and {rep_word}'s precision there "
-              f"({delta_text(found['precision'])}), where the claim holds "
-              f"in exact arithmetic; "
+        note=(((f"the {rep_word} computation of {ctx.cj.name} gives an "  # :draft
+                f"infinity or a NaN at {found['at']}, where the claim "
+                f"holds in exact arithmetic; ")
+               if found["gap"] == float("inf") else
+               (f"the {rep_word} computation of {ctx.cj.name} misses the "  # :draft
+                f"claim by {delta_text(found['gap'])} at {found['at']}, "
+                f"past the tolerance and {rep_word}'s precision there "
+                f"({delta_text(found['precision'])}), where the claim holds "
+                f"in exact arithmetic; "))
               + (f"uncorroborated: {unrun}" if unrun else  # :draft
                  "a run in a fresh child process reproduced it")),
         meta=({"mathema.not_reproduced": unrun} if unrun else
