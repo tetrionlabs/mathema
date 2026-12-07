@@ -91,18 +91,18 @@ value  what it changed
        premise, the strongest row that states it (a stated row or the
        library's own row) and is no stronger than its weakest premise
 2      within-float64-tolerance: at a point of a sweep with no exact
-       reading, a relation with no tolerance is met only where the
-       float64 result lands on it exactly, and any miss leaves the
-       claim unknown, offering ~=; ~= and a declared tolerance are met
-       within ε, unknown past it by no more than float64's precision,
-       and falsified past both only where a run in a fresh child
-       process reproduces the gap; a strict relation failing by no
-       more than float64's precision (`!=` at float equality) is
-       unknown, and past it needs the same reproduction; a point with
-       an exact reading is decided by it before a float failure its
-       rounding explains, and one past that rounding, reproduced, is
-       the witness of a falsified computation line beside it;
-       only a sweep read exactly at every point is brute_force
+       reading, ==, <= and >= with no tolerance are met only where the
+       float64 result lands on them exactly, and a miss within the
+       default allowance leaves the claim unknown, offering ~=; ~= and
+       a declared tolerance are met within ε, unknown past it by no
+       more than float64's precision (at least one ulp and 2^-1074);
+       < and > with no tolerance, and !=, failing by no more than that
+       precision are unknown; a counterexample found in float64 stands
+       only where a child process gives the same values; a point with
+       an exact reading is decided by it, and one that holds where the
+       float64 run fails is a falsified computation line beside a
+       proven mathematics line; only a sweep read exactly at every
+       point is brute_force
 =====  ==========================================================
 
 A release raises the number once. Each fix in that release that could
