@@ -948,6 +948,7 @@ def _failure_reading(cj, evaluate, point: dict,
     """
     computed = evaluate.sides()
     if computed is not None and _non_finite(computed) \
+            and _numeric(computed[0]) and _numeric(computed[1]) \
             and not _non_finite((point,)):
         # an infinity or a NaN from finite inputs: the exact reading
         # first, then a run in a child process giving the same values
@@ -976,6 +977,19 @@ def _failure_reading(cj, evaluate, point: dict,
                                          and not _tolerated(cj))
         return ("strict" if strict else "rounding"), (gap, bound, tolerance)
     return "computed", (gap, bound, tolerance), reading
+
+
+def _numeric(value) -> bool:
+    """Whether a claim side is a real number, or a non-empty list or
+    array of them (an infinity and a NaN included): the sides whose
+    float64 failure is read through `_failure_reading`."""
+    from .probing import plain_value
+    value = plain_value(value)
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return bool(value) and all(_numeric(v) for v in value)
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _non_finite(values) -> bool:
