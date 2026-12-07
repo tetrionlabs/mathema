@@ -25,7 +25,8 @@ from typing import Literal
 import pytest
 
 from mathema._clarity_bits._evidence import (
-    ENGINE_ROWS, Location, generated_draws, read_annotations, read_rows,
+    ENGINE_ROWS, Location, generated_draws, read_annotations, read_effects,
+    read_rows,
 )
 from mathema._clarity_bits._measure import (
     binary_entropy_bits, declaration_likelihood, draws_indicator,
@@ -416,3 +417,80 @@ def test_every_member_of_a_literal_run_is_a_guard_on_refusal():
     assert _kinds(s, "domain.refuses") == [
         (GUARD, "row is_language_defined[mode] (holds")]
     assert s.finite_sets == (("mode", ("'a'", "'b'")),)
+
+
+# Effects stated by examining the source
+
+
+def _opening_left(posed, evidence):
+    from mathema._clarity_bits._measure import posterior
+    g = _on(posed, "effects.opening")
+    post = posterior(g, [e for e in evidence if e.group_id == g.id])
+    return {a[0] for a, p in zip(g.allowed, post) if p > 0}
+
+
+def test_a_stated_write_leaves_only_writes():
+    posed = pose(half)
+    r = read_effects(posed, {
+        "line": "calls print(), which writes to standard output",
+        "sites": ["calls print(), which writes to standard output"],
+        "writes": ["calls print(), which writes to standard output"]})
+    assert [e.kind for e in r.evidence] == [WITNESS]
+    assert _opening_left(posed, r.evidence) == {"writes"}
+    assert "calls print()" in r.evidence[0].source
+
+
+def test_a_stated_read_rules_out_nothing_outside():
+    posed = pose(half)
+    r = read_effects(posed, {"line": "reads os.environ",
+                             "sites": ["reads os.environ"], "writes": []})
+    assert _opening_left(posed, r.evidence) == {"reads only", "writes"}
+
+
+def test_no_side_effects_stated_gives_nothing():
+    posed = pose(half)
+    for said in ({"line": "no side effects", "sites": [], "writes": []},
+                 {"line": "no side effects with default values",
+                  "sites": [], "writes": []}, None):
+        assert read_effects(posed, said).evidence == ()
+
+
+_EFFECTS = (pathlib.Path(__file__).parent / "fixtures"
+            / "clarity_bits_effects.py")
+
+
+@functools.lru_cache(maxsize=None)
+def _effects_module():
+    spec = importlib.util.spec_from_file_location("clarity_bits_effects",
+                                                  _EFFECTS)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["clarity_bits_effects"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _opening_posterior(name):
+    s = score_function(getattr(_effects_module(), name))
+    (g,) = [g for g in s.groups if g.id == "effects.opening"]
+    from mathema._clarity_bits._measure import posterior
+    posed = pose(getattr(_effects_module(), name))
+    post = posterior(posed.group("effects.opening"), g.evidence)
+    return dict(zip((a[0] for a in posed.group("effects.opening").allowed),
+                    post))
+
+
+def test_pure_and_constant_reading_functions_are_not_told_apart():
+    for name in ("pure", "reads_constant"):
+        assert _opening_posterior(name) == pytest.approx(
+            {"nothing outside": 0.5, "reads only": 0.5, "writes": 0.0})
+
+
+def test_reading_the_environment_settles_reads_only():
+    assert _opening_posterior("reads_env") == pytest.approx(
+        {"nothing outside": 0.0, "reads only": 1.0, "writes": 0.0})
+
+
+def test_appending_to_a_module_list_or_printing_settles_writes():
+    for name in ("appends", "prints"):
+        assert _opening_posterior(name) == pytest.approx(
+            {"nothing outside": 0.0, "reads only": 0.0, "writes": 1.0})

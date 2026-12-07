@@ -33,6 +33,15 @@ The executed missing inputs a row's record carries
 a run that showed behaviour b leaves b and "mixed" of the six no-value
 policies, and one that showed "mixed" leaves "mixed" alone.
 
+The effects examining the source states for the function
+(`mathema.effects` on the check's record: the sites a call with its
+defaults reaches, and which of them write) are located witnesses on the
+opening Effects question: a write site leaves "writes" alone, a site
+that only reads rules out "nothing outside". A record stating no site
+gives nothing, since sites examining cannot read are not listed there;
+the proof that nothing is written is the `is_state_safe` row. The
+record names no effect family, so the family questions get nothing.
+
 Annotations are declarations: a parameter's annotation names the kind
 of the parameter, the return annotation the kind of the result. A
 `Literal` or `Enum` annotation also fixes a finite set of values for its
@@ -481,6 +490,31 @@ def _policy_runs(posed: Posed, rows: Sequence[object],
     return Reading(tuple(evidence), (), tuple(notes))
 
 
+# Reading the effects the source states
+
+
+OPENING = "effects.opening"
+
+
+def read_effects(posed: Posed, said: Mapping[str, object] | None,
+                 where: Location = Location()) -> Reading:
+    """The evidence the record's statement of a function's effects
+    (`mathema.effects`: `line`, `sites`, `writes`) gives about the
+    opening Effects question. Nothing is run."""
+    if not said or OPENING not in dict(posed.stem_of):
+        return Reading()
+    sites = [str(x) for x in (said.get("sites") or [])]
+    writes = {str(x) for x in (said.get("writes") or [])}
+    evidence: list[Evidence] = []
+    for site in dict.fromkeys(sites + sorted(writes - set(sites))):
+        out = (("nothing outside", "reads only") if site in writes
+               else ("nothing outside",))
+        evidence += on_question(
+            posed, OPENING, WITNESS, out,
+            f"engine examine, effects stated ({site}), {where.text()}")
+    return Reading(tuple(evidence), (), ())
+
+
 # Reading the annotations
 
 
@@ -604,17 +638,22 @@ def engine_reading(fn: Callable[..., object], posed: Posed,
                    rules: Rules = Rules()) -> Reading:
     """The evidence the engine and the annotations give about the
     posed questions of `fn`: the annotations read, and `mathema.check`
-    run once with its default claims. When the check raises, the
+    run once with its default claims, its rows and its statement of
+    the function's effects read. When the check raises, the
     annotations alone are read and a note says so."""
     import mathema
     reading = read_annotations(fn, posed, rules)
     try:
-        rows = list(mathema.check(fn).probes)
+        record = mathema.check(fn)
+        rows = list(record.probes)
     except Exception as exc:
         return reading + Reading(notes=(
             f"engine check raised {type(exc).__name__}: no engine "
             f"evidence",))
-    return reading + read_rows(posed, rows, location_of(fn), rules)
+    where = location_of(fn)
+    said = (getattr(record, "meta", None) or {}).get("mathema.effects")
+    return (reading + read_rows(posed, rows, where, rules)
+            + read_effects(posed, said, where))
 
 
 def evidence_for(fn: Callable[..., object], posed: Posed,
