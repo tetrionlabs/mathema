@@ -7,7 +7,7 @@ number, text, a sequence or a mapping. Only the outer kind is read
 are refused unless the annotation or a default of None admits them, and
 a bool counts as a number. `kinds=False` turns the guard off. An annotation of no such kind is left unchecked,
 and a missing value such as NaN is judged by the domain as before. The
-`kind_enforced[p]` row is proven from the guard itself."""
+`excluded_outside_kind[p]` row is proven from the guard itself."""
 import math
 import typing
 from collections import OrderedDict
@@ -234,19 +234,23 @@ def test_an_unannotated_parameter_is_unchecked():
         assert free(value) is value
 
 
-def test_the_error_names_the_parameter_and_both_kinds():
+def _refusal(fn, value):
     with pytest.raises(DomainError) as e:
-        number("a")
-    message = str(e.value)
-    assert message.startswith("number(): x='a'")
-    assert "text" in message and "number" in message
-    with pytest.raises(DomainError) as e:
-        series(None)
-    assert "xs=None" in str(e.value) and "absent" in str(e.value) \
-        and "sequence" in str(e.value)
-    with pytest.raises(DomainError) as e:
-        text(True)
-    assert "bool" in str(e.value) and "text" in str(e.value)
+        fn(value)
+    return str(e.value)
+
+
+@pytest.mark.parametrize("fn, value, message", [
+    (number, "a", "number(): x='a' is text; x takes a number"),
+    (number, None, "number(): x=None is absent; x takes a number"),
+    (text, 3, "text(): t=3 is a number; t takes text"),
+    (text, True, "text(): t=True is a bool; t takes text"),
+    (series, {"a": 1.0}, "series(): xs={'a': 1.0} is a mapping; xs takes a sequence"),
+    (table, [1], "table(): d=[1] is a sequence; d takes a mapping"),
+    (number, b"a", "number(): x=b'a' is bytes; x takes a number"),
+])
+def test_the_error_names_the_parameter_and_both_kinds(fn, value, message):
+    assert _refusal(fn, value) == message
 
 
 def test_a_range_is_still_enforced_beside_the_kind():
@@ -278,7 +282,7 @@ def test_without_the_guard_the_kinds_pass_as_before():
 
 def _row(fn, param):
     rec = mathema.check(fn)
-    return next((p for p in rec.probes if p.name == f"kind_enforced[{param}]"),
+    return next((p for p in rec.probes if p.name == f"excluded_outside_kind[{param}]"),
                 None)
 
 
@@ -312,8 +316,8 @@ def test_a_hand_set_attribute_does_not_prove_the_kind():
     def plain(x: float):
         return x
     plain.__mathema_enforced_kinds__ = {"x": "number"}
-    rows = check_conjectures(plain, [claim("kind_enforced(x)")])
-    row = next(r for r in rows if r.name.startswith("kind_enforced"))
+    rows = check_conjectures(plain, [claim("excluded_outside_kind(x)")])
+    row = next(r for r in rows if r.name.startswith("excluded_outside_kind"))
     assert row.verdict != "proven", (row.verdict, row.note)
 
 

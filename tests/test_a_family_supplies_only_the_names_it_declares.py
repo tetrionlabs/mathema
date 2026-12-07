@@ -108,7 +108,7 @@ _SHAPES = {"affine": "for x in [-10, 10], d(f(x), x, x) == 0",
            "linear_fold": "f(x, 1.0) == x[-1]"}
 
 BUILT_IN = (
-    "affine", "concave", "convex", "dot_product", "excluded_outside_domain", "general_sum",
+    "affine", "concave", "convex", "dot_product", "excluded_outside_domain", "excluded_outside_kind", "general_sum",
     "is_computation_safe", "is_concurrency_safe", "is_defined", "is_deterministic",
     "is_diagonal", "is_dimension_safe", "is_empty_safe", "is_finite", "is_finite_over_floats",
     "is_identity", "is_input_safe", "is_language_defined", "is_library_safe",
@@ -117,7 +117,7 @@ BUILT_IN = (
     "is_pole_safe", "is_positive_definite", "is_positive_semidefinite", "is_precision_safe",
     "is_real", "is_recursion_safe", "is_repeatable", "is_representation_consistent",
     "is_representation_safe", "is_reproducible", "is_skew_symmetric", "is_sorted_output",
-    "is_state_safe", "is_symmetric", "is_upper_triangular", "kind_enforced", "linear_fold",
+    "is_state_safe", "is_symmetric", "is_upper_triangular", "linear_fold",
     "monotonic_decreasing", "monotonic_increasing", "output_never_none")
 
 
