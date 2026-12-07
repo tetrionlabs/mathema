@@ -47,7 +47,7 @@ mathema.Record(mean_return) · source, no side effects · form py:b38d4613a6c4
                             possible fixes:
                               (i) if nan for no data is intended, state: mean_return([]) in {missing}
                               (ii) guard the empty input at entry
-    proven     policy       f([..., missing, ...]) assuming count(xs) >= 1   drops, from pandas.Series.mean's own policy row, which f calls
+    holds      policy       f([..., missing, ...]) assuming count(xs) >= 1   drops, from pandas.Series.mean's own policy row, which f calls
     falsified  policy       f([..., missing, ...]) assuming count(xs) == 0   f([NA]) raises TypeError; f([0.0]) returns 0.0
                             possible fixes:
                               (i) exclude missing
@@ -70,7 +70,9 @@ library call, and pandas' own policy rows (bundled with mathema) say
 what `Series.mean` does: it drops holes while values remain, and gives a
 hole back when none do. Each line names its case after `assuming`. The
 first, a series with a value left (`count(xs) >= 1`), is that first row,
-proven. The second, a series with none (`count(xs) == 0`), is the second
+and it holds: `mean_return` does more than make the one call (it converts
+what `Series.mean` gives back), so pandas' row is confirmed on the calls
+made rather than proven. The second, a series with none (`count(xs) == 0`), is the second
 row, and it is falsified: at
 `xs = [NA]`, a series whose only slot is pandas' `NA`, `xs.mean()` is
 `pd.NA` and `float(pd.NA)` raises `TypeError`, where pandas' row says a
@@ -95,13 +97,13 @@ mathema.Record(mean_return) · source, no side effects · form py:b38d4613a6c4
                             possible fixes:
                               (i) if nan for no data is intended, state: mean_return([]) in {missing}
                               (ii) guard the empty input at entry
-    proven     policy       f([..., missing, ...]) assuming count(xs) >= 1   drops, from pandas.Series.mean's own policy row, which f calls
+    holds      policy       f([..., missing, ...]) assuming count(xs) >= 1   drops, from pandas.Series.mean's own policy row, which f calls
     falsified  policy       f([..., missing, ...]) assuming count(xs) == 0   f([NA]) raises TypeError; f([0.0]) returns 0.0
                             possible fixes:
                               (i) exclude missing
                               (ii) handle missing at entry
   falsified is_missing_safe[f]: is_missing_safe(f)
-           xs (pandas.Series): nan and null follow pandas.Series.mean's own policy row (drops when values remain, propagates when every slot is missing); NA does not: f raises TypeError when every slot is NA
+           xs (pandas.Series): nan and null follow pandas.Series.mean's own policy row (drops when values remain, propagates when every slot is missing), confirmed at the points tried; NA does not: f raises TypeError when every slot is NA
            counterexample f([NA]) raises TypeError; f([0.0]) returns 0.0
            (i) if the raise is intended, state: assuming count(xs) == 0, missing(f, xs, NA) raises(TypeError)
            (ii) if not, change f
@@ -133,7 +135,7 @@ mathema.Record(mean_return) · source, no side effects · form py:b38d4613a6c4
                             possible fixes:
                               (i) if nan for no data is intended, state: mean_return([]) in {missing}
                               (ii) guard the empty input at entry
-    proven     policy       f([..., missing, ...]) assuming count(xs) >= 1   drops, from pandas.Series.mean's own policy row, which f calls
+    holds      policy       f([..., missing, ...]) assuming count(xs) >= 1   drops, from pandas.Series.mean's own policy row, which f calls
     falsified  policy       f([..., missing, ...]) assuming count(xs) == 0   f([NA]) raises TypeError; f([0.0]) returns 0.0
                             possible fixes:
                               (i) exclude missing
@@ -185,11 +187,11 @@ mathema.Record(mean_return) · source, no side effects · form py:8f26488fb001
   bounded  for xs in ([-1.0, 1.0] | {missing})^n : float, -1 <= f(xs) <= 1   holds
     holds      computation  for xs in ([-1.0, 1.0])^n : float, -1 <= f(xs) <= 1   531 entries across 124 draws, sizes (1, 1) to (8, 1)
     holds      policy       f([])
-    proven     policy       f([..., missing, ...]) assuming count(xs) >= 1   drops, from pandas.Series.mean's own policy row, which f calls
+    holds      policy       f([..., missing, ...]) assuming count(xs) >= 1   drops, from pandas.Series.mean's own policy row, which f calls
   proven    is_empty_safe[xs]: is_empty_safe(xs)
   holds     no_values: assuming count(xs) == 0, missing(f, xs) raises(ValueError)   [stated; confirmed on the 124 draws of bounded]
   holds     is_missing_safe[f]: is_missing_safe(f)
-           xs (pandas.Series): nan, null and NA drop when values remain, from pandas.Series.mean's own policy row; raises ValueError when every slot is missing, stated
+           xs (pandas.Series): nan, null and NA drop when values remain, from pandas.Series.mean's own policy row, confirmed at the points tried; raises ValueError when every slot is missing, stated
 ```
 
 Every member now has a policy the code follows, from pandas' row where

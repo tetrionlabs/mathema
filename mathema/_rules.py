@@ -83,6 +83,32 @@ value  what it changed
        any of its parts holds, and a clause whose outermost operator is
        not a comparison is not read as a relation (`k == 2 or k == 1`
        is not `k == (2 or k == 1)`)
+2      library-row-reading: a missing-value policy row taken from a
+       library function's own row is proven only where the body is
+       read as handing the parameter to that one call on every path,
+       and holds otherwise
+2      strongest-evidence-per-premise: a safety gate takes, for each
+       premise, the strongest row that states it (a stated row or the
+       library's own row) and is no stronger than its weakest premise
+2      within-float64-tolerance: at a point of a sweep with no exact
+       reading, ==, <= and >= with no tolerance are met only where the
+       float64 result lands on them exactly, and a miss within the
+       default allowance leaves the claim unknown, offering ~=; ~= and
+       a declared tolerance are met within ε, unknown past it by no
+       more than float64's precision (at least one ulp and 2^-1074);
+       < and > with no tolerance, and !=, failing by no more than that
+       precision are unknown, and != on sides holding a float is
+       falsified only by the exact reading; a counterexample found in
+       float64 stands
+       where a child process gives the same values, is unknown where it
+       gives others, and stands uncorroborated where no child process
+       can import the function; a point with
+       an exact reading is decided by it, and one that holds where the
+       float64 run fails is a falsified computation line beside a
+       proven mathematics line, and a claim resting on such a split
+       premise splits the same way through every chain, its
+       computation line unknown, naming the root cause; only
+       a sweep read exactly at every point is brute_force
 2      examine reads a method by the receiver's known type, so a
        method on an object of unknown type from outside the call is
        unknown; reads library calls by their definitions in one table,

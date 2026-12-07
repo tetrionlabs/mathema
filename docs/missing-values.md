@@ -447,7 +447,7 @@ mathema.Record(total_exposure) · source, no side effects · form py:1c2f5995869
 mathema.Record(average_return) · source, no side effects · form py:0c3229e6186a
   unit  for returns in ([0.0, 1.0] | {missing})^n : float, 0 <= average_return(returns) <= 1   holds
     holds      computation  for returns in ([0.0, 1.0])^n : float, 0 <= average_return(returns) <= 1   418 entries across 102 draws, sizes (1, 1) to (8, 1)
-    proven     policy       f([..., nan, ...])   propagates, from numpy.mean's own policy row, which f calls
+    holds      policy       f([..., nan, ...])   propagates, from numpy.mean's own policy row, which f calls
 ```
 
 `sum` treats the two members of a list slot differently: it raises on a

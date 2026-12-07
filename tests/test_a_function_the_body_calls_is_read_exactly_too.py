@@ -187,7 +187,8 @@ _WITHIN = ("proven", "derive:brute_force:within_float64")
 
 @pytest.mark.parametrize("fn,law,expected", [
     (via_helper_str, "for x in {1, 2}, f(x) == x / 4", _WITHIN),
-    (stat_mean, "for x in {1, 2, 3}, f(x) == x / 5", _WITHIN),
+    (stat_mean, "for x in {1, 2, 3}, f(x) == x / 5",
+     ("unknown", "derive:brute_force")),
     (via_lambda, "for x in {1, 2, 3}, f(x) == x / 2", _WITHIN),
     (via_method, "for x in {1, 2, 3}, f(x) == x / 2",
      ("holds", "derive:brute_force")),

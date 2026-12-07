@@ -547,12 +547,14 @@ def _detail(p, count_words) -> str:
         gaps = [c for c in (p.note or "").split("; ") if _WITHIN.search(c)]
         return "; ".join([count_words(p.n, (p.meta or {}).get("mathema.drawn")),
                           *gaps])
-    if verdict == "proven" and (p.route or "").endswith(":within_float64"):
+    if verdict in ("proven", "holds") and (p.route or "").endswith(":within_float64"):
         from .records import within_float64_words
         return within_float64_words(p.meta)
     if verdict == "falsified" and p.counterexample:
         correction = (p.meta or {}).get("mathema.correction")
+        unrun = (p.meta or {}).get("mathema.not_reproduced")
         return (f"counterexample {p.counterexample}"
+                + (" (uncorroborated)" if unrun else "")  # :draft
                 + (f"\n{correction}" if correction else ""))
     if verdict in ("unknown", "skipped") and p.note:
         return p.note

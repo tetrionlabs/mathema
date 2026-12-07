@@ -14,7 +14,9 @@ The points travel to the child pickled; the child answers in JSON only,
 and no answer holds a value the child observed: a changed value is
 named and described by its size and by its type when that is a listed
 built-in or standard-library type (`described`), so nothing the called
-code makes is unpickled here or shown.
+code makes is unpickled here or shown. The one exception is the two
+sides of a claim `reproduce_gap` decides again, sent back as text
+(`side_text`) so the checking process can compare them with its own.
 
 Two values are compared by a structural snapshot (`snapshot`) that
 depends on what they hold and never on which object they are; a value
@@ -54,11 +56,36 @@ _BOOTSTRAP = (
     "_child(request)\n")
 
 
+def import_path(fn) -> "str | None":
+    """Intent:
+        The attribute path a child process imports `fn` by in its
+        module: its `__qualname__` where that leads to `fn`, else a name
+        the module's namespace holds `fn` under (a function a decorator
+        without `functools.wraps` returned, a lambda bound to a name),
+        else None.
+    """
+    module = getattr(fn, "__module__", None)
+    loaded = sys.modules.get(module) if module else None
+    if loaded is None:
+        return None
+    qualname = getattr(fn, "__qualname__", None)
+    if qualname:
+        found = loaded
+        for part in qualname.split("."):
+            found = getattr(found, part, None)
+        if found is fn:
+            return qualname
+    for name, value in vars(loaded).items():
+        if value is fn:
+            return name
+    return None
+
+
 def not_importable(fn) -> "str | None":
     """Intent:
         Why no child process can import `fn`, or None when one can: the
         child reaches a function as an attribute path of a module that
-        was loaded from a file.
+        was loaded from a file (`import_path`).
     """
     module = getattr(fn, "__module__", None)
     qualname = getattr(fn, "__qualname__", None)
@@ -66,20 +93,17 @@ def not_importable(fn) -> "str | None":
         return "it has no module or no name"
     if module == "__main__":
         return "it is defined in `__main__`"
-    if "<locals>" in qualname:
-        return "it is defined inside another function"
-    if "<lambda>" in qualname:
-        return "it is a lambda"
     loaded = sys.modules.get(module)
     path = getattr(loaded, "__file__", None)
     if loaded is None or not path or not os.path.isfile(path):
         return "its module was not loaded from a file"  # :draft
-    found = loaded
-    for part in qualname.split("."):
-        found = getattr(found, part, None)
-    if found is not fn:
-        return "its module and name lead to another object"  # :draft
-    return None
+    if import_path(fn) is not None:
+        return None
+    if "<locals>" in qualname:
+        return "it is defined inside another function"
+    if "<lambda>" in qualname:
+        return "it is a lambda"
+    return "its module and name lead to another object"  # :draft
 
 
 class NotCompared(Exception):
@@ -610,7 +634,7 @@ def witness(fn, kind: str, points: list, watched: list,
                           f"process ({an_exception(exc)})"}
     request = {"sys_path": list(sys.path), "module": fn.__module__,
                "file": os.path.abspath(str(module.__file__)),
-               "qualname": fn.__qualname__, "kind": kind,
+               "qualname": import_path(fn), "kind": kind,
                "watched": [list(w) for w in watched], "packed": packed,
                "environ": bool(environ), "generators": bool(generators),
                "stdout": bool(stdout),
@@ -640,6 +664,154 @@ def witness(fn, kind: str, points: list, watched: list,
 
 
 _ANSWER = "mathema-witness:"
+
+
+def reproduce_gap(fn, cj, domain: dict, assumption: list, point: dict,
+                  ground: bool = False) -> dict:
+    """Intent:
+        How far a fresh child process finds the claim `cj` missed at
+        `point`, its relation decided by the same point evaluator a
+        sweep uses (`gates._point_evaluator` over `domain` under
+        `assumption`; a ground claim's own calls with `ground`). The
+        answer is `{"verdict": True | False | None, "gap": float |
+        None}`: the relation's verdict there and the float gap between
+        the claim's two sides (`_allowance.float_miss`, `~=` read as
+        `abs(a - b)`, `<` as how far `a` passes `b`, `>` the reverse),
+        and `sides`, the two claim sides as `side_text` writes them, so
+        the checking process can see the same values came back; or
+        `{"failed": reason}` as `witness` gives it.
+
+    Notes:
+        `fn` must be importable (`not_importable(fn) is None`).
+    """
+    module = sys.modules[fn.__module__]
+    try:
+        packed = base64.b64encode(pickle.dumps({
+            "claim": cj, "domain": domain, "assumption": list(assumption),
+            "point": dict(point), "ground": bool(ground), "points": [],
+            "declared": None})).decode()
+    except Exception as exc:
+        return {"failed": f"the claim and its point could not be sent to "  # :draft
+                          f"a child process ({an_exception(exc)})"}
+    request = {"sys_path": list(sys.path), "module": fn.__module__,
+               "file": os.path.abspath(str(module.__file__)),
+               "qualname": import_path(fn), "kind": "gap",
+               "watched": [], "packed": packed}
+    try:
+        done = subprocess.run([sys.executable, "-c", _BOOTSTRAP],
+                              input=json.dumps(request), capture_output=True,
+                              text=True, timeout=FAILSAFE_WALL_CLOCK_SECONDS)
+    except subprocess.TimeoutExpired:
+        return {"failed": "the run did not finish within its budget "  # :draft
+                          "and was stopped"}
+    except Exception as exc:
+        return {"failed": f"no child process could be started "
+                          f"({an_exception(exc)})"}
+    for line in reversed(done.stdout.splitlines()):
+        if line.startswith(_ANSWER):
+            try:
+                answer = json.loads(line[len(_ANSWER):])
+            except ValueError:
+                break
+            if isinstance(answer, dict):
+                return answer
+            break
+    return {"failed": f"the child process that called it ended without an "
+                      f"answer (exit status {done.returncode})"}
+
+
+def _gap_seen(run, fn, sent: dict) -> dict:
+    """The child's side of `reproduce_gap`: the claim decided at its
+    point, and the gap between its sides there."""
+    from ._allowance import float_miss, reference_side
+    from .analysis import effective_facts
+    from .gates import _point_evaluator
+    cj = sent["claim"]
+    try:
+        deps = _point_evaluator(cj, run, effective_facts(fn), sent["domain"],
+                                {}, sent["assumption"],
+                                sequences=sent["ground"])
+    except Exception as exc:
+        return {"failed": f"a child process could not evaluate the claim "  # :draft
+                          f"({an_exception(exc)})"}
+    if deps is None:
+        return {"failed": "a child process could not evaluate the claim"}  # :draft
+    try:
+        verdict = deps["evaluate"](sent["point"])
+        sides = deps["evaluate"].sides()
+    except Exception as exc:
+        return {"failed": f"evaluating the claim in a child process raised "  # :draft
+                          f"{an_exception(exc)}"}
+    gap = None
+    shown = ([side_text(sides[0]), side_text(sides[1])]
+             if sides is not None else None)
+    if sides is not None:
+        relation = {"~=": "==", "<": "<=", ">": ">="}.get(cj.relation,
+                                                          cj.relation)
+        found = float_miss(sides[0], sides[1], relation, 0.0, 0.0,
+                           reference_side(cj))
+        gap = found[0] if found is not None else None
+    return {"verdict": verdict, "gap": gap, "sides": shown,
+            "identity": object_identity(fn)}
+
+
+def object_identity(obj, depth: int = 4) -> "list | None":
+    """Intent:
+        What a function is, as both processes write it alike, by its code
+        alone: the file, first line and a hash of the bytecode of its
+        code, and the same for each function its code reaches, through
+        the cells of its closure, the code objects among its constants
+        and `__wrapped__`. What a closure holds that is not a function
+        (a set, a cache, a list) takes no part, since its text can change
+        from one process to the next. None for an object with no code.
+    """
+    code = getattr(obj, "__code__", None)
+    if code is None:
+        return None
+    reached = []
+    for cell in getattr(obj, "__closure__", None) or ():
+        try:
+            held = cell.cell_contents
+        except ValueError:
+            continue
+        if depth > 0 and getattr(held, "__code__", None) is not None:
+            reached.append(object_identity(held, depth - 1))
+    wrapped = getattr(obj, "__wrapped__", None)
+    if depth > 0 and getattr(wrapped, "__code__", None) is not None:
+        reached.append(object_identity(wrapped, depth - 1))
+    return [*_code_identity(code, depth), reached]
+
+
+def _code_identity(code, depth: int) -> list:
+    """A code object's file, first line and bytecode hash, with those of
+    the code objects among its constants (nested functions, lambdas,
+    comprehensions)."""
+    import hashlib
+    import types
+    nested = ([_code_identity(c, depth - 1) for c in code.co_consts
+               if isinstance(c, types.CodeType)] if depth > 0 else [])
+    return [code.co_filename, code.co_firstlineno,
+            hashlib.sha256(code.co_code).hexdigest(), nested]
+
+
+def side_text(value) -> str:
+    """A claim side as text both processes write alike: a number by its
+    float or int repr, a sequence or array as a list of those, anything
+    else by its repr; what `reproduce_gap` compares."""
+    from .probing import plain_value
+    value = plain_value(value)
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(side_text(v) for v in value) + "]"
+    if isinstance(value, bool):
+        return repr(value)
+    if isinstance(value, int):
+        return repr(int(value))
+    try:
+        return repr(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return repr(value)
 
 
 def _child(request: dict) -> None:
@@ -689,6 +861,8 @@ def _observed(request: dict) -> dict:
     except BaseException as exc:
         return {"failed": f"a child process could not prepare the call "
                           f"({an_exception(exc)})"}
+    if request["kind"] == "gap":
+        return _gap_seen(run, fn, sent)
     unread: dict = {}
     # values compared whose snapshot left a part unread, with the reason
     partly: dict = {}

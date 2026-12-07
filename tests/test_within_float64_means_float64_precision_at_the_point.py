@@ -106,17 +106,20 @@ def _check(fn, law):
     return p
 
 
-@pytest.mark.parametrize("fn,law", [
+@pytest.mark.parametrize("fn,law,verdict,said", [
     # f(1) is 1.000000002 in float64: a relative miss of 2e-9, past the
     # allowance's absolute 1e-9
-    (drift_global, "for x in {1, 2}, f(x) == x"),
+    (drift_global, "for x in {1, 2}, f(x) == x", "unknown",
+     "the float64 computation misses the relation by 2e-09"),
     # |f(1) - 1| is 2e-9 in float64, past ε = 1e-9
-    (drift_global, "for x in {1, 2}, f(x) ~= x"),
+    (drift_global, "for x in {1, 2}, f(x) ~= x", "falsified",
+     "read as abs(f(x) - x) <= ε, ε = 1e-9 (the default)"),
 ])
-def test_a_miss_only_the_relative_allowance_admits_is_not_counted(fn, law):
+def test_a_miss_only_the_relative_allowance_admits_is_not_counted(fn, law,
+                                                                  verdict, said):
     p = _check(fn, law)
-    assert p.verdict == "unknown", (p.verdict, p.route, p.sketch, p.note)
-    assert "could not be evaluated in exact arithmetic" in (p.note or ""), \
+    assert p.verdict == verdict, (p.verdict, p.route, p.sketch, p.note)
+    assert said in (p.note or ""), \
         p.note
 
 
@@ -143,33 +146,39 @@ def test_a_miss_beyond_float64_precision_is_not_counted(fn, law):
 ])
 def test_a_miss_beyond_float64_inside_a_declared_tolerance_holds(fn, law):
     (p,) = check_conjectures(fn, [claim(law, tolerance=1e-9)])
-    assert p.verdict == "holds", (p.verdict, p.route, p.sketch, p.note)
-    assert p.route == "derive:brute_force", p.route
-    assert "mathema.sweep_inexact" in p.meta, p.meta
-    assert "beyond float64's precision" in p.sketch, p.sketch
-
-
-@pytest.mark.parametrize("fn,law", [
-    (tenths_global, "for x in {1, 3, 7}, f(x) == x"),
-    (halved_global, "for x in {1, 3, 7}, f(x) == x / 2"),
-    # |f(n) - n| is 5e-10 in float64, inside ε = 1e-9
-    (offset_global, "for n in {0, 1, 2, 3}, f(n) ~= n"),
-])
-def test_a_miss_within_float64_precision_is_proven_within_float64(fn, law):
-    p = _check(fn, law)
     assert p.verdict == "proven", (p.verdict, p.route, p.sketch, p.note)
     assert p.route == "derive:brute_force:within_float64", p.route
-    assert "within float64's precision" in p.sketch, p.sketch
+    assert "mathema.sweep_inexact" in p.meta, p.meta
+    assert "the tolerance used is the declared tolerance 1e-9" in p.sketch, \
+        p.sketch
+
+
+@pytest.mark.parametrize("fn,law,verdict,route,said", [
+    (tenths_global, "for x in {1, 3, 7}, f(x) == x", "unknown",
+     "derive:brute_force",
+     "the float64 computation misses the relation by 8.9e-16"),
+    (halved_global, "for x in {1, 3, 7}, f(x) == x / 2", "proven",
+     "derive:brute_force:within_float64", "within float64's precision"),
+    # |f(n) - n| is 5e-10 in float64, inside ε = 1e-9
+    (offset_global, "for n in {0, 1, 2, 3}, f(n) ~= n", "proven",
+     "derive:brute_force:within_float64", "within float64's precision"),
+])
+def test_a_miss_within_float64_precision_is_proven_within_float64(
+        fn, law, verdict, route, said):
+    p = _check(fn, law)
+    assert p.verdict == verdict, (p.verdict, p.route, p.sketch, p.note)
+    assert p.route == route, p.route
+    assert said in p.sketch, p.sketch
 
 
 def test_the_sketch_names_the_point_and_its_precision():
     (p,) = check_conjectures(offset_global, [claim(
         "for n in {1, 2, 3}, f(n) == n", tolerance=1e-9)])
     # 1 + 5e-10 misses 1 by 5e-10 in float64; 8 * 2^-53 * 1 = 8.9e-16
-    assert "at n = 1 the float64 computation misses the relation by 5e-10" \
+    assert "the largest delta was 5e-10 against an allowance of 1e-09" \
         in p.sketch, p.sketch
-    assert ("beyond float64's precision there (8.9e-16, 8 unit roundoffs "
-            "of 1)") in p.sketch, p.sketch
+    assert ("against 8.9e-16, 8 unit roundoffs "
+            "of 1, at n = 1)") in p.sketch, p.sketch
 
 
 @pytest.mark.parametrize("fn,law", [

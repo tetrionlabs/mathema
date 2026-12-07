@@ -480,6 +480,10 @@ class Interval(tuple):
         right = "]" if self.closed_hi else ")"
         return f"{left}{self[0]}, {self[1]}{right}"
 
+    def __reduce__(self):
+        # pickled with its ends, so a child process gets the same interval
+        return (type(self), (self[0], self[1], self.closed_lo, self.closed_hi))
+
 
 class ReachInterval(Interval):
     """The computation's reading of an unbounded direction: an
@@ -498,6 +502,18 @@ class ReachInterval(Interval):
         self.reach_hi = reach_hi
         self.bare = bare
         return self
+
+    def __reduce__(self):
+        return (_reach_interval, (self[0], self[1], self.closed_lo,
+                                  self.closed_hi, self.reach_lo,
+                                  self.reach_hi, self.bare))
+
+
+def _reach_interval(lo, hi, closed_lo, closed_hi, reach_lo, reach_hi,
+                    bare) -> ReachInterval:
+    """A `ReachInterval` rebuilt from its pickled parts."""
+    return ReachInterval(lo, hi, closed_lo, closed_hi, reach_lo=reach_lo,
+                         reach_hi=reach_hi, bare=bare)
 
 
 class _Sentinel:
