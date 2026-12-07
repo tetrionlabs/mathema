@@ -605,3 +605,17 @@ def test_locate_puts_an_undecided_body_in_the_remainder():
 def test_locate_needs_a_value_for_each_parameter_in_a_guard():
     with pytest.raises(ValueError):
         locate(regions_of(step), {"y": 1.0})
+
+
+def test_a_nan_end_is_refused():
+    with pytest.raises(ValueError):
+        doubles_between(math.nan, 1.0)
+    with pytest.raises(ValueError):
+        doubles_between(0.0, math.nan)
+    with pytest.raises(ValueError):
+        integers_between(math.nan, 1.0)
+
+
+def test_a_nan_input_is_refused_by_locate():
+    with pytest.raises(ValueError):
+        locate(regions_of(step_split), {"x": math.nan})

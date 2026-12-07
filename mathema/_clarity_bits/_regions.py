@@ -109,16 +109,21 @@ class _NotExact(Exception):
 
 def _exact(v: Any) -> sympy.Expr:
     """`v` as an exact sympy number; a float becomes the rational it
-    stores."""
+    stores. NaN is refused with ValueError."""
     if isinstance(v, bool):
         return sympy.Integer(int(v))
     if isinstance(v, int):
         return sympy.Integer(v)
     if isinstance(v, float):
+        if math.isnan(v):
+            raise ValueError("nan is not a number on the line")
         if math.isinf(v):
             return sympy.oo if v > 0 else -sympy.oo
         return sympy.Rational(v)
-    return sympy.sympify(v)
+    out = sympy.sympify(v)
+    if out is sympy.nan:
+        raise ValueError("nan is not a number on the line")
+    return out
 
 
 def _truth(rel: Any) -> bool:
