@@ -558,9 +558,9 @@ _ANNOTATION_LIKENESS = {"scalar": "number", "int": "number", "complex": "number"
                         "dict": "mapping"}
 
 #: the likeness of the members of a language, by the member kind
-#: `conjecture.language_kind` reads; any other kind is "other"
-_LANGUAGE_LIKENESS = {"string": "text", "mapping": "mapping", "row": "mapping",
-                      "sequence": "sequence"}
+#: `conjecture.language_kind` reads; any other kind (a record, a row, a
+#: table, an object) is "other", its members judged by the language
+_LANGUAGE_LIKENESS = {"string": "text", "sequence": "sequence"}
 
 #: each likeness as a refusal names it, then absence; an argument of
 #: none of these is named by its type
@@ -801,15 +801,16 @@ def _likeness_violation(name: str, value, held: tuple) -> "str | None":
 def _parameter_likeness(fn, sig, merged_domain: dict, elementwise) -> dict:
     """Intent:
         `{param: (likeness, admits_none, elementwise)}` for each
-        parameter of `fn` the likeness guard holds. The declared domain
-        decides first (`_domain_likeness`), then the annotation
-        (`_annotation_likeness`); a numeric domain on a sequence
+        parameter of `fn` the likeness guard holds: those whose
+        annotation declares a likeness (`_annotation_likeness`), a
+        parameter with none being judged by its domain alone. The
+        declared domain decides which likeness (`_domain_likeness`),
+        then the annotation; a numeric domain on a sequence
         parameter bounds its elements and leaves it a sequence. Where the
         domain holds no likeness the annotation declares, the domain
         decides and a `LikenessWarning` names the parameter. None is
         admitted by the annotation, a default of None, or a domain that
-        lists it. A parameter of no likeness, or one whose domain holds
-        "other", is left out. `elementwise` (True, or names) marks
+        lists it. A parameter whose domain holds "other" is left out. `elementwise` (True, or names) marks
         number parameters that also take a collection of numbers.
 
     Raises:
@@ -832,17 +833,19 @@ def _parameter_likeness(fn, sig, merged_domain: dict, elementwise) -> dict:
         default = None if param.default is None else inspect.Parameter.empty
         stated, admits_none = _annotation_likeness(hints.get(p, param.annotation),
                                                    default)
+        if stated is None:
+            # a parameter whose annotation declares no likeness is judged
+            # by its domain alone
+            continue
         read = _domain_likeness(merged_domain.get(p))
         if read is None or not read[0]:
-            if stated is None:
-                continue
             likeness = frozenset({stated})
         elif stated == "sequence" and read[0] == {"number"}:
             likeness = frozenset({"sequence"})
         else:
             likeness, listed = read
             admits_none = admits_none or listed
-            if stated is not None and stated not in likeness:
+            if stated not in likeness:
                 warnings.warn(
                     f"enforce_domain(): {fn.__name__}()'s parameter {p} is "
                     f"annotated as {_LIKENESS_WORDS[stated]}, but its declared "
@@ -905,11 +908,12 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     function accepts, never widens it, so composing it with the
     function's own existing guards (if any) is always safe.
 
-    Each parameter is also held to its likeness, a number, a flag
-    (`bool`), text, a sequence or a mapping, before the body runs
-    (`enforce_likeness=False` turns this off). The declared domain
-    decides first: an interval or a number set is a number, a space
-    (`[0, 1]^3`) a sequence, a language text, a finite set the
+    Each parameter whose annotation declares a likeness, a number, a
+    flag (`bool`), text, a sequence or a mapping, is also held to a
+    likeness before the body runs (`enforce_likeness=False` turns this
+    off). The declared domain decides which: an interval or a number
+    set is a number, a space (`[0, 1]^3`) a sequence, a string
+    language text, a finite set the
     likenesses of its members, so `{0.5, "auto"}` takes a number or
     text. Then the annotation's outer type: `list[float]` takes any
     sequence whatever its elements, and `int` takes any number. Where
@@ -923,10 +927,11 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     is taken where a number is declared, and a number where a flag is.
     None and absence are refused unless the annotation is `Optional[X]`
     or `X | None`, the default is None, or the domain lists None. A
-    parameter with no annotation and no domain, or one of no guarded
-    likeness (`Any`, `object`, a union of two types, `bytes`, a
-    `Literal`), is not checked, and a missing value such as NaN is
-    judged by the domain alone. A refusal is a `DomainError` naming the
+    parameter with no annotation, or one of no guarded likeness (`Any`,
+    `object`, a union of two types, `bytes`, a `Literal`), is judged by
+    its domain alone, as is a parameter whose domain is a language of
+    records, and a missing value such as NaN is judged by the domain
+    alone. A refusal is a `DomainError` naming the
     parameter, the likeness given and the likeness it takes
     (`ema(): alpha='a' is text; alpha takes a number`); each parameter
     the guard holds gets an `excluded_outside_likeness(p)` claim, proven
