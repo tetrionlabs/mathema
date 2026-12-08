@@ -984,6 +984,40 @@ The certificate text in the sketch is the reader's audit trail: a
 certificate cannot close falls through to the empirical route rather
 than being asserted.
 
+## Arguments and wrappers derive reads
+
+A parameter the claim binds to a real interval, a set of numbers, or
+`R`, `Z` or `N` is a number whatever marker its annotation carries, for
+the draws and for derive: `x: Annotated[float, Finite]` with `for x in
+[0, 5], f(x) == x + 1` is drawn as a number and proven as it is for the
+function without the marker. A parameter the claim does not bind is read
+as before.
+
+A call that passes nan as written (`f(nan, 0.5)`, `f(inf - inf, 0.5)`,
+`f(x=nan, y=0.5)`) is never derived with nan read as a real number.
+Where the function never reads that parameter derive reads the rest as
+before; over a finite domain every point is run with nan passed as nan;
+otherwise the call is run by the probe. This holds for a call written as
+`f(...)`; a call spelled with the function's own name (`g(nan, 0.5)` in
+a claim about `g`) is outside this reading.
+
+A claim whose call passes a literal `None` (`for x in {1}, f(None, 0.5) ==
+0`) is decided by running that call, never proven by derive, which reads
+every argument as a real number.
+
+A claim whose own call passes a number next to the largest float
+(`f(1e308, 1e308)`) is decided; the value filled in for a missing input
+is the middle of the parameter's interval, computed from halves only
+where the sum of its ends overflows.
+
+Derive reads nothing of a generator, coroutine or async generator
+function, and reads a decorated function only when the name is bound to
+the function itself or to a wrapper whose call is read
+(`functools.lru_cache`, `functools.cache`, `staticmethod`, mathema's own
+guards, an instance whose `__call__` hands its arguments to the wrapped
+function with the default attribute lookup). Any other wrapper is named
+in the reason.
+
 ## What's not built at all
 
 **Lifting a function body over a matrix or vector parameter** in

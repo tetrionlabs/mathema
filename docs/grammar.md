@@ -513,6 +513,12 @@ wider set. [Language domains](language.md) says what a language
 samples, what the record states about it, and which claims a parser
 or a renderer earns over one.
 
+A finite set may list tuples, `parts in {(), ("network",), ("network",
+"files")}`, each member the tuple it writes; a parenthesised value with
+no comma is the value itself. A set binding a parameter that takes one
+value may not list a tuple, and the claim is refused with the tuple
+named. The spelling is a draft.
+
 ## Calculus
 
 | Spelling | Meaning |
@@ -636,6 +642,256 @@ a logarithm of zero) is a question about the mathematics, the same in
 every language, and the derive route reasons about it directly; see
 [conditional claims](conditional-claims.md).
 
+### What examine reads
+
+examine reads each library call by its own definition in one table of
+effect definitions in core; the source analysis and the refusal of names
+in a claim's text read their lists from the same table.
+
+- examine reads a method call by the receiver's type where the type is
+  known: from a parameter's annotation, a module-level value, a literal,
+  the type a library call returns, a `type(x) is T` test on a parameter
+  or local, or an `isinstance(x, T)` test on one where `T` cannot be
+  subclassed or is one of str, bytes, int, float, complex, bool, list,
+  tuple, dict, set, frozenset or None (read as an annotation is, and
+  recorded among the proof's assumptions). A method call on an object
+  from outside the call whose type is unknown is unknown, except a
+  method that changes its object, which is a write to it. On an object
+  of unknown type the call made itself, a method the effect table lists
+  as reading or changing is read by that entry, a method of what a
+  library call returns is unknown, and any other method is unknown.
+- examine reads `numpy.save`, `savez`, `savez_compressed`, `savetxt`,
+  `ndarray.tofile`, `ndarray.dump` and a `memmap` opened with a writing
+  mode as file writes, and `numpy.load`, `loadtxt`, `genfromtxt`,
+  `fromfile`, `fromregex` and a read-only `memmap` as file reads.
+  `numpy.load(..., allow_pickle=True)` and `pandas.read_pickle` are
+  unknown. A numpy function not on mathema's list of pure numpy
+  functions, and not a ufunc, is unknown.
+- examine reads, as writes to the argument: a ufunc's positional
+  outputs; an `out` given by keyword (each member of a tuple display of
+  outputs) or by position to a numpy function, an `ndarray` method
+  (`take`, `clip`, `cumsum`, `round`, `sum` and the others whose
+  signature names `out`) or a ufunc's `reduce`, `accumulate` and
+  `reduceat`, its position read from the callable's signature; a shuffle
+  of an argument; and a write through `expand_dims`, `split`,
+  `moveaxis`, `real`, `require`, `numpy.ma.array`, `astype(copy=False)`,
+  an `ndarray` over a buffer, an `einsum` result, or a `numpy.array`,
+  `numpy.meshgrid`, `pandas.array`, `Index`, `DataFrame` or `Series`
+  given `copy` other than the literal True, by keyword or by position,
+  over data given by keyword or by position (an array, or a display
+  holding one). A numpy or pandas call handed arguments through `*` or
+  `**`, an `out` held in a name bound to a display, and a positional
+  argument to a numpy method whose signature examine cannot read are
+  unknown.
+- examine reads `decimal.setcontext` and `decimal.localcontext` as
+  changes to shared state, and the proof assumes the default context.
+  Where examine sees a `Decimal` (a `Decimal` value or call, a display
+  or generator over one, a name bound to such or bound by a loop or
+  comprehension over one, a parameter annotated `Decimal` or a container
+  or mapping of them, or what a call or method given one returns), these
+  are writes to the thread's context flags: arithmetic and unary
+  operators on it, its rounding methods, augmented assignment,
+  formatting, `sort` of a list holding one, `round`, `abs`, `sum`,
+  `divmod`, `max`, `min`, `sorted` and `pow` given one, `statistics`,
+  `math`, `fractions`, `operator`, `heapq`, `bisect`,
+  `collections.Counter` and `numpy` calls given one, a lookup by it as a
+  key, `Decimal(...)` from anything but an int or a literal decimal
+  text, and its comparison with what may be a float (a float literal, a
+  display or container that may hold one, a numpy array or scalar, or an
+  object of unknown type) by a comparison, `in`, or `count`, `index`,
+  `remove`, `get`, `pop` or `setdefault`. Any other method of what holds
+  one, and a call that gives one to a lambda or local function, is
+  unknown. A `Decimal` examine does not see, such as an element of an
+  unannotated list or an attribute of an object of unknown type, is not
+  read as one.
+- examine reads a call of any `sympy` callable, a method of a sympy
+  expression, or an operator or comparison with one, as unknown when an
+  argument may be text (a text, a display, starred argument or container
+  that may hold one, or an object of unknown type), since sympy reads
+  text as code. `Symbol`, `symbols`, `Dummy`, `Wild` and `Function` take
+  names and are read as pure.
+- examine reads `pandas.to_datetime`, `date_range`, `bdate_range`,
+  `Timestamp`, `Period`, `DatetimeIndex`, `numpy.datetime64`,
+  `busday_offset`, `busday_count` and `is_busday` given the literal text
+  or bytes "now" or "today" (in any case, in a display or not) as reads
+  of the clock, and given text that is not a literal as unknown. A cast
+  of such text to datetime64 (by `astype`, `to_numpy`, or a `dtype`
+  given by keyword or by position) is a read of the clock where the
+  dtype is a text or bytes literal spelled `datetime64[...]`, `M8[...]`
+  or `M`, `numpy.dtype(...)` of one, a structured dtype with such a
+  field, or a module-level numpy dtype or type of the datetime64 kind. A
+  cast of such text, or of what may be text, by a dtype held in a local
+  name or reached any other way, and a numpy `*_like` fill with it
+  (whose dtype is its template's), are unknown.
+- examine reads the callables a call is given (`map`, `filter`,
+  `sorted(key=...)`, `functools.reduce`, `df.apply`, `pool.map`,
+  `json.dumps(cls=..., default=...)` and the others the effect table
+  lists) as part of the call.
+- examine reads an `import` in a function's body through the module it
+  names only when that module is on core's list of modules whose import
+  runs nothing a caller can observe and the process has loaded it under
+  that name; any other body import (a project module, a namespace
+  package, a module with no file, `this`, a module not loaded) is
+  unknown, loaded or not. A name taken from a module, by `from ...
+  import` or as an attribute, is read from the module's namespace or its
+  loaded submodules, so examine runs no module `__getattr__` and loads
+  no module the function names; a name the module does not hold yet
+  (numpy's `testing`, `ctypeslib`, `f2py`) is unknown. A body import
+  bound to a name declared `global` is a write to that module-level
+  name.
+- examine reads the construction of a project class by its `__init__`
+  only when its metaclass adds no `__call__`, it adds no `__new__`, no
+  class it inherits from defines `__del__`, `__setattr__`, `__getattr__`
+  or `__getattribute__`, and no class-level descriptor runs code when an
+  attribute is stored (a property with neither setter nor deleter does
+  not); and of a project dataclass by its generated `__init__` only
+  when, as well, its class is made by `type`, it adds no `__setattr__`
+  or is frozen, and no field's class-level default is a descriptor with
+  `__set__`. Any other construction, and `type(name, bases, namespace)`,
+  is unknown. `copy.copy` and `copy.deepcopy` of an object whose class
+  defines `__copy__`, `__deepcopy__`, `__reduce__` or `__reduce_ex__`,
+  or of an object of unknown type, are unknown.
+- examine reads a nested function's or lambda's defaults, keyword
+  defaults, annotations and decorators in the enclosing scope, where
+  they run, so a `:=` among them rebinds the enclosing name. A call of a
+  local function or lambda returns what any of its returns may give; it
+  is unknown when a returned expression reads a name the enclosing body
+  binds, when the function is a generator, and when it is decorated.
+  `next(iter(x))` returns an element of x, or the default, where x is a
+  display or a list, tuple, set, frozenset, dict, str or bytes; `next`
+  of anything else is unknown.
+- examine reads these without running the examined code: an attribute of
+  a value, from the namespaces of the object, its class and their bases
+  (a function, staticmethod or classmethod as it binds, a descriptor
+  implemented in C through its `__get__`, and a bound method's function
+  for what the method does not hold); the module and name of a callable
+  it calls; the parts of a class it constructs; a parameter's annotation
+  written as text, by its names, dotted attributes, `...`, subscripts of
+  the standard library's typing types and `A | B` of plain types or
+  typing forms, never evaluated, any other text giving no type; and a
+  default a branch condition reads, only when the default is a plain
+  literal. A read through a property or any other descriptor, of an
+  object whose class (or a class's metaclass) defines `__getattr__` or
+  `__getattribute__`, of a class whose metaclass defines a property, or
+  of a name a module's own class defines, is unknown, as is an
+  annotation naming such a class, as is a call of such an object; a
+  module-level value whose class defines `__getattribute__` or
+  `__class__` is unknown wherever it is used. Core's own exit wrapper is
+  read by its own namespace, then its class, then the function it holds;
+  a name none of them holds is unknown.
+- examine records each effect's kind on the site as an id of the effect
+  vocabulary, and the path a file call names where the source shows it.
+- examine reads `decimal.getcontext` as a read of the thread's context,
+  so a function that reads the context flags is not deterministic.
+- examine reads a numpy method's parameters from its signature, or, on
+  numpy 2.0 to 2.2 where these callables carry none, from a layout in
+  the effect table checked against those versions. Each parameter in a
+  layout is marked as pure, aliasing or a write. An argument for an
+  unmarked parameter, a `*` or `**` argument, or one with no place in
+  the layout is unknown. `astype` given `copy` other than the literal
+  True, by keyword or by position, aliases its receiver.
+- examine reads `array.array` methods by the effect table: the ones that
+  change the array are writes to it, the ones that read it are pure, and
+  any other is unknown.
+- examine reads an arithmetic operator on an instance of a project class
+  through the class's own dunder, with the operand as `self`. The dunder
+  is unknown when a library type owns it and the effect table does not
+  list it, and when the operand's class is only declared and a subclass
+  may override it. An attribute read on an enum member reads a
+  property's getter; any other descriptor, and an enum class with its
+  own attribute hook, is unknown. The exemption for the standard enum
+  machinery applies only to the `enum` module's own classes.
+
+### State and determinism shown by a run
+
+`not is_state_safe(f)` and `not is_deterministic(f)` are proven by a
+call that was run: a module-level value seen to change across one call,
+or two calls with the same arguments seen to return different results.
+The row names the point and what changed, and describes each value by
+its size and by its type when that is a listed built-in or
+standard-library type (`a str of 21 characters`, `a deque of 3 items`),
+any other value as `an object`; it never shows a value a call wrote or
+returned. Two values are compared by what they hold, never by which
+object they are, so an object written back as it was is no change; a
+deque, an OrderedDict, a Decimal, a date, an array and a compiled
+pattern are read by their contents, a value that contains itself is read
+with a back-reference, and a value that cannot be compared, or is larger
+than the comparison's budget, leaves the row unknown with the reason. A
+call that writes and then raises has written. A claim over `Z` or `N` is
+tried at integers; a finite set is tried first at the numbers the
+function's tests compare the parameter with and their neighbouring
+members, then at its members up to the budget of points, and a row whose
+budget ran out says how many members were tried. With no such call the
+row is unknown, saying the calls ran and nothing changed.
+
+That call is made in a child process, a fresh interpreter that imports
+the function's module once, so the checking process's module values are
+unchanged and one row never shows what another row's call wrote; the row
+says the module was imported afresh. A run that does not finish within
+its budget leaves the row unknown with the reason. A function no child
+can import (defined in `__main__`, inside another function, or in a
+session) is not called, and neither is one that opens a file for
+writing: its row is unknown and says that file writers are not run. A
+function whose only writes outside itself are items of `os.environ`,
+draws from the shared random generator, text printed to standard output
+or an entry of `sys.modules` is called in the child, which has its own
+copy of each; the row names an environment variable the source writes
+out and the length of its value, never the value.
+
+Where no call is run, `not is_state_safe(f)` is proven by reading when
+the source shows a statement that changes state on every call that
+reaches it: an append to a module-level list, a module-level integer
+incremented or an item of `os.environ` deleted that is set, as the first
+statement of the body; or as the first statement under a test that
+compares a parameter nothing binds again with numeric literals, at a
+point of the claim's domain where the test holds, which the row names. A
+write after a statement that can raise or return, or under any other
+test, is not read, and the row is unknown with the reason.
+
+A write or hidden read that sits only in unreachable code over the
+claim's domain (a constant-false test, or a test solved exactly to hold
+nowhere in the domain, missing values included) leaves
+`is_state_safe(f)` and `is_deterministic(f)` proven, the row naming the
+unreachable code; a write anywhere else falsifies as before.
+
+A write is read as sitting in unreachable code only under a constant
+test, or under a test that compares one parameter with numeric literals
+(`x > 10.0`, joined by `and`, `or`, `not`) where nothing in the function
+binds that parameter again. A test with arithmetic, a call, a second
+name or a rebound parameter is not read, and the write falsifies. A
+write that stands under two different tests is unreachable only by the
+conditions both share.
+
+### More on individual predicates
+
+The `is_representation_safe` witness is the type guard's own raise, and
+it names the guard's line; a raise elsewhere in the body is not counted
+as the guard's. The `is_language_defined` witness, shrunk to a minimal
+string, fails with the same exception as the string it came from and
+names what its own call did. Both hold inside a check and out.
+
+`is_empty_safe(xs)` runs every empty input the parameter admits (the
+empty tuple beside the empty list for a plain or abstract sequence), and
+a raise on a non-empty input does not bear on it.
+
+`is_empty_safe(xs)` runs the empty tuple for a parameter annotated
+`Union[list, tuple]`, `Optional[...]`, `list | tuple`, `Any` or
+`object`, and the empty value of every other member of a union (`""`,
+`b""`, `{}`, `set()`, `frozenset()`, `range(0)`).
+
+`excluded_outside_domain(x)` is proven by construction only for a
+wrapper `enforce_domain` or `enforce_dimensions` built; a function that
+merely carries their attribute is decided by calls outside the domain.
+
+`excluded_outside_domain(x)` is proven from an `enforce_domain` wrapper
+only when what the wrapper enforces for `x` lies inside the claim's
+domain for it, an open or closed end read as written (`[0, 1]` is not
+inside `(0, 1)`) and a finite enforced set inside an interval that holds
+its members, `"R"`, `"Z"` and `"N"` read as the claims read them, and an
+enforced closed infinite end (`[0, inf]`) not inside a domain that
+leaves infinity out; a wrapper enforcing a wider domain is decided by
+calls outside the claim's.
+
 ## Partiality: claims about raising
 
 Raising is behaviour, so it is claimable:
@@ -679,6 +935,35 @@ The derive route falsifies it too, with an executed witness. A function
 annotated `complex` (its return or a parameter), or a claim over `C`,
 reads a complex result as an ordinary value.
 
+### Where a `raises` claim is run and proven
+
+An infinite point the claim names, a member of a finite set (`for x in
+{0, inf}`) or a closed end it writes (`[0, oo]`), is called, and a
+refusal there by the function's own guard falsifies a value claim with
+that point as the witness and the exception named. A `raises(...)` claim
+is run at each such point too: a call there that returns, or raises an
+exception other than the one claimed (`for x in {-inf, -1}, raises(f(x,
+1), KeyError)` where a guard refuses `-inf` with `ValueError`),
+falsifies it with that point as the witness. An open end (`[0, oo)`)
+names no point.
+
+A `raises(f(x), E)` claim is proven only when nothing Python runs on the
+way to the `raise` can raise something else first: every statement,
+branch test, default of a lambda built there, argument, cause and the
+exception's own constructor. Bounds on numbers round outward, so a value
+next to the largest float is not read as fitting.
+
+Derive does not prove a `raises(...)` claim at a call that passes a
+variable of the claim anywhere but as itself in its own place (`f(-x)`,
+`f(x + 10)`, `f(y, x)`), or a literal where the claim's domain binds
+that parameter to other values (`for x in [-5, -1]`, `f(1)`); such a
+claim is decided by running it. A call of literals alone keeps the
+domain inferred from them.
+
+A `raises(...)` claim over a finite set that lists a missing value
+(`{-1, nan}`, `{-1, None}`) is not proven by derive; the set is swept
+point by point, the missing values included.
+
 ## `let`: naming things
 
 `let` binds a name before the claim uses it, which keeps long claims
@@ -715,6 +1000,23 @@ sampled as a value nobody chose. A binding may continue a let run
 without repeating `let`, so a bare `name = expr` straight after the run
 reads as one more binding; a claim written that way is refused with a
 message saying to write the relation as `==`.
+
+A name a claim binds itself, by `let` or `funcs=`, means what the claim
+binds it to, whatever the claim is named: a registered family is not
+offered a claim that binds the family's name or a name it supplies. A
+claim named `cost` that binds its own `cost` gets the verdict it gets
+unnamed, and a `let` that does not resolve is refused under any name.
+Only `let` and `funcs=` take a claim from a family; a name the
+function's module defines does not.
+
+A function bound by `let` and passed as an argument (`let stage =
+pkg.halve, describe(stage) == "(float) -> float"`) is passed as the
+function itself, where it arrived inside mathema's own wrapper. A `let`
+name that is called is called as before.
+
+A binding to a module's value rather than a function (`let rules =
+pkg.mod.RULES`) is refused with a note naming what the path holds: the
+value's type, None, a class method or a property.
 
 ### Pinning a parameter: `let p be v`
 
@@ -922,6 +1224,16 @@ clause of its own.
 The `f is defined` premise is how compositional claims are built:
 prove that a function is defined on a region, then assume it in the
 claims that depend on it, and the record keeps the dependency.
+
+An `assuming` clause reads `and` and `or` as Python does: `a and b or c`
+is `(a and b) or c`, only a top-level `and` splits the clause into
+conjuncts, and an `or` admits a point where any of its parts holds, on
+the probe and on a sweep of a finite domain. Derive reads each premise
+as one relation, so a premise joined by `or` is decided point by point.
+An `or` that joins anything other than plain relations, chains of them
+and `and` or `or` of these (`k == 1 or k is None`), and a clause whose
+outermost operator is not a comparison (`k == 1 if x else k == 2`), are
+refused with the reason.
 
 ## Several functions in one claim
 

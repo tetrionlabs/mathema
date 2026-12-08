@@ -97,6 +97,18 @@ number representation it computes in: `sharpe[float, pandas.Series]`.
 A counterexample shows the drawn values as plain numbers, and the
 sampling note says what they were realised as (`as pandas.Series`).
 
+A parameter's annotation is read by the whole name of its type. A type
+whose name only contains a container or scalar word (`Settings`,
+`Offset`, `Playlist`, an unresolved `IntList`) is read by how the body
+uses it; an alias or a container subclass is read as the type it
+resolves to (`IntList = list[int]` and `class PointSet(set)` are
+sequences, a named tuple is not), each parameter's annotation resolved
+on its own, so one that cannot be resolved (a name imported only for
+type checking) leaves the others as they are. `numbers.Integral`,
+`IntEnum` and `IntFlag` are integers. A container named by its type
+(`list[float]`, `Sequence[int]`, `npt.NDArray`, `frozenset[str]`, a
+`FloatArray` alias) is a sequence as before.
+
 ## The hint
 
 When the body uses a parameter as a vector, a matrix or a table (a

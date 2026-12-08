@@ -373,6 +373,58 @@ grammars detected: mathema; verified by this run: mathema
 
 See [`mathema accept`](accept.md).
 
+## Dependencies and `chain_state`
+
+A caller's `dependencies_current` line states its chain in
+`mathema.chain_state`: `current` (every callee matches a verified
+record; proven), `changed` (a callee's code moved since the caller's
+verification; falsified, verify fails), `pending` (a callee has claims
+and no record yet; unknown, verify fails) or `unclaimed` (a callee has
+no claims, and a change to it is caught through the chain the caller's
+record stores; proven, verify passes). `mathema verify` verifies callees
+before their callers (functions that call each other together, each
+once), so a line is pending only for a callee the run did not verify:
+one outside the keys named, or one whose own verify failed. A callee
+whose own record stands on a chain that moved (a function its record
+lists has a different form now) makes its caller's line changed too. A
+callee is found by the function its key names, so claims written under a
+package's re-export (`pkg.g`) are the claims of `pkg.core.g`.
+
+A method that calls another method through its receiver (`self._g(x)`,
+`cls._make(x)` in a classmethod) lists that method among its
+dependencies, as the method its defining class resolves the name to (its
+own or an inherited one), and freshness follows these calls as it
+follows calls by name: a record goes stale when any method down the
+chain changes. A subclass override may change what runs at a call
+through `self`. These same-class edges also feed the call graph behind
+`centrality` and the badges, so the scores of class-heavy code shift:
+methods called through `self` gain callers.
+
+## Records checked again after an upgrade
+
+Every record is checked again once. mathema's reasoning version
+(`mathema._rules.REASONING_VERSION`) is 2 in this release; the table in
+`mathema/_rules.py` names each rule that changed.
+
+The number 0.6.6.2 called the rules number is called the reasoning
+version; `mathema._rules.RULES` still reads as an alias.
+
+A record whose stored dependencies name fewer functions than this
+release reads (a method's calls through its receiver) takes the ones
+read now on its first `mathema verify`, without its claims being run
+again. A dependency first listed this way is not a change; a change to
+it after that makes the record stale.
+
+A record is given the dependencies this release reads for the first time
+(calls through a receiver) without its claims being run again only when
+nothing it stored was dropped or replaced. A callee swapped behind the
+same name (an import from another module, an ImportError fallback taking
+the other branch) is a change, and the function's claims are run again.
+Every record this release writes, and every earlier record it passes
+over unchanged, carries `mathema.reads_receiver_calls`, which says its
+dependencies were read with the calls made through a receiver; a
+function whose chain gains such a call after that is a change too.
+
 ## Moved functions
 
 A record is keyed by the function's dotted name, so a function moved to
