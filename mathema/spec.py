@@ -213,6 +213,11 @@ def to_spec(ex, include_suggestions: bool = False) -> dict:
                     "CDD_spec_version": SPEC_VERSION,
                     "date": datetime.date.today().isoformat()},
     }
+    from ._scan import uses_legacy_named_filled
+    if not uses_legacy_named_filled():
+        # the stored text of each claim keeps the missing values it
+        # names, so a stored text is never one an earlier build wrote
+        spec["lineage"]["named_values"] = "kept"  # :draft
     from .runtime_types import identity_entries
     runtime = identity_entries(f)
     if runtime:
@@ -276,7 +281,8 @@ def to_spec(ex, include_suggestions: bool = False) -> dict:
             # freshness fact) asserts no law and carries no statement;
             # its reason rides `note`
             row["statement"] = p.statement
-        row["verdict"] = p.verdict
+        from .conjecture import grouped_verdict
+        row["verdict"] = grouped_verdict(p.verdict, p.meta)
         if p.n:
             row["n"] = p.n
         if p.counterexample is not None:
@@ -709,17 +715,17 @@ def stored_claims_fingerprint(raw_claims: list, grammar: str = "mathema",
     """Intent:
         The value a record stores as `identity.claims_fingerprint`, the
         one a sweep compares to decide freshness: the claim set's
-        `claims_fingerprint` combined with mathema's rules number
-        (`_rules.rules_in_force`). Under rules 0 it is the claims
-        fingerprint itself, so a record written before the rules number
+        `claims_fingerprint` combined with mathema's reasoning version
+        (`_rules.reasoning_version_in_force`). Under version 0 it is the claims
+        fingerprint itself, so a record written before the reasoning version
         existed reads as written under 0; raising the number moves
         every stored value, so each record is checked again once.
     """
     import hashlib
 
-    from ._rules import rules_in_force
+    from ._rules import reasoning_version_in_force
     pure = claims_fingerprint(raw_claims, grammar, fn)
-    rules = rules_in_force()
+    rules = reasoning_version_in_force()
     if not rules:
         return pure
     return hashlib.sha256(f"{pure}|rules={rules}".encode()).hexdigest()[:12]
@@ -730,8 +736,10 @@ def recorded_claims(entry: "dict | None") -> list:
     """Intent:
         The authored claims a verified record holds, rebuilt from its
         live rows as the claim dicts its fingerprint was made over:
-        name, the row's statement (its canonical text), the route it
-        was authored with, and any grammar or tolerance the row states.
+        name, the row's statement (its canonical text; for a row whose
+        printed domain leaves a named missing value out, the claim as
+        written, kept beside it), the route it was authored with, and
+        any grammar or tolerance the row states.
         Rows mathema adds (suggestions, built-in and type rows, float
         companions, `dependencies_current`) are left out.
     """
@@ -740,7 +748,8 @@ def recorded_claims(entry: "dict | None") -> list:
         if not isinstance(row, dict) or not row.get("name"):
             continue
         meta: dict = row["meta"] if isinstance(row.get("meta"), dict) else {}
-        statement = row.get("statement") or row.get("law")
+        statement = (meta.get("mathema.statement_as_written")  # :draft
+                     or row.get("statement") or row.get("law"))
         if (not statement or row.get("name") == "dependencies_current"
                 or meta.get("mathema.surface") in ("mathema", "builtin", "types")
                 or meta.get("mathema.companion_of")):
@@ -773,8 +782,8 @@ def recorded_claims_fingerprint(entry: "dict | None", fn=None) -> "str | None":
 # :draft
 def written_under_earlier_rules(entry: "dict | None", fn=None) -> bool:
     """Intent:
-        Whether a verified record was written under an earlier rules
-        number than the one in force (`_rules`): its stored claims
+        Whether a verified record was written under an earlier reasoning
+        version than the one in force (`_rules`): its stored claims
         fingerprint is not the fingerprint, under the rules now, of the
         claims it holds. A record with no stored fingerprint, or whose
         claims cannot be fingerprinted, reads as earlier.
@@ -1174,6 +1183,7 @@ def record(ex, key: str | None = None, root: str = ".",
     _relativize_record_paths(spec, root)
     _annotate_dependency_freshness(spec, root)
     _apply_verdict_history(spec, key, path)
+    _drop_cause_only_triggers(spec)
     from .acceptance import carry_acceptance, carry_intent_acceptance
     carry_acceptance(spec, key, path)
     carry_intent_acceptance(spec, key, path)
@@ -1390,39 +1400,142 @@ def _live_reach(key: str, known: dict) -> list[dict]:
     return dependency_reach(obj) if obj is not None else []
 
 
-def dependencies_current_probe(dependencies: list, root: str = "."):
+#: the meta field of a `dependencies_current` line naming the state of
+#: its chain: "current" (every function along it matches a verified
+#: record), "changed" (one changed since its record), "pending" (one has
+#: claims and no record yet) or "unclaimed" (one has no claims, and its
+#: fingerprint is tracked through the caller's record)
+CHAIN_STATE = "mathema.chain_state"  # :draft
+
+
+#: `(root, key)` to the defining key of the function `key` names
+_CANONICAL: dict = {}
+
+
+def canonical_key(key: str, root: str = ".") -> str:  # :draft
+    """Intent:
+        The defining key of the function or class a dotted `key` names,
+        `module.qualname` of the object it resolves to (`pkg.g`, a
+        package's re-export of `pkg.core.g`, gives `pkg.core.g`), or
+        `key` itself when it does not resolve or that defining key now
+        names another object.
+    """
+    hit = _CANONICAL.get((root, key))
+    if hit is not None:
+        return hit
+    found = key
+    try:
+        from .conjecture import _resolve_func_ref
+        obj = _resolve_func_ref(key, root=root)
+        obj = getattr(obj, "__func__", obj)
+        module = getattr(obj, "__module__", None)
+        qual = getattr(obj, "__qualname__", None)
+        if module and qual and "<" not in qual:
+            there = _resolve_func_ref(f"{module}.{qual}", root=root)
+            # an alias of a function its name was later bound away from
+            # (`g_v1 = g`, then `def g`) names another object there
+            if getattr(there, "__func__", there) is obj:
+                found = f"{module}.{qual}"
+    except Exception:
+        found = key
+    _CANONICAL[(root, key)] = found
+    return found
+
+
+def _by_defining_key(verified: dict, root: str) -> dict:
+    """Intent:
+        `verified` with each record also found under the defining key of
+        the function its key names (`canonical_key`), a key already
+        present keeping its own record.
+    """
+    out = dict(verified)
+    for key, info in verified.items():
+        out.setdefault(canonical_key(key, root), info)
+    return out
+
+
+def _stale_through_chain(entry: dict, live: dict) -> bool:
+    """Intent:
+        Whether a record whose own form is current rests on a chain that
+        moved: a function its stored dependencies list, directly or in
+        their reach, whose live form (`live`, key to the dependency entry
+        of the chain being checked, which holds every function the
+        record's own chain reaches) differs from the stored one.
+    """
+    from .identity import same_form
+    for d in entry.get("dependencies") or []:
+        for e in [d, *(d.get("reaches") or [])]:
+            k = e.get("key")
+            if e.get("kind", "function") != "function" or k not in live:
+                continue
+            now = live[k].get("form")
+            if e.get("form") and now and not same_form(e.get("form"), now):
+                return True
+    return False
+
+
+def _claimed_keys(root: str) -> set:
+    """Intent:
+        The keys the project declares claims for (`load_declared`).
+    """
+    try:
+        return set(load_declared(root))
+    except Exception:
+        return set()
+
+
+def dependencies_current_probe(dependencies: list, root: str = ".",
+                               claimed: "set | None" = None,
+                               own: "str | None" = None):
     """Adjudicate the `dependencies_current` fact for one function: a
     machine-generated derive-route claim that every function along its
     dependency chain, the functions it calls and transitively the ones
     they and the classes it reads call, is current against its own
-    verified record.
+    verified record. Its state is `CHAIN_STATE`.
 
     Verdicts: `proven` when every one is current (vacuously, when there
-    are none); `falsified` when any changed since its record, the
-    counterexample naming the chain's roots (the deepest functions that
-    changed, `mathema.chain_roots`), where reverifying starts;
-    `unknown` when none changed but a function it calls directly has no
-    record. A function reached only further down with no record is
-    listed as not checked (`mathema.chain_unrecorded`) and leaves the
-    verdict as it is: it has no claims to go out of date, and a change
-    to it is caught through the chain the caller's record stores.
-    Freshness only: a callee's regression without a change does not
-    break the chain."""
+    are none), state "current"; `falsified` when any changed since its
+    record, state "changed", the counterexample naming the chain's roots
+    (the deepest functions that changed, `mathema.chain_roots`), where
+    reverifying starts; `unknown` when none changed but one that has
+    claims (`claimed`, the declared keys when None) has no record yet,
+    state "pending"; `proven` when the only functions with no record
+    have no claims, state "unclaimed": a function with no claims has
+    none to go out of date, and a change to it is caught through the
+    chain the caller's record stores. The functions with no record are
+    listed under `mathema.chain_unrecorded`. Freshness only: a callee's
+    regression without a change does not break the chain. `own`, the
+    key of the function asking, is never named as a changed callee: its
+    own change is its record's to say."""
     from .records import Probe
 
     verified = _verified_view(root)
     chain = _chain_functions(dependencies)
+    if chain and any(k not in verified for k in chain):
+        verified = _by_defining_key(verified, root)
     states = {key: _dependency_state(dep, verified, root) for key, dep in chain.items()}
+    for key, st in list(states.items()):
+        if st != "current":
+            continue
+        entry = (verified.get(key) or {}).get("entry") or {}
+        if _stale_through_chain(entry, chain):
+            # a callee whose record stands on code that moved under it
+            states[key] = "invalidated"
     checked = {k: st for k, st in states.items() if st is not None}
     note = "generated by mathema verify; checked against the verified store"
     meta = {"mathema.surface": "builtin"}
     if not checked:
         return Probe("dependencies_current", "", "proven",
-                     route="derive", note=note, meta=meta,
+                     route="derive", note=note,
+                     meta={**meta, CHAIN_STATE: "current"},
                      sketch="no function dependencies, vacuously current")
-    changed = sorted(k for k, st in checked.items() if st == "invalidated")
+    changed = sorted(k for k, st in checked.items()
+                     if st == "invalidated" and k != own)
     if changed:
-        roots = _chain_roots(changed, {k: _live_reach(k, chain) for k in changed})
+        # inside a cycle every changed function reaches another, and the
+        # chain broke at all of them
+        roots = (_chain_roots(changed, {k: _live_reach(k, chain) for k in changed})
+                 or changed)
         rest = [k for k in changed if k not in roots]
         cx = "chain broken at " + ", ".join(roots) + ": changed since its record"
         if rest:
@@ -1430,28 +1543,45 @@ def dependencies_current_probe(dependencies: list, root: str = "."):
         return Probe("dependencies_current", "", "falsified",
                      route="derive", note=note,
                      meta={**meta, "mathema.chain_roots": roots,
-                           "mathema.chain_invalidated": changed},
+                           "mathema.chain_invalidated": changed,
+                           CHAIN_STATE: "changed"},
                      counterexample=cx,
                      sketch="a function this one rests on changed since its "
                             "verified record")
-    direct = {d.get("key") for d in dependencies or []}
     unrecorded = sorted(k for k, st in checked.items() if st == "unverified")
     if unrecorded:
         meta["mathema.chain_unrecorded"] = unrecorded
-    names = ", ".join(unrecorded)
-    if any(k in direct for k in unrecorded):
+    if unrecorded and claimed is None:
+        claimed = _claimed_keys(root)
+    if unrecorded and claimed:
+        claimed = set(claimed) | {canonical_key(k, root) for k in claimed}
+    pending = sorted(k for k in unrecorded if k in (claimed or set()))
+    if pending:
+        names = ", ".join(pending)
+        meta[CHAIN_STATE] = "pending"
+        said = (f"pending: {names} {'has' if len(pending) == 1 else 'have'} "
+                f"claims and no record yet; verify "
+                f"{'it' if len(pending) == 1 else 'them'} with "
+                f"mathema verify")  # :draft
         return Probe("dependencies_current", "", "unknown",
-                     route="derive",
-                     note=(f"not checked, no record: {names}; state claims "
-                           f"about it and run mathema verify"),
-                     meta=meta, sketch=f"not checked, no record: {names}")
-    sketch = ("every function along the dependency chain matches its "
-              "verified record")
+                     route="derive", note=said, meta=meta, sketch=said)
     if unrecorded:
-        sketch += (f"; not checked, no record: {names} (their changes are "
-                   f"still caught through the chain this record stores)")
+        names = ", ".join(unrecorded)
+        meta[CHAIN_STATE] = "unclaimed"
+        said = (f"current over the code of {names}, which "
+                f"{'has' if len(unrecorded) == 1 else 'have'} no claims; "
+                f"{'its' if len(unrecorded) == 1 else 'their'} fingerprint "
+                f"is tracked through this record")  # :draft
+        return Probe("dependencies_current", "", "proven",
+                     route="derive", note=said, meta=meta,
+                     sketch=("every function along the dependency chain "
+                             "with claims matches its verified record; "
+                             + said))
+    meta[CHAIN_STATE] = "current"
     return Probe("dependencies_current", "", "proven",
-                 route="derive", note=note, meta=meta, sketch=sketch)
+                 route="derive", note=note, meta=meta,
+                 sketch=("every function along the dependency chain matches "
+                         "its verified record"))
 
 
 def _annotate_dependency_freshness(spec: dict, root: str) -> None:
@@ -1494,6 +1624,24 @@ def _triggers(spec: dict, prior_entry: dict) -> list[str]:
     if chains(spec) != chains(prior_entry):
         out.append("dependency")
     return out
+
+
+#: triggers that name the cause of one run's moves and say nothing about
+#: the record afterwards
+_CAUSE_ONLY_TRIGGERS = ("reasoning-version", "newly-read")
+
+
+def _drop_cause_only_triggers(spec: dict) -> None:
+    """Intent:
+        Remove, in place, from a record's `mathema.invalidated_by` the
+        triggers that only name the cause of this run's moves
+        (`_CAUSE_ONLY_TRIGGERS`), once its history is written.
+    """
+    meta = spec.get("meta") or {}
+    stated = meta.get("mathema.invalidated_by")
+    if stated:
+        meta["mathema.invalidated_by"] = [
+            t for t in stated if t not in _CAUSE_ONLY_TRIGGERS]
 
 
 def _apply_verdict_history(spec: dict, key: str, path: str) -> None:
@@ -3437,9 +3585,23 @@ def _strip_pinned_regions(assuming: str) -> str:
     from .conjecture import _split_top_and
     text = _re.sub(r"^assuming\s+", "", assuming.strip())
     masked, literals = mask_strings(text)
-    kept = [_re.sub(r"\s*(?:-->|=>|⟹).*$", "", part, flags=_re.DOTALL).strip()
-            for part in _split_top_and(masked)]
+    kept = [_before_region_arrow(part) for part in _split_top_and(masked)]
     return "assuming " + unmask_strings(" and ".join(k for k in kept if k), literals)
+
+
+def _before_region_arrow(part: str) -> str:
+    """Intent:
+        The text of one `assuming` conjunct before the first arrow
+        (`-->`, `=>` or `⟹`) that begins an advisory region, with
+        leading and trailing whitespace removed. A conjunct with no
+        arrow comes back stripped and otherwise unchanged.
+    """
+    cut = len(part)
+    for arrow in ("-->", "=>", "⟹"):
+        at = part.find(arrow)
+        if at != -1 and at < cut:
+            cut = at
+    return part[:cut].strip()
 
 
 def fingerprint_text(cj) -> str:
@@ -3888,9 +4050,14 @@ def _render_constant(bound, unicode: bool, show_missing: bool) -> str:
     import math
 
     from .domain import MissingDefaults, _as_domain, admitted, complete, render_domain
+    from dataclasses import replace
     dom = _as_domain(bound)
     if dom.policy is None:
         dom = complete(dom, MissingDefaults(False, (), "constant", annotated=False))
+    # a constant is no parameter, so nothing is judged at a missing
+    # value written beside it: its bound states the whole of what it
+    # admits in a type clause
+    dom = replace(dom, named=())
     absent, holes = admitted(dom)
     if not absent and not holes and not dom.explicit_type and dom.base_type == "R":
         point = _single_value(dom)

@@ -182,17 +182,24 @@ def test_a_helper_adding_a_literal_is_falsified_on_the_mathematics(fn):
     assert witness["exact"] == "500000000001/1000000000000 vs 1/2", witness
 
 
-@pytest.mark.parametrize("fn,law", [
-    (via_helper_str, "for x in {1, 2}, f(x) == x / 4"),
-    (stat_mean, "for x in {1, 2, 3}, f(x) == x / 5"),
-    (via_lambda, "for x in {1, 2, 3}, f(x) == x / 2"),
-    (via_method, "for x in {1, 2, 3}, f(x) == x / 2"),
-    (via_decorated, "for x in {1, 2, 3}, f(x) == x / 2"),
+_WITHIN = ("proven", "derive:brute_force:within_float64")
+
+
+@pytest.mark.parametrize("fn,law,expected", [
+    (via_helper_str, "for x in {1, 2}, f(x) == x / 4", _WITHIN),
+    (stat_mean, "for x in {1, 2, 3}, f(x) == x / 5",
+     ("unknown", "derive:brute_force")),
+    (via_lambda, "for x in {1, 2, 3}, f(x) == x / 2", _WITHIN),
+    (via_method, "for x in {1, 2, 3}, f(x) == x / 2",
+     ("holds", "derive:brute_force")),
+    (via_decorated, "for x in {1, 2, 3}, f(x) == x / 2", _WITHIN),
 ], ids=lambda v: getattr(v, "__name__", None))
-def test_a_function_the_reading_cannot_follow_leaves_the_point_undecided(fn, law):
+def test_a_function_the_reading_cannot_follow_leaves_the_point_undecided(
+        fn, law, expected):
     p = _check(fn, law)
-    assert p.verdict == "proven", (fn.__name__, p.verdict, p.route, p.sketch)
-    assert p.route == "derive:brute_force:within_float64", p.route
+    assert p.verdict == expected[0], (fn.__name__, p.verdict, p.route,
+                                      p.sketch)
+    assert p.route == expected[1], p.route
     assert "mathema.exact_witness" not in p.meta, p.meta
     assert p.meta["mathema.sweep_inexact"]["points"] >= 1, p.meta
 

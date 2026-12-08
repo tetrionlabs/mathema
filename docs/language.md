@@ -117,6 +117,19 @@ reads a numeric leaf at any depth the body reads (`o.lines[0].qty`,
 `o["address"]["zip"]`) with the bound the language states for it, and a
 claim's own path binding, the `[*]` form included, overrides that bound.
 
+A record language that lists every member is swept member by member,
+also with tens of thousands of members: the members are taken as listed,
+a language an adaptor makes for a dotted name is made once while nothing
+it rests on changes, and the sweep's time estimate leaves out what the
+first point builds once.
+
+A claim may bind one record and pass its fields to a function of many
+parameters, `let c be L[Case], f(c.scope, ..., c.job_template) == r(c)`,
+and the sweep decides it: a sequence parameter the call fills from the
+record is not drawn. A claim with no variable of its own is checked at
+the call it writes, and a falsified point names the literal arguments
+the claim's call fills.
+
 ## Membership and containment
 
 The output side has two spellings of its own. `f(s) in L[slug]` says

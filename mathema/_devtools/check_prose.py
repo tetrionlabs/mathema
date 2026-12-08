@@ -33,7 +33,7 @@ _PRIVATE_NOTE = re.compile(r"\.smd\b")
 # `--` is a shell argument separator, not punctuation, so a line that
 # invokes a command is code and exempt from the dash rule (`git
 # ls-files -- '*.py'` must keep its separator).
-_SHELL_LINE = re.compile(r"^\s*(-\s*)?(run|entry|args|command|script):|\$\(|"
+_SHELL_LINE = re.compile(r"^\s*(-\s*)?(run|entry|args|command|script|statement):|\$\(|"
                          r"^\s*\$ |^\s*(python|pip|git|pytest|mathema|mkdocs) ")
 
 _TEXT_SUFFIXES = (".py", ".md", ".toml", ".yml", ".yaml", ".cfg", ".css")
