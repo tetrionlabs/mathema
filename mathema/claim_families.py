@@ -1923,36 +1923,37 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
     return None
 
 
-def _excluded_outside_kind_derive(fn, facts, lhs_src: str, rhs_src: str,
-                                  relation: str, domain: dict | None = None,
-                                  tolerance: float | None = None):
+def _excluded_outside_likeness_derive(fn, facts, lhs_src: str, rhs_src: str,
+                                      relation: str, domain: dict | None = None,
+                                      tolerance: float | None = None):
     """Intent:
-        excluded_outside_kind[param]: every call whose argument for
-        param is not of the outer kind its annotation declares (a
-        number, a bool counting as one, text, a sequence or a mapping,
-        None only where the annotation admits it) is refused before the
-        body runs. Proven when the function is the wrapper
-        `enforce_domain` built with its kind guard
-        (`authoring._built_by_enforcement`) and that wrapper holds param
-        to a kind (`__mathema_enforced_kinds__`); undecided (None)
-        otherwise, which nothing runs the function to settle.
+        excluded_outside_likeness[param]: every call whose argument for
+        param is not of a likeness param takes (a number, a flag, text,
+        a sequence or a mapping, as its declared domain and then its
+        annotation say, with the coercions `authoring._COERCIONS` lists
+        and None only where admitted) is refused before the body runs.
+        Proven when the function is the wrapper `enforce_domain` built
+        with its likeness guard (`authoring._built_by_enforcement`) and
+        that wrapper holds param (`__mathema_enforced_likeness__`);
+        undecided (None) otherwise, which nothing runs the function to
+        settle.
 
     Notes:
         rhs_src/relation/domain/tolerance kept for protocol uniformity.
     """
-    from .authoring import _KIND_WORDS, _built_by_enforcement
+    from .authoring import _built_by_enforcement, _taken_words
     from .symbolic import ProofResult
     param = lhs_src
     if not _built_by_enforcement(fn):
         return None
-    held = getattr(fn, "__mathema_enforced_kinds__", None) or {}
-    kind = held.get(param)
-    if kind is None:
+    held = (getattr(fn, "__mathema_enforced_likeness__", None) or {}).get(param)
+    if held is None:
         return None
+    likeness, elementwise = held
     return ProofResult(
         "proven",
-        sketch=f"{param} takes {_KIND_WORDS.get(kind, kind)}; the "
-               f"enforce_domain wrapper refuses any other kind before the "
+        sketch=f"{param} takes {_taken_words(likeness, elementwise)}; the "
+               f"enforce_domain wrapper refuses anything else before the "
                f"body runs")
 
 
@@ -7088,10 +7089,10 @@ def _register_builtin_claim_families() -> None:
     _families.register("excluded_outside_domain", SafetyFamily(
         "excluded_outside_domain", derive=_excluded_outside_domain_derive,
         probe=_runs_the_function(_excluded_probe)))
-    # excluded_outside_kind is declared only by the enforce_domain kind
-    # guard and decided from the wrapper alone
-    _families.register("excluded_outside_kind", SafetyFamily(
-        "excluded_outside_kind", derive=_excluded_outside_kind_derive))
+    # excluded_outside_likeness is declared only by the enforce_domain
+    # likeness guard and decided from the wrapper alone
+    _families.register("excluded_outside_likeness", SafetyFamily(
+        "excluded_outside_likeness", derive=_excluded_outside_likeness_derive))
     # the stateless cluster's name-keyed members (claim NAMES, not
     # predicate relations), decided by examining the source only:
     # is_deterministic (what flows in), is_reproducible (the same up to

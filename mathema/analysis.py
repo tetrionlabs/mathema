@@ -77,6 +77,13 @@ class StateDependenceWarning(UserWarning):
     states the same fact per row."""
 
 
+class LikenessWarning(UserWarning):
+    """A parameter's declared domain and its annotation hold different
+    likenesses (`x: float` bound to the space `[0, 1]^3`, a sequence),
+    raised once when `enforce_domain` wraps the function. The domain
+    decides what the guard takes."""
+
+
 
 @dataclass
 class LoopFact:

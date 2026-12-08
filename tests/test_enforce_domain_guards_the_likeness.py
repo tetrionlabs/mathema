@@ -112,7 +112,7 @@ with warnings.catch_warnings():
     @enforce_domain()
     @claims_decorator("for x in [0, 1]^3, f(x) >= 0")
     def total(x: float):
-        return _keep(float(np.sum(list(x))))
+        return _keep(float(np.sum(list(x) if hasattr(x, "__iter__") else x)))
 
 
 _NAN = float("nan")
@@ -432,7 +432,7 @@ def test_a_language_domain_makes_a_parameter_text():
 
 @enforce_domain({"x": (0.0, 1.0)}, elementwise=True)
 def squared(x: float):
-    return _keep(np.asarray(x) ** 2)
+    return _keep(np.asarray(getattr(x, "values", x)) ** 2)
 
 
 @enforce_domain(elementwise=("x",))

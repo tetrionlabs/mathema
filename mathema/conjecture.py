@@ -1355,15 +1355,25 @@ def _stated_kind(bound) -> str:
     base_type = getattr(bound, "base_type", None)
     if base_type == "L":
         from .domain import LanguageRef
-        from .languages import resolve_language
         for piece in getattr(bound, "pieces", ()):
             if isinstance(piece, LanguageRef):
-                try:
-                    return resolve_language(piece).kind
-                except Exception:
-                    return "string"
+                return language_kind(piece)
         return "string"
     return _BASE_TYPE_KIND.get(base_type, str(base_type).lower())
+
+
+def language_kind(piece) -> str:
+    """Intent:
+        The kind of the members of the language a `LanguageRef` names
+        (`"string"`, `"mapping"`, `"row"`, `"sequence"`, `"object"`,
+        `"table"`), read from the resolved language, and `"string"` when
+        it does not resolve.
+    """
+    from .languages import resolve_language
+    try:
+        return resolve_language(piece).kind
+    except Exception:
+        return "string"
 
 
 def _language_field_bounds(cj_domain: dict) -> dict:

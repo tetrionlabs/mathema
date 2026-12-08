@@ -1760,8 +1760,8 @@ def _guard_reading(fn) -> "_GuardReading | None":  # :draft
         read from that wrapper's own closure.
 
         `enforce_domain` binds the arguments to the wrapped function's
-        signature and judges the ones its domain names, and with `kinds`
-        the ones it holds to an outer kind; with missing-value
+        signature and judges the ones its domain names, and the ones its
+        likeness guard holds; with missing-value
         policies it also reads the parameter each `raises` policy names,
         and every parameter when such a policy names none or carries a
         premise. `enforce_dimensions` judges the parameters its plan gives
@@ -1782,13 +1782,13 @@ def _guard_reading(fn) -> "_GuardReading | None":  # :draft
                 return None
             violation = _cell(check, "_violation")
             merged = _cell(violation, "merged_domain")
-            held_kinds = _cell(violation, "guarded_kinds")
+            held_likeness = _cell(violation, "guarded_likeness")
             if type(merged) is not dict or not all(type(k) is str for k in merged) \
-                    or type(held_kinds) is not dict \
-                    or not all(type(k) is str for k in held_kinds) \
+                    or type(held_likeness) is not dict \
+                    or not all(type(k) is str for k in held_likeness) \
                     or type(policies) is not list:
                 return None
-            judged = frozenset(merged) | frozenset(held_kinds)
+            judged = frozenset(merged) | frozenset(held_likeness)
             by_policy: set = set()
             for policy in policies:
                 if type(policy) is not Policy:
