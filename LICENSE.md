@@ -61,8 +61,8 @@ Additional Use Grant:
    Additional Use Grant requires a commercial licence from the Licensor.
    Enquiries: licensing@tetrion.co.
 
-Change Date:          2030-12-07
-                      (four years from the 2026-12-07
+Change Date:          2030-12-08
+                      (four years from the 2026-12-08
                       release of version 0.6.6.3)
 
 Change License:       GNU Affero General Public License v3.0 or
