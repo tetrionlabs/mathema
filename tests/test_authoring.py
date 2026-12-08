@@ -365,20 +365,23 @@ def half(x: float) -> float:
     assert out["meta"]["notes"] == facts.doc_notes
 
 
-def test_reject_missing_rejects_a_missing_scalar_or_sequence_element():
-    @mathema.reject_missing("xs", "alpha")
+def test_a_missing_raises_claim_rejects_a_missing_scalar_or_sequence_element():
+    @mathema.enforce_domain()
+    @mathema.claims_decorator("missing(f, xs) raises(ValueError)",
+                              "missing(f, alpha) raises(ValueError)")
     def f(xs, alpha):
         return sum(xs) + alpha
 
     assert f([1.0, 2.0], 0.5) == 3.5
-    with pytest.raises(ValueError, match="alpha=nan"):
+    with pytest.raises(ValueError, match="because alpha is nan"):
         f([1.0, 2.0], float("nan"))
-    with pytest.raises(ValueError, match=r"element 1 \(nan\)"):
+    with pytest.raises(ValueError, match="because xs holds a nan slot"):
         f([1.0, float("nan")], 0.5)
 
 
-def test_reject_missing_places_no_bound_on_ordinary_values():
-    @mathema.reject_missing("x")
+def test_a_missing_raises_claim_places_no_bound_on_ordinary_values():
+    @mathema.enforce_domain()
+    @mathema.claims_decorator("missing(f, x) raises(ValueError)")
     def f(x):
         return x
 

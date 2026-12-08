@@ -671,7 +671,7 @@ def _domain_likeness(bound) -> "tuple[frozenset, bool] | None":
         set is the likenesses of its members; a union is each of its
         pieces'. None when the domain says nothing about likeness: no
         domain, or a `Domain` with no pieces and no stated type (only
-        values removed, as `reject_missing` builds).
+        values removed, such as every missing value).
     """
     from . import _shapes
     from .conjecture import _BASE_TYPE_KIND, language_kind
@@ -1699,15 +1699,3 @@ def enforce_structure(key: str | None = None, root: str = "."):
 
     return decorator
 
-
-def reject_missing(*names: str):
-    """Intent:
-        Reject a missing value in the named parameters. No bounds
-        otherwise.
-
-    Notes:
-        Composes enforce_domain with an unrestricted, missing-excluded
-        domain per name. No new checking logic.
-    """
-    from .grammar import Domain, MISSING
-    return enforce_domain({n: Domain(excluded=frozenset({MISSING})) for n in names})
