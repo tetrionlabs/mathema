@@ -737,7 +737,8 @@ def _domain_corners(kinds: dict, domain: dict, literal_args: dict) -> list:
         The corners of a claim's bounded domain box as argument lists,
         in `kinds` order: every combination of each parameter's included
         endpoints, with a literal argument held at its literal, and a
-        fixed-size vector or matrix at its all-lower and all-upper
+        fixed-size vector or matrix (a sequence parameter, or any
+        parameter bound to a space) at its all-lower and all-upper
         arrays (`_box_corner_arrays`). Empty unless every parameter is a
         real or integer scalar with a finite interval domain, such a
         vector or matrix, or fixed by a literal, and when the box has
@@ -760,7 +761,9 @@ def _domain_corners(kinds: dict, domain: dict, literal_args: dict) -> list:
             choices.append([literal_args[p]])
             continue
         bound = domain.get(p)
-        if k in SEQUENCE_KINDS:
+        if k in SEQUENCE_KINDS or getattr(bound, "dims", ()):
+            # a space binding makes the parameter a vector or a matrix,
+            # whatever kind its annotation states
             filled = _box_corner_arrays(bound)
             if not filled:
                 return []
