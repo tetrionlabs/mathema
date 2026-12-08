@@ -991,12 +991,11 @@ A parameter the claim binds to a real interval, a set of numbers, or
 the draws and for derive: `x: Annotated[float, Finite]` with `for x in
 [0, 5], f(x) == x + 1` is drawn as a number and proven as it is for the
 function without the marker. A parameter the claim does not bind is read
-as before.
+by its annotation.
 
 A call that passes nan as written (`f(nan, 0.5)`, `f(inf - inf, 0.5)`,
 `f(x=nan, y=0.5)`) is never derived with nan read as a real number.
-Where the function never reads that parameter derive reads the rest as
-before; over a finite domain every point is run with nan passed as nan;
+Where the function never reads that parameter derive reads the rest; over a finite domain every point is run with nan passed as nan;
 otherwise the call is run by the probe. This holds for a call written as
 `f(...)`; a call spelled with the function's own name (`g(nan, 0.5)` in
 a claim about `g`) is outside this reading.

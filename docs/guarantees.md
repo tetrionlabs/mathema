@@ -137,7 +137,7 @@ whose sides hold a float (a float, a complex, or a container holding
 one) is never falsified by their float64 equality: only the exact
 reading falsifies it. `!=` on sides that hold no float (text, None, a
 tuple of them, a Decimal, an object's own equality) is decided by that
-equality as before. A tolerance declared on `<` or `>` is read as ε on
+equality. A tolerance declared on `<` or `>` is read as ε on
 every route that runs the code.
 
 float64's precision at a point is 8 unit roundoffs of the value compared
@@ -157,7 +157,7 @@ finds another object under that name, read by its code and its closure)
 it stands uncorroborated, the note, the record field
 `mathema.not_reproduced` and the record line's `(uncorroborated)` saying
 so; a raise, a value that is not a number and a point false in exact
-arithmetic are judged as before. Where the exact reading holds at such a
+arithmetic are judged by the rules above. Where the exact reading holds at such a
 counterexample, the claim's mathematics line is `proven` and its
 computation line `<name>[float]` is `falsified` with that witness. On
 the probe route a ground claim's own call is its result, and a float64
@@ -224,15 +224,18 @@ routes that call the function, stays falsified. A package's answer
 cannot mark its own witness as run: `mathema.witness_executed` and
 `mathema.corroboration` are read only from mathema's own code, and only
 mathema's own members disprove by examining the source. Called directly,
-outside a check, a family's routes answer as before.
+outside a check, a family's routes answer with what they return.
 
 A negated claim (`not is_state_safe(f)`, `not is_deterministic(f)`) is
 proven from its positive's disproof only when that disproof's witness
 was executed; a disproof read from the source alone leaves the negation
-unknown, with the reason.
+unknown, with the reason, except that, where no call is run, `not
+is_state_safe(f)` is proven by reading when the source shows a statement
+that changes state on every call that reaches it (see [State and
+determinism shown by a run](grammar.md#state-and-determinism-shown-by-a-run)).
 
-A negation that the source alone falsifies, at a line no run reached, is
-unknown, and the note names that line and the claim.
+A negation whose positive only the source falsifies, at a line no run
+reached, is unknown, and the note names that line and the claim.
 
 ## How the routes combine
 

@@ -107,7 +107,7 @@ on its own, so one that cannot be resolved (a name imported only for
 type checking) leaves the others as they are. `numbers.Integral`,
 `IntEnum` and `IntFlag` are integers. A container named by its type
 (`list[float]`, `Sequence[int]`, `npt.NDArray`, `frozenset[str]`, a
-`FloatArray` alias) is a sequence as before.
+`FloatArray` alias) is a sequence.
 
 ## The hint
 

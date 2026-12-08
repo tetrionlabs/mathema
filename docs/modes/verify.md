@@ -403,25 +403,23 @@ methods called through `self` gain callers.
 ## Records checked again after an upgrade
 
 Every record is checked again once. mathema's reasoning version
-(`mathema._rules.REASONING_VERSION`) is 2 in this release; the table in
+(`mathema._rules.REASONING_VERSION`) is 2; the table in
 `mathema/_rules.py` names each rule that changed.
 
-The number 0.6.6.2 called the rules number is called the reasoning
-version; `mathema._rules.RULES` still reads as an alias.
+`mathema._rules.RULES` is an alias of `REASONING_VERSION`.
 
-A record whose stored dependencies name fewer functions than this
-release reads (a method's calls through its receiver) takes the ones
+A record whose stored dependencies name fewer functions than mathema
+now reads (a method's calls through its receiver) takes the ones
 read now on its first `mathema verify`, without its claims being run
 again. A dependency first listed this way is not a change; a change to
 it after that makes the record stale.
 
-A record is given the dependencies this release reads for the first time
-(calls through a receiver) without its claims being run again only when
+A record is given the dependencies it did not store (calls through a
+receiver) without its claims being run again only when
 nothing it stored was dropped or replaced. A callee swapped behind the
 same name (an import from another module, an ImportError fallback taking
 the other branch) is a change, and the function's claims are run again.
-Every record this release writes, and every earlier record it passes
-over unchanged, carries `mathema.reads_receiver_calls`, which says its
+Every record verify writes or passes over unchanged carries `mathema.reads_receiver_calls`, which says its
 dependencies were read with the calls made through a receiver; a
 function whose chain gains such a call after that is a change too.
 

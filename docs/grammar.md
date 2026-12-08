@@ -582,9 +582,9 @@ nothing behind.
 
 | Spelling | What you learn | Usual fix |
 |---|---|---|
-| `is_deterministic` | the result depends on the arguments alone. mathema reads the source (and the source of every project function it reaches) and never runs it: a read of the environment, the clock, a file, a module-level value the call changes, or a draw from a shared random generator falsifies, with that read as the witness. A threaded reduction (numpy `dot`, `matmul`, `@`, `linalg`) whose rounding can depend on how its work is split, or anything mathema cannot read, leaves it `unknown` with the reason | remove the hidden input (a clock, a global counter, an unseeded random draw) |
+| `is_deterministic` | the result depends on the arguments alone. mathema reads the source (and the source of every project function it reaches) and never runs it to prove the claim; its negation is proven by a run (see [State and determinism shown by a run](#state-and-determinism-shown-by-a-run)): a read of the environment, the clock, a file, a module-level value the call changes, or a draw from a shared random generator falsifies, with that read as the witness. A threaded reduction (numpy `dot`, `matmul`, `@`, `linalg`) whose rounding can depend on how its work is split, or anything mathema cannot read, leaves it `unknown` with the reason | remove the hidden input (a clock, a global counter, an unseeded random draw) |
 | `is_reproducible` | for a function that takes a seed or a generator (a parameter named `seed`, `rng`, `random_state` or `key`, or one annotated as a numpy `Generator` or `RandomState` or a `random.Random`), every draw comes through that parameter and nothing else the arguments do not carry is read, so the same seed gives the same answer. It is read from the source, as `is_deterministic` is | draw from a generator the caller can seed |
-| `is_state_safe` | the call changes nothing outside itself: no argument mutated, no global written, and no process state changed (the environment, the working directory, `sys.path`, the global random generators, logging's configuration). mathema reads the source, following aliases (`ys = xs`, `e = os.environ`) and the project functions it calls, and never runs it: a write falsifies with its site as the witness, even one in a branch the domain never reaches (the witness then says so too), and anything it cannot read (`getattr`, `exec`, a library function it has no entry for) leaves it `unknown` with the reason. Emitting a log record through the standard library's own logging, and drawing from a generator passed in, are not changes | copy before modifying, and return the result instead of storing it |
+| `is_state_safe` | the call changes nothing outside itself: no argument mutated, no global written, and no process state changed (the environment, the working directory, `sys.path`, the global random generators, logging's configuration). mathema reads the source, following aliases (`ys = xs`, `e = os.environ`) and the project functions it calls, and never runs it to prove the claim; its negation is proven by a run (see [State and determinism shown by a run](#state-and-determinism-shown-by-a-run)): a write falsifies with its site as the witness, unless it sits only in code unreachable over the domain (see [State and determinism shown by a run](#state-and-determinism-shown-by-a-run)), and anything it cannot read (`getattr`, `exec`, a library function it has no entry for) leaves it `unknown` with the reason. Emitting a log record through the standard library's own logging, and drawing from a generator passed in, are not changes | copy before modifying, and return the result instead of storing it |
 | `is_order_invariant(f)` | reserved for a later release: the same answer whatever order a reduction runs in | |
 
 A reserved family is a known claim that is `skipped` in this release,
@@ -805,8 +805,9 @@ in a claim's text read their lists from the same table.
 ### State and determinism shown by a run
 
 `not is_state_safe(f)` and `not is_deterministic(f)` are proven by a
-call that was run: a module-level value seen to change across one call,
-or two calls with the same arguments seen to return different results.
+call that was run (a module-level value seen to change across one call,
+or two calls with the same arguments seen to return different results),
+or, for `not is_state_safe(f)`, by the reading below.
 The row names the point and what changed, and describes each value by
 its size and by its type when that is a listed built-in or
 standard-library type (`a str of 21 characters`, `a deque of 3 items`),
@@ -852,7 +853,7 @@ A write or hidden read that sits only in unreachable code over the
 claim's domain (a constant-false test, or a test solved exactly to hold
 nowhere in the domain, missing values included) leaves
 `is_state_safe(f)` and `is_deterministic(f)` proven, the row naming the
-unreachable code; a write anywhere else falsifies as before.
+unreachable code; a write anywhere else falsifies.
 
 A write is read as sitting in unreachable code only under a constant
 test, or under a test that compares one parameter with numeric literals
@@ -880,8 +881,7 @@ a raise on a non-empty input does not bear on it.
 `b""`, `{}`, `set()`, `frozenset()`, `range(0)`).
 
 `excluded_outside_domain(x)` is proven by construction only for a
-wrapper `enforce_domain` or `enforce_dimensions` built; a function that
-merely carries their attribute is decided by calls outside the domain.
+wrapper `enforce_domain` or `enforce_dimensions` built.
 
 `excluded_outside_domain(x)` is proven from an `enforce_domain` wrapper
 only when what the wrapper enforces for `x` lies inside the claim's
@@ -889,8 +889,10 @@ domain for it, an open or closed end read as written (`[0, 1]` is not
 inside `(0, 1)`) and a finite enforced set inside an interval that holds
 its members, `"R"`, `"Z"` and `"N"` read as the claims read them, and an
 enforced closed infinite end (`[0, inf]`) not inside a domain that
-leaves infinity out; a wrapper enforcing a wider domain is decided by
-calls outside the claim's.
+leaves infinity out. A wrapper enforcing a wider domain, or a function
+that only carries the attribute, is not proven by construction: it is
+tried at a value past each end of the claim's domain and falsified only
+where such a value is accepted.
 
 ## Partiality: claims about raising
 
@@ -1012,7 +1014,7 @@ function's module defines does not.
 A function bound by `let` and passed as an argument (`let stage =
 pkg.halve, describe(stage) == "(float) -> float"`) is passed as the
 function itself, where it arrived inside mathema's own wrapper. A `let`
-name that is called is called as before.
+name that is called is called as written.
 
 A binding to a module's value rather than a function (`let rules =
 pkg.mod.RULES`) is refused with a note naming what the path holds: the
@@ -1233,7 +1235,7 @@ as one relation, so a premise joined by `or` is decided point by point.
 An `or` that joins anything other than plain relations, chains of them
 and `and` or `or` of these (`k == 1 or k is None`), and a clause whose
 outermost operator is not a comparison (`k == 1 if x else k == 2`), are
-refused with the reason.
+skipped, the row giving the reason.
 
 ## Several functions in one claim
 

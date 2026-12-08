@@ -928,11 +928,10 @@ and each word as written, so `missing` and `nan` are never printed as
 each other; a record of a claim that wrote such a union before its type
 clause is checked again once.
 
-A record written by an earlier release or an earlier build for a claim
-that names a missing value, in the text of the plain interval, is
+A record that stores such a claim in the text of the plain interval is
 checked again as written and re-recorded once with a note, not shown as
 a changed claim. The stored text decides this, whatever reasoning
-version the record carries. A record this release writes says so in its
+version the record carries. A record that keeps named values says so in its
 lineage (`named_values: kept`), so an edit that adds a named value to
 one of its claims is a re-authored claim, as removing one is.
 
