@@ -836,8 +836,8 @@ keeps the union. A raise at a missing value that the same call with the
 value present also raises is reported as such. `NaN` and `NAN` in a set
 are the nan hole, as `nan` is. A point where two parameters sit at their
 named values (`x = None, y = None`) is judged once. A premise that names
-the value (`assuming x == None`) makes it a point of the claim, judged
-there.
+the value, as in `assuming x == None, f(x) == 0`, makes it a point of
+the claim, judged there.
 
 A listed missing value is run only at points the claim's premises admit,
 and a method bound to an instance or a class is called without its
