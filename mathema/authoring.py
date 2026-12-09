@@ -569,11 +569,12 @@ _LIKENESS_WORDS = {"number": "a number", "flag": "a flag", "text": "text",
                    "absent": "absent"}
 
 #: (given, taken): an argument of the first likeness that a parameter
-#: taking the second also takes
-_COERCIONS = frozenset({("flag", "number"), ("number", "flag")})
+#: taking the second also takes; none, so a bool is not a number and a
+#: number is not a flag
+_COERCIONS: frozenset = frozenset()
 
-#: what an elementwise number parameter takes, as a refusal names it
-_ELEMENTWISE_WORDS = "a number or a collection of numbers"
+#: what a for_each number parameter takes, as a refusal names it
+_FOR_EACH_WORDS = "a number, or numbers for each"
 
 
 def _iterated(value) -> bool:
@@ -586,7 +587,7 @@ def _iterated(value) -> bool:
 
 def _collection_elements(value) -> "list | None":
     """Intent:
-        The elements one level down of a collection an elementwise
+        The elements one level down of a collection a for_each
         parameter takes: a list, a tuple, an `AbstractVec`, or an array
         or Series of numpy, pandas or polars (a 0-d array is its one
         element, a 2-D array its rows). None for anything else.
@@ -717,13 +718,12 @@ def _given_likeness(value) -> str:
         `domain.plain_number` reads (an int, a float, a complex, a
         Fraction, a Decimal, a numpy scalar), "text" for a string,
         "mapping", "sequence" (what `_iterated` reads as one, and an
-        `AbstractVec`); a 0-d array is named by its shape ("an array of
-        shape ()"), and anything else by its type's name (`bytes`).
+        `AbstractVec`); a 0-d array is named as one ("a 0-d array"),
+        and anything else by its type's name (`bytes`).
     """
     from collections.abc import Mapping
     from fractions import Fraction
 
-    from ._shapes import shape_text
     from .domain import is_absent, plain_number
     from .runtime_types import AbstractVec
     if is_absent(value):
@@ -738,7 +738,7 @@ def _given_likeness(value) -> str:
     if isinstance(value, Mapping):
         return "mapping"
     if getattr(value, "ndim", None) == 0 and hasattr(value, "shape"):
-        return f"an array of shape {shape_text(tuple(value.shape))}"
+        return "a 0-d array"
     if isinstance(value, AbstractVec) or (
             not isinstance(value, (bytes, bytearray)) and _iterated(value)):
         return "sequence"
@@ -752,11 +752,11 @@ def _takes(likeness: frozenset, given: str) -> bool:
                                     for held in likeness)
 
 
-def _taken_words(likeness: frozenset, elementwise: bool) -> str:
+def _taken_words(likeness: frozenset, for_each: bool) -> str:
     """What a parameter takes, as a refusal names it: "a number",
-    "a number or text", or `_ELEMENTWISE_WORDS`."""
-    if elementwise:
-        return _ELEMENTWISE_WORDS
+    "a number or text", or `_FOR_EACH_WORDS`."""
+    if for_each:
+        return _FOR_EACH_WORDS
     order = list(_LIKENESS_WORDS)
     return " or ".join(_LIKENESS_WORDS[held]
                        for held in sorted(likeness, key=order.index))
@@ -765,18 +765,18 @@ def _taken_words(likeness: frozenset, elementwise: bool) -> str:
 def _likeness_violation(name: str, value, held: tuple) -> "str | None":
     """Intent:
         Why `value` is refused by the parameter `name` whose guard
-        `held` is `(likeness, admits_none, elementwise)`, as the text
+        `held` is `(likeness, admits_none, for_each)`, as the text
         that follows the parameter's name in the refusal
         (`=3 is a number; t takes text`), or None when it is let
         through: an argument of a likeness the parameter takes, itself
         or through `_COERCIONS`; None or an absence where it is
         admitted; a missing value (NaN, a hole sentinel), which the
         domain judges as it does without the guard; and, for an
-        elementwise parameter, a collection (`_collection_elements`)
+        for_each parameter, a collection (`_collection_elements`)
         whose every element is a number.
     """
     from .domain import is_absent, is_missing
-    likeness, admits_none, elementwise = held
+    likeness, admits_none, for_each = held
     if is_absent(value):
         if admits_none:
             return None
@@ -785,22 +785,22 @@ def _likeness_violation(name: str, value, held: tuple) -> "str | None":
     given = _given_likeness(value)
     if _takes(likeness, given):
         return None
-    elements = _collection_elements(value) if elementwise else None
+    elements = _collection_elements(value) if for_each else None
     if elements is not None:
         for i, element in enumerate(elements):
             each = _given_likeness(element)
             if not _takes(frozenset({"number"}), each):
                 return (f"={value!r} has element {i} ({element!r}), which is "
                         f"{_LIKENESS_WORDS.get(each, each)}; {name} takes "
-                        f"{_ELEMENTWISE_WORDS}")
+                        f"{_FOR_EACH_WORDS}")
         return None
     return (f"={value!r} is {_LIKENESS_WORDS.get(given, given)}; "
-            f"{name} takes {_taken_words(likeness, elementwise)}")
+            f"{name} takes {_taken_words(likeness, for_each)}")
 
 
-def _parameter_likeness(fn, sig, merged_domain: dict, elementwise) -> dict:
+def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
     """Intent:
-        `{param: (likeness, admits_none, elementwise)}` for each
+        `{param: (likeness, admits_none, for_each)}` for each
         parameter of `fn` the likeness guard holds: those whose
         annotation declares a likeness (`_annotation_likeness`), a
         parameter with none being judged by its domain alone. The
@@ -810,11 +810,12 @@ def _parameter_likeness(fn, sig, merged_domain: dict, elementwise) -> dict:
         domain holds no likeness the annotation declares, the domain
         decides and a `LikenessWarning` names the parameter. None is
         admitted by the annotation, a default of None, or a domain that
-        lists it. A parameter whose domain holds "other" is left out. `elementwise` (True, or names) marks
-        number parameters that also take a collection of numbers.
+        lists it. A parameter whose domain holds "other" is left out.
+        `for_each` (True, or names) marks number parameters that also
+        take a collection of numbers.
 
     Raises:
-        DomainError: `elementwise` names a parameter that is not a
+        DomainError: `for_each` names a parameter that is not a
             number parameter of `fn`.
     """
     import inspect
@@ -854,15 +855,15 @@ def _parameter_likeness(fn, sig, merged_domain: dict, elementwise) -> dict:
         if "other" in likeness:
             continue
         out[p] = (likeness, admits_none, False)
-    if elementwise is False or elementwise is None:
+    if for_each is False or for_each is None:
         return out
     numbers = [p for p, (likeness, _, _) in out.items() if likeness == {"number"}]
-    named = numbers if elementwise is True else list(
-        (elementwise,) if isinstance(elementwise, str) else elementwise)
+    named = numbers if for_each is True else list(
+        (for_each,) if isinstance(for_each, str) else for_each)
     for p in named:
         if p not in numbers:
             raise DomainError(
-                f"enforce_domain(): elementwise names {p!r}, which is not a "
+                f"enforce_domain(): for_each names {p!r}, which is not a "
                 f"number parameter of {fn.__name__!r}")
         likeness, admits_none, _ = out[p]
         out[p] = (likeness, admits_none, True)
@@ -871,7 +872,7 @@ def _parameter_likeness(fn, sig, merged_domain: dict, elementwise) -> dict:
 
 def enforce_domain(domain: dict | None = None, key: str | None = None,
                    root: str = ".", *, enforce_likeness: bool = True,
-                   elementwise: "bool | tuple" = False):
+                   for_each: "bool | tuple" = False):
     """Decorator: wrap a function so a call with an out-of-domain
     parameter value raises `ValueError` before the real function ever
     runs, instead of silently proceeding on data its own declared
@@ -921,10 +922,10 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     decides and a `LikenessWarning` names the parameter; a numeric
     domain on a sequence parameter bounds its elements. A number
     parameter takes one number and refuses an array, a list or a
-    Series, unless `elementwise` names it (True names every number
+    Series, unless `for_each` names it (True names every number
     parameter): it then also takes a list, a tuple, an array or a
     Series of numbers, each element judged against the domain. A bool
-    is taken where a number is declared, and a number where a flag is.
+    is not a number, and a number is not a flag.
     None and absence are refused unless the annotation is `Optional[X]`
     or `X | None`, the default is None, or the domain lists None. A
     parameter with no annotation, or one of no guarded likeness (`Any`,
@@ -935,11 +936,11 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     parameter, the likeness given and the likeness it takes
     (`ema(): alpha='a' is text; alpha takes a number`); each parameter
     the guard holds gets an `excluded_outside_likeness(p)` claim, proven
-    by construction, and each elementwise parameter an
-    `is_elementwise(p)` claim, which the probe decides.
+    by construction, and each for_each parameter a `for_each(p)`
+    claim, which the probe decides.
 
     Raises:
-        DomainError: at decoration, `elementwise` names a parameter that
+        DomainError: at decoration, `for_each` names a parameter that
             is not a number parameter."""
     def decorator(fn):
         import functools
@@ -962,7 +963,7 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
                          **domain_from_signature(fn, guards=False),
                          **declared_domain, **explicit}
         sig = callable_signature(fn)
-        guarded_likeness = (_parameter_likeness(fn, sig, merged_domain, elementwise)
+        guarded_likeness = (_parameter_likeness(fn, sig, merged_domain, for_each)
                             if enforce_likeness else {})
 
         def _check_scalar(value, bounds, slot: bool = False) -> bool:
@@ -1394,13 +1395,13 @@ def _declare_exclusions(wrapper, fn, params, ref_surface: str) -> None:
 def _declare_likeness(wrapper, fn, guarded: dict) -> None:
     """One `excluded_outside_likeness(p)` claim per parameter whose
     likeness the `enforce_domain` wrapper checks, and one
-    `is_elementwise(p)` claim per parameter it takes as elementwise,
+    `for_each(p)` claim per parameter it takes as for_each,
     joined to the decorator claims surface beside
     `excluded_outside_domain`, so `check()` adjudicates the likeness
     guard as a declared claim, proven by construction, and the
-    elementwise declaration as one the probe decides."""
+    for_each declaration as one the probe decides."""
     texts = [f"excluded_outside_likeness({p})" for p in sorted(guarded)]
-    texts += [f"is_elementwise({p})" for p, (_, _, each) in sorted(guarded.items())
+    texts += [f"for_each({p})" for p, (_, _, each) in sorted(guarded.items())
               if each]
     if not texts:
         return
