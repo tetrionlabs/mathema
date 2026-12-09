@@ -291,7 +291,7 @@ def test_exclusions_from_a_binding_on_refused_input_are_not_read():
 
 
 def test_a_sampled_premise_settles_as_draws_with_its_n():
-    sampled = row("pos", "f(x) >= -1e9", verdict="holds", n=200,
+    sampled = row("pos", "f(x) == 3*x + 1", verdict="holds", n=200,
                   meta={"mathema.sampling": "x~U(-10,10), seed=1, n=200"})
     s = _line_score([sampled],
                     stand_in({"mapping.bounded_below": "no"}))
