@@ -115,3 +115,22 @@ def test_a_listed_infinity_is_drawn_beside_the_other_variables(fn):
     row = rows["f_x_y_eq_y"]
     assert row.verdict == "falsified", (row.verdict, row.route, row.note)
     assert "x = inf" in (row.counterexample or ""), row.counterexample
+
+
+_NEEDLE = {"n": 0}
+
+
+def fails_at_one_listed_point(x: float, y: float, z: float, w: float) -> float:
+    _NEEDLE["n"] += 1
+    if x == math.inf and y == 16 and z == 16 and w == 16:
+        return 1.0
+    return 0.0
+
+
+def test_every_listed_point_with_an_infinity_is_run_within_the_time_budget():
+    sixteen = "{" + ", ".join(str(i) for i in range(1, 17)) + "}"
+    law = (f"for x in {{1, inf}}, y in {sixteen}, z in {sixteen}, w in {sixteen}, "
+           f"f(x, y, z, w) == 0")
+    row = check_conjectures(fails_at_one_listed_point, [claim(law)])[0]
+    assert row.verdict == "falsified", (row.verdict, row.note)
+    assert "x = inf" in (row.counterexample or ""), row.counterexample
