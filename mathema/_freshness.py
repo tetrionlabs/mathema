@@ -13,6 +13,13 @@ applies the same test to every claimed key under a project root,
 reading the source and the stores only: no claim is checked and
 nothing is written.
 
+`read_freshness` reads what the sweep in `verify._verify_sweep` reads
+before it checks a key: the compendium, the premise rows, the locks,
+the verified and declared stores and the unreadable records, the
+library population with the library records no claims file applies to
+left out, the orphan records a moved function matches, and each key's
+claim conflicts and claims (`verify.claims_now`).
+
 A record is one of these states:
 
 - `current`: nothing the record rests on moved.
@@ -339,10 +346,14 @@ def read_freshness(root: str = ".",
         written.
 
     Notes:
-        A record verify would write during a run (a callee's, a library
-        key's whose rows other keys rest on as premises) is read as it
-        stands, so a key whose freshness rests on such a record reads as
-        verify finds it at the start of its run.
+        A callee's record is read as it stands, as verify reads it at
+        the start of its run.
+        A key whose claims rest on a premise of a key verify checks and
+        writes in the same run (one not current or unrecorded) is not
+        current, trigger `premises`: verify reads its premises again
+        after that write, and checks the key again when the premise's
+        verdict moved. This applies again to each key it marks, until
+        none is left.
         A `triggers` list holds what verify writes before it checks the
         key; verify adds `newly-read` after the check, from the
         dependencies the check itself reads.
@@ -365,7 +376,7 @@ def _read_freshness(root: str, keys: "list | None") -> dict:
 
     from . import analyze
     from . import compendium as _compendium
-    from .compendium import external_premises, is_library_record
+    from .compendium import _referenced_names, external_premises, is_library_record
     from .compendium import install as _install_compendium
     from .compendium import load_library_claims
     from .conjecture import CanonicalTextError, InvalidConjecture, _resolve_func_ref
@@ -418,6 +429,7 @@ def _read_freshness(root: str, keys: "list | None") -> dict:
             moved_here.setdefault(new_key, []).append(old_key)
 
     out: dict = {}
+    rests_on: dict = {}
     for key in population:
         if key in broken:
             out[key] = RecordFreshness(
@@ -465,4 +477,55 @@ def _read_freshness(root: str, keys: "list | None") -> dict:
             key, fn, analyze(fn), verified_entry, now, conflicts,
             verified=verified, locks=locks, premises=premises, root=root,
             library=key in library)
+        rests_on[key] = _premise_keys(_referenced_names(now["claims"]),
+                                      premises)
+    return _with_premises_written_first(out, rests_on)
+
+
+def _premise_keys(names, premises: dict) -> set:
+    """Intent:
+        The keys the premise references `names` can resolve to: the key
+        a dotted reference names (`pkg.mod.g` for `pkg.mod.g.nonneg`),
+        and the key, or each of the ambiguous keys, the premise rows in
+        force (`premises`) resolve the reference to.
+    """
+    keys: set = set()
+    for name in names:
+        head = name.rpartition(".")[0]
+        if head:
+            keys.add(head)
+        info = premises.get(name)
+        if isinstance(info, dict):
+            if info.get("key"):
+                keys.add(info["key"])
+            keys.update(info.get("ambiguous") or [])
+    return keys
+
+
+def _with_premises_written_first(found: dict, rests_on: dict) -> dict:
+    """Intent:
+        `found` with each current key that rests on a premise of a key
+        verify writes (one not current or unrecorded, or one this marks)
+        read as not current, trigger `premises`, until no current key
+        rests on a written one.
+    """
+    out = dict(found)
+    written = {k for k, r in out.items() if r.state in (NOT_CURRENT,
+                                                       UNRECORDED)}
+    marked = True
+    while marked:
+        marked = False
+        for key in sorted(out):
+            record = out[key]
+            moved = sorted((rests_on.get(key, set()) & written) - {key})
+            if record.state != CURRENT or not moved:
+                continue
+            out[key] = RecordFreshness(
+                key, NOT_CURRENT, "claims changed", ("premises",),
+                f"rests on a premise of {', '.join(moved)}, which verify "
+                f"checks and writes first; verify checks this key again "
+                f"when that premise's verdict moves",
+                record.signals)
+            written.add(key)
+            marked = True
     return out
