@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import math
+from typing import Callable
 
 #: the functions a number given as text may call
 FUNCTIONS = frozenset({
@@ -43,7 +44,7 @@ _NODES = (ast.Expression, ast.Constant, ast.BinOp, ast.UnaryOp, ast.Name,
 _CONSTANTS = {"pi": math.pi, "E": math.e}
 
 #: the functions a size estimate reads, each as its float function
-_ESTIMATED = {
+_ESTIMATED: dict[str, Callable[..., float]] = {
     "sqrt": math.sqrt, "cbrt": lambda v: math.copysign(abs(v) ** (1 / 3), v),
     "exp": math.exp, "log": math.log, "ln": math.log, "Abs": abs,
     "sin": math.sin, "cos": math.cos, "tan": math.tan, "atan": math.atan,

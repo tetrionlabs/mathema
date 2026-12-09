@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """Issue #29 review functions, round2."""
-import functools, threading
+import functools
+import threading
 
 LOG: list = []
 STATE = {"n": 0}
@@ -137,7 +138,7 @@ def join_in_helper(x: float) -> int:
 
 def join_in_loop(x: float) -> int:
     out: list = []
-    ts = []
+    ts = []  # noqa: F841
     t = threading.Thread(target=_fill, args=(out, x))
     t.start()
     n = len(out)
