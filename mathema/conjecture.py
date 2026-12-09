@@ -8167,8 +8167,10 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                     # conditioning gives is offered, never one found by search
                     _settle_infinity_offer(ctx.companion, probed_with, params,
                                            ctx.cj_domain)
+                written_end = (ctx.companion_mode == "spawn"
+                               and _writes_an_end_no_double_holds(ctx.cj_domain))
                 if ctx.companion is None and probed.verdict == "holds" \
-                        and _stands_in_for_derive(ctx):
+                        and (_stands_in_for_derive(ctx) or written_end):
                     # the probe stood in for derive on the mathematics: the
                     # computation line runs the corners a proof's companion
                     # would, and is kept where it falsifies (the stand-in's
@@ -8176,8 +8178,11 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                     _spawn_float_companion(
                         ctx, probed, fn, facts, _bound_funcs_of(cj),
                         [(a.lhs, a.relation, a.rhs) for a in ctx.assumption or ()])
-                    if ctx.companion is None \
-                            or ctx.companion.verdict != "falsified":
+                    if (ctx.companion is None
+                            or ctx.companion.verdict != "falsified") \
+                            and not written_end:
+                        # a written end no double holds reports its
+                        # computation line whatever it finds
                         ctx.companion = None
                         probed.meta.pop("mathema.float_companion", None)
                 if ctx.guard_refused:
