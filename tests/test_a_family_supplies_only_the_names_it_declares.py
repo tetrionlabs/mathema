@@ -110,7 +110,7 @@ _SHAPES = {"affine": "for x in [-10, 10], d(f(x), x, x) == 0",
 BUILT_IN = (
     "affine", "concave", "convex", "dot_product", "excluded_outside_domain", "excluded_outside_likeness", "general_sum",
     "is_computation_safe", "is_concurrency_safe", "is_defined", "is_deterministic",
-    "is_diagonal", "is_dimension_safe", "is_empty_safe", "is_finite", "is_finite_over_floats",
+    "is_diagonal", "is_dimension_safe", "is_elementwise", "is_empty_safe", "is_finite", "is_finite_over_floats",
     "is_identity", "is_input_safe", "is_language_defined", "is_library_safe",
     "is_lower_triangular", "is_missing_safe", "is_number_set_safe", "is_numerically_defined",
     "is_numerically_stable", "is_order_invariant", "is_orthogonal", "is_overflow_safe",
