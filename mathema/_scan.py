@@ -132,10 +132,17 @@ def dunder_name(s: str) -> "str | None":
         The first name outside quoted literals in `s` that begins with
         two underscores (`__class__` in `().__class__`), or None. Claim
         text never reaches such a name: it leads from any object to the
-        interpreter's internals.
+        interpreter's internals. The grammar's own `__at__` marker,
+        a bare name in the stored form of `d(...) @ {x = 1}`, is no such
+        reach.
     """
-    found = re.search(r"(?<![A-Za-z0-9_])__[A-Za-z0-9_]*", blank_strings(s or ""))
-    return found.group(0) if found else None
+    from ._math_vocab import _D_AT_SENTINEL
+    for found in re.finditer(r"(?<![A-Za-z0-9_])__[A-Za-z0-9_]*",
+                             blank_strings(s or "")):
+        # the grammar's own marker in a point derivative's stored form
+        if found.group(0) != _D_AT_SENTINEL:
+            return found.group(0)
+    return None
 
 
 def refuse_dunder(text):

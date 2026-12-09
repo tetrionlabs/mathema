@@ -178,11 +178,15 @@ def _passes_nan(node) -> bool:
     return value is not None and value != value
 
 
-def _infinity_written(node) -> "float | None":
+def _infinity_written(node, bound: frozenset = frozenset()) -> "float | None":
     """The infinity an argument written without any variable is (`inf`,
-    `-inf`, `oo`, `float("inf")`, `1e309`), None for anything else."""
+    `-inf`, `oo`, `float("inf")`, `1e309`), None for anything else. A
+    name in `bound` is a variable of the claim (`for oo in [0, 1]`), not
+    an infinity."""
+    if isinstance(node, ast.Name) and node.id in bound:
+        return None
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-        inner = _infinity_written(node.operand)
+        inner = _infinity_written(node.operand, bound)
         return None if inner is None else (
             -inner if isinstance(node.op, ast.USub) else inner)
     if isinstance(node, ast.Name) and node.id == "oo":
@@ -191,19 +195,20 @@ def _infinity_written(node) -> "float | None":
     return value if value is not None and math.isinf(value) else None
 
 
-def _passes_infinity(node) -> bool:
-    """Whether an argument written without any variable is an infinity."""
-    return _infinity_written(node) is not None
+def _passes_infinity(node, bound: frozenset = frozenset()) -> bool:
+    """Whether an argument written without any variable is an infinity,
+    a name in `bound` being a variable."""
+    return _infinity_written(node, bound) is not None
 
 
-def _non_real_literal_args(text: str) -> list:
+def _non_real_literal_args(text: str, bound: frozenset = frozenset()) -> list:
     """Intent:
         The source of every argument of an `f(...)` call in `text`, by
         position or keyword, that is the literal `None` or `...`, or is
         nan or an infinity as written (`nan`, `float("nan")`, `inf -
-        inf`, `inf`, `-inf`). Derive reads each argument as a real
-        symbol, so a call passing one of these is a call derive does
-        not model.
+        inf`, `inf`, `-inf`; a name in `bound` is a variable, not an
+        infinity). Derive reads each argument as a real symbol, so a
+        call passing one of these is a call derive does not model.
     """
     try:
         tree = ast.parse(text or "0", mode="eval")
@@ -218,19 +223,26 @@ def _non_real_literal_args(text: str) -> list:
             if isinstance(arg, ast.Constant) and (
                     arg.value is None or arg.value is Ellipsis):
                 found.append(ast.unparse(arg))
-            elif _passes_nan(arg) or _passes_infinity(arg):
+            elif _passes_nan(arg) or _passes_infinity(arg, bound):
                 found.append(ast.unparse(arg))
     return found
 
 
-def _passes_a_named_value(node) -> bool:
+def _passes_a_named_value(node, bound: frozenset = frozenset()) -> bool:
     """Whether an argument is the literal `None`, or nan or an infinity
-    as written."""
+    as written, a name in `bound` being a variable."""
     return (isinstance(node, ast.Constant) and node.value is None
-            or _passes_nan(node) or _passes_infinity(node))
+            or _passes_nan(node) or _passes_infinity(node, bound))
 
 
-def _named_value_arguments(text: str, params: list) -> "dict | None":
+def _claim_variables(cj, facts) -> frozenset:
+    """The names a claim reads as variables: the function's parameters
+    and the names its domain binds."""
+    return frozenset(facts.params or ()) | frozenset(cj.domain or {})
+
+
+def _named_value_arguments(text: str, params: list,
+                           bound: frozenset = frozenset()) -> "dict | None":
     """Intent:
         How the `f(...)` calls in `text` pass `None` or nan as written:
         `{param: [every argument some call passes for it]}` for each
@@ -261,7 +273,7 @@ def _named_value_arguments(text: str, params: list) -> "dict | None":
                 return None
             passed.setdefault(p, []).append(arg)
     return {p: args for p, args in passed.items()
-            if any(_passes_a_named_value(a) for a in args)}
+            if any(_passes_a_named_value(a, bound) for a in args)}
 
 
 def _never_reads(fn, facts, param: str) -> bool:
@@ -378,7 +390,8 @@ def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
         return None
     passed: dict = {}
     for text in (cj.lhs, cj.rhs or ""):
-        found = _named_value_arguments(text, list(facts.params))
+        found = _named_value_arguments(text, list(facts.params),
+                                       _claim_variables(cj, facts))
         if found is None:
             return None
         for p, args in found.items():
@@ -390,7 +403,8 @@ def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
         return None
     if cj.relation in routes.examine_predicates() or cj.relation == "raises":
         return None
-    if all(all(_passes_a_named_value(a) for a in args)
+    if all(all(_passes_a_named_value(a, _claim_variables(cj, facts))
+               for a in args)
            and _never_reads(fn, facts, p)
            for p, args in passed.items()):
         return "unread"
@@ -449,7 +463,8 @@ def _names_in_text(text: str) -> set:
 
 
 def _literal_call_args(text: str, sig_params: list,
-                       varied: "set | None" = None) -> dict:
+                       varied: "set | None" = None,
+                       bound: frozenset = frozenset()) -> dict:
     """`{param: value}` for every `f(...)` call argument, by position or
     keyword, that is a plain literal (or nan as written) for a real
     parameter: the call passes that value
@@ -479,8 +494,8 @@ def _literal_call_args(text: str, sig_params: list,
                 fixed[p] = arg.value
             elif _passes_nan(arg):
                 fixed[p] = math.nan
-            elif _passes_infinity(arg):
-                fixed[p] = _infinity_written(arg)
+            elif _passes_infinity(arg, bound):
+                fixed[p] = _infinity_written(arg, bound)
             elif isinstance(arg, (ast.List, ast.Tuple)):
                 # a literal container (`f([])`, `f([1.0, 2.0])`) passes
                 # that container verbatim
@@ -15636,11 +15651,15 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             meta={"mathema.derive_status": "undecided"})
         return None
     as_f = _with_own_name_as_f(ctx, fn)
-    non_real = sorted(set(_non_real_literal_args(as_f.cj.lhs)
-                          + _non_real_literal_args(as_f.cj.rhs or "")
+    # a name the claim binds or the function takes is a variable, not
+    # the constant it may also spell
+    variables = _claim_variables(as_f.cj, facts)
+    non_real = sorted(set(_non_real_literal_args(as_f.cj.lhs, variables)
+                          + _non_real_literal_args(as_f.cj.rhs or "", variables)
                           + [arg for a, _r, b in (as_f.cj.links or [])
-                             for arg in (_non_real_literal_args(a)
-                                         + _non_real_literal_args(b or ""))]))
+                             for arg in (_non_real_literal_args(a, variables)
+                                         + _non_real_literal_args(b or "",
+                                                                  variables))]))
     as_f_premises = assumption
     if as_f is not ctx:
         as_f_premises = (None if as_f.assumption is None else
@@ -17829,11 +17848,12 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # a call by the function's own name is the same call as `f(...)`
     own = _own_names(cj, fn) & frozenset(ctx.extra or ())
     varied: set = set()
+    variables = _claim_variables(cj, facts)
     literal_args = _literal_call_args(_spelled_as_f(cj.lhs, own),
-                                      facts.params, varied)
+                                      facts.params, varied, variables)
     if cj.rhs:
         literal_args.update(_literal_call_args(_spelled_as_f(cj.rhs, own),
-                                               facts.params, varied))
+                                               facts.params, varied, variables))
     literal_args = {p: v for p, v in literal_args.items() if p not in varied}
     written_by_the_call = frozenset(literal_args)
     # a library call's defaulted parameters the claim leaves alone stay
