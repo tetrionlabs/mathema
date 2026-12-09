@@ -2204,6 +2204,9 @@ def _enforced_outside_point(fn, param: str, stated):
             [*finite, *(e + d for e in finite for d in (-1.0, 1.0, -0.5, 0.5)),
              *(math.nextafter(e, t) for e in finite for t in (-math.inf, math.inf)),
              max(finite) + 1.0, min(finite) - 1.0, 0.5, math.inf, -math.inf]))
+        # a number that is not whole first, so a point outside the
+        # integers is not a float that equals one
+        tried.sort(key=lambda v: math.isfinite(v) and v == int(v))
         for value in tried:
             for shown in ((int(value), value) if math.isfinite(value)
                           and value == int(value) else (value,)):
