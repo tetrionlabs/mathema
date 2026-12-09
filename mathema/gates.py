@@ -1950,8 +1950,6 @@ def _exact_argument(text: str):
     a real number."""
     from fractions import Fraction
 
-    import sympy
-
     from ._number_text import read_number
     value = read_number(text)
     if value.is_Rational:

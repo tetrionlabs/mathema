@@ -206,8 +206,6 @@ def raises_only_in_the_isolated_child(x: float) -> float:
 
 
 def test_the_contained_child_runs_isolated(monkeypatch):
-    import os
-
     from mathema._contained import raised_at
     monkeypatch.setenv(MARKER, "secret-value")
     seen = raised_at(raises_only_in_the_isolated_child, [[1.0], [2.0]])

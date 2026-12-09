@@ -925,13 +925,13 @@ def _text_witness_point(cx: str, params) -> "dict | None":
             if not isinstance(node, ast.Call) or node.args \
                     or any(k.arg is None for k in node.keywords):
                 return None
-            point = {}
+            named: dict = {}
             for k in node.keywords:
                 try:
-                    point[k.arg] = ast.literal_eval(k.value)
+                    named[k.arg] = ast.literal_eval(k.value)
                 except Exception:
                     return None
-            return {k: v for k, v in point.items() if k in params} or None
+            return {k: v for k, v in named.items() if k in params} or None
         return None
     point: dict = {}
     pos = 0
