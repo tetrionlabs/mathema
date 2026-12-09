@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""A claim may call the function under test by its own name (`g(nan,
+0.5)` in a claim about `g`) as well as by `f`. A call that passes nan as
+written, or the literal None, is the same call under either spelling:
+derive never reads that value as a real number, and the call is run, so
+a function that answers differently there is falsified at that point.
+Issue #124."""
+import pytest
+
+from mathema.conjecture import check_conjectures, claim
+
+
+def _row(fn, text):
+    rows = check_conjectures(fn, [claim(text)])
+    return next(r for r in rows if not r.name.endswith("[float]"))
+
+
+def g(x, y):
+    if x != x and 0.25 < y < 0.75:
+        return 1.0
+    return 0.0
+
+
+def h(x, y):
+    if x is None and 0.25 < y < 0.75:
+        return 1.0
+    return 0.0
+
+
+@pytest.mark.parametrize("call", [
+    "f(nan, 0.5)", "g(nan, 0.5)",
+    "f(inf - inf, 0.5)", "g(inf - inf, 0.5)",
+    "f(x=nan, y=0.5)", "g(x=nan, y=0.5)",
+])
+def test_a_call_passing_nan_is_run_under_either_spelling(call):
+    p = _row(g, f"for x in {{1}}, {call} == 0")
+    assert p.verdict == "falsified", (p.verdict, p.route, p.sketch, p.note)
+    assert "x = nan" in (p.counterexample or ""), p.counterexample
+
+
+@pytest.mark.parametrize("call", [
+    "f(None, 0.5)", "h(None, 0.5)", "f(x=None, y=0.5)", "h(x=None, y=0.5)",
+])
+def test_a_call_passing_none_is_run_under_either_spelling(call):
+    p = _row(h, f"for x in {{1}}, {call} == 0")
+    assert p.verdict == "falsified", (p.verdict, p.route, p.sketch, p.note)
+    assert "x = None" in (p.counterexample or ""), p.counterexample
+
+
+@pytest.mark.parametrize("call", [
+    "f(float('nan'), 0.5)", "g(float('nan'), 0.5)",
+    "f(math.nan, 0.5)", "g(math.nan, 0.5)",
+])
+def test_a_nan_spelled_through_a_name_the_claim_does_not_run_is_never_proven(call):
+    p = _row(g, f"for x in {{1}}, {call} == 0")
+    assert p.verdict != "proven", (p.verdict, p.route, p.sketch, p.note)
+    assert p.verdict != "holds", (p.verdict, p.route, p.sketch, p.note)
+
+
+@pytest.mark.parametrize("text", [
+    "for x in {1}, g(nan, 0.5) == 1",
+    "for x in {1}, g(nan, 0.9) == 0",
+    "for x in [0, 1], g(x, nan) == 0",
+])
+def test_a_true_claim_by_the_own_name_passing_nan_is_not_falsified(text):
+    p = _row(g, text)
+    assert p.verdict in ("proven", "holds"), (p.verdict, p.sketch, p.note)
+
+
+def test_a_true_claim_by_the_own_name_passing_none_is_not_falsified():
+    p = _row(h, "for x in {1}, h(None, 0.5) == 1")
+    assert p.verdict in ("proven", "holds"), (p.verdict, p.sketch, p.note)
+
+
+@pytest.mark.parametrize("fn, text, shown", [
+    (h, "for x in {1, None}, y in [0, 1], f(x, y) == 0", "x = None"),
+    (h, "for x in {1, None}, y in [0, 1], h(x, y) == 0", "x = None"),
+    (g, "for x in {1, nan}, y in [0, 1], f(x, y) == 0", "x = nan"),
+    (g, "for x in {1, nan}, y in [0, 1], g(x, y) == 0", "x = nan"),
+])
+def test_a_missing_value_the_domain_lists_is_run_under_either_spelling(fn, text, shown):
+    p = _row(fn, text)
+    assert p.verdict == "falsified", (p.verdict, p.route, p.sketch, p.note)
+    assert shown in (p.counterexample or ""), p.counterexample
