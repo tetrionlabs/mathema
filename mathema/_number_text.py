@@ -52,7 +52,11 @@ _ESTIMATED = {
     "factorial": lambda v: math.gamma(v + 1), "Integer": float, "Float": float,
     "Rational": lambda a, b=1.0: a / b, "asin": math.asin,
     "root": lambda a, n: math.copysign(abs(a) ** (1 / n), a), "erf": math.erf,
-    "Max": max}
+    "Max": max, "cot": lambda v: 1 / math.tan(v)}
+
+#: the functions an argument with no estimate may grow through
+_GROWING = frozenset({"exp", "sec", "csc", "cot", "tan", "gamma",
+                      "factorial", "sinh", "cosh"})
 
 #: the functions whose arguments are not numbers to estimate
 _UNESTIMATED_ARGUMENTS = frozenset({"CRootOf", "RootOf", "Rational"})
@@ -94,7 +98,7 @@ def number_text_problem(text) -> "str | None":
             return f"{node.func.id} given more than its one number"
         if isinstance(node, ast.Call) and node.func.id in ("CRootOf", "RootOf") \
                 and (not node.args
-                     or _power_weight(node.args[0]) > LARGEST_DEGREE):
+                     or _degree(node.args[0]) > LARGEST_DEGREE):
             return f"a root of a polynomial of degree past {LARGEST_DEGREE}"
         if isinstance(node, ast.Call) \
                 and node.func.id not in _UNESTIMATED_ARGUMENTS:
@@ -104,12 +108,48 @@ def number_text_problem(text) -> "str | None":
                                          or abs(size) > LARGEST_ARGUMENT):
                     return (f"an argument of {node.func.id} past "
                             f"{LARGEST_ARGUMENT:g}")
+                if size is None and _may_grow(arg):
+                    return (f"an argument of {node.func.id} whose size "
+                            f"cannot be bounded")
         if isinstance(node, ast.Call) and node.func.id in ("factorial", "gamma"):
             size = _estimate(node.args[0]) if len(node.args) == 1 else None
             if size is None or not math.isfinite(size) \
                     or abs(size) > LARGEST_FACTORIAL:
                 return (f"a {node.func.id} of more than {LARGEST_FACTORIAL}")
     return None
+
+
+def _degree(node) -> float:
+    """The degree a polynomial written in `node` has once expanded: a
+    product adds the degrees of its factors, a power multiplies its
+    base's by the exponent, a sum takes the largest; a name is of degree
+    one, a number of degree none. An exponent with no estimate is of
+    any degree."""
+    if isinstance(node, ast.Name):
+        return 1.0
+    if isinstance(node, ast.UnaryOp):
+        return _degree(node.operand)
+    if isinstance(node, ast.BinOp):
+        if isinstance(node.op, ast.Pow):
+            size = _estimate(node.right)
+            if size is None or not math.isfinite(size):
+                return math.inf
+            return _degree(node.left) * abs(size)
+        left, right = _degree(node.left), _degree(node.right)
+        if isinstance(node.op, ast.Mult):
+            return left + right
+        return max(left, right)
+    if isinstance(node, ast.Call):
+        return max((_degree(a) for a in node.args), default=0.0)
+    return 0.0
+
+
+def _may_grow(node) -> bool:
+    """Whether `node` takes a power or calls a function that can grow
+    without bound (`exp`, a reciprocal trigonometric function, ...)."""
+    return any(isinstance(n, ast.BinOp) and isinstance(n.op, ast.Pow)
+               or isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+               and n.func.id in _GROWING for n in ast.walk(node))
 
 
 def _within_a_double(base, exponent: float) -> bool:
