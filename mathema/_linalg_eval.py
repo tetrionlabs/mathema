@@ -1170,13 +1170,32 @@ def _count(*args, axis=None):
 
 def _present_slots(value) -> int:
     """The entries of a number, a list or nested lists that are not a
-    hole (None, nan, a missing sentinel)."""
+    hole (None, nan, a missing sentinel).
+
+    Raises:
+        ValueError: `value` holds text, or nests lists of different
+            shapes, which numpy reads as no array of numbers either.
+    """
     from .domain import is_missing
+    _slot_shape(value)
     if isinstance(value, (list, tuple)):
         return builtins.sum(_present_slots(v) for v in value)
     if is_missing(value) or isinstance(value, float) and math.isnan(value):
         return 0
     return 1
+
+
+def _slot_shape(value) -> tuple:
+    """The shape of a number or of lists nested evenly, refusing text
+    and nesting of different shapes."""
+    if isinstance(value, (str, bytes)):
+        raise ValueError(f"could not convert text to a number: {value!r}")
+    if not isinstance(value, (list, tuple)):
+        return ()
+    shapes = {_slot_shape(v) for v in value}
+    if len(shapes) > 1:
+        raise ValueError("lists nested with different shapes are no array")
+    return (len(value), *(shapes.pop() if shapes else ()))
 
 
 def _running(of_list, word):
