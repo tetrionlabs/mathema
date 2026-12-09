@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from mathema._clarity_bits._evidence import (
     CHECK_SECONDS, Reading, declared_likenesses, engine_reading,
@@ -42,8 +42,8 @@ from mathema._clarity_bits._measure import (
     regional_figure, shapley_shares, total,
 )
 from mathema._clarity_bits._premises import (
-    Checker, Query, evidence_from_premises, premises_of, relocate,
-    split_regions,
+    Checker, Query, evidence_from_premises, evidence_stated, once,
+    premises_of, relocate, split_regions,
 )
 from mathema._clarity_bits._questions import Implication, Posed, pose, rollup
 from mathema._clarity_bits._types import (
@@ -387,7 +387,10 @@ def score_claims(fn: Callable[..., object], posed: Posed,
     covers in part is cut into the part it covers and the rest, the
     evidence located in a cut region reaches each of its parts, and
     every query is put to every premise by `checker` (the engine by
-    default). A falsified claim is read as an engine row
+    default), and every listed answer a premise states outright
+    (`_premises.STATED_OUTRIGHT`) is read over its region with its
+    strength; a fact a premise gives twice counts once (`once`). A
+    falsified claim is read as an engine row
     (`_evidence.read_rows`), a witness where its name maps to a
     question. Any other claim is named in the notes."""
     claims = list(claims)
@@ -408,6 +411,9 @@ def score_claims(fn: Callable[..., object], posed: Posed,
     reading = reading + evidence_from_premises(
         fn, posed, premises, rules, regions=used, pieces=pieces,
         checker=checker, queries=queries, check_seconds=check_seconds)
+    reading = reading + evidence_stated(posed, premises, used, pieces,
+                                        location_of(fn), rules)
+    reading = replace(reading, evidence=once(reading.evidence))
     return score_posed(posed, reading + Reading(notes=notes), rules, used)
 
 

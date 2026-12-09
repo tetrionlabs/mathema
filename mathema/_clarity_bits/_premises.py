@@ -49,6 +49,12 @@ are counted in proportion to the region's share of the binding. A
 premise whose binding meets refused input gives no exclusion, since a
 claim there fails at a raise rather than at a value.
 
+A claim that states a listed answer outright (a bound on f, a raise, f
+equal to a constant: `STATED_OUTRIGHT`) settles that answer with the
+same reach and strength (`evidence_stated`), whatever the checker
+returns. A fact one premise gives twice, through a query and stated
+outright, counts once (`once`).
+
 Every evidence item names the claim it came from in its source
 (`premise, row <name> (...)`).
 """
@@ -531,6 +537,14 @@ def engine_checker(fn: Callable[..., object],
     premise), adjudicated in one batch by `check_conjectures` under a
     wall-clock cap of `check_seconds`.
 
+    What core returns for a resting claim is the verdict on the
+    function's own code over the claim's binding: the premise gates it
+    (a premise short of the strength asked leaves it unknown) and caps
+    it (a sampled premise caps a proof at holds), and the premise's
+    relation is lent to the proof where the bindings agree, but the
+    verdict is decided from the code, the same as for the claim with
+    no `assuming` clause.
+
     A resting claim proven follows; falsified is ruled out; holding
     because its premise was sampled (`mathema.capped_by` names it)
     follows; anything else, including a holding claim decided by
@@ -730,3 +744,150 @@ def evidence_from_premises(fn: Callable[..., object], posed: Posed,
     items = asked(fn, posed, premises, checker=checker, queries=queries,
                   check_seconds=check_seconds)
     return read_asked(posed, items, regions, pieces, location_of(fn))
+
+
+# Answers a claim states outright
+
+
+@dataclass(frozen=True)
+class Stated:
+    """A listed answer a claim states outright: the answer of
+    `question_id` lies in `holds`. `universal` as in `Query`; `rule`
+    names the entry of `STATED_OUTRIGHT` that read it."""
+
+    question_id: str
+    holds: tuple[str, ...]
+    rule: str
+    universal: bool = True
+
+
+STATED_OUTRIGHT: tuple[tuple[str, str, str, str, bool], ...] = (
+    # (relation of f to a constant c, question stem, answer, rule, universal)
+    ("<=", "mapping.bounded_above", "yes", "f <= c", True),
+    ("<", "mapping.bounded_above", "yes", "f < c", True),
+    (">=", "mapping.bounded_below", "yes", "f >= c", True),
+    (">", "mapping.bounded_below", "yes", "f > c", True),
+    ("==", "mapping.form", "constant", "f == c", True),
+    ("raises", "domain.refuses", "refuses some", "f raises", False),
+)
+"""The claims that state a listed answer outright, each read only over
+the claim's region:
+
+- f <= c or f < c for a constant c: c is an upper bound of f there, so
+  f is bounded above;
+- f >= c or f > c: c is a lower bound, so f is bounded below;
+- f == c: f takes one value there, so its form in each parameter is
+  constant;
+- f raises: f refuses every input of the region, so it refuses some
+  input; one point settles this for the whole function (`universal`
+  False).
+
+Here f is called at its own parameters in order, and c is a number
+written with constants and arithmetic alone. A claim in any other shape
+states no listed answer."""
+
+_FLIPPED = {"<=": ">=", "<": ">", ">=": "<=", ">": "<", "==": "=="}
+
+
+def _is_constant(text: str) -> bool:
+    import ast
+    try:
+        tree = ast.parse(text.strip(), mode="eval")
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Name, ast.Call, ast.Attribute,
+                             ast.Subscript, ast.Compare, ast.BoolOp)):
+            return False
+        if isinstance(node, ast.Constant) and not isinstance(
+                node.value, (int, float)):
+            return False
+    return True
+
+
+def _is_call_at_parameters(text: str, parameters: Sequence[str]) -> bool:
+    import ast
+    try:
+        node = ast.parse(text.strip(), mode="eval").body
+    except SyntaxError:
+        return False
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "f" and not node.keywords
+            and [a.id if isinstance(a, ast.Name) else None
+                 for a in node.args] == list(parameters))
+
+
+def stated_outright(posed: Posed, premise: Premise) -> tuple[Stated, ...]:
+    """The listed answers the premise's claim states outright, by
+    `STATED_OUTRIGHT`, among the questions posed."""
+    try:
+        from mathema.claims import claim
+        c = claim(premise.statement)
+    except Exception:
+        return ()
+    links = list(c.links or ()) or [(c.lhs, c.relation, c.rhs)]
+    stems = dict(posed.stem_of)
+    out: list[Stated] = []
+    for lhs, relation, rhs in links:
+        lhs, rhs = str(lhs or ""), str(rhs or "")
+        if relation == "raises":
+            if not _is_call_at_parameters(lhs, posed.parameters):
+                continue
+        elif _is_call_at_parameters(lhs, posed.parameters) \
+                and _is_constant(rhs):
+            pass
+        elif _is_call_at_parameters(rhs, posed.parameters) \
+                and _is_constant(lhs) and relation in _FLIPPED:
+            relation = _FLIPPED[relation]
+        else:
+            continue
+        for rel, stem, answer, rule, universal in STATED_OUTRIGHT:
+            if rel != relation:
+                continue
+            for qid, st in posed.stem_of:
+                if st == stem and qid in stems:
+                    out.append(Stated(qid, (answer,), rule, universal))
+    return tuple(dict.fromkeys(out))
+
+
+def evidence_stated(posed: Posed, premises: Sequence[Premise],
+                    regions: Sequence[Region] = (),
+                    pieces: Pieces | None = None,
+                    where: Location = Location(),
+                    rules: Rules = Rules()) -> Reading:
+    """The evidence of the answers the premises state outright: each
+    read as an answer that follows from its premise (`read_asked`), so
+    it reaches the questions and regions a premise reaches, with the
+    premise's strength."""
+    if regions and pieces is None:
+        pieces = split_regions(regions, premises, None, rules)
+    items = []
+    for p in premises:
+        for st in stated_outright(posed, p):
+            q = Query(st.question_id, st.holds,
+                      f"stated outright ({st.rule})", None, st.universal)
+            items.append(Asked(p, q, Outcome(FOLLOWS, "stated outright")))
+    reading = read_asked(posed, items, regions, pieces, where)
+    return replace(reading, notes=tuple(
+        n for n in reading.notes if "undecided" not in n))
+
+
+def once(evidence: Iterable[Evidence]) -> tuple[Evidence, ...]:
+    """The evidence with each premise's repeated items kept once: items
+    from the same claim on the same group, region and likelihood, of the
+    same kind, are one fact read twice. Of repeated draws the largest
+    count is kept. Items not from a premise are kept as they are."""
+    out: list[Evidence] = []
+    at: dict[tuple, int] = {}
+    for e in evidence:
+        if not e.source.startswith("premise, row "):
+            out.append(e)
+            continue
+        claim_name = e.source.split("row ", 1)[1].split(" (", 1)[0]
+        key = (claim_name, e.group_id, e.region, e.kind, e.likelihood)
+        if key not in at:
+            at[key] = len(out)
+            out.append(e)
+        elif e.n > out[at[key]].n:
+            out[at[key]] = e
+    return tuple(out)
