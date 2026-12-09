@@ -88,3 +88,30 @@ def test_a_closed_infinite_end_runs_the_end_on_the_computation_row(fn):
     computed = rows["f_x_y_eq_y[float]"]
     assert computed.verdict == "falsified", (computed.verdict, computed.note)
     assert "x = inf" in (computed.counterexample or ""), computed.counterexample
+
+
+def fails_in_a_band_at_inf(x: float, y: float) -> float:
+    if x == math.inf and 0.6 < y < 0.9:
+        return y + 1
+    return y
+
+
+_SEEN = {"n": 0}
+
+
+def fails_at_inf_and_counts_its_calls(x: float, y: float) -> float:
+    _SEEN["n"] += 1
+    if x == math.inf and y > 0:
+        return y + 1
+    return y
+
+
+@pytest.mark.parametrize("fn", [fails_in_a_band_at_inf,
+                                fails_at_inf_and_counts_its_calls],
+                         ids=lambda fn: fn.__name__)
+def test_a_listed_infinity_is_drawn_beside_the_other_variables(fn):
+    rows = {p.name: p for p in mathema.check(
+        fn, claims=["for x in {1, inf}, y in [0, 1], f(x, y) == y"]).probes}
+    row = rows["f_x_y_eq_y"]
+    assert row.verdict == "falsified", (row.verdict, row.route, row.note)
+    assert "x = inf" in (row.counterexample or ""), row.counterexample
