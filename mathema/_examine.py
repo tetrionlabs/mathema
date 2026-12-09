@@ -1741,80 +1741,6 @@ _LITERAL_TYPES = {ast.List: list, ast.Tuple: tuple, ast.Set: set,
                   ast.DictComp: dict, ast.JoinedStr: str}
 
 
-def _plain_call_on_name(node, method: str) -> bool:
-    """Whether `node` is `name.method()` with no arguments."""
-    return (isinstance(node, ast.Call) and not node.args and not node.keywords
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == method
-            and isinstance(node.func.value, ast.Name))
-
-
-def _started_then_joined(tree) -> set:
-    """The ids of the `name.start()` calls whose next statement, in the
-    same block, is `name.join()`."""
-    found = set()
-    for block in ast.walk(tree):
-        for field_name in ("body", "orelse", "finalbody"):
-            stmts = getattr(block, field_name, None)
-            if not isinstance(stmts, list):
-                continue
-            for first, second in zip(stmts, stmts[1:]):
-                if isinstance(first, ast.Expr) and isinstance(second, ast.Expr) \
-                        and _plain_call_on_name(first.value, "start") \
-                        and _plain_call_on_name(second.value, "join") \
-                        and first.value.func.value.id == \
-                        second.value.func.value.id:
-                    found.add(id(first.value))
-    return found
-
-
-def _thread_target_call(built: ast.Call):
-    """The call a thread built by `built` makes when started, as a call
-    node (`target(*args, **kwargs)`); "nothing" for a thread given no
-    target; None where the target or its arguments are not written as a
-    callable, a tuple or list display and a dict display with text keys."""
-    if any(isinstance(a, ast.Starred) for a in built.args) or any(
-            k.arg is None for k in built.keywords):
-        return None
-    given = {k.arg: k.value for k in built.keywords}
-    for at, name in enumerate(("group", "target", "name", "args", "kwargs")):
-        if len(built.args) > at:
-            given[name] = built.args[at]
-    group = given.get("group")
-    if group is not None and not (isinstance(group, ast.Constant)
-                                  and group.value is None):
-        return None
-    target = given.get("target")
-    if target is None or isinstance(target, ast.Constant) \
-            and target.value is None:
-        return "nothing"
-    args = given.get("args")
-    kwargs = given.get("kwargs")
-    if args is not None and not (
-            isinstance(args, (ast.Tuple, ast.List))
-            and not any(isinstance(e, ast.Starred) for e in args.elts)):
-        return None
-    if kwargs is not None and not (
-            isinstance(kwargs, ast.Dict) and all(
-                isinstance(k, ast.Constant) and isinstance(k.value, str)
-                for k in kwargs.keys)):
-        return None
-    call = ast.Call(
-        func=target, args=list(args.elts) if args is not None else [],
-        keywords=[ast.keyword(arg=k.value, value=v) for k, v in
-                  zip(kwargs.keys, kwargs.values)] if kwargs is not None
-        else [])
-    return ast.fix_missing_locations(ast.copy_location(call, built))
-
-
-def _shares_its_results(obj) -> bool:
-    """Whether calling `obj` hands back results it shares between
-    callers: an object whose type the effect table flags so
-    (`functools.lru_cache`, `functools.cache`)."""
-    found = _tables.definition(f"{_qualified(type(obj)) or ''}#")
-    return found is not None and "shared_result" in found.flags
-
-
 class _Examiner:
     """One function's examination (see `examine`)."""
 
@@ -1900,13 +1826,6 @@ class _Examiner:
             if re.match(r"(?:<class ')?(?:typing\.)?(?:set|Set|frozenset|"
                         r"FrozenSet|AbstractSet)\b", note) and not numeric:
                 self.text_sets.add(p)
-        #: per name, the `threading.Thread(...)` call it holds
-        self.threads: dict = {}
-        #: names a statement of the body joins with a plain `join()`
-        self.joined = {node.func.value.id for node in ast.walk(tree)
-                       if _plain_call_on_name(node, "join")}
-        #: `start()` calls the next statement joins
-        self.joined_next = _started_then_joined(tree)
         body = tree.body if isinstance(tree.body, list) else [tree.body]
         for stmt in body:
             self.visit(stmt)
@@ -2102,7 +2021,7 @@ class _Examiner:
                 else list(origin[1])
             return _joined(*({"v": o} for o in items))["v"] if items \
                 else ("fresh",)
-        if origin[0] in ("param", "global", "element", "shared"):
+        if origin[0] in ("param", "global", "element"):
             return ("element", origin) if origin[0] != "element" else origin
         if origin[0] == "value" and self._outside(origin) is not None:
             return ("element", origin)
@@ -2169,10 +2088,6 @@ class _Examiner:
                     "copy", "dict", "seq", "holds"):
                 return ("copy", inner)
             return ("fresh",)
-        if callee[0] == "value" and _shares_its_results(callee[1]):
-            # every caller with the same arguments gets this one object
-            return ("shared", f"what {self._shown(node)} returns, a result "  # :draft
-                              f"its cache shares between callers")
         if callee[0] == "value" and _qualified(callee[1]) in _SHARED_RESULTS:
             # the call returns an object other code holds too
             held = _SHARED_TYPES.get(_qualified(callee[1]) or "")
@@ -2526,8 +2441,6 @@ class _Examiner:
                     + " or ".join(dict.fromkeys(sources)))
         if kind == "opaque":
             return _MAYBE + origin[1]
-        if kind == "shared":
-            return origin[1]
         if kind == "param":
             if origin[1] == self.generator:
                 return None
@@ -2925,11 +2838,6 @@ class _Examiner:
             self.expr(node)
 
     def _store(self, target, value) -> None:
-        if isinstance(target, ast.Name):
-            if self._builds_a_thread(value):
-                self.threads[target.id] = value
-            else:
-                self.threads.pop(target.id, None)
         if isinstance(target, ast.Name):
             # a name bound to what holds a Decimal it can see
             if self._decimal(value):
@@ -3399,16 +3307,10 @@ class _Examiner:
                                       f"{site.text}"))
 
     def call(self, node: ast.Call) -> None:
-        # a thread's target is read where the thread starts, as a call
-        target = _thread_target_call(node) if self._builds_a_thread(node) \
-            else None
-        target = target.func if isinstance(target, ast.Call) else None
         for arg in node.args:
-            if arg is not target:
-                self.expr(arg)
+            self.expr(arg)
         for keyword in node.keywords:
-            if keyword.value is not target:
-                self.expr(keyword.value)
+            self.expr(keyword.value)
         func = node.func
         self._decimal_callable(node)
         if isinstance(func, ast.Name) and func.id in (
@@ -3489,16 +3391,6 @@ class _Examiner:
             self.effects.add(Site("unknown", f"{self.name} calls {name}, a "
                                   f"name mathema cannot resolve"))
             return
-        if isinstance(func, ast.Attribute) and func.attr in ("start", "join"):
-            built = (self.threads.get(func.value.id)
-                     if isinstance(func.value, ast.Name)
-                     else func.value if self._builds_a_thread(func.value)
-                     else None)
-            if built is not None:
-                self.expr(func.value)
-                if func.attr == "start":
-                    self._thread_started(built, node, func.value)
-                return
         if isinstance(func, ast.Attribute):
             self.expr(func.value)
             owner = self._origin_of(func.value)
@@ -3537,69 +3429,6 @@ class _Examiner:
         self.effects.add(Site("unknown", f"{self.name} calls "
                               f"{self._shown(func)}, which mathema cannot "
                               f"read"))
-
-    def _builds_a_thread(self, node) -> bool:
-        """Whether `node` is a call that builds a `threading.Thread`."""
-        if not isinstance(node, ast.Call):
-            return False
-        callee = self._origin_of(node.func)
-        return callee[0] == "value" and callee[1] is not None and \
-            _entry_of(callee[1], _qualified(callee[1]) or "") == "thread"
-
-    def _thread_started(self, built: ast.Call, node: ast.Call,
-                        receiver) -> None:
-        """A thread the body built (`built`) started by `node`: its
-        target runs with the arguments it was built with, read as a call
-        of the target here. A thread no statement of the body joins
-        keeps working after the call returns, and a target that touches
-        state while the call goes on, before a join, does so in an
-        order mathema does not read."""
-        call = _thread_target_call(built)
-        if call is None:
-            self.effects.add(Site("unknown", f"{self.name} starts a thread "
-                                  f"({self._shown(built)}) whose target or "
-                                  f"arguments mathema cannot read"))
-            return
-        if call == "nothing":
-            return
-        target = self._shown(call.func)
-        before = (len(self.effects.writes) + len(self.effects.hidden_reads)
-                  + len(self.effects.unknown_writes))
-        self.call(call)
-        touched = before != (len(self.effects.writes)
-                             + len(self.effects.hidden_reads)
-                             + len(self.effects.unknown_writes))
-        joined = isinstance(receiver, ast.Name) and receiver.id in self.joined
-        if not joined:
-            self.effects.add(Site("unknown", f"{self.name} starts a thread "  # :draft
-                                  f"running {target} and does not join it, "
-                                  f"so the thread's work outlives the call"))
-        elif touched and id(node) not in self.joined_next:
-            self.effects.add(Site("unknown", f"{self.name} runs {target} in "  # :draft
-                                  f"a thread while the call goes on, and "
-                                  f"mathema does not read the order of "
-                                  f"their changes"))
-
-    def _coroutine_run(self, node: "ast.Call | None", name: str) -> None:
-        """`asyncio.run(g(...))`: the coroutine a call of a project
-        coroutine function builds runs here, and its body was read where
-        the argument was; any other argument is unknown."""
-        if node is None:
-            self.effects.add(Site("unknown", f"{self.name} passes {name} "
-                                  f"as a callable, and mathema cannot read "
-                                  f"what it runs"))
-            return
-        given = node.args[0] if node.args else next(
-            (k.value for k in node.keywords if k.arg == "main"), None)
-        if isinstance(given, ast.Call):
-            callee = self._origin_of(given.func)
-            if callee[0] == "value" and inspect.iscoroutinefunction(
-                    callee[1]) and _project_source(callee[1]) is not None:
-                return
-        shown = self._shown(given) if given is not None else "nothing"
-        self.effects.add(Site("unknown", f"{self.name} passes {shown} to "  # :draft
-                              f"{name}, which runs it, and mathema cannot "
-                              f"read it"))
 
     def _decimal_callable(self, node: ast.Call) -> None:
         """A call given both a function written in the body (a lambda,
@@ -3943,12 +3772,6 @@ class _Examiner:
             return
         if entry == "callback":
             self._callbacks(node, qualified, name)
-            return
-        if entry == "thread":
-            # building a thread runs nothing; starting it runs its target
-            return
-        if entry == "coroutine":
-            self._coroutine_run(node, name)
             return
         if entry == "open":
             if node is not None:
@@ -4583,8 +4406,7 @@ class _Examiner:
         a module attribute), or "" for an argument."""
         if changed == "os.environ":
             return "state.set_env"
-        if owner[0] in ("value", "global", "shared") or (
-                owner[0] == "element" and owner[1][0] == "shared"):
+        if owner[0] in ("value", "global"):
             return "state.write"
         return "state.args"
 
@@ -4608,12 +4430,7 @@ class _Examiner:
                                   f"reads as code (sympify)",
                                   "code.dynamic"))
         self._method_out(classes, method, node)
-        if entry in ("pure", "thread_join"):
-            return
-        if entry == "thread_start":
-            self.effects.add(Site("unknown", f"{self.name} calls {shown} on "
-                                  f"a thread it did not build, whose target "
-                                  f"mathema cannot read"))
+        if entry == "pure":
             return
         if entry == "mutates":
             if changed is not None:
