@@ -8,11 +8,12 @@ range gives. A comparison reads it entry by entry, and a counterexample
 shows each exact entry as a number. Issue #33."""
 from fractions import Fraction
 
-import numpy as np
 import pytest
 
 from mathema import _linalg_eval
 from mathema.conjecture import check_conjectures, claim
+
+np = pytest.importorskip("numpy")
 
 _BIG = [[1e308, 1.0], [1e308, 2.0]]
 
