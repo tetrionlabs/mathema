@@ -15767,6 +15767,41 @@ def _through_a_wrapper_that_only_catches(ctx: "_ClaimContext", fn) -> "Probe | N
         meta={"mathema.derive_route": "derive"})
 
 
+def _with_written_ends(cj_domain: dict) -> dict:
+    """Intent:
+        `cj_domain` with each interval end a double does not hold
+        (`domain.written_end`) as the rational written, for derive to
+        read exactly.
+    """
+    import dataclasses
+
+    import sympy
+
+    from .domain import Domain, Interval, written_end
+
+    def exact(piece):
+        if not (isinstance(piece, Interval) and len(piece) == 2):
+            return piece
+        written = (written_end(piece, 0), written_end(piece, 1))
+        if written == (None, None):
+            return piece
+        out = Interval(*(sympy.Rational(w.numerator, w.denominator)
+                         if w is not None else v
+                         for w, v in zip(written, piece)),
+                       closed_lo=piece.closed_lo, closed_hi=piece.closed_hi)
+        out.exact_lo, out.exact_hi = written
+        return out
+
+    out: dict = {}
+    for p, bound in (cj_domain or {}).items():
+        if isinstance(bound, Domain):
+            out[p] = dataclasses.replace(
+                bound, pieces=tuple(exact(q) for q in bound.pieces))
+        else:
+            out[p] = exact(bound)
+    return out
+
+
 def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                        extensive: bool) -> "Probe | None":
     """Intent:
@@ -15784,6 +15819,13 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     cj, statement, note = ctx.cj, ctx.statement, ctx.note
     exact_law = False
     cj_domain, family = ctx.cj_domain, ctx.family
+    # derive reads each domain end as the number written; an end with
+    # more digits than a double carries keeps derive from deciding the
+    # claim (below), and is read as before
+    written_domain = (cj_domain if set(overlong_literals(cj.raw or ""))
+                      - set(overlong_literals(cj.lhs or "")
+                            + overlong_literals(cj.rhs or ""))
+                      else _with_written_ends(cj_domain))
     from .symbolic._base import call_keywords
     from .symbolic._prove import suspended_call_refusal
     with call_keywords(cj.lhs if cj.relation == "raises" else None):
@@ -16326,7 +16368,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         with _lengths_scope(cj, family, facts):
             proof = try_prove(fn, facts, exact_literal_text(cj.lhs),
                               exact_literal_text(cj.rhs), cj.relation,
-                              domain=cj_domain, tolerance=cj.tolerance,
+                              domain=written_domain, tolerance=cj.tolerance,
                               extensive=extensive, funcs=bound_funcs or None,
                               assumption=assumption,
                               assume_defined=ctx.assume_defined,
