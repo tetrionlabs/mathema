@@ -33,12 +33,17 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from mathema._clarity_bits._evidence import (
-    CHECK_SECONDS, Reading, engine_reading,
+    CHECK_SECONDS, Reading, declared_likenesses, engine_reading,
+    location_of, read_rows,
 )
 from mathema._timeout import _with_timeout
 from mathema._clarity_bits._measure import (
     ContradictoryEvidence, evidence_in_region, group_figure, posterior,
     regional_figure, shapley_shares, total,
+)
+from mathema._clarity_bits._premises import (
+    Checker, Query, evidence_from_premises, premises_of, relocate,
+    split_regions,
 )
 from mathema._clarity_bits._questions import Implication, Posed, pose, rollup
 from mathema._clarity_bits._types import (
@@ -321,6 +326,40 @@ def score_posed(posed: Posed, reading: Reading | Iterable[Evidence],
         regions=tuple(regions))
 
 
+def _partition(fn: Callable[..., object], rules: Rules,
+               check_seconds: int) -> tuple[object, tuple[Region, ...], str]:
+    """The engine's partition of `fn` (None when it is not read within
+    `check_seconds` or fails), the regions Mapping is posed over, and a
+    note saying why."""
+    from mathema._clarity_bits._regions import partition
+    try:
+        part = _with_timeout(lambda: partition(fn, rules=rules),
+                             check_seconds)
+    except TimeoutError:
+        return None, (), (f"Mapping posed for the whole function: the "
+                          f"regions did not finish within {check_seconds} s")
+    except Exception as exc:
+        return None, (), (f"Mapping posed for the whole function: the "
+                          f"regions were not read ({type(exc).__name__})")
+    if part.unmeasured:
+        return part, (), ("Mapping posed for the whole function: no "
+                          "measure on " + ", ".join(part.unmeasured))
+    returning = [r for r in part.regions
+                 if r.id != REMAINDER and r.weight > 0.0]
+    rest = [r for r in part.regions if r.id == REMAINDER]
+    if not returning:
+        cause = rest[0].cause if rest else "no region"
+        return part, (), (f"Mapping posed for the whole function: all "
+                          f"remainder ({cause})")
+    if len(returning) == 1:
+        return part, (), ("Mapping posed for the whole function: one "
+                          "returning region")
+    left = rest[0].weight if rest else 0.0
+    return part, tuple(part.regions), (
+        f"Mapping posed over {len(returning)} regions and the remainder "
+        f"(remainder weight {left:.4f})")
+
+
 def regions_for(fn: Callable[..., object], rules: Rules = Rules(),
                 check_seconds: int = CHECK_SECONDS
                 ) -> tuple[tuple[Region, ...], str]:
@@ -331,49 +370,71 @@ def regions_for(fn: Callable[..., object], rules: Rules = Rules(),
     remainder, or when it has fewer than two returning regions of
     positive weight, or when the partition does not finish within
     `check_seconds`. Refused input and the None case carry no weight."""
-    from mathema._clarity_bits._regions import partition
-    try:
-        part = _with_timeout(lambda: partition(fn, rules=rules),
-                             check_seconds)
-    except TimeoutError:
-        return (), (f"Mapping posed for the whole function: the regions "
-                    f"did not finish within {check_seconds} s")
-    except Exception as exc:
-        return (), (f"Mapping posed for the whole function: the regions "
-                    f"were not read ({type(exc).__name__})")
-    if part.unmeasured:
-        return (), ("Mapping posed for the whole function: no measure on "
-                    + ", ".join(part.unmeasured))
-    returning = [r for r in part.regions
-                 if r.id != REMAINDER and r.weight > 0.0]
-    rest = [r for r in part.regions if r.id == REMAINDER]
-    if not returning:
-        cause = rest[0].cause if rest else "no region"
-        return (), (f"Mapping posed for the whole function: all remainder "
-                    f"({cause})")
-    if len(returning) == 1:
-        return (), ("Mapping posed for the whole function: one returning "
-                    "region")
-    left = rest[0].weight if rest else 0.0
-    return tuple(part.regions), (
-        f"Mapping posed over {len(returning)} regions and the remainder "
-        f"(remainder weight {left:.4f})")
+    _, regions, why = _partition(fn, rules, check_seconds)
+    return regions, why
+
+
+def score_claims(fn: Callable[..., object], posed: Posed,
+                 reading: Reading, claims: Iterable[object],
+                 rules: Rules = Rules(), *,
+                 regions: Sequence[Region] = (), partition: object = None,
+                 checker: Checker | None = None,
+                 queries: Sequence[Query] | None = None,
+                 check_seconds: int = CHECK_SECONDS) -> FunctionScore:
+    """The score of a posed function under `reading` and its verified
+    claim rows. Proven claims, and claims holding by stated generated
+    draws, are read as premises (`_premises`): each region a premise
+    covers in part is cut into the part it covers and the rest, the
+    evidence located in a cut region reaches each of its parts, and
+    every query is put to every premise by `checker` (the engine by
+    default). A falsified claim is read as an engine row
+    (`_evidence.read_rows`), a witness where its name maps to a
+    question. Any other claim is named in the notes."""
+    claims = list(claims)
+    premises = premises_of(claims, posed, partition, rules)
+    held = {id(p.record) for p in premises}
+    falsified = [c for c in claims if id(c) not in held
+                 and str(getattr(c, "verdict", "")).startswith("falsified")]
+    notes = tuple(
+        f"claim {getattr(c, 'name', '')} ({getattr(c, 'verdict', '')}) is "
+        f"not a premise" for c in claims
+        if id(c) not in held and c not in falsified)
+    reading = reading + read_rows(posed, falsified, location_of(fn), rules,
+                                  declared_likenesses(fn), regions)
+    pieces = split_regions(regions, premises, partition, rules) \
+        if regions else None
+    reading = relocate(reading, pieces)
+    used = pieces.regions if pieces is not None else tuple(regions)
+    reading = reading + evidence_from_premises(
+        fn, posed, premises, rules, regions=used, pieces=pieces,
+        checker=checker, queries=queries, check_seconds=check_seconds)
+    return score_posed(posed, reading + Reading(notes=notes), rules, used)
 
 
 def score_function(fn: Callable[..., object], rules: Rules = Rules(), *,
                    implications: Sequence[Implication] = (),
-                   check_seconds: int = CHECK_SECONDS) -> FunctionScore:
+                   check_seconds: int = CHECK_SECONDS,
+                   claims: Iterable[object] = (),
+                   premise_checker: Checker | None = None) -> FunctionScore:
     """The score of `fn` under the implication table given (empty by
     default), its evidence read from the engine and its annotations.
     Mapping's per-region questions are posed over the regions
     `regions_for` gives, or once for the whole function when it gives
-    none. The engine's check and partition each run under a wall-clock
-    cap of `check_seconds`."""
-    regions, why = regions_for(fn, rules, check_seconds)
+    none. `claims` are the function's verified claim rows, read by
+    `score_claims` (none by default); `premise_checker` answers the
+    queries put to its premises, the engine by default. The engine's
+    check, partition and premise checks each run under a wall-clock cap
+    of `check_seconds`."""
+    part, regions, why = _partition(fn, rules, check_seconds)
     posed = pose(fn, implications, single_region=not regions)
     reading = engine_reading(fn, posed, rules, regions, check_seconds)
     reading = reading + Reading(notes=(why,))
-    return score_posed(posed, reading, rules, regions)
+    claims = list(claims)
+    if not claims:
+        return score_posed(posed, reading, rules, regions)
+    return score_claims(fn, posed, reading, claims, rules, regions=regions,
+                        partition=part, checker=premise_checker,
+                        check_seconds=check_seconds)
 
 
 def pool(scores: Iterable[FunctionScore]) -> Pooled:
@@ -489,9 +550,10 @@ def unmoved(score: FunctionScore, held: Iterable[object],
     reason, checked in this order:
 
     - "not asked": it gave no evidence about any posed question (no
-      table entry, a family the table does not map, a companion row),
-      or only about questions of weight 0, posed under parent answers
-      the evidence rules out;
+      table entry, a family the table does not map, a companion row, a
+      premise from which no listed answer follows and none is ruled
+      out), or only about questions of weight 0, posed under parent
+      answers the evidence rules out;
     - "points only": it held at points that do not separate generated
       draws, which contradict no answer;
     - "already settled": removing it leaves its group's open bits as
