@@ -127,6 +127,27 @@ def blank_strings(s: str) -> str:
     return unmask_strings(masked, ['""'] * len(literals))
 
 
+def dunder_name(s: str) -> "str | None":
+    """Intent:
+        The first name outside quoted literals in `s` that begins with
+        two underscores (`__class__` in `().__class__`), or None. Claim
+        text never reaches such a name: it leads from any object to the
+        interpreter's internals.
+    """
+    found = re.search(r"(?<![A-Za-z0-9_])__[A-Za-z0-9_]*", blank_strings(s or ""))
+    return found.group(0) if found else None
+
+
+def refuse_dunder(text):
+    """`text` itself, after refusing with `ValueError` a text that
+    reaches a name beginning with two underscores (`dunder_name`):
+    applied before text is handed to `sympy.sympify`, which evaluates
+    it."""
+    if isinstance(text, str) and dunder_name(text) is not None:
+        raise ValueError(f"{dunder_name(text)!r} is not read in {text!r}")
+    return text
+
+
 def outside_strings(transform: Callable[[str], str], s: str) -> str:
     """Intent:
         `transform` applied to `s` with its quoted literals held out of

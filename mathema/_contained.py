@@ -665,6 +665,110 @@ def witness(fn, kind: str, points: list, watched: list,
 
 _ANSWER = "mathema-witness:"
 
+#: words in an environment variable's name that mark it as a credential
+_CREDENTIAL_WORDS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE",
+                     "CREDENTIAL", "API_KEY", "APIKEY", "ACCESS_KEY",
+                     "PRIVATE_KEY", "AUTH", "COOKIE", "SESSION", "SIGNING",
+                     "_KEY")
+#: name prefixes of cloud and service credentials
+_CREDENTIAL_PREFIXES = ("AWS_", "AZURE_", "ARM_", "GOOGLE_", "GCP_", "GCLOUD_",
+                        "CLOUDSDK_", "GH_", "GITHUB_", "GITLAB_", "ANTHROPIC_",
+                        "OPENAI_", "HF_", "NPM_", "PYPI_", "TWINE_", "DOCKER_",
+                        "KUBE", "VAULT_", "SSH_", "GPG_", "STRIPE_", "SLACK_")
+
+
+def credential_shaped(name: str) -> bool:
+    """Whether an environment variable's name marks it as a credential:
+    a cloud or service prefix, a word such as TOKEN, SECRET or
+    PASSWORD in it, or a `_PAT` ending."""
+    upper = name.upper()
+    return (upper.startswith(_CREDENTIAL_PREFIXES) or upper.endswith("_PAT")
+            or any(word in upper for word in _CREDENTIAL_WORDS))
+
+
+def scrubbed_environment(parent: dict, home: str) -> dict:
+    """Intent:
+        The environment an isolated child runs in: the parent's, less
+        every credential-shaped variable (`credential_shaped`), with
+        HOME, TMPDIR, TMP and TEMP all `home`, a fresh directory of the
+        child's own.
+    """
+    env = {k: v for k, v in parent.items() if not credential_shaped(k)}
+    env.update({"HOME": home, "TMPDIR": home, "TMP": home, "TEMP": home})
+    return env
+
+
+def raised_at(fn, points: list, declared: "dict | None" = None) -> dict:
+    """Intent:
+        What an isolated child saw calling `fn` at `points` (argument
+        lists, in order): `{"seen": "raised", "point": i, "name":
+        exception}` for the first call that raises, `{"seen": None,
+        "ran": n}` when none did, or `{"failed": reason}`. The child is
+        an isolated interpreter (`python -I`) whose working directory,
+        HOME and TMPDIR are one fresh temporary directory, removed after
+        the run, and whose environment holds no credential-shaped
+        variable (`scrubbed_environment`); it runs under the failsafe
+        wall clock.
+
+    Notes:
+        `fn` must be importable (`not_importable(fn) is None`).
+    """
+    import shutil
+    import tempfile
+    module = sys.modules[fn.__module__]
+    try:
+        packed = base64.b64encode(
+            pickle.dumps({"points": points, "declared": declared})).decode()
+    except Exception as exc:
+        return {"failed": f"its arguments could not be sent to a child "
+                          f"process ({an_exception(exc)})"}
+    request = {"sys_path": list(sys.path), "module": fn.__module__,
+               "file": os.path.abspath(str(module.__file__)),
+               "qualname": import_path(fn), "kind": "raised",
+               "watched": [], "packed": packed}
+    home = tempfile.mkdtemp(prefix="mathema-run-")
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", _BOOTSTRAP],
+                              input=json.dumps(request), capture_output=True,
+                              text=True, timeout=FAILSAFE_WALL_CLOCK_SECONDS,
+                              cwd=home,
+                              env=scrubbed_environment(dict(os.environ), home))
+    except subprocess.TimeoutExpired:
+        return {"failed": "the run did not finish within its budget "  # :draft
+                          "and was stopped"}
+    except Exception as exc:
+        return {"failed": f"no child process could be started "
+                          f"({an_exception(exc)})"}
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+    for line in reversed(done.stdout.splitlines()):
+        if line.startswith(_ANSWER):
+            try:
+                answer = json.loads(line[len(_ANSWER):])
+            except ValueError:
+                break
+            if isinstance(answer, dict):
+                return answer
+            break
+    return {"failed": f"the child process that called it ended without an "
+                      f"answer (exit status {done.returncode})"}
+
+
+def _raised_seen(run, sent: dict) -> dict:
+    """The child's side of `raised_at`: each point called in turn, and
+    the first raise named."""
+    import copy
+    from ._exits import exception_name
+    ran = 0
+    for index, args in enumerate(sent["points"]):
+        ran += 1
+        try:
+            run(*copy.deepcopy(args))
+        except Exception as exc:
+            return {"seen": "raised", "point": index,
+                    "name": short_name(exception_name(exc))}
+    return {"seen": None, "ran": ran}
+
 
 def reproduce_gap(fn, cj, domain: dict, assumption: list, point: dict,
                   ground: bool = False) -> dict:
@@ -863,6 +967,8 @@ def _observed(request: dict) -> dict:
                           f"({an_exception(exc)})"}
     if request["kind"] == "gap":
         return _gap_seen(run, fn, sent)
+    if request["kind"] == "raised":
+        return _raised_seen(run, sent)
     unread: dict = {}
     # values compared whose snapshot left a part unread, with the reason
     partly: dict = {}

@@ -2331,6 +2331,13 @@ def claim(law: str, name: str | None = None, source: str = "user",
     the same text and arguments is parsed once for the run; each call
     gets its own copy of the parse."""
     _check_tolerance(tolerance)
+    from ._scan import dunder_name
+    reached = dunder_name(law) if isinstance(law, str) else None
+    if reached is not None:
+        # refused before any part of the text is read or evaluated
+        raise InvalidConjecture(
+            f"the name {reached!r} is not claim syntax: a claim never "  # :draft
+            f"reaches a name that begins with two underscores (in {law!r})")
     from . import _run_scope
     kept = _run_scope.kept("claims")
     if kept is not None:
@@ -5233,9 +5240,12 @@ def _validate(src: str, param_names: set[str],
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
                     and node.func.id == "f":
                 node.func.id = F_CALL
-    code = compile(_exact_products(tree), "<conjecture>", "eval")
+    products = _exact_products(tree)
+    code = compile(products, "<conjecture>", "eval")
     from ._exact_side import register_source
+    from ._restricted_eval import register_tree
     register_source(code, src, tree)
+    register_tree(code, products)
     return code, aux
 
 
@@ -6842,23 +6852,24 @@ def _family_probe_result(result, closed: bool = True,
     if verdict == "falsified" and families._IN_CHECK.get():
         from .corroboration import unrun_witness_meta, witness_was_run
         if not witness_was_run(copied, by_core):
-            ran = rerun(cx) if rerun is not None else None
+            ran, why = rerun(cx) if rerun is not None else (None, None)
             if ran is not None:
                 kept = {k: v for k, v in copied.items()
                         if k not in ("mathema.witness_executed",
                                      "mathema.corroboration")}
                 return verdict, checked, cx, established, {**kept, **ran}
-            said = (f"the family's counterexample ({cx}) was not run, and a "  # :draft
-                    f"falsification needs a run of the code that shows it")
+            said = (f"the family's counterexample ({cx}) was not run"  # :draft
+                    + (f" ({why})" if why else "")
+                    + ", and a falsification needs a run of the code that "
+                      "shows it")
             return ("unknown", checked, said, None, unrun_witness_meta(copied))
     return verdict, checked, cx, established, copied
 
 
 def _ran_family_text_witness(fn, facts, target: str, cx: str,
-                             domain: dict) -> "dict | None":
-    """The meta of a run of a family's text witness through the call
-    that reproduces it (`claim_families._ran_text_witness`), else
-    None."""
+                             domain: dict) -> tuple:
+    """A run of a family's text witness through the call, as `(meta,
+    why)` (`claim_families._ran_text_witness`)."""
     from .claim_families import _ran_text_witness
     return _ran_text_witness(fn, facts, target, cx, domain)
 

@@ -1951,7 +1951,9 @@ def _exact_argument(text: str):
     from fractions import Fraction
 
     import sympy
-    value = sympy.sympify(text)
+
+    from ._scan import refuse_dunder
+    value = sympy.sympify(refuse_dunder(text))
     if value.is_Rational:
         return Fraction(int(value.p), int(value.q))
     if value.is_number and value.is_real and value.is_finite:
