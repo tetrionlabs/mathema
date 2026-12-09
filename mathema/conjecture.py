@@ -1093,6 +1093,18 @@ def _guard_points(fn, facts, kinds: dict, domain: dict,
     return out
 
 
+def _lists_value(bound, value) -> bool:
+    """Whether a finite set of `bound` names `value`, and the bound does
+    not take it out."""
+    from .domain import _as_domain
+    try:
+        dom = _as_domain(tuple(bound) if isinstance(bound, list) else bound)
+    except Exception:
+        return False
+    return value not in dom.excluded and any(
+        isinstance(piece, frozenset) and value in piece for piece in dom.pieces)
+
+
 def _sample_in_domain(value, bound) -> bool:
     """Intent:
         Whether one sampled value lies inside its parameter's declared
@@ -1118,6 +1130,9 @@ def _sample_in_domain(value, bound) -> bool:
             or not isinstance(value, (int, float)) or value != value:
         return True
     try:
+        if math.isinf(value) and _lists_value(bound, value):
+            # an infinity a finite set names is a point of the domain
+            return True
         if math.isinf(value):
             far = math.copysign(sys.float_info.max, value)
             return bool(domain_contains(far, bound)
@@ -12618,6 +12633,12 @@ def _listed_infinity_run(ctx: "_ClaimContext", fn, facts, statement: str,
         except TimeoutError:
             continue
         if swept is None:
+            # the sweep declined (an impure function, among others): the
+            # points are run one by one, as a sweep judges each
+            failed = _listed_points_evaluated(ctx, fn, facts, statement,
+                                              restricted, assumption)
+            if failed is not None:
+                return failed, ran
             continue
         if swept.status == "disproven":
             return Probe(
@@ -12631,6 +12652,43 @@ def _listed_infinity_run(ctx: "_ClaimContext", fn, facts, statement: str,
         if swept.status == "proven":
             ran += [_fmt_point({p: v}, [p]) for v in values]
     return None, ran
+
+
+def _listed_points_evaluated(ctx: "_ClaimContext", fn, facts, statement: str,
+                             restricted: dict, assumption) -> "Probe | None":
+    """Intent:
+        The falsified row at the first point of `restricted` (each
+        variable's few values) where the claim fails, judged by the
+        point evaluator the probe uses, or None. At most 256 points are
+        run.
+    """
+    import itertools
+
+    from .gates import _fmt_point, _point_evaluator
+    from .runtime_types import calling
+    try:
+        deps = _point_evaluator(
+            ctx.cj, calling(fn, facts, _declared_elements(ctx.cj_domain)),
+            facts, ctx.cj_domain, _bound_funcs_of(ctx.cj), assumption or [])
+    except Exception:
+        return None
+    if deps is None:
+        return None
+    names = list(deps["names"])
+    if any(n not in restricted for n in names):
+        return None
+    axes = [sorted(restricted[n], key=repr) for n in names]
+    for values in itertools.islice(itertools.product(*axes), 256):
+        point = dict(zip(names, values))
+        if deps["evaluate"](point) is False:
+            return Probe(
+                ctx.cj.name, statement, "falsified", route="probe",
+                counterexample=_fmt_point(point, names),
+                sketch="the point is an infinity the claim's domain lists",  # :draft
+                note=ctx.note,
+                meta={"mathema.corroboration": "reproduced",
+                      "mathema.witness_executed": True})
+    return None
 
 
 def _named_point_raise_missed(ctx: "_ClaimContext", fn, facts,
