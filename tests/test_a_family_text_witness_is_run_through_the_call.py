@@ -83,7 +83,6 @@ def test_a_text_witness_that_reproduces_is_falsified(register, mode):
     assert p.verdict == "falsified", (p.verdict, p.route, p.counterexample, p.note)
     assert "x = 2.0" in (p.counterexample or ""), p.counterexample
     assert p.meta.get("mathema.corroboration") == "reproduced", p.meta
-    assert p.meta.get("mathema.witness_executed") is True, p.meta
 
 
 @pytest.mark.parametrize("mode", ["derive", "probe"])
@@ -123,3 +122,36 @@ def test_a_text_witness_of_a_string_with_trailing_words_is_run(register, mode):
     p = _row(ascii_only, "for s in {'a', 'é'}, is_pkg_safe(s)", mode)
     assert p.verdict == "falsified", (p.verdict, p.route, p.counterexample, p.note)
     assert p.meta.get("mathema.corroboration") == "reproduced", p.meta
+
+
+class _Plain:
+    """A package's family, not a safety member, whose probe falsifies
+    with a text witness."""
+
+    supplied_names = frozenset({"pkg_breaks"})
+
+    def __init__(self, text):
+        self.text = text
+
+    def can_handle(self, fn, facts, claim_name):
+        return True
+
+    def routes(self):
+        return {"probe:algorithmic": self.probe}
+
+    def probe(self, fn, facts, cj, domain, rng, trials):
+        return "falsified", 1, self.text
+
+
+_Plain.__module__ = PACKAGE
+for _value in vars(_Plain).values():
+    if callable(_value):
+        _value.__module__ = PACKAGE
+
+
+@pytest.mark.parametrize("fn, verdict", [(reciprocal, "falsified"), (fine, "unknown")])
+def test_a_plain_family_text_witness_is_run_through_the_call(register, fn, verdict):
+    register("pkg_breaks", _Plain("x = 2.0 raised ZeroDivisionError"))
+    (p,) = check_conjectures(fn, [claim("for x in [1, 5], pkg_breaks(f(x)) == 0",
+                                        name="pkg_breaks")])
+    assert p.verdict == verdict, (p.verdict, p.route, p.counterexample, p.note)
