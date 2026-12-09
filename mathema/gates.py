@@ -2173,8 +2173,13 @@ def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
         return falsified
     seq_names = [n for n in deps["names"]
                  if facts.param_kinds.get(n) in SEQUENCE_KINDS]
+    from .conjecture import _inside_as_written
+
+    def admits(point) -> bool:
+        # a witness of the mathematics lies inside the ends as written
+        return deps["admits"](point) and _inside_as_written(cj, point)
     result = C.corroborate_disproof(deps["evaluate"], deps["names"],
-                                    sample=deps["sample"], admits=deps["admits"],
+                                    sample=deps["sample"], admits=admits,
                                     witness=_sequence_witness(proof.witness,
                                                               seq_names))
     if result.point is not None:
@@ -2225,6 +2230,9 @@ def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
     exact_point, compared = _exact_witness_violation(
         cj, fn, facts, cj_domain, bound_funcs, assum, proof, seq_names,
         found=found)
+    if isinstance(exact_point, dict) and not _inside_as_written(cj, exact_point):
+        # a double past a written end is no witness of the mathematics
+        exact_point = None
     if exact_point is not None:
         _exact_witness_found(falsified, deps, fn, facts, exact_point, found[0],
                              named=not cj.domain)
