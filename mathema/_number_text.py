@@ -20,6 +20,11 @@ FUNCTIONS = frozenset({
     "gamma", "factorial", "LambertW", "CRootOf", "RootOf", "Rational",
     "Integer", "Float", "re", "im", "Max", "Min", "erf", "erfc"})
 
+#: the largest exponent, and the largest factorial argument, a number
+#: given as text may write: past them sympy may not finish building it
+LARGEST_EXPONENT = 1000
+LARGEST_FACTORIAL = 1000
+
 _NODES = (ast.Expression, ast.Constant, ast.BinOp, ast.UnaryOp, ast.Name,
           ast.Call, ast.Load, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow,
           ast.Mod, ast.FloorDiv, ast.USub, ast.UAdd)
@@ -46,6 +51,37 @@ def number_text_problem(text) -> "str | None":
                 not isinstance(node.func, ast.Name)
                 or node.func.id not in FUNCTIONS or node.keywords):
             return "a call of a function that is not a named mathematical one"
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+            size = _small_constant(node.right)
+            if size is None or abs(size) > LARGEST_EXPONENT:
+                return (f"an exponent that is not a number of size at most "
+                        f"{LARGEST_EXPONENT}")
+        if isinstance(node, ast.Call) and node.func.id == "factorial":
+            size = _small_constant(node.args[0]) if len(node.args) == 1 else None
+            if size is None or abs(size) > LARGEST_FACTORIAL:
+                return (f"a factorial of more than {LARGEST_FACTORIAL}")
+    return None
+
+
+def _small_constant(node) -> "float | None":
+    """The value of `node` when it is numbers joined by `+`, `-`, `*`
+    and `/` alone (`1/3`, `-2`), else None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) \
+            and not isinstance(node.value, bool):
+        return float(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        inner = _small_constant(node.operand)
+        return None if inner is None else (-inner if isinstance(node.op, ast.USub) else inner)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+        left, right = _small_constant(node.left), _small_constant(node.right)
+        if left is None or right is None:
+            return None
+        try:
+            return {ast.Add: left + right, ast.Sub: left - right,
+                    ast.Mult: left * right}.get(type(node.op)) \
+                if not isinstance(node.op, ast.Div) else left / right
+        except (ZeroDivisionError, OverflowError):
+            return None
     return None
 
 

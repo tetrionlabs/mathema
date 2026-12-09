@@ -670,20 +670,23 @@ _ANSWER = "mathema-witness:"
 #: of the numeric libraries, and what Windows needs to start an
 #: interpreter; every other variable, credentials included, is dropped
 _KEPT_VARIABLES = frozenset({
-    "PATH", "LANG", "LANGUAGE", "TZ", "SYSTEMROOT", "COMSPEC", "PATHEXT",
-    "WINDIR", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
-    "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS"})
+    "PATH", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_COLLATE",
+    "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "TZ",
+    "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR", "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS"})
 
 
 def scrubbed_environment(parent: dict, home: str) -> dict:
     """Intent:
         The environment an isolated child runs in: of the parent's
-        variables only `_KEPT_VARIABLES` and the locale's `LC_*`, with
-        HOME, TMPDIR, TMP and TEMP all `home`, a fresh directory of the
-        child's own.
+        variables only `_KEPT_VARIABLES`, named exactly (in any case on
+        Windows, whose variable names have none), with HOME, TMPDIR, TMP
+        and TEMP all `home`, a fresh directory of the child's own.
     """
+    fold = sys.platform == "win32"
     env = {k: v for k, v in parent.items()
-           if k.upper() in _KEPT_VARIABLES or k.upper().startswith("LC_")}
+           if (k.upper() if fold else k) in _KEPT_VARIABLES}
     env.update({"HOME": home, "TMPDIR": home, "TMP": home, "TEMP": home})
     return env
 

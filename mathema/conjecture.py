@@ -201,6 +201,48 @@ def _passes_infinity(node, bound: frozenset = frozenset()) -> bool:
     return _infinity_written(node, bound) is not None
 
 
+def _non_finite_passed(node, bound: frozenset = frozenset()) -> "float | None":
+    """Intent:
+        The infinity or nan an argument written without any variable (a
+        name in `bound` is a variable) passes, evaluated whole over the
+        claim's own functions and constants (`_restricted_eval`): `inf`
+        for `abs(-inf)`, and for an argument whose evaluation
+        overflows. None when the argument names a variable, cannot be
+        evaluated, or passes a finite value (`min(inf, 1e200)` passes
+        1e200).
+    """
+    from ._restricted_eval import evaluate
+    if any(isinstance(n, ast.Name) and n.id in bound for n in ast.walk(node)):
+        return None
+    try:
+        value = evaluate(node, {**_SAFE_FUNCS, **MATH_CONSTANTS})
+    except OverflowError:
+        return math.inf
+    except Exception:
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return value
+    return None
+
+
+def _passes_a_non_finite(text: str, bound: frozenset = frozenset()) -> bool:
+    """Whether some `f(...)` call in `text` passes, as written, an
+    argument that is None or whose value is an infinity or nan
+    (`_non_finite_passed`)."""
+    try:
+        tree = ast.parse(text or "0", mode="eval")
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id == "f":
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                if isinstance(arg, ast.Constant) and arg.value is None \
+                        or _non_finite_passed(arg, bound) is not None:
+                    return True
+    return False
+
+
 def _reaches_a_non_finite(node, bound: frozenset = frozenset()) -> bool:
     """Intent:
         Whether an argument reaches a value that is not a finite real
@@ -525,6 +567,9 @@ def _literal_call_args(text: str, sig_params: list,
                 fixed[p] = math.nan
             elif _passes_infinity(arg, bound):
                 fixed[p] = _infinity_written(arg, bound)
+            elif _non_finite_passed(arg, bound) is not None:
+                # `abs(-inf)`: the call passes the infinity it evaluates to
+                fixed[p] = _non_finite_passed(arg, bound)
             elif isinstance(arg, (ast.List, ast.Tuple)):
                 # a literal container (`f([])`, `f([1.0, 2.0])`) passes
                 # that container verbatim
@@ -17923,12 +17968,12 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                                                facts.params, varied, variables))
     literal_args = {p: v for p, v in literal_args.items() if p not in varied}
     written_by_the_call = frozenset(literal_args)
-    # an argument the call writes that a float holds as an infinity or
-    # nan, or None: the run at it is the claim's call, never a
+    # an argument the call passes, as written, that is None or an
+    # infinity or nan: the run at it is the claim's call, never a
     # computation finding
-    written_non_finite = bool(
-        _non_real_literal_args(_spelled_as_f(cj.lhs, own), variables)
-        + _non_real_literal_args(_spelled_as_f(cj.rhs or "", own), variables))
+    written_non_finite = (
+        _passes_a_non_finite(_spelled_as_f(cj.lhs, own), variables)
+        or _passes_a_non_finite(_spelled_as_f(cj.rhs or "", own), variables))
     # a library call's defaulted parameters the claim leaves alone stay
     # at their defaults, and a pinned one at its pin: fixed values, not
     # samples, and a pin is passed on every call of f

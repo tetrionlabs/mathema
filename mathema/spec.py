@@ -2412,6 +2412,9 @@ def validate_claims_file(data, rel_path: str) -> None:
             if not isinstance(text, str) or not text.strip():
                 fail(key, f"{label}: `statement` must be the claim's text, "
                           f"not {text!r}")
+            premise_problem = _policy_premise_problem(text)
+            if premise_problem:
+                fail(key, f"{label}: {premise_problem}")
             name = c.get("name")
             if name is not None:
                 if not isinstance(name, str) or not name.strip():
@@ -2475,6 +2478,27 @@ def validate_claims_file(data, rel_path: str) -> None:
                     problem = _domain_problem(bound)
                     if problem:
                         fail(key, f"{label}: `domain` for {param}: {problem}")
+
+
+def _policy_premise_problem(text: str) -> "str | None":
+    """Intent:
+        Why a policy claim's premise is refused, as `claim()` refuses it
+        (`conjecture._premise_in_the_grammar`), or None when the
+        statement is no policy claim or its premise is in the grammar.
+    """
+    from .conjecture import InvalidConjecture, _premise_in_the_grammar
+    from .policy import parse_policy
+    try:
+        stated = parse_policy(text)
+    except Exception:
+        return None
+    if stated is None or not stated.premise:
+        return None
+    try:
+        _premise_in_the_grammar(stated.premise, text)
+    except InvalidConjecture as e:
+        return str(e)
+    return None
 
 
 def _defines_problem(key: str, value) -> "str | None":
