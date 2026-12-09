@@ -36,3 +36,19 @@ def test_a_failure_inside_the_written_ends_falsifies_with_an_inside_witness():
     assert row.verdict == "falsified", (row.verdict, row.note)
     x = float(row.counterexample.split("=", 1)[1].split()[0].rstrip(":,"))
     assert Fraction(x) <= Fraction(1, 10), row.counterexample
+
+
+def minus_a_tenth(x: float) -> float:
+    return x - 0.1
+
+
+def test_a_failure_at_the_written_end_itself_falsifies():
+    # minus_a_tenth(1/10) is 0 read as written, and so is minus_a_tenth(0.1)
+    import mathema
+    law = "for x in [0, 1/10], f(x) < 0"
+    rows = [check_conjectures(minus_a_tenth, [claim(law)])[0],
+            mathema.check(minus_a_tenth, claims=[law]).probes[0]]
+    for row in rows:
+        assert row.verdict == "falsified", (row.verdict, row.note)
+        x = row.counterexample.split("=", 1)[1].split()[0].rstrip(":,")
+        assert Fraction(x) == Fraction(1, 10), row.counterexample
