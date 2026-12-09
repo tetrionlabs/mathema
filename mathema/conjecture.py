@@ -178,13 +178,32 @@ def _passes_nan(node) -> bool:
     return value is not None and value != value
 
 
+def _infinity_written(node) -> "float | None":
+    """The infinity an argument written without any variable is (`inf`,
+    `-inf`, `oo`, `float("inf")`, `1e309`), None for anything else."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        inner = _infinity_written(node.operand)
+        return None if inner is None else (
+            -inner if isinstance(node.op, ast.USub) else inner)
+    if isinstance(node, ast.Name) and node.id == "oo":
+        return math.inf
+    value = _constant_float(node)
+    return value if value is not None and math.isinf(value) else None
+
+
+def _passes_infinity(node) -> bool:
+    """Whether an argument written without any variable is an infinity."""
+    return _infinity_written(node) is not None
+
+
 def _non_real_literal_args(text: str) -> list:
     """Intent:
         The source of every argument of an `f(...)` call in `text`, by
         position or keyword, that is the literal `None` or `...`, or is
-        nan as written (`nan`, `float("nan")`, `inf - inf`). Derive
-        reads each argument as a real symbol, so a call passing one of
-        these is a call derive does not model.
+        nan or an infinity as written (`nan`, `float("nan")`, `inf -
+        inf`, `inf`, `-inf`). Derive reads each argument as a real
+        symbol, so a call passing one of these is a call derive does
+        not model.
     """
     try:
         tree = ast.parse(text or "0", mode="eval")
@@ -199,15 +218,16 @@ def _non_real_literal_args(text: str) -> list:
             if isinstance(arg, ast.Constant) and (
                     arg.value is None or arg.value is Ellipsis):
                 found.append(ast.unparse(arg))
-            elif _passes_nan(arg):
+            elif _passes_nan(arg) or _passes_infinity(arg):
                 found.append(ast.unparse(arg))
     return found
 
 
 def _passes_a_named_value(node) -> bool:
-    """Whether an argument is the literal `None`, or nan as written."""
+    """Whether an argument is the literal `None`, or nan or an infinity
+    as written."""
     return (isinstance(node, ast.Constant) and node.value is None
-            or _passes_nan(node))
+            or _passes_nan(node) or _passes_infinity(node))
 
 
 def _named_value_arguments(text: str, params: list) -> "dict | None":
@@ -459,6 +479,8 @@ def _literal_call_args(text: str, sig_params: list,
                 fixed[p] = arg.value
             elif _passes_nan(arg):
                 fixed[p] = math.nan
+            elif _passes_infinity(arg):
+                fixed[p] = _infinity_written(arg)
             elif isinstance(arg, (ast.List, ast.Tuple)):
                 # a literal container (`f([])`, `f([1.0, 2.0])`) passes
                 # that container verbatim
