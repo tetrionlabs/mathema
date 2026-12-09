@@ -88,3 +88,13 @@ def test_a_degree_by_expansion_and_an_unestimated_power_are_not_read(text):
 def test_cot_is_estimated():
     assert number_text_problem("cot(1/2)") is None
     assert number_text_problem("sin(cot(1e-300))") is not None
+
+
+@pytest.mark.parametrize("text", [
+    "sin(1/erfc(10000000))",
+    "floor(1/erfc(10000000))",
+    "cos(1/erfc(100000))",
+    "sin(atan2(1, 1e-300)/erfc(1000000))",
+])
+def test_a_division_by_a_number_with_no_estimate_is_not_read(text):
+    assert number_text_problem(text) is not None
