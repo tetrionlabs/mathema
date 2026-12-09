@@ -864,3 +864,75 @@ def test_a_check_that_does_not_finish_is_cut_at_its_cap():
     assert any("did not finish within 3 s" in n for n in s.notes)
     assert all(e.source.startswith("annotation") for g in s.groups
                for e in g.evidence)
+
+
+
+# A record that covers default arguments only
+
+
+_DEFAULTS_ONLY = "no side effects with default values"
+
+
+def test_effects_rows_on_defaults_only_say_nothing_and_are_noted():
+    posed = pose(half)
+    rows = [Row("is_state_safe", "proven", "examine"),
+            Row("is_deterministic", "proven", "examine")]
+    r = read_rows(posed, rows, effects_line=_DEFAULTS_ONLY)
+    assert [e for e in r.evidence if e.group_id in
+            ("effects.opening", "effects.determinism")] == []
+    assert any("default arguments only" in n for n in r.notes)
+    r = read_rows(posed, rows, effects_line="no side effects")
+    assert {e.group_id for e in r.evidence} == {"effects.opening",
+                                                "effects.determinism"}
+
+
+def test_a_falsified_determinism_row_still_counts_on_defaults_only():
+    posed = pose(half)
+    rows = [Row("is_deterministic", "falsified", "examine",
+                counterexample="f reads os.environ")]
+    r = read_rows(posed, rows, effects_line=_DEFAULTS_ONLY)
+    assert [e.kind for e in r.evidence] == [WITNESS]
+
+
+@pytest.mark.parametrize("name", ["prints_when_asked",
+                                  "reads_env_when_asked",
+                                  "appends_when_asked"])
+def test_a_flagged_effect_leaves_the_opening_at_its_prior(name):
+    assert _opening_posterior(name) == pytest.approx(
+        {"nothing outside": 1 / 3, "reads only": 1 / 3, "writes": 1 / 3})
+
+
+# The likeness guard's admitted set
+
+
+def test_a_guard_admitting_one_likeness_settles_it():
+    posed = pose(add)
+    row = Row("excluded_outside_likeness[a]", "proven", "derive",
+              meta={"mathema.likeness": {"admits": ["number"]}})
+    (g,) = read_rows(posed, [row], likenesses={"a": "number"}).evidence
+    left = {t[0] for t, v in zip(posed.group(g.group_id).allowed,
+                                 g.likelihood) if v}
+    assert left == {"number"}
+
+
+def test_a_guard_admitting_two_likenesses_leaves_two_answers():
+    posed = pose(add)
+    row = Row("excluded_outside_likeness[a]", "proven", "derive",
+              meta={"mathema.likeness": {"admits": ["number", "sequence"]}})
+    r = read_rows(posed, [row], likenesses={"a": "number"})
+    (g,) = r.evidence
+    left = {t[0] for t, v in zip(posed.group(g.group_id).allowed,
+                                 g.likelihood) if v}
+    assert left == {"number", "sequence"}
+    s = score_posed(posed, r)
+    (kind,) = [x for x in s.groups if x.id == "domain.likeness[a]"]
+    assert kind.figure.open == pytest.approx(1.0)
+
+
+def test_a_guard_with_no_admitted_set_falls_back_to_the_declared_likeness():
+    posed = pose(add)
+    row = Row("excluded_outside_likeness[a]", "proven", "derive")
+    (g,) = read_rows(posed, [row], likenesses={"a": "text"}).evidence
+    left = {t[0] for t, v in zip(posed.group(g.group_id).allowed,
+                                 g.likelihood) if v}
+    assert left == {"text"}

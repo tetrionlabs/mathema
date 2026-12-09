@@ -53,7 +53,11 @@ parameter, recorded in `Reading.finite_sets`. A row
 `excluded_outside_domain` the engine proves is a guard: the function
 refuses some input of its declared likeness. A row
 `excluded_outside_likeness[p]` the engine proves is a guard on the
-likeness of p: p is of the likeness its annotation declares.
+likeness of p: p is of one of the likenesses the guard admits (its
+record's `admits`), or, when the record names none, of the likeness its
+annotation declares. When the effects line says the record covers the
+default arguments only, a proven `is_state_safe` or `is_deterministic`
+is not read.
 
 Where the function is posed over regions, a falsified row whose record
 carries the point it failed at (`meta["mathema.witness_point"]`) is
@@ -397,6 +401,14 @@ def _row_source(row: object, where: Location, said: str) -> str:
             f"{where.text()}")
 
 
+DEFAULTS_ONLY = "no side effects with default values"
+"""The record's effects line when the function has effect sites that a
+call with every defaulted parameter at its default does not reach."""
+
+DEFAULT_ONLY_ROWS = ("is_state_safe", "is_deterministic")
+"""The effect rows whose proof covers calls at the default arguments
+only when the effects line is `DEFAULTS_ONLY`."""
+
 LIKENESS_GUARD = "excluded_outside_likeness"
 """The engine row stating that a parameter refuses every value outside
 the likeness its annotation declares."""
@@ -410,12 +422,27 @@ def _likeness_guard(posed: Posed, row: object,
     qid = f"domain.likeness[{p}]"
     if _verdict(row) != "proven" or qid not in dict(posed.stem_of):
         return ()
-    declared = likenesses.get(p)
-    if declared is None:
+    admits = _admits(row) or (
+        (likenesses[p],) if p in likenesses else ())
+    if not admits:
         notes.append(f"row {name} (proven) guards no declared likeness")
         return ()
-    return on_question(posed, qid, GUARD, (declared,),
-                       _row_source(row, where, "proven, likeness guard"))
+    return on_question(posed, qid, GUARD, admits,
+                       _row_source(row, where, "proven, likeness guard "
+                                   "admitting " + ", ".join(admits)))
+
+
+def _admits(row: object) -> tuple[str, ...]:
+    """The likenesses a likeness guard admits for its parameter, read
+    from the row's record (`meta["mathema.likeness"]["admits"]`, or
+    `meta["admits"]`); empty when the record names none."""
+    meta = getattr(row, "meta", None) or {}
+    held = meta.get("mathema.likeness")
+    found = (held.get("admits") if isinstance(held, Mapping) else None) \
+        or meta.get("admits")
+    if not isinstance(found, (list, tuple)):
+        return ()
+    return tuple(str(x) for x in found if str(x) in LIKENESSES)
 
 
 def _located(row: object, regions: Sequence[Region]) -> str | None:
@@ -441,7 +468,8 @@ def read_rows(posed: Posed, rows: Iterable[object],
               where: Location = Location(),
               rules: Rules = Rules(),
               likenesses: Mapping[str, str] | None = None,
-              regions: Sequence[Region] = ()) -> Reading:
+              regions: Sequence[Region] = (),
+              effects_line: str | None = None) -> Reading:
     """The evidence a function's engine rows give about its posed
     questions.
 
@@ -455,10 +483,28 @@ def read_rows(posed: Posed, rows: Iterable[object],
     question.
 
     `likenesses` gives the likeness each parameter's annotation declares,
-    which a proven likeness guard settles. `regions` are the regions the
-    function is posed over, where a falsified row's point is located.
+    which a proven likeness guard settles when its record names no
+    admitted set. `regions` are the regions the function is posed over,
+    where a falsified row's point is located. `effects_line` is the
+    record's effects line: when it is `DEFAULTS_ONLY` the record's
+    effect rows cover calls at the default arguments only, so a proven
+    `is_state_safe` or `is_deterministic` gives nothing (a falsified one
+    still counts) and a note says so.
     """
     rows = list(rows)
+    if effects_line == DEFAULTS_ONLY:
+        kept = [r for r in rows if not (
+            str(getattr(r, "name", "")) in DEFAULT_ONLY_ROWS
+            and _verdict(r) == "proven")]
+        if len(kept) != len(rows):
+            rows = kept
+            notes_first = [f"the engine's effects record covers default "
+                           f"arguments only ({DEFAULTS_ONLY!r}): proven "
+                           f"{' and '.join(DEFAULT_ONLY_ROWS)} not read"]
+        else:
+            notes_first = []
+    else:
+        notes_first = []
     evidence: list[Evidence] = []
     notes: list[str] = []
     for row in _strongest(rows):
@@ -518,7 +564,7 @@ def read_rows(posed: Posed, rows: Iterable[object],
                 posed, qid, DRAWS, answer.holds,
                 _row_source(row, where, f"holds, {n} generated draws"),
                 n=n, property_id=name)
-    reading = Reading(tuple(evidence), (), tuple(notes))
+    reading = Reading(tuple(evidence), (), tuple(notes_first + notes))
     return reading + _policy_runs(posed, rows, where)
 
 
@@ -782,8 +828,9 @@ def engine_reading(fn: Callable[..., object], posed: Posed,
             f"evidence",))
     where = location_of(fn)
     said = (getattr(record, "meta", None) or {}).get("mathema.effects")
+    line = said.get("line") if isinstance(said, Mapping) else None
     return (reading + read_rows(posed, rows, where, rules,
-                                declared_likenesses(fn), regions)
+                                declared_likenesses(fn), regions, line)
             + read_effects(posed, said, where, rows))
 
 
