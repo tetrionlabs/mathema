@@ -72,3 +72,19 @@ def test_an_argument_too_large_to_build_is_not_read(text):
 def test_a_bounded_argument_is_read(text):
     assert number_text_problem(text) is None, number_text_problem(text)
     read_number(text)
+
+
+@pytest.mark.parametrize("text", [
+    "CRootOf(x**25*x**26 - 1, 0)",
+    "CRootOf((x**5 + 1)*(x**25)*(x**25) - 1, 0)",
+    "sin(y**(10**3))",
+    "sin(exp(y))",
+    "sin(sec(y))",
+])
+def test_a_degree_by_expansion_and_an_unestimated_power_are_not_read(text):
+    assert number_text_problem(text) is not None
+
+
+def test_cot_is_estimated():
+    assert number_text_problem("cot(1/2)") is None
+    assert number_text_problem("sin(cot(1e-300))") is not None
