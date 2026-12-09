@@ -27,8 +27,6 @@ import random
 from dataclasses import dataclass
 from fractions import Fraction
 
-import sympy
-
 from ._sampling import (
     _RNG_SEED as _RNG_SEED, _SPECIALS as _SPECIALS,
     _SpecialCycle as _SpecialCycle, _finite_bounds as _finite_bounds,

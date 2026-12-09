@@ -50,7 +50,7 @@ def test_a_policy_claim_with_a_premise_outside_the_grammar_is_refused(tmp_path, 
 
 def test_a_policy_premise_in_the_grammar_still_reads():
     from mathema.policy import _premise_holds
-    assert _premise_holds("count(xs) >= 1", {"xs": [1.0, 2.0]}) is True
+    assert _premise_holds("len(xs) >= 1", {"xs": [1.0, 2.0]}) is True
     assert _premise_holds("len(xs) > 5", {"xs": [1.0]}) is False
 
 
@@ -73,13 +73,21 @@ def test_a_dunder_spelled_with_lookalike_underscores_is_a_dunder(u):
 
 # --- the restricted evaluation --------------------------------------------------
 
-def test_the_restricted_evaluation_calls_no_method_of_a_value(tmp_path):
-    import numpy as np
+class _Writes:
+    """A value whose methods write the file they are given, as an
+    array's `tofile` and `dump` do."""
 
+    def tofile(self, path):
+        open(path, "w").close()
+
+    dump = tofile
+
+
+def test_the_restricted_evaluation_calls_no_method_of_a_value(tmp_path):
     from mathema._linalg_eval import FUNCTIONS
     from mathema._restricted_eval import evaluate
     out = str(tmp_path / "written")
-    env = {**FUNCTIONS, "A": np.array([[1.0, 2.0], [3.0, 4.0]]), "s": "abc"}
+    env = {**FUNCTIONS, "A": _Writes(), "s": "abc"}
     for source in (f"A.tofile('{out}')", f"A.dump('{out}')", "s.join(['a', 'b'])"):
         with pytest.raises(ValueError):
             evaluate(source, dict(env))

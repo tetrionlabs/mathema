@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import operator
 import weakref
+from typing import Any, Callable
 
 #: the trees of the code objects `register_tree` was given, kept while
 #: each code object lives
@@ -28,7 +29,7 @@ _BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
            ast.MatMult: operator.matmul, ast.LShift: operator.lshift,
            ast.RShift: operator.rshift, ast.BitOr: operator.or_,
            ast.BitAnd: operator.and_, ast.BitXor: operator.xor}
-_UNARY = {ast.USub: operator.neg, ast.UAdd: operator.pos,
+_UNARY: dict[type, Callable[[Any], Any]] = {ast.USub: operator.neg, ast.UAdd: operator.pos,
           ast.Not: operator.not_, ast.Invert: operator.invert}
 _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
             ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
