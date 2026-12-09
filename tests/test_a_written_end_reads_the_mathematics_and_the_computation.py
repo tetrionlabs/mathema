@@ -30,3 +30,29 @@ def test_the_mathematics_holds_inside_the_written_ends(law, at):
     assert (computed.counterexample or "").startswith(at), computed.counterexample
     (alone, *_rest) = check_conjectures(ident, [claim(law)])
     assert alone.verdict == rows[name].verdict, (alone.verdict, alone.counterexample)
+
+
+@pytest.mark.parametrize("law", [
+    "for x in [0, 0.99999999999999999999], f(x) < 1",
+    "for x in [1e-400, 1], f(x) > 0",
+])
+def test_check_conjectures_runs_the_computation_line_of_a_written_end(law):
+    rows = {r.name: r for r in check_conjectures(ident, [claim(law)])}
+    checked = {p.name: p for p in mathema.check(ident, claims=[law]).probes
+               if not p.name.startswith("missing")}
+    assert {n: r.verdict for n, r in rows.items()} == \
+        {n: p.verdict for n, p in checked.items()}, (rows, checked)
+
+
+def test_a_claim_with_ends_a_double_holds_keeps_one_row():
+    assert len(check_conjectures(ident, [claim("for x in [0, 0.5], f(x) < 1")])) == 1
+
+
+def minus_a_tenth(x: float) -> float:
+    return x - 0.1
+
+
+def test_a_witness_at_a_written_end_prints_the_end_as_written():
+    row = check_conjectures(minus_a_tenth, [claim("for x in [0, 1/10], f(x) < 0")])[0]
+    assert row.verdict == "falsified", (row.verdict, row.note)
+    assert (row.counterexample or "").startswith("x = 1/10"), row.counterexample
