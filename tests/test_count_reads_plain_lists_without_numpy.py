@@ -46,3 +46,11 @@ def test_a_policy_premise_on_count_is_read():
     for name in ("none", "some", "all_missing"):
         row = rows[name]
         assert row.verdict in ("proven", "holds"), (name, row.verdict, row.note)
+
+
+@pytest.mark.parametrize("value", [
+    ["a", "b"], "abc", [[1.0, math.nan], [2.0]], [1.0, [2.0, math.nan]],
+])
+def test_count_refuses_text_and_ragged_nesting(value):
+    with pytest.raises(ValueError):
+        _linalg_eval.FUNCTIONS["count"](value)
