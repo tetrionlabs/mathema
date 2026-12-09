@@ -22,7 +22,7 @@ def test_a_domain_end_past_the_bound_is_not_proven():
     # x reaches 0.30000000000000000001 > 0.3, so the claim is false
     p = _derive("for x in [0, 0.30000000000000000001], f(x) <= 0.3")
     assert p.verdict != "proven"
-    assert "derive could not decide it (0.30000000000000000001 has more digits" in p.note
+    assert "derive could not decide it (sympy could not settle the sign of 3/10 - x)" in p.note
 
 
 def test_a_bound_just_past_the_domain_end_is_proven_from_the_exact_literal():
@@ -49,8 +49,9 @@ def test_a_long_literal_in_the_law_is_read_exactly_by_the_proof():
 
 def test_a_long_literal_in_the_domain_is_not_read_by_the_proof():
     for law in ("for x in [-1e-400, 1], f(x) >= 0",
-                "for x in [0, 0.99999999999999999999], f(x) < 1",
                 "for x in [0, 1.00000000000000000001], f(x) <= 1"):
         p = _derive(law)
         assert p.verdict != "proven", law
-        assert "has more digits than a double carries" in p.note, law
+        assert "derive could not decide it (sympy could not settle the sign of" in p.note, law
+    p = _derive("for x in [0, 0.99999999999999999999], f(x) < 1")
+    assert p.verdict == "proven", p.note

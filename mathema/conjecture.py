@@ -15767,6 +15767,16 @@ def _through_a_wrapper_that_only_catches(ctx: "_ClaimContext", fn) -> "Probe | N
         meta={"mathema.derive_route": "derive"})
 
 
+def _literal_fraction(literal: str):
+    """The rational a number literal writes, or None."""
+    from decimal import Decimal, InvalidOperation
+    from fractions import Fraction
+    try:
+        return Fraction(Decimal(literal))
+    except (InvalidOperation, ValueError, OverflowError):
+        return None
+
+
 def _with_written_ends(cj_domain: dict) -> dict:
     """Intent:
         `cj_domain` with each interval end a double does not hold
@@ -15822,10 +15832,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     # derive reads each domain end as the number written; an end with
     # more digits than a double carries keeps derive from deciding the
     # claim (below), and is read as before
-    written_domain = (cj_domain if set(overlong_literals(cj.raw or ""))
-                      - set(overlong_literals(cj.lhs or "")
-                            + overlong_literals(cj.rhs or ""))
-                      else _with_written_ends(cj_domain))
+    written_domain = _with_written_ends(cj_domain)
     from .symbolic._base import call_keywords
     from .symbolic._prove import suspended_call_refusal
     with call_keywords(cj.lhs if cj.relation == "raises" else None):
@@ -16444,9 +16451,17 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     from collections import Counter
     overlong = Counter(overlong_literals(cj.raw or ""))
     if exact_law:
-        # the law's own literals reached the proof exactly
+        # the law's own literals reached the proof exactly, and so did
+        # each domain end written as a rational
         overlong -= Counter(overlong_literals(cj.lhs or "")
                             + overlong_literals(cj.rhs or ""))
+        carried = {abs(e) for bound in cj_domain.values()
+                   for piece in getattr(bound, "pieces", (bound,))
+                   for e in (getattr(piece, "exact_lo", None),
+                             getattr(piece, "exact_hi", None))
+                   if e is not None}
+        overlong -= Counter(lit for lit in list(overlong.elements())
+                            if _literal_fraction(lit) in carried)
     overlong = list(overlong)
     if overlong and proof.status in ("proven", "disproven"):
         # the parse read these literals as the nearest double, a
