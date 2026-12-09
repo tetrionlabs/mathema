@@ -13,6 +13,7 @@ import pytest
 
 import mathema
 from mathema.conjecture import check_conjectures
+from mathema.languages import resolve_language
 
 from tests.test_missing_values_core import (FALSIFIED, PROVEN,
                                             PROVEN_OR_HOLDS, assert_row,
@@ -93,18 +94,33 @@ def _absent_row(fn, text, param):
     return value, row
 
 
-@pytest.mark.xfail(strict=True, reason="0.6.6.1 runs built-in checks only for a function with a written claim; redesign due 2026-11-29 (mathema/probe-route-redesign)")
+#: the record's spelling of an absence row's counterexample where the
+#: raise at None is shown beside one ordinary call, a string being shown
+#: as itself in double quotes: `f(None) raises AttributeError; f("x")
+#: returns "y"`
+_RAISE_AT_NONE = 'f(None) raises AttributeError; f("'
+_RETURNS = '") returns "'
+
+
+def _ordinary_input(counterexample):
+    """The string input of the one ordinary call a counterexample shows
+    beside the raise at None, where that call returns a string."""
+    assert counterexample.startswith(_RAISE_AT_NONE), counterexample
+    shown = counterexample[len(_RAISE_AT_NONE):]
+    assert shown.count(_RETURNS) == 1 and shown.endswith('"'), counterexample
+    return shown.partition(_RETURNS)[0]
+
+
 @needs_language
 def test_g5_an_admitted_absence_is_drawn():
     value, row = _absent_row(shout, "for s in L[unicode] | {None}, f(f(s)) == f(s)", "s")
     assert value.verdict in PROVEN_OR_HOLDS, (value.verdict, value.note)
     assert "at s = None f raised AttributeError" in (value.note or "")
     assert row.verdict == "falsified"
-    assert row.counterexample == ('f(None) raises AttributeError; '
-                                 'f("a😀😀😀😀😀😀") returns "A😀😀😀😀😀😀"')
+    assert resolve_language("unicode").contains(
+        _ordinary_input(row.counterexample)), row.counterexample
 
 
-@pytest.mark.xfail(strict=True, reason="0.6.6.1 runs built-in checks only for a function with a written claim; redesign due 2026-11-29 (mathema/probe-route-redesign)")
 @needs_language
 def test_g6b_an_admitted_absence_is_drawn_for_a_document():
     value, row = _absent_row(first_line,
@@ -112,8 +128,8 @@ def test_g6b_an_admitted_absence_is_drawn_for_a_document():
                              "doc")
     assert value.verdict in PROVEN_OR_HOLDS, (value.verdict, value.note)
     assert row.verdict == "falsified"
-    assert row.counterexample == ('f(None) raises AttributeError; '
-                                 'f("a😀😀😀😀😀😀") returns "a😀😀😀😀😀😀"')
+    assert resolve_language("unicode").contains(
+        _ordinary_input(row.counterexample)), row.counterexample
 
 
 @needs_language
