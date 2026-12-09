@@ -50,7 +50,7 @@ def plain(x: float):
 
 
 def _rows(fn):
-    return {p.name: p for p in mathema.check(fn).probes}
+    return {p.name: p for p in mathema.check(fn, claims=[]).probes}
 
 
 def test_a_truly_elementwise_function_holds():

@@ -935,7 +935,8 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     parameter, the likeness given and the likeness it takes
     (`ema(): alpha='a' is text; alpha takes a number`); each parameter
     the guard holds gets an `excluded_outside_likeness(p)` claim, proven
-    by construction.
+    by construction, and each elementwise parameter an
+    `is_elementwise(p)` claim, which the probe decides.
 
     Raises:
         DomainError: at decoration, `elementwise` names a parameter that
@@ -1089,7 +1090,7 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             # returns as it is
             wrapper.__mathema_domain_check__ = _check
         _declare_exclusions(wrapper, fn, sorted(merged_domain), "enforce_domain")
-        _declare_likeness(wrapper, fn, sorted(guarded_likeness))
+        _declare_likeness(wrapper, fn, guarded_likeness)
         return wrapper
     return decorator
 
@@ -1390,17 +1391,22 @@ def _declare_exclusions(wrapper, fn, params, ref_surface: str) -> None:
     wrapper.__mathema_claims__ = list(by_name.values())
 
 
-def _declare_likeness(wrapper, fn, params) -> None:
+def _declare_likeness(wrapper, fn, guarded: dict) -> None:
     """One `excluded_outside_likeness(p)` claim per parameter whose
-    likeness the `enforce_domain` wrapper checks, joined to the decorator
-    claims surface beside `excluded_outside_domain`, so `check()`
-    adjudicates the likeness guard as a declared claim, proven by
-    construction."""
-    if not params:
+    likeness the `enforce_domain` wrapper checks, and one
+    `is_elementwise(p)` claim per parameter it takes as elementwise,
+    joined to the decorator claims surface beside
+    `excluded_outside_domain`, so `check()` adjudicates the likeness
+    guard as a declared claim, proven by construction, and the
+    elementwise declaration as one the probe decides."""
+    texts = [f"excluded_outside_likeness({p})" for p in sorted(guarded)]
+    texts += [f"is_elementwise({p})" for p, (_, _, each) in sorted(guarded.items())
+              if each]
+    if not texts:
         return
     auto_declared = []
-    for p in params:
-        d = _declare(_claim(f"excluded_outside_likeness({p})"))
+    for text in texts:
+        d = _declare(_claim(text))
         d["authored"] = _authored_entry(fn, "decorator",
                                         ref_surface="enforce_domain")
         auto_declared.append(d)

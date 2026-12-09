@@ -42,6 +42,7 @@ SAFETY_PREDICATES = frozenset({"is_pole_safe", "is_number_set_safe",
                                "is_library_safe",
                                "excluded_outside_domain",
                                "excluded_outside_likeness",
+                               "is_elementwise",
                                # function-wide computation checks.
                                # They were registered claim families and
                                # adjudicated through the `stateless`

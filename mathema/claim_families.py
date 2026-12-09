@@ -1954,7 +1954,122 @@ def _excluded_outside_likeness_derive(fn, facts, lhs_src: str, rhs_src: str,
         "proven",
         sketch=f"{param} takes {_taken_words(likeness, elementwise)}; the "
                f"enforce_domain wrapper refuses anything else before the "
-               f"body runs")
+               f"body runs",
+        meta={"mathema.likeness": _likeness_record(likeness, elementwise)})
+
+
+def _is_elementwise_derive(fn, facts, lhs_src: str, rhs_src: str,
+                           relation: str, domain: dict | None = None,
+                           tolerance: float | None = None):
+    """Intent:
+        The derive half of is_elementwise[param]: undecided (None), so
+        the probe decides. What a body does to a collection depends on
+        the container it is given (`2 * x` doubles each entry of a numpy
+        array and repeats a list), which an expression lifted over a
+        scalar symbol does not record.
+
+    Notes:
+        The parameters are kept for protocol uniformity.
+    """
+    return None
+
+
+#: the lengths of the collections `_is_elementwise_probe` always draws
+_ELEMENTWISE_FORCED_LENGTHS = (0, 1)
+#: the lengths it draws after them, in turn
+_ELEMENTWISE_LENGTHS = (2, 3, 5, 8)
+
+
+def _is_elementwise_probe(fn, facts, cj, domain: dict, rng: random.Random,
+                          trials: int):
+    """Intent:
+        The probe half of is_elementwise[param]: f called once on a
+        collection gives, at each position, what f gives called on that
+        element alone, the other arguments unchanged. Collections are
+        drawn with their elements from the parameter's declared domain,
+        as a list and, where numpy is installed, as an array: the empty
+        and the one-element collection first (forced), then the lengths
+        `_ELEMENTWISE_LENGTHS` (generated). Each position is compared
+        with `_missing_policy._same_output` (a missing value matches the
+        same missing value). A result that is not a collection of the
+        same length (`authoring._collection_elements`), a position that
+        differs, or a raise on the collection where every element alone
+        returns, falsifies with the collection as witness; a round where
+        an element alone raises is not counted. The draws made are
+        recorded in `mathema.elementwise_draws`, forced and generated
+        apart.
+    """
+    from ._missing_policy import _same_output
+    from .authoring import _collection_elements
+    from .runtime_types import calling
+    target = cj.lhs
+    if target not in facts.params:
+        return None
+    try:
+        import numpy
+        containers = [("list", list), ("array", numpy.asarray)]
+    except ImportError:
+        containers = [("list", list)]
+    bound = (domain or {}).get(target)
+    plan = [("forced", name, make, n) for n in _ELEMENTWISE_FORCED_LENGTHS
+            for name, make in containers]
+    plan += [("generated", name, make, n) for n in _ELEMENTWISE_LENGTHS
+             for name, make in containers]
+    call = calling(fn, facts)
+    counted = {"forced": 0, "generated": 0}
+    state = {"idx": 0}
+
+    def trial(args):
+        if state["idx"] >= len(plan):
+            return None
+        how, name, make, n = plan[state["idx"]]
+        state["idx"] += 1
+        elements = [_synth("float", rng, bound) for _ in range(n)]
+        value = make(elements)
+        shown = f"{target} = {value!r}"
+        alone = []
+        for element in elements:
+            try:
+                alone.append(_call_with_target(call, facts, target, args, element))
+            except Exception:
+                return None
+        counted[how] += 1
+        try:
+            out = _call_with_target(call, facts, target, args, value)
+        except Exception as exc:
+            return (f"{shown} raised {exception_name(exc)}, while f returns "
+                    f"at each of its elements alone")
+        got = _collection_elements(out)
+        if got is None or len(got) != n:
+            what = ("not a collection" if got is None
+                    else f"a collection of length {len(got)}")
+            return (f"{shown} returned {out!r}, {what}, where a collection "
+                    f"of length {n} is the elementwise result")
+        for k, (one, each) in enumerate(zip(got, alone)):
+            if not _same_output(one, each):
+                return (f"{shown} gives {one!r} at position {k}, while "
+                        f"f({target}={elements[k]!r}) alone gives {each!r}")
+        return True
+
+    verdict, checked, cx = _probe_trials(fn, facts, target, domain, rng,
+                                         len(plan), trial)
+    return (verdict, checked, cx, None,
+            {"mathema.elementwise_draws": dict(counted)})
+
+
+def _likeness_record(likeness, elementwise: bool) -> dict:
+    """Intent:
+        What the likeness guard admits for one parameter, as data: the
+        likenesses it takes (`"sequence"` added for an elementwise
+        number parameter, which takes a collection of numbers), sorted,
+        and each coercion of `authoring._COERCIONS` it takes, as
+        `[given, taken]` pairs, sorted.
+    """
+    from .authoring import _COERCIONS
+    admits = set(likeness) | ({"sequence"} if elementwise else set())
+    return {"admits": sorted(admits),
+            "coercions": sorted([given, taken] for given, taken in _COERCIONS
+                                if taken in admits)}
 
 
 def _enforced_inside(enforced, stated) -> bool:
@@ -7093,6 +7208,11 @@ def _register_builtin_claim_families() -> None:
     # likeness guard and decided from the wrapper alone
     _families.register("excluded_outside_likeness", SafetyFamily(
         "excluded_outside_likeness", derive=_excluded_outside_likeness_derive))
+    # is_elementwise is declared only by enforce_domain for a parameter
+    # declared elementwise, and decided by running the function
+    _families.register("is_elementwise", SafetyFamily(
+        "is_elementwise", derive=_is_elementwise_derive,
+        probe=_runs_the_function(_is_elementwise_probe)))
     # the stateless cluster's name-keyed members (claim NAMES, not
     # predicate relations), decided by examining the source only:
     # is_deterministic (what flows in), is_reproducible (the same up to

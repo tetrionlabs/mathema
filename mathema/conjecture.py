@@ -13656,10 +13656,11 @@ def _provenance_meta(proof) -> dict:
         The proof-mechanism provenance worth carrying onto the output
         record: the deciding mechanism and, when two engines disagreed
         about the same integral, the structured account of who said
-        what and who refereed.
+        what and who refereed; and what a likeness guard admits
+        (`mathema.likeness`).
 
     Notes:
-        Both keys are optional record decoration, internal to mathema
+        The keys are optional record decoration, internal to mathema
         and its siblings; the spec-level evidence statement is the
         `route` field; nothing external should rely on these.
     """
@@ -13672,7 +13673,7 @@ def _provenance_meta(proof) -> dict:
                 "mathema.corroboration_reason", "mathema.definitions",
                 "mathema.exact_witness", "mathema.witness_exact_run",
                 "mathema.sweep_inexact",
-                "mathema.sweep_precision"):
+                "mathema.sweep_precision", "mathema.likeness"):
         if key in proof.meta:
             meta[key] = proof.meta[key]
     return meta
