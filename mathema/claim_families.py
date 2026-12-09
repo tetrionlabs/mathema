@@ -861,34 +861,122 @@ def _executed_family_witness(fn, facts, target: str, value, domain: dict,
     return None, executed
 
 
+def _leading_literal(text: str) -> tuple:
+    """Intent:
+        `(True, value, length)` for the longest prefix of `text` that
+        reads as a Python literal (`ast.literal_eval`, never `eval`;
+        `nan`, `inf` and `-inf` as floats), ends at a space, comma,
+        colon, semicolon or the end of the text, and does not end with a
+        comma; `(False, None, 0)` when none does.
+    """
+    import ast
+    found = (False, None, 0)
+    for end in range(1, min(len(text), 4096) + 1):
+        if end < len(text) and text[end] not in " ,:;":
+            continue
+        chunk = text[:end].strip()
+        if chunk.endswith(","):
+            # a comma separates coordinates; a tuple is written in brackets
+            continue
+        if chunk in ("nan", "inf", "-inf"):
+            found = (True, float(chunk), end)
+            continue
+        try:
+            found = (True, ast.literal_eval(chunk), end)
+        except Exception:
+            continue
+    return found
+
+
 def _text_witness_value(cx: str, target: str):
     """Intent:
         The value a family's text witness gives `target`: the literal
-        after a leading `<target> = ` (`s = 'é' (LATIN SMALL LETTER E
-        WITH ACUTE, Ll) raised ...`), the longest prefix of what follows
-        that reads as a Python literal and ends at a space, comma, colon
-        or the end of the text. `(False, None)` when the text does not
-        start so; `(True, value)` otherwise.
+        (`_leading_literal`) after a leading `<target> = ` (`s = 'é'
+        (LATIN SMALL LETTER E WITH ACUTE, Ll) raised ...`). `(False,
+        None)` when the text does not start so or no literal follows;
+        `(True, value)` otherwise.
     """
-    import ast
     import re
     m = re.match(rf"\s*{re.escape(target)}\s*=\s*", cx or "")
     if m is None:
         return False, None
-    rest = cx[m.end():]
-    found = (False, None)
-    for end in range(1, min(len(rest), 4096) + 1):
-        if end < len(rest) and rest[end] not in " ,:;":
-            continue
-        chunk = rest[:end].strip()
-        if chunk in ("nan", "inf", "-inf"):
-            found = (True, float(chunk))
-            continue
-        try:
-            found = (True, ast.literal_eval(chunk))
-        except Exception:
-            continue
-    return found
+    read, value, _length = _leading_literal(cx[m.end():])
+    return (True, value) if read else (False, None)
+
+
+def _text_witness_point(cx: str, params) -> "dict | None":
+    """Intent:
+        The point a family's text witness names, `{parameter: value}`,
+        each value a literal (`_leading_literal`): the leading
+        `p = v, q = w` pairs, or a leading call written with keyword
+        arguments (`f(a=1, name='é') raises E`). Only names in `params`
+        are read; None when the text starts with neither form.
+    """
+    import ast
+    import re
+    text = (cx or "").strip()
+    call = re.match(r"[A-Za-z_][\w.]*\(", text)
+    if call is not None:
+        for close in [i for i, ch in enumerate(text) if ch == ")"]:
+            try:
+                node = ast.parse(text[:close + 1], mode="eval").body
+            except SyntaxError:
+                continue
+            if not isinstance(node, ast.Call) or node.args \
+                    or any(k.arg is None for k in node.keywords):
+                return None
+            point = {}
+            for k in node.keywords:
+                try:
+                    point[k.arg] = ast.literal_eval(k.value)
+                except Exception:
+                    return None
+            return {k: v for k, v in point.items() if k in params} or None
+        return None
+    point: dict = {}
+    pos = 0
+    while True:
+        m = re.compile(r"\s*([A-Za-z_]\w*)\s*=\s*").match(text, pos)
+        if m is None or m.group(1) not in params or m.group(1) in point:
+            break
+        read, value, length = _leading_literal(text[m.end():])
+        if not read:
+            return None
+        point[m.group(1)] = value
+        pos = m.end() + length
+        sep = re.compile(r"\s*,\s*").match(text, pos)
+        if sep is None:
+            break
+        pos = sep.end()
+    return point or None
+
+
+def _declared_type_admits(fn, facts, param: str, value) -> bool:
+    """Intent:
+        Whether `value` is of the kind `param` is declared to take: a
+        number for a numeric parameter (a bool only for a bool one), a
+        string for a string one, a list or tuple for a sequence, an
+        instance of the annotation's class for any other parameter
+        annotated with a plain class; any value for a parameter with no
+        reading of its kind.
+    """
+    kind = (facts.param_kinds or {}).get(param, "unknown")
+    if kind in ("scalar", "int", "complex"):
+        return isinstance(value, numbers.Number) and not isinstance(value, bool) \
+            and (kind != "int" or float(value).is_integer())
+    if kind == "bool":
+        return isinstance(value, bool)
+    if kind == "string":
+        return isinstance(value, str)
+    if kind in SEQUENCE_KINDS:
+        return isinstance(value, (list, tuple))
+    try:
+        annotation = inspect.signature(fn).parameters[param].annotation
+    except (TypeError, ValueError, KeyError):
+        return True
+    if isinstance(annotation, type) and annotation is not inspect.Parameter.empty:
+        return isinstance(value, annotation)
+    return True
 
 
 def _named_exceptions(cx: str) -> frozenset:
@@ -902,26 +990,9 @@ def _witness_run_refusal(fn) -> "str | None":
     """Intent:
         Why a family's text witness is not run against `fn`, or None
         when it may be: the one place that decides whether a witness
-        run goes ahead. Today a run is refused only when no child
-        process can import the function (`_contained.not_importable`).
+        run goes ahead. Every witness that reaches it is run today.
     """
-    from . import _contained
-    why = _contained.not_importable(fn)
-    return None if why is None else f"f cannot be run in a child process ({why})"
-
-
-def _importable_original(fn):
-    """`fn`, or the first function it wraps (`__wrapped__`) that a child
-    process can import; `fn` when none can."""
-    from . import _contained
-    seen = fn
-    for _ in range(16):
-        if _contained.not_importable(seen) is None:
-            return seen
-        seen = getattr(seen, "__wrapped__", None)
-        if seen is None:
-            break
-    return fn
+    return None
 
 
 def _ran_text_witness(fn, facts, target: str, cx: str, domain: "dict | None",
@@ -932,58 +1003,58 @@ def _ran_text_witness(fn, facts, target: str, cx: str, domain: "dict | None",
         the witness, else None and why it did not, each reason starting
         "not run" or saying what the run found.
 
-        The value the text gives the claim's parameter `target` (or,
-        where `target` is no parameter, the parameter the text names
-        first) is read as a literal only (`_text_witness_value`, never
-        evaluated). It must lie inside the claim's bound for `target`
-        unless the family tries values outside it (`outside_domain`),
-        and the text must name the exception the call raised
-        (`_named_exceptions`). Where `_witness_run_refusal` allows the
-        run, `fn` is called with that value, every other parameter drawn
-        inside the domain from a fixed seed, in an isolated child
-        process (`_contained.raised_at`); the run reproduces the
-        witness when a call raises an exception the text names.
+        The point is read from the text as literals only
+        (`_text_witness_point`, never evaluated) and must give every
+        parameter of the function a value. Each value must be of its
+        parameter's declared kind (`_declared_type_admits`) and inside
+        the claim's bound, unless the family tries values outside it
+        (`outside_domain`), and the point must lie inside the claim's
+        premises (`_admitted`). The text must name the exception the
+        call raised (`_named_exceptions`). Where `_witness_run_refusal`
+        allows it, `fn`, the function the family was handed, is called
+        once at the point in the checking process, as the probe calls
+        it; the run reproduces the witness when the call raises an
+        exception the text names.
     """
-    import re
-    from . import _contained
     named = _named_exceptions(cx)
-    if target not in (facts.params or ()):
-        # a claim whose argument is no parameter: the parameter the text
-        # names first
-        lead = re.match(r"\s*([A-Za-z_]\w*)\s*=", cx or "")
-        target = lead.group(1) if lead else ""
-    if target not in (facts.params or ()):
-        return None, "not run: the witness names no parameter of f"  # :draft
-    read, value = _text_witness_value(cx, target)
-    if not read:
-        return None, (f"not run: the witness's value for {target} is not "  # :draft
-                      f"a literal")
+    params = list(facts.params or ())
+    point = _text_witness_point(cx, params)
+    if point is None:
+        return None, ("not run: the witness's value is not a literal "  # :draft
+                      "for a parameter of f")
+    missing = [p for p in params if p not in point]
+    if missing:
+        return None, (f"not run: the witness gives no value for "  # :draft
+                      f"{', '.join(missing)}")
     if not named:
         return None, "not run: the witness names no exception the call raised"  # :draft
-    bound = (domain or {}).get(target)
-    if bound is not None and not outside_domain:
-        from .domain import domain_contains
+    from .domain import domain_contains
+    for p in params:
+        if not _declared_type_admits(fn, facts, p, point[p]):
+            return None, (f"not run: the witness's value for {p} is not of "  # :draft
+                          f"the kind {p} is declared to take")
+        bound = (domain or {}).get(p)
+        if bound is None or (outside_domain and p == target):
+            continue
         try:
-            inside = bool(domain_contains(value, bound))
+            inside = bool(domain_contains(point[p], bound))
         except Exception:
             inside = False
         if not inside:
-            return None, (f"not run: the witness's value for {target} is not "  # :draft
+            return None, (f"not run: the witness's value for {p} is not "  # :draft
                           f"inside the claim's domain")
-    original = _importable_original(fn)
-    refused = _witness_run_refusal(original)
+    if not _admitted(dict(point)):
+        return None, "not run: the witness is outside the claim's premises"  # :draft
+    refused = _witness_run_refusal(fn)
     if refused is not None:
         return None, f"not run: {refused}"  # :draft
-    rng = random.Random(0)
-    points = []
-    for _ in range(1 if len(facts.params) == 1 else 8):
-        args = _synth_other_params(fn, facts, target, domain or {}, rng)
-        points.append([value if p == target else a
-                       for p, a in zip(facts.params, args)])
-    seen = _contained.raised_at(original, points)
-    if "failed" in seen:
-        return None, f"not run: {seen['failed']}"  # :draft
-    raised = seen.get("name") if seen.get("seen") == "raised" else None
+    call_args, call_kwargs = call_arguments(fn, params, dict(point))
+    raised = None
+    try:
+        with _pinned_float_env():
+            _exits.call(fn, *call_args, **call_kwargs)
+    except Exception as exc:
+        raised = exception_name(exc)
     if raised is None:
         return None, "run, and the call returned"  # :draft
     if raised not in named and raised.rsplit(".", 1)[-1] not in named:
@@ -3822,7 +3893,7 @@ def _guarded_safety_derive(derive, outside_domain: bool = False,
                 examined=examined,
                 rerun=lambda cx: _ran_text_witness(
                     fn, facts, lhs_src.strip(), cx, domain,
-                    outside_domain)), proof)
+                    outside_domain and _families._is_core(derive))), proof)
     return run
 
 
@@ -3970,7 +4041,7 @@ def _guarded_safety_probe(probe, outside_domain: bool = False):
             _safety_probe_result, by_core=_families._is_core(probe),
             rerun=lambda cx: _ran_text_witness(
                 fn, facts, str(getattr(cj, "lhs", "") or "").strip(), cx,
-                domain, outside_domain)), result)
+                domain, outside_domain and _families._is_core(probe))), result)
     return run
 
 

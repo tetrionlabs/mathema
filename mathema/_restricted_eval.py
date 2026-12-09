@@ -6,17 +6,21 @@ Only the node types listed here are evaluated: literals, names, the
 arithmetic, comparison and boolean operators, calls, subscripts and
 slices, attribute reads, conditional expressions, and tuple, list, set
 and dict displays. A name is read from the environment given and from
-nowhere else, so no builtin is in reach. An attribute whose name begins
-with an underscore, or that leads to a frame, code object or a frame's
-namespace, is never read. Any other node raises `Refused`, a `ValueError`.
+nowhere else, so no builtin is in reach. A call names a function of the
+environment by its bare name; a method of a value is never called. An
+attribute whose name begins with an underscore, or that leads to a
+frame, code object or a frame's namespace, is never read. Any other node
+raises `Refused`, a `ValueError`.
 """
 from __future__ import annotations
 
 import ast
 import operator
+import weakref
 
-#: the trees of the code objects `register_tree` was given
-_TREES: dict = {}
+#: the trees of the code objects `register_tree` was given, kept while
+#: each code object lives
+_TREES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 _BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
            ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
@@ -43,8 +47,6 @@ class Refused(ValueError):
 
 def register_tree(code, tree) -> None:
     """Record the tree `code` was compiled from, for `evaluate`."""
-    if len(_TREES) > 4096:
-        _TREES.clear()
     _TREES[code] = tree
 
 
@@ -126,6 +128,8 @@ def _value(node, env: dict):
                 out[_value(key, env)] = _value(item, env)
         return out
     if kind is ast.Call:
+        if not isinstance(node.func, ast.Name):
+            raise Refused("only a function named in the environment is called")
         func = _value(node.func, env)
         args: list = []
         for item in node.args:

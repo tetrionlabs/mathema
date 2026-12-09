@@ -201,6 +201,34 @@ def _passes_infinity(node, bound: frozenset = frozenset()) -> bool:
     return _infinity_written(node, bound) is not None
 
 
+def _reaches_a_non_finite(node, bound: frozenset = frozenset()) -> bool:
+    """Intent:
+        Whether an argument reaches a value that is not a finite real
+        number through a part of it written without any variable (a
+        name in `bound` is a variable): that part, evaluated over the
+        claim's own functions and constants (`_restricted_eval`), is an
+        infinity or nan, or overflows (`abs(-inf)`, `pi*inf`, `inf %
+        2`, the `inf` in `y*inf`).
+    """
+    from ._restricted_eval import evaluate
+    env = {**_SAFE_FUNCS, **MATH_CONSTANTS}
+    for part in ast.walk(node):
+        if not isinstance(part, ast.expr) or isinstance(part, ast.Constant) \
+                and not isinstance(part.value, float):
+            continue
+        if any(isinstance(n, ast.Name) and n.id in bound for n in ast.walk(part)):
+            continue
+        try:
+            value = evaluate(part, env)
+        except OverflowError:
+            return True
+        except Exception:
+            continue
+        if isinstance(value, (float, complex)) and not _cmath.isfinite(value):
+            return True
+    return False
+
+
 def _non_real_literal_args(text: str, bound: frozenset = frozenset()) -> list:
     """Intent:
         The source of every argument of an `f(...)` call in `text`, by
@@ -223,7 +251,8 @@ def _non_real_literal_args(text: str, bound: frozenset = frozenset()) -> list:
             if isinstance(arg, ast.Constant) and (
                     arg.value is None or arg.value is Ellipsis):
                 found.append(ast.unparse(arg))
-            elif _passes_nan(arg) or _passes_infinity(arg, bound):
+            elif _passes_nan(arg) or _passes_infinity(arg, bound) \
+                    or _reaches_a_non_finite(arg, bound):
                 found.append(ast.unparse(arg))
     return found
 
@@ -1953,6 +1982,12 @@ def _real_or_complex(real_fn, complex_fn, exact_fn=None):
     return call
 
 
+def _type_of(value):
+    """The type of one value, as `type(value)` gives it; never the
+    three-argument form, which builds a class."""
+    return type(value)
+
+
 _SAFE_FUNCS = {
     "abs": abs, "min": min, "max": max, "len": len, "sum": sum,
     "dim": _runtime_dim, "det": _runtime_det,
@@ -1960,7 +1995,7 @@ _SAFE_FUNCS = {
     # (preserves_type, is_permutation_of_input): probe-only, harmless,
     # not sympy functions (the derive route reports them unsupported and
     # the probe evaluates them).
-    "sorted": sorted, "type": type,
+    "sorted": sorted, "type": _type_of,
     # a value's text, for a round trip through a parser that returns an
     # object: probe-only, the derive route has no reading of it
     "str": str,
@@ -2480,6 +2515,36 @@ def _claim_parse(law: str, name: str | None, source: str, route: str,
                       meta, matrix_names)
 
 
+def _premise_in_the_grammar(premise: str, law: str) -> None:
+    """Intent:
+        Refuse, with `InvalidConjecture`, a premise that is not an
+        expression of the claim grammar: every node one of
+        `_ALLOWED_NODES` (with `in` and `not in` beside them), an
+        attribute only a non-underscore field of a plain name or `.T`,
+        and a call only of a bare name.
+    """
+    try:
+        tree = ast.parse(premise, mode="eval")
+    except SyntaxError as e:
+        raise InvalidConjecture(f"the premise {premise!r} is not an "  # :draft
+                                f"expression (in {law!r})") from e
+    allowed = _ALLOWED_NODES + (ast.In, ast.NotIn, ast.Attribute)
+    for node in ast.walk(tree):
+        if not isinstance(node, allowed):
+            raise InvalidConjecture(
+                f"{type(node).__name__} is not allowed in a premise "  # :draft
+                f"(in {law!r})")
+        if isinstance(node, ast.Attribute) and (
+                node.attr.startswith("_")
+                or not (node.attr == "T" or isinstance(node.value, ast.Name))):
+            raise InvalidConjecture(
+                f"the attribute {node.attr!r} is not read in a premise "  # :draft
+                f"(in {law!r})")
+        if isinstance(node, ast.Call) and not isinstance(node.func, ast.Name):
+            raise InvalidConjecture(
+                f"only a named function is called in a premise (in {law!r})")  # :draft
+
+
 def _claim(law: str, name: str | None, source: str, route: str,
            grammar: str, funcs: dict | None, tolerance: float | None,
            pseudo_infinity: float | None, meta: dict | None,
@@ -2512,6 +2577,8 @@ def _claim(law: str, name: str | None, source: str, route: str,
     stated_policy = parse_policy(law)
     if stated_policy is not None:
         # a policy claim: what f does with a value that is not there
+        if stated_policy.premise:
+            _premise_in_the_grammar(stated_policy.premise, law)
         text = policy_text(stated_policy)
         body = policy_text(stated_policy, premise=False)
         selector, _, word = body.partition(") ")
@@ -17856,6 +17923,12 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                                                facts.params, varied, variables))
     literal_args = {p: v for p, v in literal_args.items() if p not in varied}
     written_by_the_call = frozenset(literal_args)
+    # an argument the call writes that a float holds as an infinity or
+    # nan, or None: the run at it is the claim's call, never a
+    # computation finding
+    written_non_finite = bool(
+        _non_real_literal_args(_spelled_as_f(cj.lhs, own), variables)
+        + _non_real_literal_args(_spelled_as_f(cj.rhs or "", own), variables))
     # a library call's defaulted parameters the claim leaves alone stay
     # at their defaults, and a pinned one at its pin: fixed values, not
     # samples, and a pin is passed on every call of f
@@ -18837,7 +18910,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                                          None, inf_args, inf_kwargs)
         derive_overflow = inf_cause != "no value"
         if float_gave_out and (ctx.companion_mode == "spawn" or stands_in) \
-                and (exact_at is True or derive_overflow):
+                and (exact_at is True or derive_overflow) \
+                and not written_non_finite:
             # the float computation gave no value (an overflow to inf or
             # nan) where the claim holds in exact arithmetic: a failure
             # of the computation, carried by the `[float]` line; where the

@@ -665,35 +665,25 @@ def witness(fn, kind: str, points: list, watched: list,
 
 _ANSWER = "mathema-witness:"
 
-#: words in an environment variable's name that mark it as a credential
-_CREDENTIAL_WORDS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE",
-                     "CREDENTIAL", "API_KEY", "APIKEY", "ACCESS_KEY",
-                     "PRIVATE_KEY", "AUTH", "COOKIE", "SESSION", "SIGNING",
-                     "_KEY")
-#: name prefixes of cloud and service credentials
-_CREDENTIAL_PREFIXES = ("AWS_", "AZURE_", "ARM_", "GOOGLE_", "GCP_", "GCLOUD_",
-                        "CLOUDSDK_", "GH_", "GITHUB_", "GITLAB_", "ANTHROPIC_",
-                        "OPENAI_", "HF_", "NPM_", "PYPI_", "TWINE_", "DOCKER_",
-                        "KUBE", "VAULT_", "SSH_", "GPG_", "STRIPE_", "SLACK_")
-
-
-def credential_shaped(name: str) -> bool:
-    """Whether an environment variable's name marks it as a credential:
-    a cloud or service prefix, a word such as TOKEN, SECRET or
-    PASSWORD in it, or a `_PAT` ending."""
-    upper = name.upper()
-    return (upper.startswith(_CREDENTIAL_PREFIXES) or upper.endswith("_PAT")
-            or any(word in upper for word in _CREDENTIAL_WORDS))
+#: the environment variables an isolated child keeps from its parent: the
+#: search path for programs, the locale and time zone, the thread counts
+#: of the numeric libraries, and what Windows needs to start an
+#: interpreter; every other variable, credentials included, is dropped
+_KEPT_VARIABLES = frozenset({
+    "PATH", "LANG", "LANGUAGE", "TZ", "SYSTEMROOT", "COMSPEC", "PATHEXT",
+    "WINDIR", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS"})
 
 
 def scrubbed_environment(parent: dict, home: str) -> dict:
     """Intent:
-        The environment an isolated child runs in: the parent's, less
-        every credential-shaped variable (`credential_shaped`), with
+        The environment an isolated child runs in: of the parent's
+        variables only `_KEPT_VARIABLES` and the locale's `LC_*`, with
         HOME, TMPDIR, TMP and TEMP all `home`, a fresh directory of the
         child's own.
     """
-    env = {k: v for k, v in parent.items() if not credential_shaped(k)}
+    env = {k: v for k, v in parent.items()
+           if k.upper() in _KEPT_VARIABLES or k.upper().startswith("LC_")}
     env.update({"HOME": home, "TMPDIR": home, "TMP": home, "TEMP": home})
     return env
 
@@ -706,9 +696,9 @@ def raised_at(fn, points: list, declared: "dict | None" = None) -> dict:
         "ran": n}` when none did, or `{"failed": reason}`. The child is
         an isolated interpreter (`python -I`) whose working directory,
         HOME and TMPDIR are one fresh temporary directory, removed after
-        the run, and whose environment holds no credential-shaped
-        variable (`scrubbed_environment`); it runs under the failsafe
-        wall clock.
+        the run, and whose environment holds only the variables
+        `scrubbed_environment` keeps; it runs under the failsafe wall
+        clock.
 
     Notes:
         `fn` must be importable (`not_importable(fn) is None`).

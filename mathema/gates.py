@@ -1952,8 +1952,8 @@ def _exact_argument(text: str):
 
     import sympy
 
-    from ._scan import refuse_dunder
-    value = sympy.sympify(refuse_dunder(text))
+    from ._number_text import read_number
+    value = read_number(text)
     if value.is_Rational:
         return Fraction(int(value.p), int(value.q))
     if value.is_number and value.is_real and value.is_finite:
