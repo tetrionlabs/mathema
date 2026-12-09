@@ -49,3 +49,26 @@ def test_the_printed_spelling_of_a_power_reads_back():
     for number in (2 ** sympy.pi, 2 ** (sympy.sqrt(2) / 2)):
         assert number_text_problem(str(number)) is None, str(number)
         assert read_number(str(number)) == number
+
+
+@pytest.mark.parametrize("text", [
+    "Float(pi, 1e8)",
+    "sqrt(Float(2, 5e7))",
+    "Integer(2, 10)",
+    "CRootOf(x**999 - x - 1, 0)",
+    "RootOf(x**51 - 1, 0)",
+    "sin(factorial(1000)**1000)",
+    "sin(10**999)",
+    "exp(1e16)",
+])
+def test_an_argument_too_large_to_build_is_not_read(text):
+    assert number_text_problem(text) is not None
+
+
+@pytest.mark.parametrize("text", [
+    "2**-1074", "Float(1.5)", "Integer(7)", "CRootOf(x**5 - x - 1, 0)",
+    "asin(1/2)", "root(8, 3)", "erf(1/2)", "Max(1, 2)", "sin(1000)",
+])
+def test_a_bounded_argument_is_read(text):
+    assert number_text_problem(text) is None, number_text_problem(text)
+    read_number(text)
