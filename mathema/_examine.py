@@ -1749,6 +1749,20 @@ def _plain_call_on_name(node, method: str) -> bool:
             and isinstance(node.func.value, ast.Name))
 
 
+def _joined_on_every_path(tree) -> set:
+    """The names a statement of the function's own top-level body joins
+    with a plain `name.join()`, before any `return` in the body: a join
+    under a branch, a loop or a `try`, or after a return some path takes,
+    is not reached on every path."""
+    body = tree.body if isinstance(tree.body, list) else []
+    returns = [node.lineno for node in _own_statements(tree)
+               if isinstance(node, ast.Return)]
+    return {stmt.value.func.value.id for stmt in body
+            if isinstance(stmt, ast.Expr)
+            and _plain_call_on_name(stmt.value, "join")
+            and not any(line < stmt.lineno for line in returns)}
+
+
 def _started_then_joined(tree) -> set:
     """The ids of the `name.start()` calls whose next statement, in the
     same block, is `name.join()`."""
@@ -1903,8 +1917,7 @@ class _Examiner:
         #: per name, the `threading.Thread(...)` call it holds
         self.threads: dict = {}
         #: names a statement of the body joins with a plain `join()`
-        self.joined = {node.func.value.id for node in ast.walk(tree)
-                       if _plain_call_on_name(node, "join")}
+        self.joined = _joined_on_every_path(tree)
         #: `start()` calls the next statement joins
         self.joined_next = _started_then_joined(tree)
         body = tree.body if isinstance(tree.body, list) else [tree.body]
@@ -2485,7 +2498,7 @@ class _Examiner:
                     mapped.append(("opaque", f"what {fn.__name__} returns"))
                 else:
                     mapped.append(self._origin_of(arg))
-            elif origin[0] in ("value", "global"):
+            elif origin[0] in ("value", "global", "shared"):
                 mapped.append(origin)
             else:
                 mapped.append(("opaque", f"what {fn.__name__} returns"))
@@ -3067,6 +3080,10 @@ class _Examiner:
                                                  "complex", "tuple"))
 
     def _note_module_write(self, origin) -> None:
+        if origin[0] == "element":
+            origin = origin[1]
+        if origin[0] == "shared":
+            self.effects.module_writes.add((self.module, origin[1]))
         if origin[0] == "value" and "." not in origin[2] \
                 and "[" not in origin[2]:
             self.effects.module_writes.add((self.module, origin[2]))
@@ -3298,6 +3315,13 @@ class _Examiner:
             origin = self.origin[node.id]
             if origin[0] == "value":
                 self._read_value(origin[1], origin[2])
+            elif origin[0] == "shared":
+                # a result other callers hold too, read as a module-level
+                # value is: other code can change it
+                text = (f"{self.name} reads {origin[1]}, a value other "
+                        f"code can change")
+                self.effects.module_reads.add((self.module, origin[1], text))
+                self.effects.add(Site("unknown", text))
             return
         if node.id in self.scope:
             self._read_value(self.scope[node.id], node.id)
@@ -3570,6 +3594,16 @@ class _Examiner:
                              + len(self.effects.hidden_reads)
                              + len(self.effects.unknown_writes))
         joined = isinstance(receiver, ast.Name) and receiver.id in self.joined
+        shares = any(not isinstance(a, ast.Constant)
+                     for a in (*call.args, *(k.value for k in call.keywords)))
+        if joined and id(node) not in self.joined_next and shares \
+                and not touched:
+            # the target may change what it is given while the call reads it
+            self.effects.add(Site("unknown", f"{self.name} gives "  # :draft
+                                  f"{target} its arguments in a thread "
+                                  f"while the call goes on, and mathema "
+                                  f"does not read the order of their "
+                                  f"changes"))
         if not joined:
             self.effects.add(Site("unknown", f"{self.name} starts a thread "  # :draft
                                   f"running {target} and does not join it, "
