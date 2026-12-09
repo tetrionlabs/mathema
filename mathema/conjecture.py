@@ -277,6 +277,67 @@ def _never_reads(fn, facts, param: str) -> bool:
     return True
 
 
+def _own_names(cj, fn) -> frozenset:
+    """Intent:
+        The names the claim calls that are the function under test
+        itself (`g` in `g(nan, 0.5)` for a claim about `g`): those
+        recorded in `cj.under_test`, and every `funcs` name bound to
+        `fn` or to the function a wrapper of it wraps.
+    """
+    return frozenset(
+        set(cj.under_test or ())
+        | {n for n, v in (cj.funcs or {}).items()
+           if v != n and _is_under_test(v, fn)})
+
+
+def _spelled_as_f(text: str, names: frozenset) -> str:
+    """`text` with every call to one of `names` written as a call to
+    `f`, the rest as written."""
+    if not text or not names:
+        return text
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        return text
+    changed = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id in names:
+            node.func.id = "f"
+            changed = True
+    return ast.unparse(tree) if changed else text
+
+
+def _with_own_name_as_f(ctx: "_ClaimContext", fn) -> "_ClaimContext":
+    """Intent:
+        `ctx` with each call of the function under test by its own name
+        written as a call to `f` (`_own_names`), in the claim's sides,
+        its links and its premises, and those names no longer counted
+        among the other functions the claim calls. A call by its own
+        name is the same call as `f(...)`, so the readings that look for
+        `f(...)` read it too. `ctx` itself when the claim calls no such
+        name.
+    """
+    cj = ctx.cj
+    own = _own_names(cj, fn) & frozenset(ctx.extra or ())
+    if not own:
+        return ctx
+    links = [(_spelled_as_f(a, own), r, _spelled_as_f(b, own))
+             for a, r, b in (cj.links or [])]
+    funcs = {n: v for n, v in (cj.funcs or {}).items() if n not in own}
+    spelled = _dc_replace(cj, lhs=_spelled_as_f(cj.lhs, own),
+                          rhs=_spelled_as_f(cj.rhs, own), links=links,
+                          funcs=funcs,
+                          under_test=frozenset(cj.under_test or ()) - own,
+                          scope_bound=frozenset(cj.scope_bound or ()) - own)
+    premises = None if ctx.assumption is None else [
+        _dc_replace(a, lhs=_spelled_as_f(a.lhs, own),
+                    rhs=_spelled_as_f(a.rhs, own))
+        for a in ctx.assumption]
+    return _dc_replace(ctx, cj=spelled, extra=frozenset(ctx.extra) - own,
+                       assumption=premises)
+
+
 def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
                       note):
     """Intent:
@@ -12059,6 +12120,7 @@ def _named_point_refused(ctx: "_ClaimContext", fn, facts,
     from ._examine import _MATHEMA_DIR
     from .gates import _fmt_point
     from .runtime_types import calling
+    ctx = _with_own_name_as_f(ctx, fn)
     cj = ctx.cj
     if (ctx.family is not None or cj.negated or cj.links or ctx.extra
             or ctx.assumption or ctx.assume_defined):
@@ -15522,13 +15584,23 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                   f"the body reads as a sequence").lstrip("; "),
             meta={"mathema.derive_status": "undecided"})
         return None
-    non_real = sorted(set(_non_real_literal_args(cj.lhs)
-                          + _non_real_literal_args(cj.rhs or "")))
-    named = (_named_value_call(ctx, fn, facts, assumption, statement, note)
+    as_f = _with_own_name_as_f(ctx, fn)
+    non_real = sorted(set(_non_real_literal_args(as_f.cj.lhs)
+                          + _non_real_literal_args(as_f.cj.rhs or "")
+                          + [arg for a, _r, b in (as_f.cj.links or [])
+                             for arg in (_non_real_literal_args(a)
+                                         + _non_real_literal_args(b or ""))]))
+    as_f_premises = assumption
+    if as_f is not ctx:
+        as_f_premises = (None if as_f.assumption is None else
+                         [(a.lhs, a.relation, a.rhs) for a in as_f.assumption])
+        if built:
+            as_f_premises = (as_f_premises or []) + built
+    named = (_named_value_call(as_f, fn, facts, as_f_premises, statement, note)
              if non_real else None)
     if isinstance(named, Probe):
         return named
-    exact = (_raise_read_at_named_values(ctx, fn, facts)
+    exact = (_raise_read_at_named_values(as_f, fn, facts)
              if non_real and named != "unread" else None)
     if non_real and named != "unread" and (exact is None
                                            or exact.status != "proven"):
@@ -17700,10 +17772,14 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # 0.35)`) fixes that parameter to the literal; the call passes it
     # verbatim, so sampling must not overwrite it with a synthesized
     # value (which would misreport the witness, e.g. `"nope"` as 0).
+    # a call by the function's own name is the same call as `f(...)`
+    own = _own_names(cj, fn) & frozenset(ctx.extra or ())
     varied: set = set()
-    literal_args = _literal_call_args(cj.lhs, facts.params, varied)
+    literal_args = _literal_call_args(_spelled_as_f(cj.lhs, own),
+                                      facts.params, varied)
     if cj.rhs:
-        literal_args.update(_literal_call_args(cj.rhs, facts.params, varied))
+        literal_args.update(_literal_call_args(_spelled_as_f(cj.rhs, own),
+                                               facts.params, varied))
     literal_args = {p: v for p, v in literal_args.items() if p not in varied}
     written_by_the_call = frozenset(literal_args)
     # a library call's defaulted parameters the claim leaves alone stay
