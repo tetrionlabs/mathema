@@ -1155,7 +1155,10 @@ def _moment(word):
 def _count(*args, axis=None):
     """The number of value slots: every element of a vector or matrix
     that is not a hole, or those along `axis` (one count per remaining
-    index); `len` counts every slot."""
+    index); `len` counts every slot. Without numpy, a list or nested
+    lists is counted slot by slot (`_present_slots`)."""
+    if _numpy() is None and axis is None:
+        return _present_slots(args[0] if len(args) == 1 else list(args))
     a = _values(args)
     np = _np()
     present = ~np.isnan(a) if a.dtype.kind in "fc" else np.ones(a.shape, dtype=bool)
@@ -1163,6 +1166,17 @@ def _count(*args, axis=None):
         return int(present.sum())
     counts = present.sum(axis=axis)
     return counts.astype(float) if a.ndim > 1 else int(counts)
+
+
+def _present_slots(value) -> int:
+    """The entries of a number, a list or nested lists that are not a
+    hole (None, nan, a missing sentinel)."""
+    from .domain import is_missing
+    if isinstance(value, (list, tuple)):
+        return builtins.sum(_present_slots(v) for v in value)
+    if is_missing(value) or isinstance(value, float) and math.isnan(value):
+        return 0
+    return 1
 
 
 def _running(of_list, word):
