@@ -47,3 +47,20 @@ def test_check_conjectures_runs_the_computation_line_of_a_written_end(law):
 def test_a_claim_with_ends_a_double_holds_keeps_one_row():
     assert len(check_conjectures(ident, [claim("for x in [0, 0.5], f(x) < 1")])) == 1
 
+
+
+def ident_by_a_loop(x: float) -> float:
+    y = 0.0
+    for _ in range(1):
+        y = x
+    return y
+
+
+def test_a_claim_the_probe_holds_runs_its_computation_line_too():
+    law = "for x in [0, 0.99999999999999999999], f(x) < 1"
+    for rows in ({r.name: r for r in check_conjectures(ident_by_a_loop, [claim(law)])},
+                 {p.name: p for p in mathema.check(ident_by_a_loop, claims=[law]).probes}):
+        assert rows["f_x_lt_1"].verdict == "holds", rows["f_x_lt_1"].note
+        computed = rows["f_x_lt_1[float]"]
+        assert computed.verdict == "falsified", (computed.verdict, computed.note)
+        assert computed.counterexample.startswith("x = 1"), computed.counterexample
