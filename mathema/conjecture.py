@@ -178,13 +178,107 @@ def _passes_nan(node) -> bool:
     return value is not None and value != value
 
 
-def _non_real_literal_args(text: str) -> list:
+def _infinity_written(node, bound: frozenset = frozenset()) -> "float | None":
+    """The infinity an argument written without any variable is (`inf`,
+    `-inf`, `oo`, `float("inf")`, `1e309`), None for anything else. A
+    name in `bound` is a variable of the claim (`for oo in [0, 1]`), not
+    an infinity."""
+    if isinstance(node, ast.Name) and node.id in bound:
+        return None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        inner = _infinity_written(node.operand, bound)
+        return None if inner is None else (
+            -inner if isinstance(node.op, ast.USub) else inner)
+    if isinstance(node, ast.Name) and node.id == "oo":
+        return math.inf
+    value = _constant_float(node)
+    return value if value is not None and math.isinf(value) else None
+
+
+def _passes_infinity(node, bound: frozenset = frozenset()) -> bool:
+    """Whether an argument written without any variable is an infinity,
+    a name in `bound` being a variable."""
+    return _infinity_written(node, bound) is not None
+
+
+def _non_finite_passed(node, bound: frozenset = frozenset()) -> "float | None":
+    """Intent:
+        The infinity or nan an argument written without any variable (a
+        name in `bound` is a variable) passes, evaluated whole over the
+        claim's own functions and constants (`_restricted_eval`): `inf`
+        for `abs(-inf)`, and for an argument whose evaluation
+        overflows. None when the argument names a variable, cannot be
+        evaluated, or passes a finite value (`min(inf, 1e200)` passes
+        1e200).
+    """
+    from ._restricted_eval import evaluate
+    if any(isinstance(n, ast.Name) and n.id in bound for n in ast.walk(node)):
+        return None
+    try:
+        value = evaluate(node, {**_SAFE_FUNCS, **MATH_CONSTANTS})
+    except OverflowError:
+        return math.inf
+    except Exception:
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return value
+    return None
+
+
+def _passes_a_non_finite(text: str, bound: frozenset = frozenset()) -> bool:
+    """Whether some `f(...)` call in `text` passes, as written, an
+    argument that is None or whose value is an infinity or nan
+    (`_non_finite_passed`)."""
+    try:
+        tree = ast.parse(text or "0", mode="eval")
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id == "f":
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                if isinstance(arg, ast.Constant) and arg.value is None \
+                        or _non_finite_passed(arg, bound) is not None:
+                    return True
+    return False
+
+
+def _reaches_a_non_finite(node, bound: frozenset = frozenset()) -> bool:
+    """Intent:
+        Whether an argument reaches a value that is not a finite real
+        number through a part of it written without any variable (a
+        name in `bound` is a variable): that part, evaluated over the
+        claim's own functions and constants (`_restricted_eval`), is an
+        infinity or nan, or overflows (`abs(-inf)`, `pi*inf`, `inf %
+        2`, the `inf` in `y*inf`).
+    """
+    from ._restricted_eval import evaluate
+    env = {**_SAFE_FUNCS, **MATH_CONSTANTS}
+    for part in ast.walk(node):
+        if not isinstance(part, ast.expr) or isinstance(part, ast.Constant) \
+                and not isinstance(part.value, float):
+            continue
+        if any(isinstance(n, ast.Name) and n.id in bound for n in ast.walk(part)):
+            continue
+        try:
+            value = evaluate(part, env)
+        except OverflowError:
+            return True
+        except Exception:
+            continue
+        if isinstance(value, (float, complex)) and not _cmath.isfinite(value):
+            return True
+    return False
+
+
+def _non_real_literal_args(text: str, bound: frozenset = frozenset()) -> list:
     """Intent:
         The source of every argument of an `f(...)` call in `text`, by
         position or keyword, that is the literal `None` or `...`, or is
-        nan as written (`nan`, `float("nan")`, `inf - inf`). Derive
-        reads each argument as a real symbol, so a call passing one of
-        these is a call derive does not model.
+        nan or an infinity as written (`nan`, `float("nan")`, `inf -
+        inf`, `inf`, `-inf`; a name in `bound` is a variable, not an
+        infinity). Derive reads each argument as a real symbol, so a
+        call passing one of these is a call derive does not model.
     """
     try:
         tree = ast.parse(text or "0", mode="eval")
@@ -199,18 +293,27 @@ def _non_real_literal_args(text: str) -> list:
             if isinstance(arg, ast.Constant) and (
                     arg.value is None or arg.value is Ellipsis):
                 found.append(ast.unparse(arg))
-            elif _passes_nan(arg):
+            elif _passes_nan(arg) or _passes_infinity(arg, bound) \
+                    or _reaches_a_non_finite(arg, bound):
                 found.append(ast.unparse(arg))
     return found
 
 
-def _passes_a_named_value(node) -> bool:
-    """Whether an argument is the literal `None`, or nan as written."""
+def _passes_a_named_value(node, bound: frozenset = frozenset()) -> bool:
+    """Whether an argument is the literal `None`, or nan or an infinity
+    as written, a name in `bound` being a variable."""
     return (isinstance(node, ast.Constant) and node.value is None
-            or _passes_nan(node))
+            or _passes_nan(node) or _passes_infinity(node, bound))
 
 
-def _named_value_arguments(text: str, params: list) -> "dict | None":
+def _claim_variables(cj, facts) -> frozenset:
+    """The names a claim reads as variables: the function's parameters
+    and the names its domain binds."""
+    return frozenset(facts.params or ()) | frozenset(cj.domain or {})
+
+
+def _named_value_arguments(text: str, params: list,
+                           bound: frozenset = frozenset()) -> "dict | None":
     """Intent:
         How the `f(...)` calls in `text` pass `None` or nan as written:
         `{param: [every argument some call passes for it]}` for each
@@ -241,7 +344,7 @@ def _named_value_arguments(text: str, params: list) -> "dict | None":
                 return None
             passed.setdefault(p, []).append(arg)
     return {p: args for p, args in passed.items()
-            if any(_passes_a_named_value(a) for a in args)}
+            if any(_passes_a_named_value(a, bound) for a in args)}
 
 
 def _never_reads(fn, facts, param: str) -> bool:
@@ -277,6 +380,67 @@ def _never_reads(fn, facts, param: str) -> bool:
     return True
 
 
+def _own_names(cj, fn) -> frozenset:
+    """Intent:
+        The names the claim calls that are the function under test
+        itself (`g` in `g(nan, 0.5)` for a claim about `g`): those
+        recorded in `cj.under_test`, and every `funcs` name bound to
+        `fn` or to the function a wrapper of it wraps.
+    """
+    return frozenset(
+        set(cj.under_test or ())
+        | {n for n, v in (cj.funcs or {}).items()
+           if v != n and _is_under_test(v, fn)})
+
+
+def _spelled_as_f(text: str, names: frozenset) -> str:
+    """`text` with every call to one of `names` written as a call to
+    `f`, the rest as written."""
+    if not text or not names:
+        return text
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        return text
+    changed = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id in names:
+            node.func.id = "f"
+            changed = True
+    return ast.unparse(tree) if changed else text
+
+
+def _with_own_name_as_f(ctx: "_ClaimContext", fn) -> "_ClaimContext":
+    """Intent:
+        `ctx` with each call of the function under test by its own name
+        written as a call to `f` (`_own_names`), in the claim's sides,
+        its links and its premises, and those names no longer counted
+        among the other functions the claim calls. A call by its own
+        name is the same call as `f(...)`, so the readings that look for
+        `f(...)` read it too. `ctx` itself when the claim calls no such
+        name.
+    """
+    cj = ctx.cj
+    own = _own_names(cj, fn) & frozenset(ctx.extra or ())
+    if not own:
+        return ctx
+    links = [(_spelled_as_f(a, own), r, _spelled_as_f(b, own))
+             for a, r, b in (cj.links or [])]
+    funcs = {n: v for n, v in (cj.funcs or {}).items() if n not in own}
+    spelled = _dc_replace(cj, lhs=_spelled_as_f(cj.lhs, own),
+                          rhs=_spelled_as_f(cj.rhs, own), links=links,
+                          funcs=funcs,
+                          under_test=frozenset(cj.under_test or ()) - own,
+                          scope_bound=frozenset(cj.scope_bound or ()) - own)
+    premises = None if ctx.assumption is None else [
+        _dc_replace(a, lhs=_spelled_as_f(a.lhs, own),
+                    rhs=_spelled_as_f(a.rhs, own))
+        for a in ctx.assumption]
+    return _dc_replace(ctx, cj=spelled, extra=frozenset(ctx.extra) - own,
+                       assumption=premises)
+
+
 def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
                       note):
     """Intent:
@@ -297,7 +461,8 @@ def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
         return None
     passed: dict = {}
     for text in (cj.lhs, cj.rhs or ""):
-        found = _named_value_arguments(text, list(facts.params))
+        found = _named_value_arguments(text, list(facts.params),
+                                       _claim_variables(cj, facts))
         if found is None:
             return None
         for p, args in found.items():
@@ -309,7 +474,8 @@ def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
         return None
     if cj.relation in routes.examine_predicates() or cj.relation == "raises":
         return None
-    if all(all(_passes_a_named_value(a) for a in args)
+    if all(all(_passes_a_named_value(a, _claim_variables(cj, facts))
+               for a in args)
            and _never_reads(fn, facts, p)
            for p, args in passed.items()):
         return "unread"
@@ -368,7 +534,8 @@ def _names_in_text(text: str) -> set:
 
 
 def _literal_call_args(text: str, sig_params: list,
-                       varied: "set | None" = None) -> dict:
+                       varied: "set | None" = None,
+                       bound: frozenset = frozenset()) -> dict:
     """`{param: value}` for every `f(...)` call argument, by position or
     keyword, that is a plain literal (or nan as written) for a real
     parameter: the call passes that value
@@ -398,6 +565,11 @@ def _literal_call_args(text: str, sig_params: list,
                 fixed[p] = arg.value
             elif _passes_nan(arg):
                 fixed[p] = math.nan
+            elif _passes_infinity(arg, bound):
+                fixed[p] = _infinity_written(arg, bound)
+            elif _non_finite_passed(arg, bound) is not None:
+                # `abs(-inf)`: the call passes the infinity it evaluates to
+                fixed[p] = _non_finite_passed(arg, bound)
             elif isinstance(arg, (ast.List, ast.Tuple)):
                 # a literal container (`f([])`, `f([1.0, 2.0])`) passes
                 # that container verbatim
@@ -1855,6 +2027,12 @@ def _real_or_complex(real_fn, complex_fn, exact_fn=None):
     return call
 
 
+def _type_of(value):
+    """The type of one value, as `type(value)` gives it; never the
+    three-argument form, which builds a class."""
+    return type(value)
+
+
 _SAFE_FUNCS = {
     "abs": abs, "min": min, "max": max, "len": len, "sum": sum,
     "dim": _runtime_dim, "det": _runtime_det,
@@ -1862,7 +2040,7 @@ _SAFE_FUNCS = {
     # (preserves_type, is_permutation_of_input): probe-only, harmless,
     # not sympy functions (the derive route reports them unsupported and
     # the probe evaluates them).
-    "sorted": sorted, "type": type,
+    "sorted": sorted, "type": _type_of,
     # a value's text, for a round trip through a parser that returns an
     # object: probe-only, the derive route has no reading of it
     "str": str,
@@ -2248,6 +2426,13 @@ def claim(law: str, name: str | None = None, source: str = "user",
     the same text and arguments is parsed once for the run; each call
     gets its own copy of the parse."""
     _check_tolerance(tolerance)
+    from ._scan import dunder_name
+    reached = dunder_name(law) if isinstance(law, str) else None
+    if reached is not None:
+        # refused before any part of the text is read or evaluated
+        raise InvalidConjecture(
+            f"the name {reached!r} is not claim syntax: a claim never "  # :draft
+            f"reaches a name that begins with two underscores (in {law!r})")
     from . import _run_scope
     kept = _run_scope.kept("claims")
     if kept is not None:
@@ -2375,6 +2560,36 @@ def _claim_parse(law: str, name: str | None, source: str, route: str,
                       meta, matrix_names)
 
 
+def _premise_in_the_grammar(premise: str, law: str) -> None:
+    """Intent:
+        Refuse, with `InvalidConjecture`, a premise that is not an
+        expression of the claim grammar: every node one of
+        `_ALLOWED_NODES` (with `in` and `not in` beside them), an
+        attribute only a non-underscore field of a plain name or `.T`,
+        and a call only of a bare name.
+    """
+    try:
+        tree = ast.parse(premise, mode="eval")
+    except SyntaxError as e:
+        raise InvalidConjecture(f"the premise {premise!r} is not an "  # :draft
+                                f"expression (in {law!r})") from e
+    allowed = _ALLOWED_NODES + (ast.In, ast.NotIn, ast.Attribute)
+    for node in ast.walk(tree):
+        if not isinstance(node, allowed):
+            raise InvalidConjecture(
+                f"{type(node).__name__} is not allowed in a premise "  # :draft
+                f"(in {law!r})")
+        if isinstance(node, ast.Attribute) and (
+                node.attr.startswith("_")
+                or not (node.attr == "T" or isinstance(node.value, ast.Name))):
+            raise InvalidConjecture(
+                f"the attribute {node.attr!r} is not read in a premise "  # :draft
+                f"(in {law!r})")
+        if isinstance(node, ast.Call) and not isinstance(node.func, ast.Name):
+            raise InvalidConjecture(
+                f"only a named function is called in a premise (in {law!r})")  # :draft
+
+
 def _claim(law: str, name: str | None, source: str, route: str,
            grammar: str, funcs: dict | None, tolerance: float | None,
            pseudo_infinity: float | None, meta: dict | None,
@@ -2407,6 +2622,8 @@ def _claim(law: str, name: str | None, source: str, route: str,
     stated_policy = parse_policy(law)
     if stated_policy is not None:
         # a policy claim: what f does with a value that is not there
+        if stated_policy.premise:
+            _premise_in_the_grammar(stated_policy.premise, law)
         text = policy_text(stated_policy)
         body = policy_text(stated_policy, premise=False)
         selector, _, word = body.partition(") ")
@@ -5150,9 +5367,12 @@ def _validate(src: str, param_names: set[str],
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
                     and node.func.id == "f":
                 node.func.id = F_CALL
-    code = compile(_exact_products(tree), "<conjecture>", "eval")
+    products = _exact_products(tree)
+    code = compile(products, "<conjecture>", "eval")
     from ._exact_side import register_source
+    from ._restricted_eval import register_tree
     register_source(code, src, tree)
+    register_tree(code, products)
     return code, aux
 
 
@@ -6722,7 +6942,7 @@ _FAMILY_PROBE_VERDICTS = frozenset({"proven", "falsified", "holds", "unknown",
 
 
 def _family_probe_result(result, closed: bool = True,
-                         by_core: bool = True) -> tuple:
+                         by_core: bool = True, rerun=None) -> tuple:
     """Intent:
         A family probe's result as `(verdict, checked, cx, established,
         meta)` (`claim_families.split_probe_result`), its meta a copy,
@@ -6733,7 +6953,10 @@ def _family_probe_result(result, closed: bool = True,
         reason `corroboration.NO_WITNESS`; one whose witness mathema did
         not execute (`corroboration.witness_was_run`; the probe is
         mathema's own when `by_core`) is the same `unknown`, its reason
-        `corroboration.WITNESS_NOT_RUN`.
+        `corroboration.WITNESS_NOT_RUN`, unless `rerun(counterexample)`
+        runs the text witness through the call and reproduces it
+        (`claim_families._ran_text_witness`), when the falsification
+        stands with the meta of that run.
 
     Raises:
         ValueError: the result has the wrong number of elements, or,
@@ -6756,10 +6979,26 @@ def _family_probe_result(result, closed: bool = True,
     if verdict == "falsified" and families._IN_CHECK.get():
         from .corroboration import unrun_witness_meta, witness_was_run
         if not witness_was_run(copied, by_core):
-            said = (f"the family's counterexample ({cx}) was not run, and a "  # :draft
-                    f"falsification needs a run of the code that shows it")
+            ran, why = rerun(cx) if rerun is not None else (None, None)
+            if ran is not None:
+                kept = {k: v for k, v in copied.items()
+                        if k not in ("mathema.witness_executed",
+                                     "mathema.corroboration")}
+                return verdict, checked, cx, established, {**kept, **ran}
+            said = (f"the family's counterexample ({cx}) was not run"  # :draft
+                    + (f" ({why})" if why else "")
+                    + ", and a falsification needs a run of the code that "
+                      "shows it")
             return ("unknown", checked, said, None, unrun_witness_meta(copied))
     return verdict, checked, cx, established, copied
+
+
+def _ran_family_text_witness(fn, facts, target: str, cx: str,
+                             domain: dict) -> tuple:
+    """A run of a family's text witness through the call, as `(meta,
+    why)` (`claim_families._ran_text_witness`)."""
+    from .claim_families import _ran_text_witness
+    return _ran_text_witness(fn, facts, target, cx, domain)
 
 
 def _copied_meta(meta: dict) -> dict:
@@ -12059,6 +12298,7 @@ def _named_point_refused(ctx: "_ClaimContext", fn, facts,
     from ._examine import _MATHEMA_DIR
     from .gates import _fmt_point
     from .runtime_types import calling
+    ctx = _with_own_name_as_f(ctx, fn)
     cj = ctx.cj
     if (ctx.family is not None or cj.negated or cj.links or ctx.extra
             or ctx.assumption or ctx.assume_defined):
@@ -15522,13 +15762,27 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                   f"the body reads as a sequence").lstrip("; "),
             meta={"mathema.derive_status": "undecided"})
         return None
-    non_real = sorted(set(_non_real_literal_args(cj.lhs)
-                          + _non_real_literal_args(cj.rhs or "")))
-    named = (_named_value_call(ctx, fn, facts, assumption, statement, note)
+    as_f = _with_own_name_as_f(ctx, fn)
+    # a name the claim binds or the function takes is a variable, not
+    # the constant it may also spell
+    variables = _claim_variables(as_f.cj, facts)
+    non_real = sorted(set(_non_real_literal_args(as_f.cj.lhs, variables)
+                          + _non_real_literal_args(as_f.cj.rhs or "", variables)
+                          + [arg for a, _r, b in (as_f.cj.links or [])
+                             for arg in (_non_real_literal_args(a, variables)
+                                         + _non_real_literal_args(b or "",
+                                                                  variables))]))
+    as_f_premises = assumption
+    if as_f is not ctx:
+        as_f_premises = (None if as_f.assumption is None else
+                         [(a.lhs, a.relation, a.rhs) for a in as_f.assumption])
+        if built:
+            as_f_premises = (as_f_premises or []) + built
+    named = (_named_value_call(as_f, fn, facts, as_f_premises, statement, note)
              if non_real else None)
     if isinstance(named, Probe):
         return named
-    exact = (_raise_read_at_named_values(ctx, fn, facts)
+    exact = (_raise_read_at_named_values(as_f, fn, facts)
              if non_real and named != "unread" else None)
     if non_real and named != "unread" and (exact is None
                                            or exact.status != "proven"):
@@ -17295,7 +17549,10 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 algo_route, functools.partial(
                     _family_probe_result,
                     closed=not families._is_core(algo_route),
-                    by_core=families._is_core(algo_route)), algo_result)
+                    by_core=families._is_core(algo_route),
+                    rerun=lambda text: _ran_family_text_witness(
+                        family_fn, facts, str(family_cj.lhs or "").strip(),
+                        text, cj_domain)), algo_result)
             if by_statement is not None:
                 note = f"{note}; {_how_the_family_checks(by_statement[1])}".lstrip("; ")
             if algo_meta.get("mathema.sampled"):
@@ -17700,12 +17957,23 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # 0.35)`) fixes that parameter to the literal; the call passes it
     # verbatim, so sampling must not overwrite it with a synthesized
     # value (which would misreport the witness, e.g. `"nope"` as 0).
+    # a call by the function's own name is the same call as `f(...)`
+    own = _own_names(cj, fn) & frozenset(ctx.extra or ())
     varied: set = set()
-    literal_args = _literal_call_args(cj.lhs, facts.params, varied)
+    variables = _claim_variables(cj, facts)
+    literal_args = _literal_call_args(_spelled_as_f(cj.lhs, own),
+                                      facts.params, varied, variables)
     if cj.rhs:
-        literal_args.update(_literal_call_args(cj.rhs, facts.params, varied))
+        literal_args.update(_literal_call_args(_spelled_as_f(cj.rhs, own),
+                                               facts.params, varied, variables))
     literal_args = {p: v for p, v in literal_args.items() if p not in varied}
     written_by_the_call = frozenset(literal_args)
+    # an argument the call passes, as written, that is None or an
+    # infinity or nan: the run at it is the claim's call, never a
+    # computation finding
+    written_non_finite = (
+        _passes_a_non_finite(_spelled_as_f(cj.lhs, own), variables)
+        or _passes_a_non_finite(_spelled_as_f(cj.rhs or "", own), variables))
     # a library call's defaulted parameters the claim leaves alone stay
     # at their defaults, and a pinned one at its pin: fixed values, not
     # samples, and a pin is passed on every call of f
@@ -18687,7 +18955,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                                          None, inf_args, inf_kwargs)
         derive_overflow = inf_cause != "no value"
         if float_gave_out and (ctx.companion_mode == "spawn" or stands_in) \
-                and (exact_at is True or derive_overflow):
+                and (exact_at is True or derive_overflow) \
+                and not written_non_finite:
             # the float computation gave no value (an overflow to inf or
             # nan) where the claim holds in exact arithmetic: a failure
             # of the computation, carried by the `[float]` line; where the
