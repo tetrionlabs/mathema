@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import builtins
 import math
+from fractions import Fraction
 
 from .matrices import _numpy
 
@@ -323,7 +324,27 @@ def shown(value):
         return [shown(v) for v in value]
     if isinstance(value, tuple):
         return tuple(shown(v) for v in value)
+    if isinstance(value, Fraction) and abs(value) > _LARGEST_FLOAT:
+        return _ExactShown(value)
     return value
+
+
+_LARGEST_FLOAT = Fraction(1.7976931348623157e308)
+
+
+class _ExactShown:
+    """An exact value beyond what a float holds, shown as the number it
+    is to 17 significant digits (`3.2000000000000001e+308`)."""
+
+    def __init__(self, value: "Fraction") -> None:
+        self.value = value
+
+    def __repr__(self) -> str:
+        import decimal
+        with decimal.localcontext() as ctx:
+            ctx.prec = 17
+            return format(decimal.Decimal(self.value.numerator)
+                          / decimal.Decimal(self.value.denominator), ".17g")
 
 
 def from_law(value):
@@ -762,9 +783,34 @@ def _along(args, axis, of_list, identity=math.nan):
     if axis is None:
         return _over_slots([_element(v) for v in a.ravel()], of_list,
                            identity)
-    return _np().apply_along_axis(
+    return _along_axis(
         lambda v: _over_slots([_element(x) for x in v], of_list, identity),
         axis, a)
+
+
+def _along_axis(func, axis, a):
+    """Intent:
+        `func` applied to each one-dimensional slice of `a` along
+        `axis`, as `numpy.apply_along_axis` places the results, in an
+        array whose type holds every result: float when each is a
+        float, complex when each is a float or complex, and object when
+        one is an exact value beyond float range (`_rounded`), the same
+        as `_rounded_array` gives.
+    """
+    np = _np()
+    moved = np.moveaxis(a, axis, -1)
+    outer = moved.shape[:-1]
+    results = [func(moved[index]) for index in np.ndindex(*outer)]
+    inner = np.shape(results[0]) if results else ()
+    flat = [v for r in results
+            for v in (np.asarray(r, dtype=object).ravel() if inner else (r,))]
+    dtype = (float if all(isinstance(v, float) for v in flat) else
+             complex if all(isinstance(v, (float, complex)) for v in flat)
+             else object)
+    out = np.empty(outer + inner, dtype=dtype)
+    for index, r in zip(np.ndindex(*outer), results):
+        out[index] = r
+    return np.moveaxis(out, -1, axis) if len(inner) == 1 else out
 
 
 def _is_complex(v) -> bool:
@@ -1140,7 +1186,7 @@ def _running(of_list, word):
         a = _raw(args)
         if axis is None:
             return entries([_element(v) for v in a.ravel()])
-        return _np().apply_along_axis(
+        return _along_axis(
             lambda v: entries([_element(x) for x in v]), axis, a)
     running.__name__ = word
     return running
