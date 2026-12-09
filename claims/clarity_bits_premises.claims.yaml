@@ -1,0 +1,30 @@
+claims.clarity_bits_premises_support.covered_share:
+  claims:
+    - name: a_missing_lower_end_is_refused
+      statement: 'assuming -1 <= hi <= 1, missing(f, lo) raises(ValueError)'
+    - name: a_missing_upper_end_is_refused
+      statement: 'assuming -1 <= lo <= 1, missing(f, hi) raises(ValueError)'
+    - name: a_binding_from_below_zero_covers_its_upper_end
+      statement: 'for lo in [-1, 0], hi in [0, 1], f(lo, hi) ~= hi'
+    - name: a_covered_share_lies_in_the_unit_interval
+      statement: 'assuming lo <= hi, for lo in [-1, 1], hi in [-1, 1], 0 <= f(lo, hi) <= 1'
+    - name: a_binding_out_of_order_is_refused
+      statement: 'assuming lo > hi, for lo in [-1, 1], hi in [-1, 1], raises(f(lo, hi), ValueError)'
+claims.clarity_bits_premises_support.form_settled_share:
+  claims:
+    - name: a_missing_share_is_refused
+      statement: 'missing(f, s) raises(ValueError)'
+    - name: a_premise_settles_by_the_share_of_the_domain_it_covers
+      statement: 'for s in [0.01, 1], f(s) ~= s / 2'
+claims.clarity_bits_premises_support.sampled_open:
+  claims:
+    - name: a_missing_count_is_refused
+      statement: 'missing(f, n) raises(ValueError)'
+    - name: a_sampled_premise_leaves_hb_of_one_over_n_plus_2
+      statement: 'for n in [0, 100000] subset Z, f(n) ~= -(1/(n+2))*log(1/(n+2), 2) - (1 - 1/(n+2))*log(1 - 1/(n+2), 2)'
+    - name: more_draws_never_leave_more_open
+      statement: 'for n in [0, 100000] subset Z, f(n + 1) <= f(n)'
+claims.clarity_bits_premises_support.moved_by_nothing:
+  claims:
+    - name: a_premise_implying_nothing_moves_nothing
+      statement: 'f() == 0'
