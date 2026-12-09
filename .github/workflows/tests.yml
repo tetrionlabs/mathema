@@ -85,6 +85,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -93,6 +95,15 @@ jobs:
       - run: pip install -e . pytest pytest-xdist
       - name: no optional extra is installed
         run: python -c "import importlib.util, sys; sys.exit(any(importlib.util.find_spec(m) for m in ('numpy', 'pandas', 'polars', 'z3', 'coverage', 'mcp')))"
+      # the test files a pull request adds or changes, first and alone,
+      # so one that needs an optional extra fails in minutes, not after
+      # the whole suite
+      - name: changed test files, with no optional extra
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          files=$(git diff --name-only --diff-filter=AM "origin/${{ github.base_ref }}"...HEAD -- 'tests/test_*.py')
+          if [ -n "$files" ]; then python -m pytest -q -n 2 -x $files; fi
       - run: python -m pytest -q -n 2
 
   # The bundled compendium rows adjudicated against the libraries
