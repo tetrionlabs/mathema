@@ -200,3 +200,61 @@ def test_verify_reverifies_each_edited_key_and_says_why(tmp_path):
     for key, (_why, triggers) in EXPECTED.items():
         if triggers is not None:
             assert recorded_triggers(tmp_path, key) == triggers, key
+
+
+#: per key, the state the freshness reader gives after the edits
+STATES = {
+    "fpkg.mod.untouched": "current",
+    "fpkg.mod.plain": "not current",
+    "fpkg.mod.scaled": "not current",
+    "fpkg.mod.helper": "not current",
+    "fpkg.mod.calls": "not current",
+    "fpkg.mod.reworded": "current",
+    "fpkg.mod.extended": "not current",
+    "fpkg.mod.added": "unrecorded",
+}
+
+
+def read_freshness(tmp_path, env) -> dict:
+    """Each claimed key's freshness from the reader, as
+    `[state, why, triggers, detail]`."""
+    return _run(tmp_path, env, f"""
+        import json
+        from mathema._freshness import read_freshness
+        found = read_freshness({str(tmp_path)!r})
+        print(json.dumps({{k: [r.state, r.why, list(r.triggers), r.detail]
+                          for k, r in found.items()}}))
+        """)
+
+
+def store_bytes(tmp_path) -> dict:
+    store = tmp_path / ".mathema"
+    return {str(p.relative_to(store)): p.read_bytes()
+            for p in sorted(store.rglob("*")) if p.is_file()}
+
+
+def test_a_freshly_recorded_project_reads_current(tmp_path):
+    env = _project(tmp_path)
+    verify_whys(tmp_path, env)
+    found = read_freshness(tmp_path, env)
+    assert set(found) == set(EXPECTED) - {"fpkg.mod.added"}
+    assert {k: r[:3] for k, r in found.items()} == {
+        k: ["current", "fresh", []] for k in found}
+
+
+def test_the_reader_finds_what_verify_then_reverifies(tmp_path):
+    env = edited_project(tmp_path)
+    before = store_bytes(tmp_path)
+    found = read_freshness(tmp_path, env)
+    assert store_bytes(tmp_path) == before
+    assert {k: r[0] for k, r in found.items()} == STATES
+    assert {k: r[1] for k, r in found.items()} == {
+        key: why for key, (why, _t) in EXPECTED.items()}
+    assert {k: r[2] for k, r in found.items()} == {
+        key: triggers or [] for key, (_w, triggers) in EXPECTED.items()}
+    assert all(r[3] for r in found.values())
+    whys = verify_whys(tmp_path, env)
+    assert whys == {k: r[1] for k, r in found.items()}
+    for key, (state, _why, triggers, _detail) in found.items():
+        if state != "current":
+            assert recorded_triggers(tmp_path, key) == triggers, key
