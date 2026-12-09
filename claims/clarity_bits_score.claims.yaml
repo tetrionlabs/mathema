@@ -8,8 +8,8 @@ claims.clarity_bits_score_support.clarity_after_draws:
       statement: 'for n in [0, 100000] subset Z, f(n + 1) >= f(n)'
 claims.clarity_bits_score_support.declared_result_settled:
   claims:
-    - name: a_declared_result_likeness_settles_log2_5_less_two_bits
-      statement: '0.32192 <= f() < 0.32193'
+    - name: a_declared_result_likeness_settles_log2_6_less_2_161_bits
+      statement: '0.42399 <= f() < 0.42400'
 claims.clarity_bits_score_support.aspect_gap:
   claims:
     - name: a_missing_count_is_refused

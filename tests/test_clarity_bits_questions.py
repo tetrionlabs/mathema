@@ -20,7 +20,8 @@ from mathema._clarity_bits._measure import (
 )
 from mathema._clarity_bits._questions import (
     CHARACTER_RULES, LIKENESS_QUESTIONS, LIKENESSES, PAIR_QUESTIONS,
-    QUESTION_TYPES, RESULT_LIKENESS_QUESTIONS, RESULTS7_IMPLICATIONS, VERSION,
+    QUESTION_TYPES, RESULT_LIKENESS_QUESTIONS, RESULTS7_IMPLICATIONS,
+    SOLO_LIKENESS_QUESTIONS, VERSION,
     Posed, allowed_tuples, pose, rollup,
 )
 from mathema._clarity_bits._types import Figure
@@ -131,7 +132,7 @@ def test_the_list_carries_its_version():
 
 def test_every_question_type_has_a_finite_answer_set_of_the_listed_size():
     sizes = {t.stem: len(t.answers) for t in QUESTION_TYPES}
-    assert sizes["domain.likeness"] == 5
+    assert sizes["domain.likeness"] == 6
     assert sizes["domain.missing"] == sizes["domain.absent"] == 6
     assert sizes["mapping.form"] == 5
     assert sizes["mapping.pieces"] == 4
@@ -154,6 +155,8 @@ def test_every_likeness_lists_its_questions():
     assert tuple(LIKENESS_QUESTIONS) == LIKENESSES
     assert tuple(RESULT_LIKENESS_QUESTIONS) == LIKENESSES
     assert LIKENESS_QUESTIONS["other"] == RESULT_LIKENESS_QUESTIONS["other"] == ()
+    assert LIKENESS_QUESTIONS["flag"] == RESULT_LIKENESS_QUESTIONS["flag"] == ()
+    assert SOLO_LIKENESS_QUESTIONS["flag"] == ()
 
 
 def test_the_likeness_of_result_gates_bounds_form_and_size():
@@ -287,6 +290,7 @@ def test_double_with_an_empty_table_poses_these_bits():
     assert _single(p, "domain.likeness[x]", "text") == (
         "domain.empty[x]", "character.applied_twice[x]")
     assert _single(p, "domain.likeness[x]", "other") == ()
+    assert _single(p, "domain.likeness[x]", "flag") == ()
     assert _single(p, RK, "number") == ("mapping.bounded_below",
                                         "mapping.bounded_above")
     assert _single(p, RK, "text") == ()
@@ -298,18 +302,19 @@ def test_double_with_an_empty_table_poses_these_bits():
     # Top, not gate parents: absent 6, refuses, no value and accurate 2
     # each, pieces 4.
     top = L(6) + 5
-    # Under the likeness of x, uniform: number 6 * 33 * 2; text and mapping
-    # 2 * 2; sequence 6 * 2 * 2 * 2 * 2; other nothing.
-    likeness = (2 * L(6) + L(33) + 1 + 2 + 4 + 2) / 5
+    # Under the likeness of x, uniform over six: number 6 * 33 * 2; text
+    # and mapping 2 * 2; sequence 6 * 2 * 2 * 2 * 2; flag and other
+    # nothing.
+    likeness = (2 * L(6) + L(33) + 1 + 2 + 4 + 2) / 6
     # Under the likeness of result: number poses the two bounds.
-    result = 2 / 5
+    result = 2 / 6
     # Under the pair: form (5) at (number, number), size (4) at the nine
-    # pairs of text, sequence and mapping; each pair weighs 1/25.
-    pair_bits = L(5) / 25 + 9 * 2 / 25
+    # pairs of text, sequence and mapping; each pair weighs 1/36.
+    pair_bits = L(5) / 36 + 9 * 2 / 36
     # Effects: nothing outside poses nothing; reads only and writes each
     # pose the 127 non-empty sets of families and determinism.
     effects = 2 / 3 * (L(127) + 1)
-    parents = L(5) + L(5) + L(3)
+    parents = L(6) + L(6) + L(3)
     f = _uniform_figure(p)
     assert f.posed == pytest.approx(
         parents + top + likeness + result + pair_bits + effects)
@@ -322,17 +327,19 @@ def test_double_with_the_measured_table_poses_these_bits():
                      "mapping.no_value", "effects.opening",
                      "execution.accurate")
     top = L(6) + 2
-    # Under (likeness of x, likeness of result), each pair weighing 1/25; per
-    # likeness of x the bits posed whatever the result, then the mean over
-    # the five results of what each adds.
-    number = L(11) + 1 + (L(331) + 4 * (L(33) + 2)) / 5
-    text = (1 + 1 + 1 + 2) + (2 + 3 * 2) / 5      # empty, twice, refuses, pieces
-    sequence = (L(11) + 1 + 1 + 1 + 1 + 2) + (2 + 3 * 2) / 5
+    # Under (likeness of x, likeness of result), each pair weighing 1/36;
+    # per likeness of x the bits posed whatever the result, then the mean
+    # over the six results of what each adds (a flag result adds what
+    # other adds).
+    number = L(11) + 1 + (L(331) + 5 * (L(33) + 2)) / 6
+    text = (1 + 1 + 1 + 2) + (2 + 3 * 2) / 6      # empty, twice, refuses, pieces
+    sequence = (L(11) + 1 + 1 + 1 + 1 + 2) + (2 + 3 * 2) / 6
     mapping = text
-    other = (1 + 2) + 2 / 5                       # refuses, pieces; bounds
-    pairs = (number + text + sequence + mapping + other) / 5
+    other = (1 + 2) + 2 / 6                       # refuses, pieces; bounds
+    flag = other
+    pairs = (number + flag + text + sequence + mapping + other) / 6
     effects = 2 / 3 * (L(127) + 1)
-    parents = L(5) + L(5) + L(3)
+    parents = L(6) + L(6) + L(3)
     assert _uniform_figure(p).posed == pytest.approx(
         parents + top + pairs + effects)
 
@@ -720,23 +727,23 @@ def test_uniform_parents_reproduce_the_joint_entropy(fn, table, one):
     assert f.settled == pytest.approx(0.0, abs=1e-9)
 
 
-def test_each_likeness_weighs_one_fifth_under_uniform_likenesses():
+def test_each_likeness_weighs_one_sixth_under_uniform_likenesses():
     p = pose(double)
     gate = next(g for g in p.gates if g.parent == "domain.likeness[x]")
     parent = p.group(gate.parent)
     children = [total(Figure(posed_bits(p.group(c)), posed_bits(p.group(c)))
                       for c in gate.children(a)) for a in parent.allowed]
     f = gated_rollup(posterior(parent, []), children)
-    assert f.posed == pytest.approx(L(5) + sum(c.posed for c in children) / 5)
+    assert f.posed == pytest.approx(L(6) + sum(c.posed for c in children) / 6)
 
 
 def test_a_pair_gate_weighs_by_the_product_of_its_parents():
-    # Likeness of x at 1/2 on number, 1/8 elsewhere; likeness of result certain
+    # Likeness of x at 1/2 on number, 1/10 elsewhere; likeness of result certain
     # number: form at (number, number) weighs 1/2 * 1.
     p = pose(double)
     posts = {g: posterior(p.group(g), []) for g in _parents(p)}
-    posts["domain.likeness[x]"] = (0.5, 0.125, 0.125, 0.125, 0.125)
-    posts[RK] = (1.0, 0.0, 0.0, 0.0, 0.0)
+    posts["domain.likeness[x]"] = (0.5, 0.1, 0.1, 0.1, 0.1, 0.1)
+    posts[RK] = (1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     zero = {g.id: Figure(0.0, 0.0) for g in p.groups}
     form = dict(zero, **{"mapping.form[x]": Figure(L(5), L(5))})
     base = rollup(p, posts, zero)

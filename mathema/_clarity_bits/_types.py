@@ -220,8 +220,8 @@ class Rules:
 
     r_declared: float = 0.5
     draws_many_answers: bool = True
-    likenesses: tuple[str, ...] = ("number", "text", "sequence", "mapping",
-                              "other")
+    likenesses: tuple[str, ...] = ("number", "flag", "text", "sequence",
+                                   "mapping", "other")
     integer_measure: str = "magnitude_bands"
 
     def __post_init__(self) -> None:

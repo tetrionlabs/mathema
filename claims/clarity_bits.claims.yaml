@@ -46,8 +46,8 @@ claims.clarity_bits_support.settled_share_after_draws:
       statement: 'for n in [0, 100000] subset Z, f(n + 1) >= f(n)'
 claims.clarity_bits_support.declared_likeness_share:
   claims:
-    - name: a_declared_likeness_settles_fourteen_percent
-      statement: '0.135 <= f() < 0.145'
+    - name: a_declared_likeness_settles_sixteen_point_four_percent
+      statement: '0.1635 <= f() < 0.1645'
 claims.clarity_bits_support.settled_from_one:
   claims:
     - name: a_missing_likelihood_is_refused

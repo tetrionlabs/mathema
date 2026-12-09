@@ -6,7 +6,7 @@ from the engine and the annotations, rolled up to a score.
 The hand-worked tests pose small functions and supply their evidence
 directly, so no engine runs. A function of no parameters with no calls
 poses five whole-function bits (refuses 1, can be no value 1, pieces 2,
-accurate 1), the likeness of its result (log2 5, with the two bounds under
+accurate 1), the likeness of its result (log2 6, with the two bounds under
 "number"), and the opening Effects question (log2 3, with the seven
 effect families counted jointly, 127 tuples, and determinism under
 "reads only" and "writes").
@@ -30,7 +30,7 @@ from mathema._clarity_bits._evidence import (
 )
 from mathema._clarity_bits._measure import (
     binary_entropy_bits, declaration_likelihood, draws_indicator,
-    proof_likelihood,
+    proof_likelihood, witness_likelihood,
 )
 from mathema._clarity_bits._questions import TYPES, pose
 from mathema._clarity_bits._score import (
@@ -41,7 +41,11 @@ from mathema._clarity_bits._types import (
     DECLARATION, DRAWS, GUARD, POLICY_RUN, PROOF, WITNESS, ZERO, Evidence,
 )
 
-L3, L5, L127 = math.log2(3), math.log2(5), math.log2(127)
+L3, L5, L6, L127 = (math.log2(3), math.log2(5), math.log2(6),
+                    math.log2(127))
+DECLARED_OPEN = 1 + L5 / 2
+"""Open bits of a likeness question after a declaration: 1/2 on the named
+likeness, 1/10 on each of the five others."""
 
 
 def nothing() -> float:
@@ -77,11 +81,11 @@ def _posed_no_parameters(p_number: float, p_touching: float) -> float:
     """Posed bits of a function of no parameters and no calls, with the
     posterior mass of a "number" result and of touching anything
     outside."""
-    return (5 + L5 + p_number * 2
+    return (5 + L6 + p_number * 2
             + L3 + p_touching * (L127 + 1))
 
 
-NOTHING_KNOWN = _posed_no_parameters(1 / 5, 2 / 3)
+NOTHING_KNOWN = _posed_no_parameters(1 / 6, 2 / 3)
 
 
 def _on(posed, qid):
@@ -99,7 +103,7 @@ def test_a_proof_that_nothing_is_written_settles_log2_3_less_one_bit():
     s = score_posed(posed, ev)
     # posterior 1/2, 1/2, 0 on the opening question: open 1 bit of
     # log2 3, and the effect questions under it weigh 1/2, not 2/3
-    assert s.posed == pytest.approx(_posed_no_parameters(1 / 5, 1 / 2))
+    assert s.posed == pytest.approx(_posed_no_parameters(1 / 6, 1 / 2))
     assert s.settled == pytest.approx(L3 - 1)
     assert s.clarity == pytest.approx((L3 - 1) / s.posed)
 
@@ -115,25 +119,26 @@ def test_ten_passing_draws_on_accuracy_settle_one_bit_less_hb_of_one_twelfth():
     assert s.settled == pytest.approx(0.5862, abs=1e-4)
 
 
-def test_a_declared_result_likeness_settles_log2_5_less_two_bits():
+def test_a_declared_result_likeness_settles_log2_6_less_2_161_bits():
     posed = pose(third)
     g = _on(posed, "mapping.result_likeness")
     ev = [Evidence(g.id, DECLARATION,
                    declaration_likelihood(g, ("number",)), source="hand")]
     s = score_posed(posed, ev)
-    # posterior 1/2 on number and 1/8 on each other likeness: open 2 bits of
-    # log2 5, and the two bounds under number weigh 1/2
+    # posterior 1/2 on number and 1/10 on each other likeness: open
+    # 1 + (1/2) log2 5 of log2 6, and the two bounds under number weigh 1/2
     assert s.posed == pytest.approx(_posed_no_parameters(1 / 2, 2 / 3))
     assert s.open == pytest.approx(
-        2 + 1 + 5 + L3 + (2 / 3) * (L127 + 1))
-    assert s.settled == pytest.approx(L5 - 2)
+        DECLARED_OPEN + 1 + 5 + L3 + (2 / 3) * (L127 + 1))
+    assert s.settled == pytest.approx(L6 - DECLARED_OPEN)
 
 
 def test_the_return_annotation_is_read_as_the_same_declaration():
     posed = pose(third)
     reading = read_annotations(third, posed)
     assert [e.kind for e in reading.evidence] == [DECLARATION]
-    assert score_posed(posed, reading).settled == pytest.approx(L5 - 2)
+    assert score_posed(posed, reading).settled == pytest.approx(
+        L6 - DECLARED_OPEN)
     assert "annotation, result declared number" in reading.evidence[0].source
 
 
@@ -209,8 +214,9 @@ def test_each_group_weighs_the_posterior_mass_it_is_posed_under():
     s = score_posed(posed, ())
     weights = {g.id: g.weight for g in s.groups}
     assert weights["domain.likeness[a]"] == 1.0
-    # form in a is posed under likeness of a and likeness of result both number
-    assert weights["mapping.form[a]"] == pytest.approx(1 / 25)
+    # form in a is posed under the likeness of a and of the result both
+    # number, 1/6 each
+    assert weights["mapping.form[a]"] == pytest.approx(1 / 36)
     assert weights["effects.determinism"] == pytest.approx(2 / 3)
 
 
@@ -580,10 +586,10 @@ def test_unmoved_rows_each_get_one_reason():
     assert ("is_numerically_stable", "points only") in reasons
     assert ("affine[b]", "under an open likeness") in reasons
     (form,) = [u for u in out if u.row == "affine[b]"]
-    assert form.weight == pytest.approx(1 / 25)
+    assert form.weight == pytest.approx(1 / 36)
     (mono,) = [u for u in out if u.row == "monotonic_increasing[a]"]
     assert mono.reason == "under an open likeness"
-    assert mono.weight == pytest.approx(1 / 5)
+    assert mono.weight == pytest.approx(1 / 6)
     assert not any(u.row == "commutative" for u in out)
 
 
@@ -622,3 +628,239 @@ def test_a_row_about_a_question_its_parent_rules_out_is_not_asked():
     (u,) = [u for u in unmoved(s, rows) if u.row == "is_deterministic"]
     assert u.reason == "not asked"
     assert u.weight == 0.0
+
+
+# Six likenesses: flag among them
+
+
+def switch(on: bool) -> float:
+    return 1.0 if on else 0.0
+
+
+def maybe_switch(on: bool | None) -> float:
+    return 1.0 if on else 0.0
+
+
+def test_six_likenesses_with_flag():
+    from mathema._clarity_bits._types import Rules
+    assert Rules().likenesses == ("number", "flag", "text", "sequence",
+                                  "mapping", "other")
+
+
+def test_a_bool_annotation_declares_a_flag_with_its_finite_set():
+    r = read_annotations(switch, pose(switch))
+    assert r.finite_sets == (("on", ("True", "False")),)
+    assert "parameter on declared flag" in r.evidence[0].source
+    r = read_annotations(maybe_switch, pose(maybe_switch))
+    assert r.finite_sets == (("on", ("True", "False", "None")),)
+    assert "parameter on declared flag" in r.evidence[0].source
+
+
+def test_under_flag_only_the_absent_policy_is_posed_per_parameter():
+    posed = pose(switch)
+    flag = {"domain.likeness[on]": "flag"}
+    per_parameter = {q for gid in posed.posed_under(flag)
+                     for q in posed.group(gid).question_ids
+                     if q.endswith("[on]")}
+    assert per_parameter == {"domain.likeness[on]", "domain.absent[on]"}
+
+
+def test_a_declared_likeness_leaves_2_161_of_2_585_bits():
+    posed = pose(third)
+    g = _on(posed, "mapping.result_likeness")
+    ev = [Evidence(g.id, DECLARATION, declaration_likelihood(g, ("number",)),
+                   source="hand")]
+    s = score_posed(posed, ev)
+    (r,) = [x for x in s.groups if x.id == "mapping.result_likeness"]
+    assert r.figure.posed == pytest.approx(math.log2(6))
+    assert r.figure.open == pytest.approx(1 + math.log2(5) / 2)
+    assert r.figure.open == pytest.approx(2.161, abs=5e-4)
+    assert r.figure.settled / r.figure.posed == pytest.approx(0.164,
+                                                              abs=5e-4)
+    weights = {x.id: x.weight for x in s.groups}
+    assert weights["mapping.bounded_below"] == pytest.approx(1 / 2)
+
+
+def test_uniform_likeness_weights_are_one_sixth_and_one_thirty_sixth():
+    s = score_posed(pose(add), ())
+    weights = {g.id: g.weight for g in s.groups}
+    assert weights["execution.representable[a]"] == pytest.approx(1 / 6)
+    assert weights["mapping.form[a]"] == pytest.approx(1 / 36)
+
+
+# The likeness guard
+
+
+def test_a_proven_likeness_guard_is_a_derived_proof_of_the_declared_likeness():
+    posed = pose(add)
+    r = read_rows(posed, [Row("excluded_outside_likeness[a]", "proven",
+                              "derive")], likenesses={"a": "number"})
+    (g,) = r.evidence
+    assert g.kind == GUARD and g.group_id == "domain.likeness[a]"
+    group = posed.group("domain.likeness[a]")
+    assert dict(zip((t[0] for t in group.allowed), g.likelihood)) == {
+        "number": 1.0, "flag": 0.0, "text": 0.0, "sequence": 0.0,
+        "mapping": 0.0, "other": 0.0}
+    assert origin(g) == DERIVED
+    data = profile(score_posed(posed, r))
+    (row,) = [x for x in data["groups"] if x["id"] == "domain.likeness[a]"]
+    assert row["settled_by"] == [DERIVED]
+
+
+def test_a_likeness_guard_needs_a_proof_and_a_declared_likeness():
+    posed = pose(add)
+    assert read_rows(posed, [Row("excluded_outside_likeness[a]", "proven",
+                                 "derive")]).evidence == ()
+    for verdict in ("holds", "falsified", "unknown"):
+        r = read_rows(posed, [Row("excluded_outside_likeness[a]", verdict,
+                                  "probe", n=50, counterexample="a = 'x'")],
+                      likenesses={"a": "number"})
+        assert r.evidence == ()
+
+
+# Mapping per region
+
+
+def band(x: float) -> float:
+    if x < 0.0:
+        return 0.0
+    return x
+
+
+def greet(name: str) -> str:
+    if name == "":
+        return "nobody"
+    return name
+
+
+def run_down(n: float) -> float:
+    # never ends for n >= 2**53, where n - 1 == n
+    while n > 0:
+        n -= 1
+    return n
+
+
+def _two(w1=0.5, w2=0.5):
+    from mathema._clarity_bits._measure import with_remainder
+    from mathema._clarity_bits._types import Region
+    return with_remainder([Region("r1", w1), Region("r2", w2)])
+
+
+def _bound_evidence(posed, region=None, kind=WITNESS):
+    g = posed.group("mapping.bounded_below")
+    lik = (witness_likelihood(g, [("yes",)]) if kind == WITNESS
+           else proof_likelihood(g, [("yes",)]))
+    return Evidence(g.id, kind, lik, region=region,
+                    source="engine probe, row bounded_lower (falsified, "
+                           "witness)" if kind == WITNESS else
+                    "engine derive, row bounded_lower (proven)")
+
+
+def _settled_bounds(s):
+    (g,) = [g for g in s.groups if g.id == "mapping.bounded_below"]
+    return g
+
+
+def test_a_located_witness_reaches_only_its_region():
+    posed = pose(band, single_region=False)
+    s = score_posed(posed, [_bound_evidence(posed, "r2")],
+                    regions=_two(0.25, 0.75))
+    g = _settled_bounds(s)
+    assert g.regional
+    assert g.figure.posed == pytest.approx(1.0)
+    assert g.figure.open == pytest.approx(0.25)
+    assert sum(r.weight for r in s.regions) == pytest.approx(1.0)
+
+
+def test_a_domain_proof_reaches_every_region_and_an_unlocated_witness_none():
+    posed = pose(band, single_region=False)
+    proof = _bound_evidence(posed, kind=PROOF)
+    s = score_posed(posed, [proof], regions=_two())
+    assert _settled_bounds(s).figure.open == pytest.approx(0.0)
+    s = score_posed(posed, [_bound_evidence(posed)], regions=_two())
+    assert _settled_bounds(s).figure.open == pytest.approx(1.0)
+    assert any("not located" in n for n in s.notes)
+
+
+def test_unlocated_draws_reach_no_region():
+    posed = pose(band, single_region=False)
+    g = posed.group("mapping.bounded_below")
+    draws = Evidence(g.id, DRAWS, draws_indicator(g, [("yes",)]), n=100,
+                     source="engine probe, row bounded_lower (holds",
+                     property_id="bounded_lower")
+    s = score_posed(posed, [draws], regions=_two())
+    assert _settled_bounds(s).figure.open == pytest.approx(1.0)
+
+
+def test_splitting_a_region_with_the_same_answers_changes_nothing():
+    from mathema._clarity_bits._measure import with_remainder
+    from mathema._clarity_bits._types import Region
+    posed = pose(band, single_region=False)
+    whole = score_posed(posed, [_bound_evidence(posed, "r1")],
+                        regions=_two(0.4, 0.6))
+    split = score_posed(
+        posed, [_bound_evidence(posed, "r1a"), _bound_evidence(posed, "r1b")],
+        regions=with_remainder([Region("r1a", 0.1), Region("r1b", 0.3),
+                                Region("r2", 0.6)]))
+    assert split.figure.posed == pytest.approx(whole.figure.posed)
+    assert split.figure.open == pytest.approx(whole.figure.open)
+    shares = {a: f.settled for a, f in split.aspects}
+    assert sum(shares.values()) == pytest.approx(split.settled)
+
+
+def test_a_two_band_function_scores_mapping_per_region():
+    s = score_function(band)
+    returning = [r for r in s.regions if r.id != "remainder"]
+    assert len(returning) == 2
+    assert sum(r.weight for r in s.regions) == pytest.approx(1.0)
+    regional = {g.id for g in s.groups if g.regional}
+    assert {"mapping.bounded_below", "mapping.bounded_above",
+            "mapping.no_value", "mapping.form[x]"} <= regional
+    assert not any(g.regional for g in s.groups
+                   if g.id.startswith(("domain.", "character.")))
+
+
+def test_a_function_branching_on_text_stays_whole():
+    s = score_function(greet)
+    assert s.regions == ()
+    assert any("whole function" in n and "name" in n for n in s.notes)
+
+
+def test_a_loop_function_is_all_remainder_and_stays_whole():
+    s = score_function(run_down, check_seconds=5)
+    assert s.regions == ()
+    assert any("whole function" in n and "remainder" in n for n in s.notes)
+
+
+
+# Effects reachable only away from the defaults
+
+
+def test_effects_away_from_the_defaults_prove_nothing_about_nothing_outside():
+    posed = pose(half)
+    rows = [Row("is_state_safe", "proven", "examine"),
+            Row("is_deterministic", "proven", "examine")]
+    said = {"line": "no side effects with default values", "sites": [],
+            "writes": []}
+    assert read_effects(posed, said, rows=rows).evidence == ()
+
+
+@pytest.mark.parametrize("name", ["prints_when_asked",
+                                  "reads_env_when_asked",
+                                  "appends_when_asked"])
+def test_a_flagged_effect_never_settles_nothing_outside(name):
+    s = score_function(getattr(_effects_module(), name))
+    (g,) = [g for g in s.groups if g.id == "effects.opening"]
+    assert not any("no effect site stated" in e.source for e in g.evidence)
+    assert _opening_posterior(name)["nothing outside"] < 1.0
+
+
+
+def test_a_check_that_does_not_finish_is_cut_at_its_cap():
+    import time
+    started = time.monotonic()
+    s = score_function(run_down, check_seconds=3)
+    assert time.monotonic() - started < 30
+    assert any("did not finish within 3 s" in n for n in s.notes)
+    assert all(e.source.startswith("annotation") for g in s.groups
+               for e in g.evidence)

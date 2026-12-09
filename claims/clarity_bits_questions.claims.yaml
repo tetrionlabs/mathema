@@ -22,8 +22,8 @@ claims.clarity_bits_questions_support.parameter_step:
       statement: 'missing(f, n) raises(ValueError)'
     - name: each_parameter_past_the_second_adds_the_same_bits
       statement: 'let first = claims.clarity_bits_questions_support.parameter_step, for n in [2, 12] subset Z, f(n) ~= first(2)'
-    - name: a_parameter_past_the_second_adds_eight_point_eight_six_bits
-      statement: '8.8584 <= f(2) < 8.8585'
+    - name: a_parameter_past_the_second_adds_eight_point_three_five_bits
+      statement: '8.3500 <= f(2) < 8.3501'
 claims.clarity_bits_questions_support.extra_bits_over_regions:
   claims:
     - name: a_missing_count_is_refused

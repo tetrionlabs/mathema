@@ -75,9 +75,9 @@ def settled_share_after_draws(n: int) -> float:
 
 
 def declared_likeness_share() -> float:
-    """The share of log2 5 bits settled by a declaration naming one of
-    five answers."""
-    g = _group(5)
+    """The share of log2 6 bits settled by a declaration naming one of
+    six likenesses."""
+    g = _group(6)
     e = Evidence("g", DECLARATION, M.declaration_likelihood(g, ("0",)))
     return M.settled_bits(g, [e]) / M.posed_bits(g)
 

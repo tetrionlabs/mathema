@@ -32,13 +32,18 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from mathema._clarity_bits._evidence import Reading, engine_reading
+from mathema._clarity_bits._evidence import (
+    CHECK_SECONDS, Reading, engine_reading,
+)
+from mathema._timeout import _with_timeout
 from mathema._clarity_bits._measure import (
-    ContradictoryEvidence, group_figure, posterior, shapley_shares, total,
+    ContradictoryEvidence, evidence_in_region, group_figure, posterior,
+    regional_figure, shapley_shares, total,
 )
 from mathema._clarity_bits._questions import Implication, Posed, pose, rollup
 from mathema._clarity_bits._types import (
-    GUARD, ZERO, Evidence, Figure, Group, Rules,
+    DRAWS, GUARD, POINTS, REMAINDER, WITNESS, ZERO, Evidence, Figure,
+    Group, Region, Rules,
 )
 
 ASPECTS = ("domain", "mapping", "character", "effects", "execution",
@@ -80,7 +85,9 @@ class GroupScore:
     posterior mass of the parent answers it is posed under (1 for a
     group posed whatever any parent answers). `shares` gives each
     aspect's part of `figure` scaled by `weight`, and `evidence` the
-    items about the group.
+    items about the group that entered its figure. A `regional` group is
+    posed once per region: its figure is the sum over regions of the
+    region's weight times the group's figure there.
     """
 
     id: str
@@ -91,6 +98,7 @@ class GroupScore:
     shares: tuple[tuple[str, Figure], ...]
     evidence: tuple[Evidence, ...]
     group: Group | None = None
+    regional: bool = False
 
     @property
     def weighted(self) -> Figure:
@@ -110,7 +118,9 @@ class GroupScore:
 class FunctionScore:
     """The clarity of one function: its figure, each group with its
     evidence, each aspect's figure, the finite sets its annotations fix,
-    and notes on what was left out or read with less weight."""
+    the regions Mapping is posed over (empty when it is posed for the
+    whole function), and notes on what was left out or read with less
+    weight."""
 
     function: str
     version: str
@@ -119,6 +129,7 @@ class FunctionScore:
     aspects: tuple[tuple[str, Figure], ...]
     finite_sets: tuple[tuple[str, tuple[str, ...]], ...]
     notes: tuple[str, ...]
+    regions: tuple[Region, ...] = ()
 
     @property
     def posed(self) -> float:
@@ -186,41 +197,88 @@ def group_weights(posed: Posed,
     return weights
 
 
-def _settle(posed: Posed, evidence: Sequence[Evidence], rules: Rules
-            ) -> tuple[dict[str, tuple[float, ...]],
-                       dict[str, tuple[Evidence, ...]], list[str]]:
-    """Each group's posterior and the evidence it was built from. A
-    group whose evidence rules out every answer is left at the uniform
-    prior, its evidence dropped and named in a note."""
-    posts: dict[str, tuple[float, ...]] = {}
-    used: dict[str, tuple[Evidence, ...]] = {}
-    notes: list[str] = []
-    for g in posed.groups:
-        mine = tuple(e for e in evidence if e.group_id == g.id)
-        try:
-            posts[g.id] = posterior(g, mine, rules)
-            used[g.id] = mine
-        except ContradictoryEvidence:
-            posts[g.id] = posterior(g, (), rules)
-            used[g.id] = ()
-            notes.append(f"evidence on {g.id} rules out every answer, "
-                         f"left open: " + "; ".join(e.source for e in mine))
-    return posts, used, notes
+def reaches_regions(item: Evidence) -> bool:
+    """Whether an item reaches the regions of a group posed once per
+    region: one located in a returning region reaches that region; one
+    over the whole domain reaches every region when it shows the answer
+    lies in a set (a proof, a guard, a declaration, a policy run), since
+    what holds on the domain holds on each part of it. A refutation over
+    the whole domain (a witness, or a proof that the property fails) and
+    draws or points not located reach none: they say nothing about any
+    one region."""
+    if item.region is not None:
+        return item.region != REMAINDER
+    if item.kind in (WITNESS, DRAWS, POINTS):
+        return False
+    return "(falsified" not in item.source
+
+
+@dataclass(frozen=True)
+class _Settled:
+    figure: Figure
+    posteriors: tuple[tuple[float, tuple[float, ...]], ...]
+    used: tuple[Evidence, ...]
+
+
+def _settle_group(g: Group, mine: Sequence[Evidence],
+                  regions: Sequence[Region], rules: Rules,
+                  notes: list[str]) -> _Settled:
+    """A group's figure and its posteriors, each with the weight it
+    enters with: one posterior at weight 1 for a group posed once, one
+    per region for a group posed per region. Evidence that rules out
+    every answer is dropped and named in a note."""
+    try:
+        if not regions:
+            post = posterior(g, mine, rules)
+            return _Settled(group_figure(g, mine, rules), ((1.0, post),),
+                            tuple(mine))
+        posts = tuple((r.weight, posterior(
+            g, evidence_in_region(mine, r.id), rules, per_region=True))
+            for r in regions)
+        return _Settled(regional_figure(g, regions, mine, rules), posts,
+                        tuple(mine))
+    except ContradictoryEvidence:
+        notes.append(f"evidence on {g.id} rules out every answer, left "
+                     f"open: " + "; ".join(e.source for e in mine))
+        return _settle_group(g, (), regions, rules, [])
+
+
+def _is_regional(posed: Posed, g: Group) -> bool:
+    return all(posed.question(q).scope == "region" for q in g.question_ids)
 
 
 def score_posed(posed: Posed, reading: Reading | Iterable[Evidence],
-                rules: Rules = Rules()) -> FunctionScore:
+                rules: Rules = Rules(),
+                regions: Sequence[Region] = ()) -> FunctionScore:
     """The score of a posed function under the evidence given, without
     running anything.
 
     `reading` is a `Reading` (evidence, finite sets and notes) or the
-    evidence alone.
+    evidence alone. `regions`, with the remainder and weights summing to
+    1, are the regions the per-region questions are posed over; a group
+    whose questions are all per-region then takes the evidence that
+    reaches the regions (`reaches_regions`) and its figure is the sum
+    over regions of w_r times its figure there. With no regions every
+    group is posed once.
     """
     if not isinstance(reading, Reading):
         reading = Reading(tuple(reading))
-    posts, used, notes = _settle(posed, reading.evidence, rules)
-    figures = {g.id: group_figure(g, used[g.id], rules)
-               for g in posed.groups}
+    notes: list[str] = []
+    settled: dict[str, _Settled] = {}
+    regional: dict[str, bool] = {}
+    for g in posed.groups:
+        mine = [e for e in reading.evidence if e.group_id == g.id]
+        regional[g.id] = bool(regions) and _is_regional(posed, g)
+        if regional[g.id]:
+            for e in mine:
+                if not reaches_regions(e):
+                    notes.append(f"evidence on {g.id} not located in a "
+                                 f"region, left out of it: {e.source}")
+            mine = [e for e in mine if reaches_regions(e)]
+        settled[g.id] = _settle_group(g, mine, regions if regional[g.id]
+                                      else (), rules, notes)
+    figures = {gid: st.figure for gid, st in settled.items()}
+    posts = {gid: st.posteriors[0][1] for gid, st in settled.items()}
     whole = rollup(posed, {p: posts[p] for p in _parents(posed)}, figures)
     weights = group_weights(posed, posts)
     aspect_of = {q.id: q.aspect for q in posed.questions}
@@ -229,8 +287,12 @@ def score_posed(posed: Posed, reading: Reading | Iterable[Evidence],
     by_aspect: dict[str, Figure] = {}
     for g in posed.groups:
         w = weights[g.id]
-        shares = shapley_shares(g, {q: aspect_of[q] for q in g.question_ids},
-                                posts[g.id])
+        st = settled[g.id]
+        mine_aspects = {q: aspect_of[q] for q in g.question_ids}
+        shares: dict[str, Figure] = {}
+        for rw, post in st.posteriors:
+            for a, f in shapley_shares(g, mine_aspects, post).items():
+                shares[a] = shares.get(a, ZERO) + f.scaled(rw)
         scaled = tuple((a, f.scaled(w)) for a, f in shares.items())
         for a, f in scaled:
             by_aspect[a] = by_aspect.get(a, ZERO) + f
@@ -241,8 +303,8 @@ def score_posed(posed: Posed, reading: Reading | Iterable[Evidence],
             id=g.id, question_ids=g.question_ids,
             aspects=tuple(dict.fromkeys(aspect_of[q]
                                         for q in g.question_ids)),
-            weight=w, figure=figures[g.id], shares=scaled,
-            evidence=used[g.id], group=g))
+            weight=w, figure=st.figure, shares=scaled,
+            evidence=st.used, group=g, regional=regional[g.id]))
 
     summed = total(g.weighted for g in groups)
     if abs(summed.posed - whole.posed) > TOLERANCE \
@@ -255,17 +317,63 @@ def score_posed(posed: Posed, reading: Reading | Iterable[Evidence],
         groups=tuple(groups),
         aspects=tuple((a, by_aspect[a]) for a in order),
         finite_sets=reading.finite_sets,
-        notes=tuple(posed.notes) + tuple(reading.notes) + tuple(notes))
+        notes=tuple(posed.notes) + tuple(reading.notes) + tuple(notes),
+        regions=tuple(regions))
+
+
+def regions_for(fn: Callable[..., object], rules: Rules = Rules(),
+                check_seconds: int = CHECK_SECONDS
+                ) -> tuple[tuple[Region, ...], str]:
+    """The regions Mapping's per-region questions are posed over, with
+    the remainder, and a note saying why. Empty, so that Mapping is
+    posed for the whole function, when the engine's partition has no
+    measure on some parameter (text, collections), when it is all
+    remainder, or when it has fewer than two returning regions of
+    positive weight, or when the partition does not finish within
+    `check_seconds`. Refused input and the None case carry no weight."""
+    from mathema._clarity_bits._regions import partition
+    try:
+        part = _with_timeout(lambda: partition(fn, rules=rules),
+                             check_seconds)
+    except TimeoutError:
+        return (), (f"Mapping posed for the whole function: the regions "
+                    f"did not finish within {check_seconds} s")
+    except Exception as exc:
+        return (), (f"Mapping posed for the whole function: the regions "
+                    f"were not read ({type(exc).__name__})")
+    if part.unmeasured:
+        return (), ("Mapping posed for the whole function: no measure on "
+                    + ", ".join(part.unmeasured))
+    returning = [r for r in part.regions
+                 if r.id != REMAINDER and r.weight > 0.0]
+    rest = [r for r in part.regions if r.id == REMAINDER]
+    if not returning:
+        cause = rest[0].cause if rest else "no region"
+        return (), (f"Mapping posed for the whole function: all remainder "
+                    f"({cause})")
+    if len(returning) == 1:
+        return (), ("Mapping posed for the whole function: one returning "
+                    "region")
+    left = rest[0].weight if rest else 0.0
+    return tuple(part.regions), (
+        f"Mapping posed over {len(returning)} regions and the remainder "
+        f"(remainder weight {left:.4f})")
 
 
 def score_function(fn: Callable[..., object], rules: Rules = Rules(), *,
-                   implications: Sequence[Implication] = ()
-                   ) -> FunctionScore:
-    """The score of `fn`: its questions posed as one region under the
-    implication table given (empty by default), its evidence read from
-    the engine and its annotations."""
-    posed = pose(fn, implications)
-    return score_posed(posed, engine_reading(fn, posed, rules), rules)
+                   implications: Sequence[Implication] = (),
+                   check_seconds: int = CHECK_SECONDS) -> FunctionScore:
+    """The score of `fn` under the implication table given (empty by
+    default), its evidence read from the engine and its annotations.
+    Mapping's per-region questions are posed over the regions
+    `regions_for` gives, or once for the whole function when it gives
+    none. The engine's check and partition each run under a wall-clock
+    cap of `check_seconds`."""
+    regions, why = regions_for(fn, rules, check_seconds)
+    posed = pose(fn, implications, single_region=not regions)
+    reading = engine_reading(fn, posed, rules, regions, check_seconds)
+    reading = reading + Reading(notes=(why,))
+    return score_posed(posed, reading, rules, regions)
 
 
 def pool(scores: Iterable[FunctionScore]) -> Pooled:
@@ -325,11 +433,15 @@ def profile(score: FunctionScore | Pooled) -> dict[str, object]:
             "aspects": list(g.aspects),
             "weight": g.weight,
             "figure": _figure(g.figure),
+            "regional": g.regional,
             "settled_by": list(g.settled_by),
             "shares": {a: _figure(f) for a, f in g.shares},
             "evidence": [_evidence(e) for e in g.evidence],
         } for g in score.groups],
         "finite_sets": {p: list(v) for p, v in score.finite_sets},
+        "regions": [{"id": r.id, "weight": r.weight,
+                     "weight_error": r.weight_error, "cause": r.cause}
+                    for r in score.regions],
         "notes": list(score.notes),
     }
 
@@ -413,7 +525,9 @@ def unmoved(score: FunctionScore, held: Iterable[object],
             if g.group is None:
                 continue
             rest = [e for e in g.evidence if not _mine(e, name)]
-            before = group_figure(g.group, rest, rules).open
+            before = (regional_figure(g.group, score.regions, rest, rules)
+                      if g.regional else group_figure(g.group, rest, rules)
+                      ).open
             moved = before - g.figure.open
             if moved < TOLERANCE:
                 reason = "already settled"

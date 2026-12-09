@@ -37,19 +37,28 @@ The effects examining the source states for the function
 (`mathema.effects` on the check's record: the sites a call with its
 defaults reaches, and which of them write) are located witnesses on the
 opening Effects question: a write site leaves "writes" alone, a site
-that only reads rules out "nothing outside". A record stating no site,
-with `is_state_safe` and `is_deterministic` both proven, is a proof of
-"nothing outside" (nothing written, nothing read that can differ
-between calls); a record stating no site gives nothing otherwise. The
+that only reads rules out "nothing outside". The line "no side effects"
+(no site at all), with `is_state_safe` and `is_deterministic` both
+proven, is a proof of "nothing outside" (nothing written, nothing read
+that can differ between calls). The line "no side effects with default
+values" lists no site because its sites are reached only away from the
+defaults; it gives nothing. The
 record names no effect family, so the family questions get nothing.
 
 Annotations are declarations: a parameter's annotation names the
 likeness of the parameter (mathema's grouping of values), the return
 annotation the likeness of the result. A
-`Literal` or `Enum` annotation also fixes a finite set of values for its
+`Literal`, `Enum` or `bool` annotation also fixes a finite set of values for its
 parameter, recorded in `Reading.finite_sets`. A row
 `excluded_outside_domain` the engine proves is a guard: the function
-refuses some input of its declared likeness.
+refuses some input of its declared likeness. A row
+`excluded_outside_likeness[p]` the engine proves is a guard on the
+likeness of p: p is of the likeness its annotation declares.
+
+Where the function is posed over regions, a falsified row whose record
+carries the point it failed at (`meta["mathema.witness_point"]`) is
+located in the returning region that point falls in; any other
+evidence is over the whole domain.
 
 `engine_reading` and `evidence_for` are the only functions here that
 run the engine; `read_rows` and `read_annotations` read records and
@@ -65,14 +74,15 @@ import typing
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
+from mathema._timeout import BADGES_STEP_TIMEOUT_SECONDS, _with_timeout
 from mathema._clarity_bits._measure import (
     declaration_likelihood, draws_indicator, policy_run_likelihood,
     proof_likelihood, witness_likelihood,
 )
 from mathema._clarity_bits._questions import LIKENESSES, POLICIES, Posed
 from mathema._clarity_bits._types import (
-    DECLARATION, DRAWS, GUARD, POLICY_RUN, PROOF, WITNESS, Evidence,
-    Group, Rules,
+    DECLARATION, DRAWS, GUARD, POLICY_RUN, PROOF, REMAINDER, WITNESS,
+    Evidence, Group, Region, Rules,
 )
 
 # How a row finds its question.
@@ -233,13 +243,15 @@ def _answers_where(group: Group, question_id: str,
 
 def on_question(posed: Posed, question_id: str, kind: str,
                 answers: Sequence[str], source: str, n: int = 0,
-                property_id: str = "") -> tuple[Evidence, ...]:
+                property_id: str = "",
+                region: str | None = None) -> tuple[Evidence, ...]:
     """One item of evidence per group holding the question, its
     likelihood built from a set of the question's own answers.
 
     For a proof, a guard or a policy run `answers` is the set the
     answer lies in; for a witness the set it contradicts; for draws the
-    set under which the drawn property holds.
+    set under which the drawn property holds. `region` locates the
+    items in one region; None is the whole domain.
     """
     out = []
     for g in groups_holding(posed, question_id):
@@ -254,8 +266,8 @@ def on_question(posed: Posed, question_id: str, kind: str,
             lik = draws_indicator(g, inside)
         else:
             raise ValueError(f"no set reading for evidence kind {kind!r}")
-        out.append(Evidence(g.id, kind, lik, n=n, source=source,
-                            property_id=property_id))
+        out.append(Evidence(g.id, kind, lik, n=n, region=region,
+                            source=source, property_id=property_id))
     return tuple(out)
 
 
@@ -385,9 +397,51 @@ def _row_source(row: object, where: Location, said: str) -> str:
             f"{where.text()}")
 
 
+LIKENESS_GUARD = "excluded_outside_likeness"
+"""The engine row stating that a parameter refuses every value outside
+the likeness its annotation declares."""
+
+
+def _likeness_guard(posed: Posed, row: object,
+                    likenesses: Mapping[str, str], where: Location,
+                    notes: list[str]) -> tuple[Evidence, ...]:
+    name = str(getattr(row, "name", ""))
+    p = _bracket(name) or ""
+    qid = f"domain.likeness[{p}]"
+    if _verdict(row) != "proven" or qid not in dict(posed.stem_of):
+        return ()
+    declared = likenesses.get(p)
+    if declared is None:
+        notes.append(f"row {name} (proven) guards no declared likeness")
+        return ()
+    return on_question(posed, qid, GUARD, (declared,),
+                       _row_source(row, where, "proven, likeness guard"))
+
+
+def _located(row: object, regions: Sequence[Region]) -> str | None:
+    """The id of the returning region the point a falsified row failed
+    at falls in; None when the row carries no point, the point is not
+    read, or it falls in the remainder or in refused input."""
+    if not regions:
+        return None
+    point = (getattr(row, "meta", None) or {}).get("mathema.witness_point")
+    if not isinstance(point, Mapping):
+        return None
+    from mathema._clarity_bits._regions import locate
+    try:
+        at = locate(regions, {k: float(v) for k, v in point.items()})
+    except (TypeError, ValueError):
+        return None
+    if isinstance(at, Region) and at.id != REMAINDER:
+        return at.id
+    return None
+
+
 def read_rows(posed: Posed, rows: Iterable[object],
               where: Location = Location(),
-              rules: Rules = Rules()) -> Reading:
+              rules: Rules = Rules(),
+              likenesses: Mapping[str, str] | None = None,
+              regions: Sequence[Region] = ()) -> Reading:
     """The evidence a function's engine rows give about its posed
     questions.
 
@@ -399,6 +453,10 @@ def read_rows(posed: Posed, rows: Iterable[object],
     read as points because its record does not separate generated
     draws from forced points, and every row that answers no posed
     question.
+
+    `likenesses` gives the likeness each parameter's annotation declares,
+    which a proven likeness guard settles. `regions` are the regions the
+    function is posed over, where a falsified row's point is located.
     """
     rows = list(rows)
     evidence: list[Evidence] = []
@@ -406,6 +464,10 @@ def read_rows(posed: Posed, rows: Iterable[object],
     for row in _strongest(rows):
         name = str(getattr(row, "name", ""))
         verdict = _verdict(row)
+        if _base(name) == LIKENESS_GUARD:
+            evidence += _likeness_guard(posed, row, likenesses or {}, where,
+                                        notes)
+            continue
         answer = ROW_ANSWERS.get(_base(name))
         if answer is None:
             continue
@@ -425,13 +487,18 @@ def read_rows(posed: Posed, rows: Iterable[object],
             cx = getattr(row, "counterexample", None)
             kind = WITNESS if cx else PROOF
             said = "falsified, witness" if cx else "falsified, no witness"
+            at = _located(row, regions)
+            if at is not None:
+                said += f", located in {at}"
             if kind == WITNESS:
                 evidence += on_question(posed, qid, WITNESS, answer.holds,
-                                        _row_source(row, where, said))
+                                        _row_source(row, where, said),
+                                        region=at)
             else:
                 rest = tuple(a for a in q.answers if a not in answer.holds)
                 evidence += on_question(posed, qid, PROOF, rest,
-                                        _row_source(row, where, said))
+                                        _row_source(row, where, said),
+                                        region=at)
         elif verdict == "holds":
             if _exhaustive(row, answer, posed):
                 evidence += on_question(
@@ -497,6 +564,12 @@ def _policy_runs(posed: Posed, rows: Sequence[object],
 
 OPENING = "effects.opening"
 
+NO_SIDE_EFFECTS = "no side effects"
+"""The record's effects line when examining finds no effect site at all.
+Its other quiet line, "no side effects with default values", is written
+when there are sites that a call with every defaulted parameter at its
+default does not reach; its empty `sites` does not mean no effects."""
+
 
 def read_effects(posed: Posed, said: Mapping[str, object] | None,
                  where: Location = Location(),
@@ -508,8 +581,9 @@ def read_effects(posed: Posed, said: Mapping[str, object] | None,
 
     "Nothing outside" means the function writes nothing and reads
     nothing that can differ between calls (a constant read counts as
-    nothing outside). A statement with no site, with `is_state_safe`
-    and `is_deterministic` both proven, is a proof of it.
+    nothing outside). The line "no side effects" (no site at all), with
+    `is_state_safe` and `is_deterministic` both proven, is a proof of
+    it; "no side effects with default values" proves nothing.
     """
     if not said or OPENING not in dict(posed.stem_of):
         return Reading()
@@ -518,7 +592,7 @@ def read_effects(posed: Posed, said: Mapping[str, object] | None,
     evidence: list[Evidence] = []
     proven = {str(getattr(r, "name", "")) for r in rows
               if _verdict(r) == "proven"}
-    if not sites and not writes \
+    if said.get("line") == NO_SIDE_EFFECTS and not sites and not writes \
             and {"is_state_safe", "is_deterministic"} <= proven:
         evidence += on_question(
             posed, OPENING, PROOF, ("nothing outside",),
@@ -550,9 +624,18 @@ def _strip_optional(tp: object) -> object:
     return tp
 
 
+def _admits_none(tp: object) -> bool:
+    return typing.get_origin(tp) in (typing.Union, types.UnionType) \
+        and type(None) in typing.get_args(tp)
+
+
 def finite_values(tp: object) -> tuple[str, ...] | None:
-    """The values a `Literal` or `Enum` annotation fixes, as text in
-    their written order; None for any other annotation."""
+    """The values a `Literal`, `Enum` or `bool` annotation fixes, as
+    text in their written order; None for any other annotation. A flag
+    (`bool`) has True and False, and None where the annotation admits
+    it."""
+    if _strip_optional(tp) is bool:
+        return ("True", "False") + (("None",) if _admits_none(tp) else ())
     tp = _strip_optional(tp)
     if typing.get_origin(tp) is typing.Literal:
         return tuple(repr(v) for v in typing.get_args(tp))
@@ -568,10 +651,10 @@ def likeness_of_annotation(tp: object) -> str | None:
     Numbers are int, float, complex and the numbers ABCs; text is str
     and bytes; sequences are list, tuple, set and frozenset, typed or
     bare, and the collection ABCs that are not mappings; mappings are
-    dict and the mapping ABCs. A Literal takes the likeness of its
-    values when they share one, and an Optional the likeness of what it
-    wraps.
-    bool, None, an Enum and everything else are "other".
+    dict and the mapping ABCs. bool is a flag. A Literal takes the
+    likeness of its values when they share one, and an Optional the
+    likeness of what it wraps. None, an Enum and everything else are
+    "other".
     """
     import collections.abc as cabc
     import numbers
@@ -586,7 +669,9 @@ def likeness_of_annotation(tp: object) -> str | None:
                  for v in typing.get_args(tp)}
         return found.pop() if len(found) == 1 else "other"
     base = origin if origin is not None else tp
-    if base is bool or base is None or base is type(None):
+    if base is bool:
+        return "flag"
+    if base is None or base is type(None):
         return "other"
     if not isinstance(base, type):
         return "other"
@@ -618,8 +703,8 @@ def _hints(fn: Callable[..., object]) -> dict[str, object]:
 def read_annotations(fn: Callable[..., object], posed: Posed,
                      rules: Rules = Rules()) -> Reading:
     """The declarations a function's annotations make about the likeness
-    of each parameter and of the result, and the finite sets its `Literal`
-    and `Enum` annotations fix. `fn` is never called."""
+    of each parameter and of the result, and the finite sets its `Literal`,
+    `Enum` and `bool` annotations fix. `fn` is never called."""
     where = location_of(fn)
     hints = _hints(fn)
     evidence: list[Evidence] = []
@@ -655,25 +740,50 @@ def read_annotations(fn: Callable[..., object], posed: Posed,
 # The engine
 
 
+def declared_likenesses(fn: Callable[..., object]) -> dict[str, str]:
+    """The likeness each annotated parameter of `fn` declares."""
+    out = {}
+    for p, tp in _hints(fn).items():
+        likeness = likeness_of_annotation(tp)
+        if p != "return" and likeness is not None:
+            out[p] = likeness
+    return out
+
+
+CHECK_SECONDS = BADGES_STEP_TIMEOUT_SECONDS
+"""The wall-clock cap on one function's engine check, the cap on each
+per-function step of a badges run (MATHEMA_BADGES_STEP_TIMEOUT)."""
+
+
 def engine_reading(fn: Callable[..., object], posed: Posed,
-                   rules: Rules = Rules()) -> Reading:
+                   rules: Rules = Rules(),
+                   regions: Sequence[Region] = (),
+                   check_seconds: int = CHECK_SECONDS) -> Reading:
     """The evidence the engine and the annotations give about the
     posed questions of `fn`: the annotations read, and `mathema.check`
     run once with its default claims, its rows and its statement of
-    the function's effects read. When the check raises, the
-    annotations alone are read and a note says so."""
+    the function's effects read, a falsified row's point located in
+    `regions`. The check runs under a wall-clock cap of `check_seconds`
+    (a probe calls the function, and a call need not return). When the
+    check raises or does not finish, the annotations alone are read
+    and a note says so."""
     import mathema
     reading = read_annotations(fn, posed, rules)
     try:
-        record = mathema.check(fn)
+        record = _with_timeout(lambda: mathema.check(fn), check_seconds)
         rows = list(record.probes)
+    except TimeoutError:
+        return reading + Reading(notes=(
+            f"engine check did not finish within {check_seconds} s: no "
+            f"engine evidence",))
     except Exception as exc:
         return reading + Reading(notes=(
             f"engine check raised {type(exc).__name__}: no engine "
             f"evidence",))
     where = location_of(fn)
     said = (getattr(record, "meta", None) or {}).get("mathema.effects")
-    return (reading + read_rows(posed, rows, where, rules)
+    return (reading + read_rows(posed, rows, where, rules,
+                                declared_likenesses(fn), regions)
             + read_effects(posed, said, where, rows))
 
 

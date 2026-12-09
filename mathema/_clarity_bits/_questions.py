@@ -199,6 +199,7 @@ LIKENESS_QUESTIONS: Mapping[str, tuple[str, ...]] = {
     "number": ("domain.missing", "character.direction",
                "character.curvature", "character.mirrored",
                "execution.representable"),
+    "flag": (),
     "text": ("domain.empty",),
     "sequence": ("domain.missing", "domain.empty",
                  "character.list_order", "character.shift"),
@@ -210,6 +211,7 @@ parameter."""
 
 SOLO_LIKENESS_QUESTIONS: Mapping[str, tuple[str, ...]] = {
     "number": ("character.applied_twice",),
+    "flag": (),
     "text": ("character.applied_twice",),
     "sequence": ("character.applied_twice",),
     "mapping": ("character.applied_twice",),
@@ -231,6 +233,7 @@ likeness."""
 
 RESULT_LIKENESS_QUESTIONS: Mapping[str, tuple[str, ...]] = {
     "number": ("mapping.bounded_below", "mapping.bounded_above"),
+    "flag": (),
     "text": (),
     "sequence": (),
     "mapping": (),
