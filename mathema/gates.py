@@ -2778,7 +2778,11 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
         # states one and the failing point lies outside it
         from .compendium import computation_diagnosis
         covered = computation_diagnosis(fn, facts, sweep.fragile_point)
-        exact = _exact_claim_at(cj, fn, facts, sweep.fragile_point, assum)
+        from .conjecture import _inside_as_written
+        # a point outside the domain as written (a double past a written
+        # end) is the computation's, never the mathematics'
+        exact = (_exact_claim_at(cj, fn, facts, sweep.fragile_point, assum)
+                 if _inside_as_written(cj, sweep.fragile_point) else None)
         if exact is False:
             # the claim is false at the executed point in exact
             # arithmetic too: the proof, not the computation, failed

@@ -53,5 +53,9 @@ def test_a_long_literal_in_the_domain_is_not_read_by_the_proof():
         p = _derive(law)
         assert p.verdict != "proven", law
         assert "derive could not decide it (sympy could not settle the sign of" in p.note, law
-    p = _derive("for x in [0, 0.99999999999999999999], f(x) < 1")
-    assert p.verdict == "proven", p.note
+    import mathema
+    rows = {r.name: r for r in mathema.check(
+        ident, claims=["for x in [0, 0.99999999999999999999], f(x) < 1"]).probes}
+    assert rows["f_x_lt_1"].verdict == "proven", rows["f_x_lt_1"].note
+    assert rows["f_x_lt_1[float]"].verdict == "falsified"
+    assert rows["f_x_lt_1[float]"].counterexample.startswith("x = 1")
