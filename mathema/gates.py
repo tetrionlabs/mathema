@@ -2134,6 +2134,30 @@ def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
         falsified, proof, cj, fn, facts, cj_domain, bound_funcs, assum)
 
 
+def _failing_at_the_written_end(cj, fn, facts, assum, points: list):
+    """Intent:
+        The first of `points`, each a double past a written end of the
+        claim's domain, whose decimal reading (`repr`, the number the
+        mathematics reads it as) lies inside the domain as written and
+        where the claim is false read exactly (`_exact_claim_at`): the
+        claim fails at the end as written. None when none is.
+    """
+    from fractions import Fraction
+
+    from ._exact_witness import Undecided, in_bound
+    for point in points:
+        try:
+            inside = all(
+                not isinstance(v, float) or v != v or abs(v) == float("inf")
+                or in_bound(Fraction(repr(v)), (cj.domain or {}).get(name))
+                for name, v in point.items() if name in (cj.domain or {}))
+        except (Undecided, Exception):
+            inside = False
+        if inside and _exact_claim_at(cj, fn, facts, point, assum) is False:
+            return point
+    return None
+
+
 def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
                               bound_funcs, assum=()):
     """Intent:
@@ -2175,13 +2199,27 @@ def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
                  if facts.param_kinds.get(n) in SEQUENCE_KINDS]
     from .conjecture import _inside_as_written
 
+    past_the_end: list = []
+
     def admits(point) -> bool:
-        # a witness of the mathematics lies inside the ends as written
-        return deps["admits"](point) and _inside_as_written(cj, point)
+        # a witness of the mathematics lies inside the ends as written;
+        # a double past a written end is judged at that end below
+        if not deps["admits"](point):
+            return False
+        if _inside_as_written(cj, point):
+            return True
+        if len(past_the_end) < 16 and point not in past_the_end:
+            past_the_end.append(dict(point))
+        return False
     result = C.corroborate_disproof(deps["evaluate"], deps["names"],
                                     sample=deps["sample"], admits=admits,
                                     witness=_sequence_witness(proof.witness,
                                                               seq_names))
+    if result.point is None:
+        at_end = _failing_at_the_written_end(cj, fn, facts, assum,
+                                             past_the_end)
+        if at_end is not None:
+            result.point = at_end
     if result.point is not None:
         falsified.meta = {**(falsified.meta or {}),
                           "mathema.corroboration": "reproduced"}
