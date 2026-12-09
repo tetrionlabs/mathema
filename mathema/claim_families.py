@@ -861,6 +861,88 @@ def _executed_family_witness(fn, facts, target: str, value, domain: dict,
     return None, executed
 
 
+def _text_witness_value(cx: str, target: str):
+    """Intent:
+        The value a family's text witness gives `target`: the literal
+        after a leading `<target> = ` (`s = 'é' (LATIN SMALL LETTER E
+        WITH ACUTE, Ll) raised ...`), the longest prefix of what follows
+        that reads as a Python literal and ends at a space, comma, colon
+        or the end of the text. `(False, None)` when the text does not
+        start so; `(True, value)` otherwise.
+    """
+    import ast
+    import re
+    m = re.match(rf"\s*{re.escape(target)}\s*=\s*", cx or "")
+    if m is None:
+        return False, None
+    rest = cx[m.end():]
+    found = (False, None)
+    for end in range(1, min(len(rest), 4096) + 1):
+        if end < len(rest) and rest[end] not in " ,:;":
+            continue
+        chunk = rest[:end].strip()
+        if chunk in ("nan", "inf", "-inf"):
+            found = (True, float(chunk))
+            continue
+        try:
+            found = (True, ast.literal_eval(chunk))
+        except Exception:
+            continue
+    return found
+
+
+def _named_exceptions(cx: str) -> frozenset:
+    """The exception names a witness says the call raised (`raised E`,
+    `raises E`)."""
+    import re
+    return frozenset(re.findall(r"\brais(?:ed|es)\s+([A-Za-z_][\w.]*)", cx or ""))
+
+
+def _ran_text_witness(fn, facts, target: str, cx: str, domain: "dict | None",
+                      outside_domain: bool = False) -> "dict | None":
+    """Intent:
+        Run a family's text witness through the call: the value the
+        text gives the claim's parameter `target` (or, where `target`
+        is no parameter, the parameter the text names first) (`_text_witness_value`) is
+        passed to `fn`, every other parameter drawn inside the domain
+        (`_executed_family_witness`), and the run reproduces the witness
+        when the call raises an exception the text names
+        (`_named_exceptions`). The value must lie inside the claim's
+        bound for `target` unless the family tries values outside it
+        (`outside_domain`). The record meta of the executed run when it
+        reproduces, else None.
+    """
+    import re
+    named = _named_exceptions(cx)
+    if target not in (facts.params or ()):
+        # a claim whose argument is no parameter: the parameter the text
+        # names first
+        lead = re.match(r"\s*([A-Za-z_]\w*)\s*=", cx or "")
+        target = lead.group(1) if lead else ""
+    if not named or target not in (facts.params or ()):
+        return None
+    read, value = _text_witness_value(cx, target)
+    if not read:
+        return None
+    bound = (domain or {}).get(target)
+    if bound is not None and not outside_domain:
+        from .domain import domain_contains
+        try:
+            if not domain_contains(value, bound):
+                return None
+        except Exception:
+            return None
+    what, _calls = _executed_family_witness(fn, facts, target, value,
+                                            domain or {})
+    if what is None or not what.startswith("raised "):
+        return None
+    raised = what[len("raised "):]
+    if raised not in named and raised.rsplit(".", 1)[-1] not in named:
+        return None
+    return {"mathema.witness_executed": True,
+            "mathema.corroboration": "reproduced"}
+
+
 def _uncorroborated_family_disproof(sketch: str, why: str,
                                     reason: "str | None" = None):
     """Intent:
@@ -3686,12 +3768,15 @@ def _guarded_safety_derive(derive, outside_domain: bool = False,
         return _families._contract(
             derive, lambda p: _safety_proof(
                 p, complete, by_core=_families._is_core(derive),
-                examined=examined), proof)
+                examined=examined,
+                rerun=lambda cx: _ran_text_witness(
+                    fn, facts, lhs_src.strip(), cx, domain,
+                    outside_domain)), proof)
     return run
 
 
 def _safety_proof(proof, complete: bool, by_core: bool = True,
-                  examined: bool = False):
+                  examined: bool = False, rerun=None):
     """Intent:
         A safety member's derive answer held to the family verdict
         contract: None, or a `ProofResult` with a status of the closed
@@ -3706,7 +3791,9 @@ def _safety_proof(proof, complete: bool, by_core: bool = True,
         from mathema's own route stands: the check runs it
         (`gates._certified_exact_run`). So does the disproof of a member
         decided by examining the source (`examined`), whose witness is
-        a site in the source rather than a point.
+        a site in the source rather than a point. A witness given as
+        text that `rerun(counterexample)` runs through the call and
+        reproduces stands, with the meta of that run.
 
     Raises:
         TypeError: the answer is neither None nor a `ProofResult`.
@@ -3741,6 +3828,13 @@ def _safety_proof(proof, complete: bool, by_core: bool = True,
         meta = proof.meta or {}
         certified = by_core and bool(meta.get("mathema.witness_certified"))
         if not certified and not witness_was_run(meta, by_core):
+            ran = rerun(proof.counterexample) if rerun is not None else None
+            if ran is not None:
+                import dataclasses
+                kept = {k: v for k, v in meta.items()
+                        if k not in ("mathema.witness_executed",
+                                     "mathema.corroboration")}
+                return dataclasses.replace(proof, meta={**kept, **ran})
             return _uncorroborated_family_disproof(
                 proof.sketch or "the family disproved the claim",
                 f"its counterexample ({proof.counterexample}) was not run",
@@ -3803,7 +3897,7 @@ def _runs_the_function(probe):
     return run
 
 
-def _guarded_safety_probe(probe):
+def _guarded_safety_probe(probe, outside_domain: bool = False):
     """Wrap a safety member's empirical half in the family verdict
     contract. Trials may falsify (with a witness), hold, decline, or
     report `unknown` (the member examined the function and could not
@@ -3820,11 +3914,14 @@ def _guarded_safety_probe(probe):
         result = _families._guarded(probe, "route", probe, fn, facts, cj, domain,
                                     rng, trials)
         return _families._contract(probe, functools.partial(
-            _safety_probe_result, by_core=_families._is_core(probe)), result)
+            _safety_probe_result, by_core=_families._is_core(probe),
+            rerun=lambda cx: _ran_text_witness(
+                fn, facts, str(getattr(cj, "lhs", "") or "").strip(), cx,
+                domain, outside_domain)), result)
     return run
 
 
-def _safety_probe_result(result, by_core: bool = True):
+def _safety_probe_result(result, by_core: bool = True, rerun=None):
     """Intent:
         A safety member's probe answer held to the family verdict
         contract (`_guarded_safety_probe`): None, or the result with a
@@ -3836,7 +3933,10 @@ def _safety_probe_result(result, by_core: bool = True):
         none is (`_unwitnessed_family_disproof`); one whose witness
         mathema did not execute (`corroboration.witness_was_run`; the
         probe is mathema's own when `by_core`) is the same `unknown`,
-        its reason `corroboration.WITNESS_NOT_RUN`.
+        its reason `corroboration.WITNESS_NOT_RUN`, unless
+        `rerun(counterexample)` runs the text witness through the call
+        and reproduces it, when the falsification stands with the meta
+        of that run.
 
     Raises:
         ValueError: the answer breaks the contract, a falsification with
@@ -3866,6 +3966,12 @@ def _safety_probe_result(result, by_core: bool = True):
     if verdict == "falsified" and _families._IN_CHECK.get():
         from .corroboration import unrun_witness_meta, witness_was_run
         if not witness_was_run(meta, by_core):
+            ran = rerun(cx) if rerun is not None else None
+            if ran is not None:
+                kept = {k: v for k, v in (meta or {}).items()
+                        if k not in ("mathema.witness_executed",
+                                     "mathema.corroboration")}
+                return (verdict, checked, cx, established, {**kept, **ran})
             said = (f"the family's counterexample ({cx}) was not run, and a "  # :draft
                     f"falsification needs a run of the code that shows it")
             return ("unknown", checked, said, None, unrun_witness_meta(meta))
@@ -3906,7 +4012,8 @@ class SafetyFamily(_NamedClaimFamily):
             derive, outside_domain=base_name in _OUTSIDE_DOMAIN_FAMILIES,
             examined=examined_only and _families._is_core(derive))}
         if probe is not None:
-            family_routes["probe:algorithmic"] = _guarded_safety_probe(probe)
+            family_routes["probe:algorithmic"] = _guarded_safety_probe(
+                probe, outside_domain=base_name in _OUTSIDE_DOMAIN_FAMILIES)
         super().__init__(base_name, family_routes)
         self._suggest_targets = suggest_targets
         # the subroute a positive/negative empirical verdict is stamped

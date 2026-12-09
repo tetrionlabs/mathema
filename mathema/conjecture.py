@@ -6805,7 +6805,7 @@ _FAMILY_PROBE_VERDICTS = frozenset({"proven", "falsified", "holds", "unknown",
 
 
 def _family_probe_result(result, closed: bool = True,
-                         by_core: bool = True) -> tuple:
+                         by_core: bool = True, rerun=None) -> tuple:
     """Intent:
         A family probe's result as `(verdict, checked, cx, established,
         meta)` (`claim_families.split_probe_result`), its meta a copy,
@@ -6816,7 +6816,10 @@ def _family_probe_result(result, closed: bool = True,
         reason `corroboration.NO_WITNESS`; one whose witness mathema did
         not execute (`corroboration.witness_was_run`; the probe is
         mathema's own when `by_core`) is the same `unknown`, its reason
-        `corroboration.WITNESS_NOT_RUN`.
+        `corroboration.WITNESS_NOT_RUN`, unless `rerun(counterexample)`
+        runs the text witness through the call and reproduces it
+        (`claim_families._ran_text_witness`), when the falsification
+        stands with the meta of that run.
 
     Raises:
         ValueError: the result has the wrong number of elements, or,
@@ -6839,10 +6842,25 @@ def _family_probe_result(result, closed: bool = True,
     if verdict == "falsified" and families._IN_CHECK.get():
         from .corroboration import unrun_witness_meta, witness_was_run
         if not witness_was_run(copied, by_core):
+            ran = rerun(cx) if rerun is not None else None
+            if ran is not None:
+                kept = {k: v for k, v in copied.items()
+                        if k not in ("mathema.witness_executed",
+                                     "mathema.corroboration")}
+                return verdict, checked, cx, established, {**kept, **ran}
             said = (f"the family's counterexample ({cx}) was not run, and a "  # :draft
                     f"falsification needs a run of the code that shows it")
             return ("unknown", checked, said, None, unrun_witness_meta(copied))
     return verdict, checked, cx, established, copied
+
+
+def _ran_family_text_witness(fn, facts, target: str, cx: str,
+                             domain: dict) -> "dict | None":
+    """The meta of a run of a family's text witness through the call
+    that reproduces it (`claim_families._ran_text_witness`), else
+    None."""
+    from .claim_families import _ran_text_witness
+    return _ran_text_witness(fn, facts, target, cx, domain)
 
 
 def _copied_meta(meta: dict) -> dict:
@@ -17389,7 +17407,10 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 algo_route, functools.partial(
                     _family_probe_result,
                     closed=not families._is_core(algo_route),
-                    by_core=families._is_core(algo_route)), algo_result)
+                    by_core=families._is_core(algo_route),
+                    rerun=lambda text: _ran_family_text_witness(
+                        family_fn, facts, str(family_cj.lhs or "").strip(),
+                        text, cj_domain)), algo_result)
             if by_statement is not None:
                 note = f"{note}; {_how_the_family_checks(by_statement[1])}".lstrip("; ")
             if algo_meta.get("mathema.sampled"):
