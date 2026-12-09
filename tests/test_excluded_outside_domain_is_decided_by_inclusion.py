@@ -66,3 +66,15 @@ def test_no_enforced_family_row_holds_where_a_call_contradicts_it(case,
                     V.ground_truth(case, V._witness_points(case, [outcome])))
     assert found.status not in (V.CONTRADICTED, V.CONTRADICTED_HOLDS), \
         f"{case.name}: {found.reason}"
+
+
+@enforce_domain({"x": "R"})
+def doubles_any_real(x):
+    return x * 2.0
+
+
+def test_the_witness_outside_the_integers_is_no_integer():
+    row = _row(doubles_any_real, "for x in Z, excluded_outside_domain(x)")
+    assert row.verdict == "falsified", (row.verdict, row.note)
+    value = float((row.counterexample or "").split("=", 1)[1].split()[0])
+    assert not value.is_integer(), row.counterexample
