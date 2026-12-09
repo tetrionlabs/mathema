@@ -144,3 +144,19 @@ def test_an_infinity_in_a_product_by_the_own_name_is_never_proven():
 def test_a_literal_a_float_holds_as_an_infinity_never_holds_where_the_call_fails(arg):
     p = _row(cancels, f"for y in [0, 1], f({arg}, y) == y")
     assert p.verdict in ("falsified", "unknown"), (p.verdict, p.route, p.note)
+
+
+def overflows_at_large_x(x: float, y: float) -> float:
+    return x * x / x - x + y
+
+
+@pytest.mark.parametrize("arg", ["min(inf, 1e200)", "max(-inf, 1e200)"])
+def test_a_finite_argument_reached_through_an_infinity_is_not_falsified(arg):
+    p = _row(overflows_at_large_x, f"for y in [0, 1], f({arg}, y) == y")
+    assert p.verdict in ("proven", "holds"), (p.verdict, p.route, p.counterexample, p.note)
+
+
+def test_a_witness_names_an_argument_reached_through_an_infinity():
+    p = _row(cancels, "for y in [0, 1], f(abs(-inf), y) == y")
+    assert p.verdict == "falsified", (p.verdict, p.route, p.note)
+    assert "x = inf" in (p.counterexample or ""), p.counterexample

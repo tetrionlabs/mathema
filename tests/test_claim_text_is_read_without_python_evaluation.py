@@ -166,3 +166,37 @@ def test_the_child_environment_holds_only_what_it_needs():
     for name in KEPT:
         assert env.get(name) == "v", name
     assert env["HOME"] == env["TMPDIR"] == "/fresh"
+
+
+@pytest.mark.parametrize("text", ["9**9**9", "factorial(10**7)", "2**(10**8)",
+                                  "factorial(factorial(20))"])
+def test_a_number_given_as_text_too_large_to_build_is_not_read(text):
+    from mathema._number_text import number_text_problem
+    assert number_text_problem(text) is not None
+
+
+def test_the_child_environment_keeps_only_the_real_locale_names():
+    import sys
+
+    from mathema._contained import scrubbed_environment
+    parent = {"LC_ALL": "C", "LC_CTYPE": "C", "LC_TIME": "C", "LC_SECRET_TOKEN": "x",
+              "LC_IDENTIFICATION": "x", "lc_all": "x", "path": "x", "LANGUAGE": "en"}
+    env = scrubbed_environment(parent, "/fresh")
+    for name in ("LC_ALL", "LC_CTYPE", "LC_TIME", "LANGUAGE"):
+        assert env.get(name) == parent[name], name
+    for name in ("LC_SECRET_TOKEN", "LC_IDENTIFICATION"):
+        assert name not in env, name
+    if sys.platform != "win32":
+        assert "lc_all" not in env and "path" not in env
+
+
+def test_a_claims_file_refuses_a_policy_premise_claim_refuses(tmp_path):
+    from mathema.spec import ClaimsFileError, validate_claims_file
+    marker = str(tmp_path / "m")
+    stmt = f"assuming {_frame_payload(marker, 'count(xs) >= 0')}, missing(f, xs) drops"
+    with pytest.raises(InvalidConjecture):
+        claim(stmt)
+    with pytest.raises(ClaimsFileError):
+        validate_claims_file({"pkg.mod.g": {"claims": [{"statement": stmt}]}},
+                             "claims/x.claims.yaml")
+    assert not os.path.exists(marker)
