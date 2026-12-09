@@ -305,6 +305,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # the first callee that returned a nan or an infinity for finite,
     # non-missing arguments, as the witness text ("f returned inf")
     calls_nonfinite: list = [None]
+    # the first callee that returned a nan for arguments holding an
+    # infinity and no nan or missing value: the infinity is a point the
+    # claim names, and a nan there is no value
+    calls_nan_at_infinity: list = [None]
     # every call of the function under test at the last point evaluated,
     # and the claim's sides there (None when either raised)
     point_calls: list = []
@@ -347,6 +351,9 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             if complex_raises and is_complex_value(out):
                 calls_raised[0] = "a complex result"
                 raise ComplexResult(label, out)
+            if calls_nan_at_infinity[0] is None and holds_nan(out) \
+                    and _infinite_arguments(a, kw):
+                calls_nan_at_infinity[0] = f"{label} returned nan"
             if calls_nonfinite[0] is None and isinstance(out, float) \
                     and (out != out or abs(out) == float("inf")) \
                     and _finite_arguments(a, kw):
@@ -374,6 +381,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     def _reset():
         calls_raised[0] = None
         calls_nonfinite[0] = None
+        calls_nan_at_infinity[0] = None
         f_calls.reset()
         executed.last_classified = False
 
@@ -884,6 +892,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             return (f"the relation fails on the executed values ({lv!r} "
                     f"{cj.relation} {rv!r}), past the allowance")
         if any(isinstance(v, float) and v != v for v in (lv, rv)):
+            if calls_nan_at_infinity[0] and not calls_nonfinite[0]:
+                return (f"the computation returns NaN here "
+                        f"({calls_nan_at_infinity[0]} at an infinity the "  # :draft
+                        f"claim names)")
             return ("the computation returns NaN here"
                     if calls_nonfinite[0] else None)
         if not (_real(lv) and _real(rv)):
@@ -2397,6 +2409,16 @@ def _same_no_value(lv, rv) -> bool:
     """
     from .probing import same_infinity
     return same_infinity(lv, rv)
+
+
+def _infinite_arguments(args, kwargs) -> bool:
+    """Whether a call's arguments hold an infinity and no nan or missing
+    value."""
+    from .domain import is_missing
+    from .probing import holds_inf, holds_nan
+    values = (*args, *kwargs.values())
+    return (any(holds_inf(v) for v in values)
+            and not any(is_missing(v) or holds_nan(v) for v in values))
 
 
 def _finite_arguments(args, kwargs) -> bool:

@@ -12552,6 +12552,87 @@ def _missing_point_sweeps(ctx: "_ClaimContext", fn, facts, statement: str,
     return None
 
 
+def _listed_infinite_members(cj) -> dict:
+    """Intent:
+        `{parameter: (infinity, ...)}` for every infinite member of a
+        finite set the claim binds (`{1, inf}`, `{-inf}`). A closed
+        infinite end of an interval (`[0, oo]`) is read over the reals
+        on the mathematics row and run on the computation row, so it is
+        not listed here.
+    """
+    from .domain import _as_domain
+    listed: dict = {}
+    for p, bound in (cj.domain or {}).items():
+        try:
+            dom = _as_domain(tuple(bound) if isinstance(bound, list) else bound)
+        except Exception:
+            continue
+        if dom.dims or dom.base_type == "L":
+            continue
+        found = sorted({v for piece in dom.pieces if isinstance(piece, frozenset)
+                        for v in piece if isinstance(v, float) and math.isinf(v)
+                        and v not in dom.excluded})
+        if found:
+            listed[p] = tuple(found)
+    return listed
+
+
+def _listed_infinity_run(ctx: "_ClaimContext", fn, facts, statement: str,
+                         listing: dict, assumption) -> "tuple":
+    """Intent:
+        `(falsified, ran)`: the claim run at each infinity its finite
+        sets list (`listing`, from `_listed_infinite_members`), each
+        listed value passed as itself beside a few present values of
+        every other variable (`_ordinary_values`), and judged as a
+        finite sweep judges a point (`_brute_force.brute_force_proof`).
+        `falsified` is the falsified row at the first point that fails,
+        else None; `ran` names the listed values a sweep visited
+        without a failure.
+    """
+    from ._brute_force import brute_force_proof
+    from ._timeout import EXTENSIVE_TIMEOUT_SECONDS, _with_timeout
+    from .gates import _fmt_point
+    from .runtime_types import calling
+    cj = ctx.cj
+    domain = dict(ctx.cj_domain or {})
+    ran: list = []
+    for p, values in listing.items():
+        restricted: dict = {p: frozenset(values)}
+        for q, bound in domain.items():
+            if q == p:
+                continue
+            present = _ordinary_values(bound)
+            if present is None:
+                restricted = {}
+                break
+            restricted[q] = present
+        if not restricted:
+            continue
+        try:
+            swept = _with_timeout(
+                lambda: brute_force_proof(cj, calling(fn, facts), facts,
+                                          restricted, _bound_funcs_of(cj),
+                                          assumption=assumption or [],
+                                          resolution=ctx.missing),
+                EXTENSIVE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            continue
+        if swept is None:
+            continue
+        if swept.status == "disproven":
+            return Probe(
+                cj.name, statement, "falsified", route="probe",
+                counterexample=swept.counterexample,
+                sketch=(f"{swept.sketch}; the point is an infinity the "  # :draft
+                        f"claim's domain lists").lstrip("; "),
+                note=ctx.note,
+                meta={"mathema.corroboration": "reproduced",
+                      "mathema.witness_executed": True}), ran
+        if swept.status == "proven":
+            ran += [_fmt_point({p: v}, [p]) for v in values]
+    return None, ran
+
+
 def _named_point_raise_missed(ctx: "_ClaimContext", fn, facts,
                               statement: str) -> "Probe | None":
     """Intent:
@@ -15795,6 +15876,29 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             note=(f"{note}; the claim calls f with {', '.join(non_real)}, "  # :draft
                   f"which derive does not read as a real number, so the "
                   f"call is run{unread}").lstrip("; "),
+            meta={"mathema.derive_status": "undecided"})
+        return None
+    listed_infinities = (_listed_infinite_members(as_f.cj)
+                         if cj.relation != "raises"
+                         and cj.relation not in routes.examine_predicates()
+                         else {})
+    if listed_infinities:
+        # derive reads each variable as a real number, so an infinity a
+        # set lists is a point it does not model: the point is run, and
+        # the rest of the claim is left to the probe
+        failed, ran = _listed_infinity_run(as_f, fn, facts, statement,
+                                           listed_infinities, as_f_premises)
+        if failed is not None:
+            return failed
+        shown = ", ".join(_fmt_point({p: v}, [p])
+                          for p, vs in listed_infinities.items() for v in vs)
+        held = (f"; the listed {'value' if len(ran) == 1 else 'values'} "  # :draft
+                f"{', '.join(ran)} held where run" if ran else "")
+        ctx.derive_undecided = Probe(
+            cj.name, statement, "unknown", route="derive",
+            note=(f"{note}; the claim's domain lists {shown}, which derive "  # :draft
+                  f"does not read as a real number, so it is run{held}"
+                  ).lstrip("; "),
             meta={"mathema.derive_status": "undecided"})
         return None
     family_derive = (families._routes_of(family).get("derive")
