@@ -1992,7 +1992,8 @@ def _is_elementwise_probe(fn, facts, cj, domain: dict, rng: random.Random,
         `_ELEMENTWISE_LENGTHS` (generated). Each position is compared
         with `_missing_policy._same_output` (a missing value matches the
         same missing value). A result that is not a collection of the
-        same length (`authoring._collection_elements`), a position that
+        same length (`authoring._collection_elements`, a 0-d result
+        being none), a position that
         differs, or a raise on the collection where every element alone
         returns, falsifies with the collection as witness; a round where
         an element alone raises is not counted. The draws made are
@@ -2037,9 +2038,13 @@ def _is_elementwise_probe(fn, facts, cj, domain: dict, rng: random.Random,
         try:
             out = _call_with_target(call, facts, target, args, value)
         except Exception as exc:
+            if not elements:
+                return (f"{shown} raised {exception_name(exc)}, where the "
+                        f"elementwise result is an empty collection")
             return (f"{shown} raised {exception_name(exc)}, while f returns "
                     f"at each of its elements alone")
-        got = _collection_elements(out)
+        got = None if getattr(out, "ndim", None) == 0 \
+            else _collection_elements(out)
         if got is None or len(got) != n:
             what = ("not a collection" if got is None
                     else f"a collection of length {len(got)}")
