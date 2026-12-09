@@ -135,3 +135,19 @@ def test_the_restricted_evaluation_reads_as_python_does(source, env, want):
     from mathema._restricted_eval import evaluate
     assert evaluate(source, env) == want
     assert eval(source, {"__builtins__": {}}, dict(env)) == want
+
+
+def test_a_witness_coordinate_given_as_text_never_reaches_sympify(reached):
+    from mathema.gates import _exact_argument
+    with pytest.raises(ValueError):
+        _exact_argument(PAYLOAD)
+    assert _exact_argument("3/10") == __import__("fractions").Fraction(3, 10)
+    assert reached == [], reached
+
+
+def test_a_recorded_point_given_as_text_never_reaches_sympify(reached):
+    from mathema.probing import _hints_from_points, _pole_safety
+    _hints_from_points([{"variable": "x", "at": PAYLOAD}, {"variable": "x", "at": "1/2"}])
+    verdict, _ = _pole_safety((0.0, 1.0), [{"at": PAYLOAD}])
+    assert verdict == "undecided", verdict
+    assert reached == [], reached
