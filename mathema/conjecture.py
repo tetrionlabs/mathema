@@ -12660,9 +12660,10 @@ def _listed_points_evaluated(ctx: "_ClaimContext", fn, facts, statement: str,
     """Intent:
         The falsified row at the first point of `restricted` (each
         variable's few values) where the claim fails, judged by the
-        point evaluator the probe uses, or None. At most 256 points are
-        run.
+        point evaluator the probe uses, or None. The points are run
+        until the sweep's time budget is spent.
     """
+    from . import _brute_force
     import itertools
 
     from .gates import _fmt_point, _point_evaluator
@@ -12679,7 +12680,10 @@ def _listed_points_evaluated(ctx: "_ClaimContext", fn, facts, statement: str,
     if any(n not in restricted for n in names):
         return None
     axes = [sorted(restricted[n], key=repr) for n in names]
-    for values in itertools.islice(itertools.product(*axes), 256):
+    started = _listed_value_clock()
+    for values in itertools.product(*axes):
+        if _listed_value_clock() - started > _brute_force._SWEEP_SECONDS:
+            return None
         point = dict(zip(names, values))
         if deps["evaluate"](point) is False:
             return Probe(
