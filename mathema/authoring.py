@@ -801,11 +801,12 @@ def _likeness_violation(name: str, value, held: tuple) -> "str | None":
 def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
     """Intent:
         `{param: (likeness, admits_none, for_each)}` for each
-        parameter of `fn` the likeness guard holds: those whose
-        annotation declares a likeness (`_annotation_likeness`), a
-        parameter with none being judged by its domain alone. The
-        declared domain decides which likeness (`_domain_likeness`),
-        then the annotation; a numeric domain on a sequence
+        parameter of `fn` the likeness guard holds. The declared domain
+        decides the likeness (`_domain_likeness`), then the annotation
+        (`_annotation_likeness`); a parameter neither gives one is left
+        out. A parameter whose annotation declares no likeness takes
+        what its domain holds and leaves None and the missing values to
+        the domain's own rule. A numeric domain on a sequence
         parameter bounds its elements and leaves it a sequence. Where the
         domain holds no likeness the annotation declares, the domain
         decides and a `LikenessWarning` names the parameter. None is
@@ -834,11 +835,15 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
         default = None if param.default is None else inspect.Parameter.empty
         stated, admits_none = _annotation_likeness(hints.get(p, param.annotation),
                                                    default)
-        if stated is None:
-            # a parameter whose annotation declares no likeness is judged
-            # by its domain alone
-            continue
         read = _domain_likeness(merged_domain.get(p))
+        if stated is None:
+            # with no likeness from the annotation the domain alone fixes
+            # it, and None and the missing values are left to the
+            # domain's own rule
+            if read is None or not read[0] or "other" in read[0]:
+                continue
+            out[p] = (read[0], True, False)
+            continue
         if read is None or not read[0]:
             likeness = frozenset({stated})
         elif stated == "sequence" and read[0] == {"number"}:
@@ -909,11 +914,11 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     function accepts, never widens it, so composing it with the
     function's own existing guards (if any) is always safe.
 
-    Each parameter whose annotation declares a likeness, a number, a
-    flag (`bool`), text, a sequence or a mapping, is also held to a
-    likeness before the body runs (`enforce_likeness=False` turns this
-    off). The declared domain decides which: an interval or a number
-    set is a number, a space (`[0, 1]^3`) a sequence, a string
+    Each parameter is also held to a likeness, a number, a flag
+    (`bool`), text, a sequence or a mapping, before the body runs
+    (`enforce_likeness=False` turns this off). The declared domain
+    decides it, with or without an annotation: an interval, a number
+    set or an integer domain is a number, a space (`[0, 1]^3`) a sequence, a string
     language text, a finite set the
     likenesses of its members, so `{0.5, "auto"}` takes a number or
     text. Then the annotation's outer type: `list[float]` takes any
@@ -927,12 +932,13 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     Series of numbers, each element judged against the domain. A bool
     is not a number, and a number is not a flag.
     None and absence are refused unless the annotation is `Optional[X]`
-    or `X | None`, the default is None, or the domain lists None. A
-    parameter with no annotation, or one of no guarded likeness (`Any`,
-    `object`, a union of two types, `bytes`, a `Literal`), is judged by
-    its domain alone, as is a parameter whose domain is a language of
-    records, and a missing value such as NaN is judged by the domain
-    alone. A refusal is a `DomainError` naming the
+    or `X | None`, the default is None, or the domain lists None; a
+    parameter whose annotation declares no likeness leaves None to its
+    domain's own rule. A parameter with neither a domain nor an
+    annotation of a guarded likeness (`Any`, `object`, a union of two
+    types, `bytes`, a `Literal`) is not checked, nor is one whose domain
+    is a language of records, and a missing value such as NaN is judged
+    by the domain alone. A refusal is a `DomainError` naming the
     parameter, the likeness given and the likeness it takes
     (`ema(): alpha='a' is text; alpha takes a number`); each parameter
     the guard holds gets an `excluded_outside_likeness(p)` claim, proven
