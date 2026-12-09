@@ -52,7 +52,8 @@ _ESTIMATED = {
     "factorial": lambda v: math.gamma(v + 1), "Integer": float, "Float": float,
     "Rational": lambda a, b=1.0: a / b, "asin": math.asin,
     "root": lambda a, n: math.copysign(abs(a) ** (1 / n), a), "erf": math.erf,
-    "Max": max, "cot": lambda v: 1 / math.tan(v)}
+    "Max": max, "cot": lambda v: 1 / math.tan(v), "erfc": math.erfc,
+    "atan2": math.atan2}
 
 #: the functions an argument with no estimate may grow through
 _GROWING = frozenset({"exp", "sec", "csc", "cot", "tan", "gamma",
@@ -93,6 +94,11 @@ def number_text_problem(text) -> "str | None":
             if _holds_a_power(node.left) and _power_weight(node) > LARGEST_EXPONENT:
                 return (f"powers of powers whose exponents multiply past "
                         f"{LARGEST_EXPONENT}")
+        if isinstance(node, ast.BinOp) and isinstance(
+                node.op, (ast.Div, ast.FloorDiv, ast.Mod)):
+            divisor = _estimate(node.right)
+            if divisor is None or divisor == 0 or not math.isfinite(divisor):
+                return "a division by a number whose size cannot be bounded"
         if isinstance(node, ast.Call) and node.func.id in ("Float", "Integer") \
                 and len(node.args) != 1:
             return f"{node.func.id} given more than its one number"
