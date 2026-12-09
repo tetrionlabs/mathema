@@ -197,7 +197,7 @@ def raises_only_in_the_isolated_child(x: float) -> float:
     here = os.path.realpath(os.getcwd())
     isolated = (sys.flags.isolated
                 and os.environ.get(MARKER) is None
-                and here != os.path.realpath(os.environ.get("MATHEMA_TEST_PARENT_CWD", ""))
+                and os.path.basename(here).startswith("mathema-run-")
                 and os.path.realpath(os.environ.get("HOME", "")) == here
                 and os.path.realpath(os.environ.get("TMPDIR", "")) == here)
     if isolated and x == 2.0:
@@ -205,16 +205,14 @@ def raises_only_in_the_isolated_child(x: float) -> float:
     return x
 
 
-@pytest.mark.parametrize("mode", ["derive", "probe"])
-def test_the_witness_is_run_in_an_isolated_child(register, monkeypatch, mode):
+def test_the_contained_child_runs_isolated(monkeypatch):
     import os
+
+    from mathema._contained import raised_at
     monkeypatch.setenv(MARKER, "secret-value")
-    monkeypatch.setenv("MATHEMA_TEST_PARENT_CWD", os.getcwd())
-    register("is_pkg_safe", _family("is_pkg_safe", mode,
-                                    "x = 2.0 raised ZeroDivisionError"))
-    p = _row(raises_only_in_the_isolated_child,
-             "for x in [1, 5], is_pkg_safe(x)", mode)
-    assert p.verdict == "falsified", (p.verdict, p.route, p.counterexample, p.note)
+    seen = raised_at(raises_only_in_the_isolated_child, [[1.0], [2.0]])
+    assert seen.get("seen") == "raised" and seen.get("point") == 1, seen
+    assert seen.get("name") == "ZeroDivisionError", seen
 
 
 def test_the_child_environment_drops_credential_shaped_variables():

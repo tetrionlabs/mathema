@@ -119,3 +119,28 @@ def test_a_call_passing_inf_is_run(call):
 def test_a_true_claim_passing_inf_is_not_falsified(text):
     p = _row(one_at_inf, text)
     assert p.verdict in ("proven", "holds"), (p.verdict, p.sketch, p.note)
+
+
+# --- an infinity reached through a call or a product --------------------------
+
+def cancels(x: float, y: float) -> float:
+    return (x - x) + y
+
+
+@pytest.mark.parametrize("arg", [
+    "abs(-inf)", "max(inf, 0)", "min(inf, 1e309)", "pi*inf", "inf % 2", "y*inf",
+])
+def test_an_infinity_reached_through_a_call_or_product_is_never_proven(arg):
+    p = _row(cancels, f"for y in [0, 1], f({arg}, y) == y")
+    assert p.verdict not in ("proven", "holds"), (p.verdict, p.route, p.note)
+
+
+def test_an_infinity_in_a_product_by_the_own_name_is_never_proven():
+    p = _row(cancels, "for y in [0, 1], cancels(y*inf, y) == y")
+    assert p.verdict not in ("proven", "holds"), (p.verdict, p.route, p.note)
+
+
+@pytest.mark.parametrize("arg", ["1e309", "1e308*10", "-1e309"])
+def test_a_literal_a_float_holds_as_an_infinity_never_holds_where_the_call_fails(arg):
+    p = _row(cancels, f"for y in [0, 1], f({arg}, y) == y")
+    assert p.verdict in ("falsified", "unknown"), (p.verdict, p.route, p.note)
