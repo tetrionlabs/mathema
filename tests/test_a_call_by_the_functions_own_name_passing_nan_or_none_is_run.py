@@ -6,6 +6,8 @@ written, or the literal None, is the same call under either spelling:
 derive never reads that value as a real number, and the call is run, so
 a function that answers differently there is falsified at that point.
 Issue #124."""
+import math
+
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
@@ -83,3 +85,37 @@ def test_a_missing_value_the_domain_lists_is_run_under_either_spelling(fn, text,
     p = _row(fn, text)
     assert p.verdict == "falsified", (p.verdict, p.route, p.sketch, p.note)
     assert shown in (p.counterexample or ""), p.counterexample
+
+
+# --- an infinity passed as written ------------------------------------------
+
+def one_at_inf(x, y):
+    if x == math.inf and 0.25 < y < 0.75:
+        return 1.0
+    return 0.0
+
+
+@pytest.mark.parametrize("call", [
+    "f(inf, 0.5)", "one_at_inf(inf, 0.5)", "f(x=inf, y=0.5)",
+    "one_at_inf(x=inf, y=0.5)", "f(oo, 0.5)", "f(float('inf'), 0.5)",
+])
+def test_a_call_passing_inf_is_never_proven_where_it_fails(call):
+    p = _row(one_at_inf, f"for x in {{1}}, {call} == 0")
+    assert p.verdict in ("falsified", "unknown"), (p.verdict, p.route, p.sketch, p.note)
+
+
+@pytest.mark.parametrize("call", ["f(inf, 0.5)", "one_at_inf(inf, 0.5)"])
+def test_a_call_passing_inf_is_run(call):
+    p = _row(one_at_inf, f"for x in {{1}}, {call} == 0")
+    assert p.verdict == "falsified", (p.verdict, p.route, p.sketch, p.note)
+    assert "x = inf" in (p.counterexample or ""), p.counterexample
+
+
+@pytest.mark.parametrize("text", [
+    "for x in {1}, f(inf, 0.5) == 1",
+    "for x in {1}, one_at_inf(inf, 0.9) == 0",
+    "for y in [0, 1], f(-inf, y) == 0",
+])
+def test_a_true_claim_passing_inf_is_not_falsified(text):
+    p = _row(one_at_inf, text)
+    assert p.verdict in ("proven", "holds"), (p.verdict, p.sketch, p.note)
