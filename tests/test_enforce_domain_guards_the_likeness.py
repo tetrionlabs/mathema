@@ -6,13 +6,15 @@ sequence or a mapping. The declared domain decides first (an interval
 is a number, a space `[0, 1]^3` a sequence, a finite set the likenesses
 of its members), then the annotation's outer type (`list[float]` is a
 sequence whatever its elements), and a warning names a parameter whose
-domain and annotation disagree. A number parameter takes one number, so
+domain and annotation disagree. A parameter with no annotation takes
+the likeness its domain holds. A number parameter takes one number, so
 an array or a list is refused unless the parameter is declared
-`elementwise`. None and absence are refused unless the annotation or a
-default of None admits them. A bool given to a number parameter and a
-number given to a flag parameter are taken. Anything else is left
-unchecked, a missing value such as NaN is judged by the domain as
-before, and `enforce_likeness=False` turns the guard off. The
+`for_each`. None and absence are refused unless the annotation or a
+default of None admits them; a parameter with no annotation follows
+its domain's own rule for them. A bool is not a number and a number is
+not a flag. Anything else is left unchecked, a missing value such as
+NaN is judged by the domain as before, and `enforce_likeness=False`
+turns the guard off. The
 `excluded_outside_likeness[p]` row is proven from the guard itself."""
 import math
 import typing
@@ -123,13 +125,13 @@ _VALUES = ["a", None, [1], True, 2 ** 80, 3, b"a", {1.0}, _NAN, _ARRAY,
 # what each parameter is given: let through (True) or refused (False),
 # in the order of _VALUES
 _EXPECTED = {
-    number: [False, False, False, True, True, True, False, False, True, False, False],
-    count: [False, False, False, True, True, True, False, False, True, False, False],
-    flag: [False, False, False, True, True, True, False, False, True, False, False],
+    number: [False, False, False, False, True, True, False, False, True, False, False],
+    count: [False, False, False, False, True, True, False, False, True, False, False],
+    flag: [False, False, False, True, False, False, False, False, True, False, False],
     text: [True, False, False, False, False, False, False, False, True, False, False],
     series: [False, False, True, False, False, False, False, True, True, True, True],
     table: [False, False, False, False, False, False, False, False, True, False, False],
-    maybe: [False, True, False, True, True, True, False, False, True, False, False],
+    maybe: [False, True, False, False, True, True, False, False, True, False, False],
     total: [False, False, True, False, False, False, False, True, True, True, True],
 }
 _MATRIX = [(fn, value, through) for fn, row in _EXPECTED.items()
@@ -168,10 +170,10 @@ def test_an_int_parameter_takes_any_number_since_only_the_likeness_is_read():
 
 
 @pytest.mark.parametrize("value", [True, False, np.bool_(True)])
-def test_a_bool_is_taken_by_a_number_parameter(value):
-    assert number(value) is value
-    assert count(value) is value
-    assert maybe(value) is value
+def test_a_bool_is_not_a_number(value):
+    for fn in (number, count, maybe, ranged):
+        with pytest.raises(DomainError):
+            fn(value)
 
 
 @pytest.mark.parametrize("value", [True, False, np.bool_(True)])
@@ -189,9 +191,10 @@ def test_a_bool_parameter_is_a_flag():
             flag(value)
 
 
-def test_a_flag_parameter_takes_a_number():
-    assert flag(1) == 1
-    assert flag(0.0) == 0.0
+@pytest.mark.parametrize("value", [1, 0.0, np.int64(1)])
+def test_a_number_is_not_a_flag(value):
+    with pytest.raises(DomainError):
+        flag(value)
 
 
 def test_an_optional_flag_takes_none():
@@ -297,6 +300,8 @@ def _refusal(fn, value):
 @pytest.mark.parametrize("fn, value, message", [
     (number, "a", "number(): x='a' is text; x takes a number"),
     (number, None, "number(): x=None is absent; x takes a number"),
+    (number, True, "number(): x=True is a flag; x takes a number"),
+    (flag, 1, "flag(): b=1 is a number; b takes a flag"),
     (text, 3, "text(): t=3 is a number; t takes text"),
     (text, True, "text(): t=True is a flag; t takes text"),
     (flag, "yes", "flag(): b='yes' is text; b takes a flag"),
@@ -305,7 +310,7 @@ def _refusal(fn, value):
     (number, b"a", "number(): x=b'a' is bytes; x takes a number"),
     (number, [0.2, 0.4], "number(): x=[0.2, 0.4] is a sequence; x takes a number"),
     (number, np.array(0.5),
-     "number(): x=array(0.5) is an array of shape (); x takes a number"),
+     "number(): x=array(0.5) is a 0-d array; x takes a number"),
 ])
 def test_the_error_names_the_parameter_and_both_likenesses(fn, value, message):
     assert _refusal(fn, value) == message
@@ -428,14 +433,14 @@ def test_a_language_domain_makes_a_parameter_text():
         echo(3)
 
 
-# batch use is declared
+# batch use is declared with for_each
 
-@enforce_domain({"x": (0.0, 1.0)}, elementwise=True)
+@enforce_domain({"x": (0.0, 1.0)}, for_each=True)
 def squared(x: float):
     return _keep(np.asarray(getattr(x, "values", x)) ** 2)
 
 
-@enforce_domain(elementwise=("x",))
+@enforce_domain(for_each=("x",))
 def scaled(x: float, k: float):
     return _keep(np.asarray(x) * k)
 
@@ -443,7 +448,7 @@ def scaled(x: float, k: float):
 @pytest.mark.parametrize("value", [0.5, np.float64(0.5), np.array(0.5),
                                    [0.2, 0.4], (0.2, 0.4), np.array([0.2, 0.4]),
                                    AbstractVec((0.2, 0.4)), []])
-def test_an_elementwise_parameter_takes_a_number_or_a_collection_of_numbers(value):
+def test_a_for_each_parameter_takes_a_number_or_a_collection_of_numbers(value):
     squared(value)
 
 
@@ -451,37 +456,37 @@ def test_an_elementwise_parameter_takes_a_number_or_a_collection_of_numbers(valu
                                    AbstractVec((0.2, 1.4)), 1.4,
                                    ["a"], [[0.1, 0.2]], np.array([[0.1, 0.2]]),
                                    "ab", {"a": 0.5}, None, [None, 0.5]])
-def test_an_elementwise_parameter_refuses_anything_else_or_outside_the_range(value):
+def test_a_for_each_parameter_refuses_anything_else_or_outside_the_range(value):
     with pytest.raises(DomainError):
         squared(value)
 
 
-def test_a_series_is_taken_by_an_elementwise_parameter():
+def test_a_series_is_taken_by_a_for_each_parameter():
     pd = pytest.importorskip("pandas")
     squared(pd.Series([0.2, 0.4]))
     with pytest.raises(DomainError):
         squared(pd.Series([0.2, 1.4]))
 
 
-def test_elementwise_names_only_the_parameters_it_lists():
+def test_for_each_names_only_the_parameters_it_lists():
     assert list(scaled([1.0, 2.0], 2.0)) == [2.0, 4.0]
     with pytest.raises(DomainError):
         scaled([1.0, 2.0], [2.0])
 
 
-def test_an_elementwise_refusal_names_the_element():
+def test_a_for_each_refusal_names_the_element():
     assert _refusal(squared, ["a"]) == (
         "squared(): x=['a'] has element 0 ('a'), which is text; "
-        "x takes a number or a collection of numbers")
+        "x takes a number, or numbers for each")
 
 
-def test_elementwise_must_name_number_parameters():
+def test_for_each_must_name_number_parameters():
     def f(x: float, t: str):
         return x
     with pytest.raises(DomainError):
-        enforce_domain(elementwise=("t",))(f)
+        enforce_domain(for_each=("t",))(f)
     with pytest.raises(DomainError):
-        enforce_domain(elementwise=("y",))(f)
+        enforce_domain(for_each=("y",))(f)
 
 
 # the row

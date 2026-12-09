@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
-"""A parameter declared `elementwise` on `@enforce_domain` gets an
-`is_elementwise[p]` row: one call on a collection gives, at each
+"""A parameter declared `for_each` on `@enforce_domain` gets a
+`for_each[p]` row: one call on a collection gives, at each
 position, what the call on that element alone gives. The probe draws
 collections from the parameter's declared domain (the empty and the
 one-element collection always, then longer ones) and falsifies with the
@@ -19,27 +19,27 @@ from mathema import enforce_domain
 np = pytest.importorskip("numpy")
 
 
-@enforce_domain({"x": (0.0, 1.0)}, elementwise=True)
+@enforce_domain({"x": (0.0, 1.0)}, for_each=True)
 def scale(x: float):
     return 2 * np.asarray(x)
 
 
-@enforce_domain({"x": (0.0, 1.0)}, elementwise=True)
+@enforce_domain({"x": (0.0, 1.0)}, for_each=True)
 def scale_by_repeating(x: float):
     return 2 * x
 
 
-@enforce_domain({"x": (0.0, 1.0)}, elementwise=True)
+@enforce_domain({"x": (0.0, 1.0)}, for_each=True)
 def total(x: float):
     return np.sum(x)
 
 
-@enforce_domain({"x": (0.0, 1.0)}, elementwise=True)
+@enforce_domain({"x": (0.0, 1.0)}, for_each=True)
 def demean(x: float):
     return np.asarray(x) - np.mean(x)
 
 
-@enforce_domain({"x": (0.0, 1.0)}, elementwise=True)
+@enforce_domain({"x": (0.0, 1.0)}, for_each=True)
 def root(x: float):
     return math.sqrt(x)
 
@@ -53,46 +53,46 @@ def _rows(fn):
     return {p.name: p for p in mathema.check(fn, claims=[]).probes}
 
 
-def test_a_truly_elementwise_function_holds():
-    row = _rows(scale)["is_elementwise[x]"]
+def test_a_function_applied_for_each_element_holds():
+    row = _rows(scale)["for_each[x]"]
     assert row.verdict in ("holds", "proven"), (row.verdict, row.counterexample,
                                                 row.note)
 
 
 def test_the_draws_count_forced_and_generated_apart():
-    row = _rows(scale)["is_elementwise[x]"]
-    draws = row.meta["mathema.elementwise_draws"]
+    row = _rows(scale)["for_each[x]"]
+    draws = row.meta["mathema.for_each_draws"]
     assert set(draws) == {"forced", "generated"}
     assert draws["forced"] >= 2
     assert draws["generated"] >= 1
 
 
-def test_a_sum_is_not_elementwise():
-    row = _rows(total)["is_elementwise[x]"]
+def test_a_sum_is_not_for_each():
+    row = _rows(total)["for_each[x]"]
     assert row.verdict == "falsified", (row.verdict, row.note)
     assert row.counterexample
 
 
-def test_demeaning_keeps_the_length_and_is_not_elementwise():
-    row = _rows(demean)["is_elementwise[x]"]
+def test_demeaning_keeps_the_length_and_is_not_for_each():
+    row = _rows(demean)["for_each[x]"]
     assert row.verdict == "falsified", (row.verdict, row.note)
     assert row.counterexample
 
 
-def test_list_repetition_is_not_elementwise():
-    row = _rows(scale_by_repeating)["is_elementwise[x]"]
+def test_list_repetition_is_not_for_each():
+    row = _rows(scale_by_repeating)["for_each[x]"]
     assert row.verdict == "falsified", (row.verdict, row.note)
     assert "length" in str(row.counterexample)
 
 
 def test_a_raise_on_the_collection_falsifies():
-    row = _rows(root)["is_elementwise[x]"]
+    row = _rows(root)["for_each[x]"]
     assert row.verdict == "falsified", (row.verdict, row.note)
     assert "raised" in str(row.counterexample)
 
 
-def test_the_check_is_not_declared_for_a_parameter_that_is_not_elementwise():
-    assert "is_elementwise[x]" not in _rows(plain)
+def test_the_check_is_not_declared_for_a_parameter_that_is_not_for_each():
+    assert "for_each[x]" not in _rows(plain)
 
 
 # the likeness row's record
@@ -105,12 +105,12 @@ def _held(fn, param="x"):
 
 def test_the_likeness_row_records_a_number_parameter():
     assert _held(plain) == {"admits": ["number"],
-                            "coercions": [["flag", "number"]]}
+                            "coercions": []}
 
 
-def test_the_likeness_row_records_an_elementwise_parameter():
+def test_the_likeness_row_records_a_for_each_parameter():
     assert _held(scale) == {"admits": ["number", "sequence"],
-                            "coercions": [["flag", "number"]]}
+                            "coercions": []}
 
 
 def test_the_likeness_row_records_a_mixed_domain():
@@ -118,7 +118,7 @@ def test_the_likeness_row_records_a_mixed_domain():
     def step(x: float):
         return x
     assert _held(step) == {"admits": ["number", "text"],
-                           "coercions": [["flag", "number"]]}
+                           "coercions": []}
 
 
 def test_the_likeness_row_records_a_flag():
@@ -126,4 +126,4 @@ def test_the_likeness_row_records_a_flag():
     def switch(b: bool):
         return b
     assert _held(switch, "b") == {"admits": ["flag"],
-                                  "coercions": [["number", "flag"]]}
+                                  "coercions": []}
