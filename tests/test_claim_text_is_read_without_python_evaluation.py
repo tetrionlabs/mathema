@@ -49,6 +49,7 @@ def test_a_policy_claim_with_a_premise_outside_the_grammar_is_refused(tmp_path, 
 
 
 def test_a_policy_premise_in_the_grammar_still_reads():
+    pytest.importorskip("numpy")
     from mathema.policy import _premise_holds
     assert _premise_holds("count(xs) >= 1", {"xs": [1.0, 2.0]}) is True
     assert _premise_holds("len(xs) > 5", {"xs": [1.0]}) is False
@@ -74,7 +75,7 @@ def test_a_dunder_spelled_with_lookalike_underscores_is_a_dunder(u):
 # --- the restricted evaluation --------------------------------------------------
 
 def test_the_restricted_evaluation_calls_no_method_of_a_value(tmp_path):
-    import numpy as np
+    np = pytest.importorskip("numpy")
 
     from mathema._linalg_eval import FUNCTIONS
     from mathema._restricted_eval import evaluate
