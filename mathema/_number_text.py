@@ -11,6 +11,7 @@ handed to `sympy.sympify`, which builds the number.
 from __future__ import annotations
 
 import ast
+import math
 
 #: the functions a number given as text may call
 FUNCTIONS = frozenset({
@@ -20,14 +21,29 @@ FUNCTIONS = frozenset({
     "gamma", "factorial", "LambertW", "CRootOf", "RootOf", "Rational",
     "Integer", "Float", "re", "im", "Max", "Min", "erf", "erfc"})
 
-#: the largest exponent, and the largest factorial argument, a number
-#: given as text may write: past them sympy may not finish building it
+#: the largest power a number given as text may raise to, the product of
+#: the exponents of powers taken of powers included, and the largest
+#: argument of a factorial or of gamma: past them sympy may not finish
+#: building the number
 LARGEST_EXPONENT = 1000
 LARGEST_FACTORIAL = 1000
 
 _NODES = (ast.Expression, ast.Constant, ast.BinOp, ast.UnaryOp, ast.Name,
           ast.Call, ast.Load, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow,
           ast.Mod, ast.FloorDiv, ast.USub, ast.UAdd)
+
+#: the named constants a size estimate reads, by their sympy names
+_CONSTANTS = {"pi": math.pi, "E": math.e}
+
+#: the functions a size estimate reads, each as its float function
+_ESTIMATED = {
+    "sqrt": math.sqrt, "cbrt": lambda v: math.copysign(abs(v) ** (1 / 3), v),
+    "exp": math.exp, "log": math.log, "ln": math.log, "Abs": abs,
+    "sin": math.sin, "cos": math.cos, "tan": math.tan, "atan": math.atan,
+    "sinh": math.sinh, "cosh": math.cosh, "tanh": math.tanh,
+    "floor": math.floor, "ceiling": math.ceil, "gamma": math.gamma,
+    "factorial": lambda v: math.gamma(v + 1), "Integer": float, "Float": float,
+    "Rational": lambda a, b=1.0: a / b}
 
 
 def number_text_problem(text) -> "str | None":
@@ -52,37 +68,102 @@ def number_text_problem(text) -> "str | None":
                 or node.func.id not in FUNCTIONS or node.keywords):
             return "a call of a function that is not a named mathematical one"
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
-            size = _small_constant(node.right)
-            if size is None or abs(size) > LARGEST_EXPONENT:
+            size = _estimate(node.right)
+            if size is None or not math.isfinite(size) \
+                    or abs(size) > LARGEST_EXPONENT:
                 return (f"an exponent that is not a number of size at most "
                         f"{LARGEST_EXPONENT}")
-        if isinstance(node, ast.Call) and node.func.id == "factorial":
-            size = _small_constant(node.args[0]) if len(node.args) == 1 else None
-            if size is None or abs(size) > LARGEST_FACTORIAL:
-                return (f"a factorial of more than {LARGEST_FACTORIAL}")
+        if isinstance(node, ast.Call) and node.func.id in ("factorial", "gamma"):
+            size = _estimate(node.args[0]) if len(node.args) == 1 else None
+            if size is None or not math.isfinite(size) \
+                    or abs(size) > LARGEST_FACTORIAL:
+                return (f"a {node.func.id} of more than {LARGEST_FACTORIAL}")
+    if _power_weight(tree.body) > LARGEST_EXPONENT:
+        return (f"powers of powers whose exponents multiply past "
+                f"{LARGEST_EXPONENT}")
     return None
 
 
-def _small_constant(node) -> "float | None":
-    """The value of `node` when it is numbers joined by `+`, `-`, `*`
-    and `/` alone (`1/3`, `-2`), else None."""
+def _estimate(node) -> "float | None":
+    """Intent:
+        The float value of `node`, an infinity where it overflows a
+        double, or None where it is not a number built from numbers,
+        `pi`, `E`, the arithmetic operators and the functions of
+        `_ESTIMATED`. Each step is one float operation, so the estimate
+        is quick however large the number it estimates.
+    """
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) \
             and not isinstance(node.value, bool):
-        return float(node.value)
+        try:
+            return float(node.value)
+        except OverflowError:
+            return math.inf if node.value > 0 else -math.inf
+    if isinstance(node, ast.Name):
+        return _CONSTANTS.get(node.id)
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-        inner = _small_constant(node.operand)
+        inner = _estimate(node.operand)
         return None if inner is None else (-inner if isinstance(node.op, ast.USub) else inner)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
-        left, right = _small_constant(node.left), _small_constant(node.right)
+    if isinstance(node, ast.BinOp):
+        left, right = _estimate(node.left), _estimate(node.right)
         if left is None or right is None:
             return None
+        return _float_step(type(node.op), left, right)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+            and node.func.id in _ESTIMATED and not node.keywords:
+        args = [_estimate(a) for a in node.args]
+        if not args or any(a is None for a in args):
+            return None
+        if any(math.isinf(a) for a in args):
+            return math.inf
         try:
-            return {ast.Add: left + right, ast.Sub: left - right,
-                    ast.Mult: left * right}.get(type(node.op)) \
-                if not isinstance(node.op, ast.Div) else left / right
-        except (ZeroDivisionError, OverflowError):
+            return float(_ESTIMATED[node.func.id](*args))
+        except OverflowError:
+            return math.inf
+        except (ValueError, TypeError, ZeroDivisionError):
             return None
     return None
+
+
+def _float_step(op, left: float, right: float) -> "float | None":
+    """One arithmetic step of `_estimate`: an infinity where it
+    overflows, None where it has no real value."""
+    try:
+        if op is ast.Add:
+            return left + right
+        if op is ast.Sub:
+            return left - right
+        if op is ast.Mult:
+            return left * right
+        if op is ast.Div:
+            return left / right
+        if op is ast.Mod:
+            return math.fmod(left, right)
+        if op is ast.FloorDiv:
+            return math.floor(left / right)
+        if op is ast.Pow:
+            return math.pow(left, right)
+    except OverflowError:
+        return math.inf
+    except (ValueError, ZeroDivisionError):
+        return None
+    return None
+
+
+def _power_weight(node) -> float:
+    """Intent:
+        The largest product of exponents along a chain of powers taken
+        of powers in `node` (`(a**3)**4` weighs 12), read through the
+        other operators and the functions between them; 1 for a number
+        with no power. A power whose exponent has no estimate weighs as
+        much as any.
+    """
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+        size = _estimate(node.right)
+        if size is None or not math.isfinite(size):
+            return math.inf
+        return max(1.0, abs(size)) * _power_weight(node.left)
+    children = [_power_weight(c) for c in ast.iter_child_nodes(node)]
+    return max(children, default=1.0)
 
 
 def read_number(text):
