@@ -18212,6 +18212,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     pinned += [c for c in _guard_points(fn, facts, kinds, cj_domain,
                                         literal_args)
                if c not in pinned]
+    #: the points where both sides had no value at an infinity
+    undefined_points: list = []
     call_raised = [None]   # the LABEL of the callee that raised, or None
     # the callee that last raised, with the arguments it was called with
     call_raised_at: list = [None]
@@ -19128,6 +19130,15 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 break
             continue
         missing_in = at_missing(args)
+        from .gates import _both_undefined, _infinite_arguments
+        if not missing_in and _both_undefined(lv, rv) \
+                and _infinite_arguments(tuple(args), {}):
+            # both sides have no value at an infinity the claim names:
+            # the point is undecided, never a counterexample
+            if _point_text(args) not in undefined_points:
+                undefined_points.append(_point_text(args))
+            call_raised[0] = call_nan[0] = call_inf[0] = call_hole[0] = None
+            continue
         if missing_in and (admitted_hole(args)
                            or classified(args, f_call.outputs() or [lv, rv])):
             # an admitted hole, or a missing output at a listed one:
@@ -19750,6 +19761,13 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         return Probe(cj.name, statement, "unknown", route="probe",
                      note=f"{note}; {said}".lstrip("; "),
                      meta={**missing_meta, "mathema.missing_unknown": True})
+    if undefined_points:
+        # a point where both sides have no value decides nothing, and the
+        # claim is not shown to hold there
+        return Probe(cj.name, statement, "unknown", n=checked, route="probe",
+                     note=(f"{note}; at {'; '.join(undefined_points[:3])} "  # :draft
+                           f"both sides have no value, so the claim is "
+                           f"undecided there").lstrip("; "))
     if checked == 0:
         why = ("; no sampled point satisfied the assuming clause"
                if assum_eval is not None else "; no evaluable inputs")

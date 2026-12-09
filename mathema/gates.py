@@ -309,6 +309,8 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # infinity and no nan or missing value: the infinity is a point the
     # claim names, and a nan there is no value
     calls_nan_at_infinity: list = [None]
+    # the points where both sides had no value at an infinity
+    undefined_at: list = []
     # every call of the function under test at the last point evaluated,
     # and the claim's sides there (None when either raised)
     point_calls: list = []
@@ -622,6 +624,12 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                 else None
         if _classify(point, False, (lv, rv)):
             return None
+        if _both_undefined(lv, rv) and _infinite_arguments(
+                tuple(point.values()), {}):
+            # both sides have no value at an infinity the claim names:
+            # the point is undecided, never a counterexample
+            undefined_at.append(dict(point))
+            return None
         if watch.unread(lv, rv):
             # a Decimal from a run not read: every later point is read
             touched_decimal(fn, *(bound_funcs or {}).values())
@@ -739,6 +747,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # the executed missing inputs both evaluators record, read by
     # the routes that build a record from this kit
     evaluate.executed = executed  # type: ignore[attr-defined]
+    evaluate.undefined_at = undefined_at  # type: ignore[attr-defined]
     evaluate.drawn = tally  # type: ignore[attr-defined]
 
     def _finite_exactly(point) -> bool:
@@ -2407,6 +2416,12 @@ def _same_no_value(lv, rv) -> bool:
     """
     from .probing import same_infinity
     return same_infinity(lv, rv)
+
+
+def _both_undefined(lv, rv) -> bool:
+    """Whether both compared sides are a scalar nan: no value on either
+    side."""
+    return all(isinstance(v, (float, complex)) and v != v for v in (lv, rv))
 
 
 def _infinite_arguments(args, kwargs) -> bool:
