@@ -42,7 +42,11 @@ A definition holds:
   ``writes_second`` (changes its first or second argument),
   ``unreadable`` (reaches objects by name or runs text), ``print`` and
   ``input`` (standard output and input), ``unread`` (examine reads it
-  as unknown);
+  as unknown), ``thread`` (builds a thread, which runs nothing until it
+  is started), ``thread_start`` (runs the thread's target with the
+  arguments it was built with, alongside the caller), ``thread_join``
+  (waits for the thread to finish), ``coroutine`` (runs the coroutine
+  its first argument is, and is otherwise pure);
 - `kinds`: what it does in the effect vocabulary, the default for its
   entry (`KINDS`) unless it names its own;
 - `readers`: the other readers that list it, by the list they read it
@@ -85,7 +89,8 @@ KINDS = {
     "subprocess": ("proc.start", "unknown"), "native": ("code.native",),
     "open": ("files.read", "files.write"), "unreadable": ("code.dynamic",),
     "print": ("msg.print",), "input": ("msg.read_input",),
-    "unread": ("unknown",), "": (),
+    "unread": ("unknown",), "thread": (), "thread_start": (),
+    "thread_join": (), "coroutine": (), "": (),
 }
 
 
@@ -132,6 +137,7 @@ TABLE: "dict[str, _D]" = {
     'ast.parse': _D('pure'),
     'ast.unparse': _D('pure', returns='builtins.str'),
     'ast.walk': _D('pure'),
+    'asyncio.run': _D('coroutine'),
     'atexit.register': _D('write'),
     'atexit.unregister': _D('write'),
     'bisect.bisect': _D('pure'),
@@ -349,6 +355,7 @@ TABLE: "dict[str, _D]" = {
     'float.fromhex': _D('pure'),
     'fractions.Fraction': _D('pure'),
     'functools.cache': _D('write'),
+    'functools._lru_cache_wrapper#': _D('', flags=('shared_result',)),
     'functools.cached_property': _D('write'),
     'functools.cmp_to_key': _D('callback'),
     'functools.lru_cache': _D('write'),
@@ -1472,6 +1479,10 @@ TABLE: "dict[str, _D]" = {
     'textwrap.shorten': _D('pure'),
     'textwrap.wrap': _D('pure', returns='builtins.list'),
     'threading.get_ident': _D('read', kinds=('env.read_system',)),
+    'threading.Thread': _D('thread', at=1),
+    'threading.Thread#start': _D('thread_start'),
+    'threading.Thread#join': _D('thread_join'),
+    'threading.Thread#is_alive': _D('pure'),
     'time.ctime': _D('read', kinds=('env.clock',)),
     'time.gmtime': _D('read', kinds=('env.clock',)),
     'time.localtime': _D('read', kinds=('env.clock',)),
