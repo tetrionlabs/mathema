@@ -27,6 +27,13 @@ FUNCTIONS = frozenset({
 #: building the number
 LARGEST_EXPONENT = 1000
 LARGEST_FACTORIAL = 1000
+#: an integer power may reach as far as a double's own range, binary
+#: digits counted (`2**-1074`, the least double)
+LARGEST_POWER_BITS = 1100
+#: the largest argument a function may be given, by its estimate
+LARGEST_ARGUMENT = 1e15
+#: the largest degree of a polynomial whose root is taken
+LARGEST_DEGREE = 50
 
 _NODES = (ast.Expression, ast.Constant, ast.BinOp, ast.UnaryOp, ast.Name,
           ast.Call, ast.Load, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow,
@@ -43,7 +50,12 @@ _ESTIMATED = {
     "sinh": math.sinh, "cosh": math.cosh, "tanh": math.tanh,
     "floor": math.floor, "ceiling": math.ceil, "gamma": math.gamma,
     "factorial": lambda v: math.gamma(v + 1), "Integer": float, "Float": float,
-    "Rational": lambda a, b=1.0: a / b}
+    "Rational": lambda a, b=1.0: a / b, "asin": math.asin,
+    "root": lambda a, n: math.copysign(abs(a) ** (1 / n), a), "erf": math.erf,
+    "Max": max}
+
+#: the functions whose arguments are not numbers to estimate
+_UNESTIMATED_ARGUMENTS = frozenset({"CRootOf", "RootOf", "Rational"})
 
 
 def number_text_problem(text) -> "str | None":
@@ -69,19 +81,52 @@ def number_text_problem(text) -> "str | None":
             return "a call of a function that is not a named mathematical one"
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
             size = _estimate(node.right)
-            if size is None or not math.isfinite(size) \
-                    or abs(size) > LARGEST_EXPONENT:
+            if size is None or not math.isfinite(size) or (
+                    abs(size) > LARGEST_EXPONENT
+                    and not _within_a_double(node.left, size)):
                 return (f"an exponent that is not a number of size at most "
                         f"{LARGEST_EXPONENT}")
+            if _holds_a_power(node.left) and _power_weight(node) > LARGEST_EXPONENT:
+                return (f"powers of powers whose exponents multiply past "
+                        f"{LARGEST_EXPONENT}")
+        if isinstance(node, ast.Call) and node.func.id in ("Float", "Integer") \
+                and len(node.args) != 1:
+            return f"{node.func.id} given more than its one number"
+        if isinstance(node, ast.Call) and node.func.id in ("CRootOf", "RootOf") \
+                and (not node.args
+                     or _power_weight(node.args[0]) > LARGEST_DEGREE):
+            return f"a root of a polynomial of degree past {LARGEST_DEGREE}"
+        if isinstance(node, ast.Call) \
+                and node.func.id not in _UNESTIMATED_ARGUMENTS:
+            for arg in node.args:
+                size = _estimate(arg)
+                if size is not None and (not math.isfinite(size)
+                                         or abs(size) > LARGEST_ARGUMENT):
+                    return (f"an argument of {node.func.id} past "
+                            f"{LARGEST_ARGUMENT:g}")
         if isinstance(node, ast.Call) and node.func.id in ("factorial", "gamma"):
             size = _estimate(node.args[0]) if len(node.args) == 1 else None
             if size is None or not math.isfinite(size) \
                     or abs(size) > LARGEST_FACTORIAL:
                 return (f"a {node.func.id} of more than {LARGEST_FACTORIAL}")
-    if _power_weight(tree.body) > LARGEST_EXPONENT:
-        return (f"powers of powers whose exponents multiply past "
-                f"{LARGEST_EXPONENT}")
     return None
+
+
+def _within_a_double(base, exponent: float) -> bool:
+    """Whether `base**exponent`, an integer power of a number, has a size
+    a double's own range reaches (`LARGEST_POWER_BITS` binary digits)."""
+    value = _estimate(base)
+    if value is None or not math.isfinite(value) or value == 0 \
+            or exponent != int(exponent):
+        return False
+    return abs(exponent) * max(1.0, abs(math.log2(abs(value)))) \
+        <= LARGEST_POWER_BITS
+
+
+def _holds_a_power(node) -> bool:
+    """Whether a power is taken anywhere inside `node`."""
+    return any(isinstance(n, ast.BinOp) and isinstance(n.op, ast.Pow)
+               for n in ast.walk(node))
 
 
 def _estimate(node) -> "float | None":
