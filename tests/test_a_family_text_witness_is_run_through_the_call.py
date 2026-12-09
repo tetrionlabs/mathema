@@ -155,3 +155,77 @@ def test_a_plain_family_text_witness_is_run_through_the_call(register, fn, verdi
     (p,) = check_conjectures(fn, [claim("for x in [1, 5], pkg_breaks(f(x)) == 0",
                                         name="pkg_breaks")])
     assert p.verdict == verdict, (p.verdict, p.route, p.counterexample, p.note)
+
+
+# --- a witness is read as a literal only -------------------------------------
+
+@pytest.mark.parametrize("mode", ["derive", "probe"])
+@pytest.mark.parametrize("value", [
+    "__import__('os').getcwd()", "(2.0).__class__", "abs(-2.0)", "x",
+])
+def test_a_witness_value_that_is_not_a_literal_is_not_run(register, mode, value):
+    register("is_pkg_safe", _family("is_pkg_safe", mode,
+                                    f"x = {value} raised ZeroDivisionError"))
+    p = _row(reciprocal, "for x in [1, 5], is_pkg_safe(x)", mode)
+    _uncorroborated(p)
+    assert "not a literal" in (p.note or "") + (p.sketch or ""), (p.note, p.sketch)
+
+
+def test_a_witness_value_is_read_without_eval(monkeypatch):
+    import builtins
+
+    from mathema.claim_families import _text_witness_value
+    called = []
+    real = builtins.eval
+    monkeypatch.setattr(builtins, "eval",
+                        lambda *a, **k: called.append(a) or real(*a, **k))
+    assert _text_witness_value("x = (1, [2.5, None], {'a': True}) raised E", "x") \
+        == (True, (1, [2.5, None], {"a": True}))
+    assert _text_witness_value("x = __import__('os') raised E", "x")[0] is False
+    assert called == []
+
+
+# --- the witness runs in an isolated child -----------------------------------
+
+#: a credential-shaped variable the checking process holds
+MARKER = "MATHEMA_TEST_MARKER_TOKEN"
+
+
+def raises_only_in_the_isolated_child(x: float) -> float:
+    import os
+    import sys
+    here = os.path.realpath(os.getcwd())
+    isolated = (sys.flags.isolated
+                and os.environ.get(MARKER) is None
+                and here != os.path.realpath(os.environ.get("MATHEMA_TEST_PARENT_CWD", ""))
+                and os.path.realpath(os.environ.get("HOME", "")) == here
+                and os.path.realpath(os.environ.get("TMPDIR", "")) == here)
+    if isolated and x == 2.0:
+        raise ZeroDivisionError("raised in the isolated child")
+    return x
+
+
+@pytest.mark.parametrize("mode", ["derive", "probe"])
+def test_the_witness_is_run_in_an_isolated_child(register, monkeypatch, mode):
+    import os
+    monkeypatch.setenv(MARKER, "secret-value")
+    monkeypatch.setenv("MATHEMA_TEST_PARENT_CWD", os.getcwd())
+    register("is_pkg_safe", _family("is_pkg_safe", mode,
+                                    "x = 2.0 raised ZeroDivisionError"))
+    p = _row(raises_only_in_the_isolated_child,
+             "for x in [1, 5], is_pkg_safe(x)", mode)
+    assert p.verdict == "falsified", (p.verdict, p.route, p.counterexample, p.note)
+
+
+def test_the_child_environment_drops_credential_shaped_variables():
+    from mathema._contained import scrubbed_environment
+    parent = {"PATH": "/bin", "LANG": "C", MARKER: "x", "AWS_SECRET_ACCESS_KEY": "x",
+              "GITHUB_TOKEN": "x", "ANTHROPIC_API_KEY": "x", "DB_PASSWORD": "x",
+              "AZURE_CLIENT_SECRET": "x", "SOME_CREDENTIALS": "x",
+              "HOME": "/Users/someone", "TMPDIR": "/tmp/x"}
+    env = scrubbed_environment(parent, "/fresh")
+    assert env["PATH"] == "/bin" and env["LANG"] == "C"
+    assert env["HOME"] == env["TMPDIR"] == "/fresh"
+    for name in (MARKER, "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "ANTHROPIC_API_KEY",
+                 "DB_PASSWORD", "AZURE_CLIENT_SECRET", "SOME_CREDENTIALS"):
+        assert name not in env, name
