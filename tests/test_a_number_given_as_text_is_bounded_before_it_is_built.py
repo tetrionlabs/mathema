@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""A number given as text is built by sympy only when its size is
+bounded before it is built: the exponents a power is raised through
+multiply, so `((10**999)**999)**999` is as large as one power with the
+product of its exponents, and `gamma` is the factorial one place along,
+so its argument is capped as the factorial's is. An exponent sympy
+itself writes as a constant expression (`2**pi`, `2**(sqrt(2)/2)`) is
+read where its value is a number of bounded size."""
+import math
+
+import pytest
+import sympy
+
+from mathema._number_text import number_text_problem, read_number
+
+
+@pytest.mark.parametrize("text", [
+    "((10**999)**999)**999",
+    "(10**999)**999",
+    "(-(10**999))**999",
+    "sqrt(10**999)**999",
+    "gamma(10**8)",
+    "gamma(factorial(20))",
+    "gamma(1001)",
+    "2**(2**(2**10))",
+    "2**(10**4)",
+    "2**x",
+])
+def test_a_number_too_large_to_build_is_not_read(text):
+    assert number_text_problem(text) is not None
+
+
+@pytest.mark.parametrize("text, value", [
+    ("2**pi", 2 ** math.pi),
+    ("2**(sqrt(2)/2)", 2 ** (math.sqrt(2) / 2)),
+    ("sqrt(2)**sqrt(2)", math.sqrt(2) ** math.sqrt(2)),
+    ("gamma(5)", 24.0),
+    ("gamma(1/3)", math.gamma(1 / 3)),
+    ("(2**10)**100", 2.0 ** 1000),
+    ("2**(10**3)", 2.0 ** 1000),
+])
+def test_a_bounded_number_sympy_writes_is_read(text, value):
+    assert number_text_problem(text) is None, number_text_problem(text)
+    assert float(read_number(text)) == pytest.approx(value, rel=1e-12)
+
+
+def test_the_printed_spelling_of_a_power_reads_back():
+    for number in (2 ** sympy.pi, 2 ** (sympy.sqrt(2) / 2)):
+        assert number_text_problem(str(number)) is None, str(number)
+        assert read_number(str(number)) == number
