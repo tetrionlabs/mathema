@@ -151,3 +151,28 @@ def test_a_recorded_point_given_as_text_never_reaches_sympify(reached):
     verdict, _ = _pole_safety((0.0, 1.0), [{"at": PAYLOAD}])
     assert verdict == "undecided", verdict
     assert reached == [], reached
+
+
+@pytest.mark.parametrize("entry", [
+    {"claims": [{"statement": f"for x in [0, 1], f(x) == {PAYLOAD}"}]},
+    {"claims": [{"statement": "for x in [0, 1], f(x) >= 0",
+                 "domain": {"x": f"[0, {PAYLOAD}]"}}]},
+    {"claims": [{"statement": "for x in [0, 1], f(x) >= 0",
+                 "domain": {"x": "{0, ().__class__}"}}]},
+    {"claims": [{"statement": f"missing(f, x) skips when len({PAYLOAD}) >= 0"}]},
+    {"defines": ["missing := {().__class__}"]},
+    {"claims": [{"statement": "for x in [0, 1], f(x) >= 0",
+                 "tolerance": "().__class__"}]},
+])
+def test_a_claims_file_field_reaching_for_a_dunder_never_reaches_eval(reached, entry):
+    from mathema.spec import ClaimsFileError, validate_claims_file
+    data = {"tests.test_no_dunder_in_claim_text_reaches_eval.f": entry}
+    try:
+        validate_claims_file(data, "claims/x.claims.yaml")
+    except ClaimsFileError:
+        pass
+    for c in entry.get("claims", []):
+        if "__" in c["statement"]:
+            with pytest.raises(InvalidConjecture):
+                claim(c["statement"])
+    assert reached == [], reached
