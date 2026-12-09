@@ -7861,7 +7861,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             ctx.premise_structures = premise_structures
             ctx.companion_mode = (
                 "math_only" if math_only else
-                "spawn" if float_companions and cj.route in ("derive", "best")
+                "spawn" if (float_companions or _writes_an_end_no_double_holds(
+                    ctx.cj_domain)) and cj.route in ("derive", "best")
                 else None)
             ctx.companion_budget = cj.trials if cj.trials is not None else trials
             _corrections.forget_miss()
@@ -15833,6 +15834,20 @@ def _literal_fraction(literal: str):
         return Fraction(Decimal(literal))
     except (InvalidOperation, ValueError, OverflowError):
         return None
+
+
+def _writes_an_end_no_double_holds(cj_domain: dict) -> bool:
+    """Whether an interval end of the claim's domain is a number written
+    that no double holds (`domain.written_end`): its computation line
+    runs at the doubles the function receives, beside the mathematics."""
+    from .domain import Interval, written_end
+    for bound in (cj_domain or {}).values():
+        for piece in getattr(bound, "pieces", None) or (bound,):
+            if isinstance(piece, Interval) and len(piece) == 2 and (
+                    written_end(piece, 0) is not None
+                    or written_end(piece, 1) is not None):
+                return True
+    return False
 
 
 def _with_written_ends(cj_domain: dict) -> dict:

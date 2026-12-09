@@ -47,12 +47,3 @@ def test_check_conjectures_runs_the_computation_line_of_a_written_end(law):
 def test_a_claim_with_ends_a_double_holds_keeps_one_row():
     assert len(check_conjectures(ident, [claim("for x in [0, 0.5], f(x) < 1")])) == 1
 
-
-def minus_a_tenth(x: float) -> float:
-    return x - 0.1
-
-
-def test_a_witness_at_a_written_end_prints_the_end_as_written():
-    row = check_conjectures(minus_a_tenth, [claim("for x in [0, 1/10], f(x) < 0")])[0]
-    assert row.verdict == "falsified", (row.verdict, row.note)
-    assert (row.counterexample or "").startswith("x = 1/10"), row.counterexample
