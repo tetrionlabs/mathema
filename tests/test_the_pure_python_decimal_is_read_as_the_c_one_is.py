@@ -95,6 +95,7 @@ _C_READINGS = {
     'lowered_then_restored(1)': ['0.33333333', True, _ROUNDED, 8, [], False],
     'lowered_then_restored(2)': ['0.66666667', True, _ROUNDED, 8, [], False],
     "mathema's own context": [False, None, 28, [], False],
+    "a context's own method as the function": "unknown",
     'method_given_a_context(1)': ['1', True, _UNBOUND, 1, [], True],
     'method_given_a_context(2)': ['1.4142', True, _UNBOUND, 1, [], True],
     'method_in_the_current_context(1)': ['1', False, None, 28, [], False],
@@ -141,6 +142,17 @@ with rounding.watched(True) as watch:
     _linalg_eval._exact_sqrt(Fraction(2))
 out["readings"]["mathema's own context"] = [
     watch.rounded, watch.reason, watch.precision, watch.called, watch.unbound]
+
+# a context's own method checked as the claim's function, which mathema
+# calls itself: its context rounds to 2 digits, so 456 read as 4.6E+2 is
+# no witness against f(a) == a
+import inspect
+from mathema.conjecture import check_conjectures, claim
+plus = decimal.Context(prec=2).plus
+name = list(inspect.signature(plus).parameters)[0]
+(probe,) = check_conjectures(plus, [claim(
+    f"for {name} in {{123, 456}}, f({name}) == {name}", route="probe")])
+out["readings"]["a context's own method as the function"] = probe.verdict
 
 calls = []
 

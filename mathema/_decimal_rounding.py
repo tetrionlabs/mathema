@@ -280,19 +280,17 @@ def _entered(watch: RoundingWatch, installed: list, frame) -> None:
         it, as `_called` reads a call of the C module: a method of a
         decimal context the block does not watch adds that context's
         precision to `watch.called`; a `Decimal` method given a context
-        (its `context` argument not None) sets `watch.unbound`. The
-        module's calls of its own, and calls made from mathema's own
-        code, are not read; nor are the constructors, which do not
+        (its `context` argument not None) sets `watch.unbound`. A
+        context's method is read whoever calls it, mathema's own code
+        included (a claim's function may be one); a `Decimal` method
+        called from mathema's own code is not read, nor are the
+        module's calls of its own, nor the constructors, which do not
         round.
     """
     if not _in_implementation(frame):
         return
     caller = frame.f_back
     if caller is None or _in_implementation(caller):
-        return
-    module = caller.f_globals.get("__name__", "") or ""
-    if module.startswith("mathema.") and not module.startswith(
-            "mathema.lexicon"):
         return
     code = frame.f_code
     if not code.co_argcount or code.co_name in ("__new__", "__init__"):
@@ -303,9 +301,17 @@ def _entered(watch: RoundingWatch, installed: list, frame) -> None:
         # a function of the module, not a method of its first argument
         return
     if isinstance(owner, decimal.Context):
-        if not any(owner is c for c in installed):
+        # a context's special methods (`__setattr__` when its precision
+        # is set, `__repr__`) compute nothing in it
+        if not code.co_name.startswith("__") \
+                and not any(owner is c for c in installed):
             watch.called.append(owner.prec)
-    elif isinstance(owner, decimal.Decimal) \
+        return
+    module = caller.f_globals.get("__name__", "") or ""
+    if module.startswith("mathema.") and not module.startswith(
+            "mathema.lexicon"):
+        return
+    if isinstance(owner, decimal.Decimal) \
             and frame.f_locals.get("context") is not None:
         watch.unbound = True
 
