@@ -14,16 +14,15 @@ Notes:
 
     Nothing here imports or runs the code being scored: every reading is
     over `ast` trees, docstrings and README text. The thresholds and the
-    scope weight live in one `Settings` record, and every figure carries
-    that record's digest.
+    scope weight live in one `Settings` record, and every figure says
+    whether it was computed under the defaults, and if not, which values
+    differed.
 """
 from __future__ import annotations
 
 import ast
 import dataclasses
-import hashlib
 import inspect
-import json
 import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -68,14 +67,35 @@ class Settings:
         return {"module": self.r, "package": self.r ** 2,
                 "project": self.r ** 3}
 
-    def digest(self) -> str:
+    def changes(self) -> dict[str, float] | None:
         """Intent:
-            A short identifier of these exact values: equal records give
-            equal digests, and changing any value changes it.
+            The values that differ from the defaults, keyed by plain
+            name (`"function floor"`, `"module and package half by"`,
+            `"scope weight"`), with the value used here; None when
+            every value is the default.
         """
-        text = json.dumps(dataclasses.asdict(self), sort_keys=True)
-        return "intent-" + hashlib.sha256(text.encode()).hexdigest()[:12]
+        base = Settings()
+        out: dict[str, float] = {}
+        for attr, label in _BUDGET_LABELS.items():
+            mine, theirs = getattr(self, attr), getattr(base, attr)
+            for f in dataclasses.fields(Budget):
+                if getattr(mine, f.name) != getattr(theirs, f.name):
+                    out[f"{label} {f.name.replace('_', ' ')}"] = getattr(
+                        mine, f.name)
+        if self.r != base.r:
+            out["scope weight"] = self.r
+        return out or None
 
+    def flag(self) -> str:
+        """Intent:
+            `"defaults"` when every value is the default, else
+            `"changed"`.
+        """
+        return "changed" if self.changes() else "defaults"
+
+
+_BUDGET_LABELS = {"function": "function", "scope": "module and package",
+                  "readme": "readme"}
 
 DEFAULTS = Settings()
 
@@ -624,8 +644,9 @@ class FunctionProfile:
         `figure` (own items and scope statements combined), its
         statement `status` (`"declared"`, `"inferred"` or None), its
         `acceptance` status (`"documented"`, `"lapsed"` or None, as
-        given), and the digest of the `settings` it was computed under.
-        Neither status moves a figure.
+        given), `settings` (`"defaults"` or `"changed"`) and, when
+        changed, the `changes` from the defaults. Neither status moves
+        a figure.
     """
     module: str
     qualname: str
@@ -635,6 +656,7 @@ class FunctionProfile:
     status: str | None
     acceptance: str | None
     settings: str
+    changes: dict[str, float] | None = None
     scopes: tuple[Scope, ...] = ()
     figure: float | None = None
 
@@ -643,7 +665,7 @@ class FunctionProfile:
             The profile as plain data, each scope with its weight.
         """
         weights = settings.weights()
-        return {
+        out = {
             "function": f"{self.module}.{self.qualname}",
             "module": self.module, "qualname": self.qualname,
             "line": self.line,
@@ -655,6 +677,9 @@ class FunctionProfile:
                         "weight": weights[s.level]} for s in self.scopes],
             "settings": self.settings,
         }
+        if self.changes:
+            out["changes"] = dict(self.changes)
+        return out
 
 
 def score_function(node: ast.FunctionDef | ast.AsyncFunctionDef, *,
@@ -674,7 +699,7 @@ def score_function(node: ast.FunctionDef | ast.AsyncFunctionDef, *,
     return FunctionProfile(module, qualname, node.lineno, items,
                            _mean_applying(items),
                            st.status if st else None, acceptance,
-                           settings.digest())
+                           settings.flag(), settings.changes())
 
 
 def combine(own_items: Iterable[Item], scopes: Iterable[Scope],
@@ -728,13 +753,15 @@ class Codebase:
     """Intent:
         A codebase's intent reading: every function's profile, every
         scope, the codebase `figure` (the plain mean of the function
-        figures, None with no functions), the digest of the `settings`
-        used, and the paths that did not parse.
+        figures, None with no functions), `settings` (`"defaults"` or
+        `"changed"`), the `changes` from the defaults when changed, and
+        the paths that did not parse.
     """
     functions: tuple[FunctionProfile, ...]
     scopes: tuple[Scope, ...]
     figure: float | None
     settings: str
+    changes: dict[str, float] | None = None
     unparsed: tuple[str, ...] = field(default=())
 
 
@@ -816,7 +843,7 @@ def score_codebase(files: Mapping[str, str], *, readme: str | None = None,
     figures = [p.figure for p in profiles if p.figure is not None]
     return Codebase(tuple(profiles), tuple(scopes),
                     sum(figures) / len(figures) if figures else None,
-                    settings.digest(), tuple(unparsed))
+                    settings.flag(), settings.changes(), tuple(unparsed))
 
 
 def item_breakdown(profiles: Iterable[FunctionProfile]) -> dict[str, dict]:

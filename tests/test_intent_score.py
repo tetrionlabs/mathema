@@ -445,24 +445,29 @@ def test_the_breakdown_counts_and_averages_each_item():
 
 # --- the settings record -----------------------------------------------
 
-def test_the_figure_names_the_settings_it_was_computed_under():
+def test_the_defaults_give_the_defaults_flag_and_no_changes():
     result = score.score_codebase(_PACKAGE, readme=_README)
-    assert result.settings == score.DEFAULTS.digest()
-    assert all(p.settings == score.DEFAULTS.digest()
+    assert result.settings == "defaults" and result.changes is None
+    assert all(p.settings == "defaults" and p.changes is None
                for p in result.functions)
-    assert result.functions[0].as_dict()["settings"] == score.DEFAULTS.digest()
+    data = result.functions[0].as_dict()
+    assert data["settings"] == "defaults" and "changes" not in data
 
 
-def test_changing_the_scope_weight_changes_the_figure_and_its_identifier():
+def test_changing_the_scope_weight_changes_the_figure_and_names_the_change():
     import dataclasses
     halved = dataclasses.replace(score.DEFAULTS, r=0.5)
     base = score.score_codebase(_PACKAGE, readme=_README)
     other = score.score_codebase(_PACKAGE, readme=_README, settings=halved)
     assert other.figure != pytest.approx(base.figure)
-    assert other.settings == halved.digest() != base.settings
+    assert other.settings == "changed"
+    assert other.changes == {"scope weight": 0.5}
+    data = other.functions[0].as_dict(halved)
+    assert data["settings"] == "changed"
+    assert data["changes"] == {"scope weight": 0.5}
 
 
-def test_changing_a_budget_changes_the_figure_and_its_identifier():
+def test_changing_a_budget_changes_the_figure_and_names_exactly_that_value():
     import dataclasses
     tight = dataclasses.replace(
         score.DEFAULTS,
@@ -470,7 +475,17 @@ def test_changing_a_budget_changes_the_figure_and_its_identifier():
     base = score.score_codebase(_PACKAGE, readme=_README)
     other = score.score_codebase(_PACKAGE, readme=_README, settings=tight)
     assert other.figure < base.figure
-    assert other.settings != base.settings
+    assert other.settings == "changed"
+    assert other.changes == {"function floor": 11}
+
+
+def test_changing_a_value_back_to_its_default_gives_the_defaults_flag():
+    import dataclasses
+    changed = dataclasses.replace(score.DEFAULTS, r=0.5)
+    back = dataclasses.replace(changed, r=0.25)
+    assert back.flag() == "defaults" and back.changes() is None
+    result = score.score_codebase(_PACKAGE, readme=_README, settings=back)
+    assert result.settings == "defaults" and result.changes is None
 
 
 def test_the_settings_record_is_frozen():
