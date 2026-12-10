@@ -92,7 +92,7 @@ BRUTE_FORCE_POINT_BUDGET = 100_000
 #: larger domain runs its discontinuities and a seeded sample instead,
 #: and says so. A count, so whether a domain is swept whole does not
 #: depend on how busy the machine is
-SWEEP_POINT_BUDGET = 40_000
+SWEEP_POINT_BUDGET = 40_000  # :draft
 #: the wall-clock seconds a listed value's sweep may spend
 _SWEEP_SECONDS = 8.0
 #: the points a partial sweep executes beyond the discontinuities
