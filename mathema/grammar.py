@@ -118,7 +118,9 @@ from ._math_vocab import _BINOPS, _D_AT_SENTINEL, _MATH_ATTRS, _SYMPY_FUNCS, _ca
 from ._render_mode import (get_unicode_output as get_unicode_output,
                            set_unicode_output as set_unicode_output)
 from ._scan import (_split_commas, blank_strings, mask_strings,
-                    outside_strings, sub_outside_strings, unmask_strings)
+                    outside_strings, requote_literals, sub_outside_strings,
+                    unmask_strings, uses_legacy_not_parentheses,
+                    uses_legacy_quoting)
 # The domain model moved wholesale to domain.py (a sympy-free leaf);
 # these re-exports keep every `from .grammar import <name>` consumer
 # working. New code should import from mathema.domain directly.
@@ -2669,6 +2671,35 @@ def _split_top_level(text: str, tokens: tuple) -> "tuple | None":
     return None
 
 
+_IS_NONE = re.compile(r"\s+is\s+None\s*$")
+
+
+def fold_none_spellings(law: str) -> str:  # :draft
+    """Intent:
+        A claim body's `X is None` and `None == X` as `X == None`, the
+        one spelling the claim has: the same statement, parts and
+        fingerprint whichever was written. Only the body's own relation
+        is read: `is None` inside a string or a call's argument, and
+        `is not None`, are left as written.
+    """
+    text = law.strip()
+    masked, literals = mask_strings(text)
+    hit = _IS_NONE.search(masked)
+    if hit is not None and not re.search(r"\bnot\s+None\s*$", masked):
+        before = masked[:hit.start()]
+        depth = sum(before.count(c) for c in "([{") - sum(
+            before.count(c) for c in ")]}")
+        if depth == 0 and _split_top_level(before, RELATIONS) is None \
+                and _split_top_level(before, ("=",)) is None:
+            return f"{unmask_strings(before, literals).rstrip()} == None"
+    split = _split_top_level(text, ("==",))
+    if split is not None and split[0].strip() == "None" \
+            and split[2].strip() and split[2].strip() != "None" \
+            and _split_top_level(split[2], RELATIONS) is None:
+        return f"{split[2].strip()} == None"
+    return law
+
+
 def split_relation(law: str) -> tuple[str, str, str]:
     """Split a normalized law into (lhs, relation, rhs), at the first
     relation OUTSIDE every bracket pair. A single `=` reads as `==`.
@@ -2781,14 +2812,26 @@ def _verbatim_atom(node: ast.AST):
     its parentheses: `ast.unparse` strips them as redundant, but in
     claim text they are load-bearing, `f(x) = (a <= b)` reparses as one
     relation with a boolean value, `f(x) = a <= b` re-splits at the
-    first relation and means something else."""
+    first relation and means something else. A `not` is truth-valued
+    the same way and keeps its parentheses too: `f(x) = (not (a < x and
+    x < b))`, `f(x) = (not x)`."""
     text = ast.unparse(node)
-    if isinstance(node, (ast.Compare, ast.BoolOp)):
+    if isinstance(node, (ast.Compare, ast.BoolOp)) or (
+            _negates_a_relation(node) and not uses_legacy_not_parentheses()):
         text = f"({text})"
     ordered = _ORDERED_MATRICES.get()
     if ordered and _matrix_valued(node, ordered):
         return sympy.Symbol(text, commutative=False)
     return sympy.Symbol(text, real=True)
+
+
+def _negates_a_relation(node: ast.AST) -> bool:
+    """Intent:
+        Whether `node` is a `not`: over a comparison, a boolean
+        connective, or any other operand, the claim grammar reads a
+        negation inside a claim only in its own parentheses.
+    """
+    return isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not)
 
 
 def _string_literals(node: ast.AST) -> list:
@@ -2915,9 +2958,14 @@ def _node_to_sympy(node: ast.AST, funcs: frozenset = frozenset({"f"}),
                          _operand(node.right, node, funcs, matrix_names),
                          node)
     if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
-        return _BINOPS[type(node.op)](
-            _operand(node.left, node, funcs, matrix_names),
-            _operand(node.right, node, funcs, matrix_names))
+        left = _operand(node.left, node, funcs, matrix_names)
+        right = _operand(node.right, node, funcs, matrix_names)
+        try:
+            return _BINOPS[type(node.op)](left, right)
+        except ZeroDivisionError:
+            # a remainder of numbers by zero (`1 % 0`) has no value to
+            # print: the operation is one atom, rendered as written
+            return _verbatim_atom(node)  # :draft
     if isinstance(node, ast.Call):
         fname = node.func.id if isinstance(node.func, ast.Name) else None
         arg_nodes = node.args
@@ -3708,11 +3756,34 @@ def render_law_expr(text: str, funcs: frozenset = frozenset(), unicode: bool = T
 _SINGLE_QUOTED = re.compile(r"(?<![\w)\]'])'((?:[^'\\\"]|\\.)*)'(?!')")
 
 
-def _double_quoted(text: str) -> str:
-    """`text` with each single-quoted string literal written in double
-    quotes, the one quote style a statement uses (a set member renders
-    `{"a"}`); a literal holding a double quote keeps its own."""
+def _legacy_double_quoted(text: str) -> str:
+    """Intent:
+        `text` re-quoted the way releases up to 0.6.6.1 wrote stored
+        claim text: every match of `_SINGLE_QUOTED` written in double
+        quotes.
+
+    Notes:
+        The pattern is matched over the whole text, not one literal at
+        a time, so a match can open at the closing quote of one literal
+        and close at the opening quote of the next (`f(x, '}"', 's')`
+        becomes `f(x, '}"", "s')`), or open at an escaped quote inside
+        a literal (`'a"b\\'c'` becomes `'a"b\\"c"`). Read only under
+        `_scan.legacy_quoting`, to match a record those releases wrote.
+    """
     return _SINGLE_QUOTED.sub(lambda m: f'"{m.group(1)}"', text)
+
+
+def _double_quoted(text: str) -> str:
+    """Intent:
+        `text` with each string literal written in its stored spelling
+        (`_scan.string_literal`): double quotes for a value holding no
+        double quote (a set member renders `{"a"}`), Python's own
+        single-quoted spelling for a value holding one. Each literal is
+        read and rewritten on its own, escapes honoured.
+    """
+    if uses_legacy_quoting():
+        return _legacy_double_quoted(text)
+    return requote_literals(text)
 
 
 class InvalidDefinition(ValueError):

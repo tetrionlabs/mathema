@@ -14,6 +14,7 @@ import re
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
+from mathema.domain_relations import agreed_on_every_value as _agreed_on_every_value
 from mathema.languages import (PredicateWord, StringLanguage, register_language,
                                register_predicate, unregister_language, unregister_predicate)
 
@@ -42,7 +43,7 @@ def _over(letters, definition, name):
     return StringLanguage(
         name, level="predicate", accepts=lambda s: set(s) <= set(letters), pool=letters,
         generate=lambda rng: "".join(rng.choice(letters) for _ in range(rng.randint(0, 3))),
-        schema={"definition": definition})
+        schema={"term": definition})
 
 
 #: accepts every string over a and b and states a*: the definition misses members
@@ -77,12 +78,12 @@ def _reads_wrongly(callee):
 def _refine(language, arguments, negated):
     pattern = re.compile(json.loads(arguments[0]))
     letter = {"a*": 97, "b*": 98}[pattern.pattern]
-    base = language.to_json()["definition"]["language"]
+    base = language.to_json()["term"]["language"]
     return StringLanguage(
         f"{language.name}, spelled ({arguments[0]})", level="predicate",
         accepts=lambda s: language.contains(s) and pattern.fullmatch(s) is not None,
         pool="ab", generate=lambda rng: "",
-        schema={"definition": _exact({"op": "inter", "args": [base, _star((letter, letter))]})})
+        schema={"term": _exact({"op": "inter", "args": [base, _star((letter, letter))]})})
 
 
 SPELLED = PredicateWord("spelled", _refine, reads_call=_reads)
@@ -133,12 +134,13 @@ def test_a_proven_row_lists_each_definition_it_read_and_how_it_stands(served):
     assert set(stated) == {"L[onlya]", "L[right]"}
     for text, entry in stated.items():
         assert entry["statement"] == f"{text} == its stated definition"
-        assert entry["status"] == "checked"
+        assert entry["status"] == "assumed"
+        assert _agreed_on_every_value(entry)
         assert entry["artefact"]["members drawn"] >= 1
         assert isinstance(entry["artefact"]["seed"], int)
     assert row.sketch.endswith(
-        "proven, assuming L[onlya] == its stated definition (checked), "
-        "L[right] == its stated definition (checked)")
+        "proven, assuming L[onlya] == its stated definition (assumed), "
+        "L[right] == its stated definition (assumed)")
 
 
 def test_a_validators_proof_lists_its_reading_as_an_assumption(served):
@@ -162,8 +164,8 @@ def test_a_reading_the_function_does_not_bear_out_is_declined(served):
 def test_a_falsified_with_no_executed_string_says_what_it_assumes(served):
     row = _row(check, "L[onlya] not subset L[right]")
     assert row.verdict == "falsified", (row.verdict, row.note)
-    ending = ("falsified, assuming L[onlya] == its stated definition (checked), "
-              "L[right] == its stated definition (checked)")
+    ending = ("falsified, assuming L[onlya] == its stated definition (assumed), "
+              "L[right] == its stated definition (assumed)")
     assert row.sketch.endswith(ending) and row.note.endswith(ending)
     assert len(row.meta["mathema.assumptions"]["definitions"]) == 2
     assert "mathema.rests_on_membership" not in row.meta
@@ -190,7 +192,7 @@ def _line_accepts(s):
 LINE = StringLanguage(
     "line", level="predicate", accepts=_line_accepts, pool="abcdefghijklmnopqrstuvwxyz",
     generate=lambda rng: "".join(rng.choice("abcxyz") for _ in range(rng.randint(0, 6))),
-    schema={"definition": LOWER_UP_TO_SIX})
+    schema={"term": LOWER_UP_TO_SIX})
 
 
 @pytest.fixture
@@ -216,7 +218,7 @@ def test_a_checked_definition_says_what_was_enumerated(served):
     defined = domain_relations.defined_bound(parse_binding("s in L[right]")[1])
     (text, language, most, least), = defined.read
     checked = domain_relations.check_definition(text, language, most, least, defined.alphabet)
-    assert checked["status"] == "checked"
+    assert checked["status"] == "assumed" and _agreed_on_every_value(checked)
     artefact = checked["artefact"]
     assert artefact["atoms"] == 2 and artefact["length bound"] >= 6
     assert artefact["strings compared"] > 9000 and artefact["members drawn"] >= 1
@@ -234,7 +236,7 @@ def test_the_check_of_a_definition_asks_no_solver(served, monkeypatch):
         raise AssertionError("the check of a definition asked the solver")
     monkeypatch.setattr(regular, "find_member", no_solver)
     assert domain_relations.check_definition(
-        text, language, most, least, defined.alphabet)["status"] == "checked"
+        text, language, most, least, defined.alphabet)["status"] == "assumed"
 
 
 def test_a_check_that_does_not_finish_claims_no_status(served, monkeypatch):
@@ -253,6 +255,6 @@ def test_a_check_that_does_not_finish_claims_no_status(served, monkeypatch):
 
 def test_a_solver_string_the_matcher_reads_otherwise_is_not_reported(served, monkeypatch):
     from mathema import regular
-    monkeypatch.setattr(regular, "places", lambda text, inside, outside: False)
+    monkeypatch.setattr(regular, "_places", lambda text, inside, outside: False)
     row = _row(check, "L[right] subset L[onlya]")
     assert row.verdict == "unknown", (row.verdict, row.counterexample)

@@ -84,7 +84,7 @@ test = ["pytest>=7", "pytest-xdist>=3", "pytest-cov>=7", "mathema[numpy,pandas,p
 # still runs and is tested on 3.10.
 dev = ["build>=1; python_version >= '3.11'", "twine>=5; python_version >= '3.11'",
        "pre-commit>=3; python_version >= '3.11'", "ruff>=0.6; python_version >= '3.11'",
-       "mypy>=1.8; python_version >= '3.11'", "filelock>=4.2.1; python_version >= '3.11'"]
+       "mypy>=1.8; python_version >= '3.11'", "filelock>=4.3.0; python_version >= '3.11'"]
 # The MCP interface (mathema mcp serve), the official MCP SDK, only
 # needed to actually serve; the tool functions themselves are SDK-free.
 # Upper bound deliberately: `mcp>=1.2` unbounded resolves to 2.x,
@@ -107,7 +107,7 @@ coverage = ["coverage>=7"]
 symbology = ["mathema-symbology>=0.3"]
 # String and structured-value domains, the `L[...]` languages a claim
 # names (see docs/language.md), installed separately.
-language = ["mathema-language>=0.2.0,<0.4"]
+language = ["mathema-language>=0.2.0,<0.5"]
 # Every runtime CAPABILITY at once (not the docs/test dev tooling):
 # `pip install "mathema[all]"`. smt pulls z3-solver (~100 MB native).
 all = ["mathema[numpy,smt,mcp,coverage,language]"]

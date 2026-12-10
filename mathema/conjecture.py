@@ -31,6 +31,7 @@ from __future__ import annotations
 from ._signatures import module_scope
 import ast
 import contextvars
+import functools
 import cmath as _cmath
 import inspect
 import math
@@ -38,6 +39,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
+from typing import Callable
 from dataclasses import replace as _dc_replace
 
 from ._annotation_text import int_completed as _int_completed
@@ -54,7 +56,7 @@ from .grammar import (Domain, InvalidDomain, NoRelation,
                       unexpanded_prime_message,
                       UnreadableSpelling)
 from . import linalg
-from ._scan import _split_commas, blank_strings
+from ._scan import _split_commas, blank_strings, mask_strings, unmask_strings
 from ._float_text import exact_literal_text, overlong_literals
 from .domain import DuplicateBinding
 from .domain import operational_domain as _operational_domain
@@ -63,6 +65,7 @@ from ._allowance import (ABSOLUTE, exact_side_at, float_miss, largest_miss,
                          reference_side, relation_within)
 from . import _corrections
 from ._exact_side import F_CALL, exact_sides, f_slot
+from .corroboration import unrun_witness_meta, witness_was_run
 from ._tolerance import ToleranceKind, written_tolerance
 from ._tolerance import number_text as _number_text
 from .probing import (ComplexResult, _close, _fmt, _fmt_coordinate,
@@ -122,6 +125,401 @@ def _inferred_literal_domain(text: str, sig_params: list) -> dict:
     return inferred
 
 
+def _constant_float(node) -> "float | None":
+    """Intent:
+        The float an argument written without any variable holds: a
+        number, `nan`, `inf` (bare or as `math.nan`, `np.inf`),
+        `float("nan")`, and `+`, `-`, `*`, `/` of these in float
+        arithmetic (`inf - inf` is nan). None for anything else.
+    """
+    if isinstance(node, ast.Constant):
+        if type(node.value) in (int, float):
+            try:
+                return float(node.value)
+            except OverflowError:
+                return None
+        return None
+    if isinstance(node, ast.Name) and node.id in ("nan", "inf"):
+        return float(node.id)
+    if isinstance(node, ast.Attribute) and node.attr in ("nan", "inf") \
+            and isinstance(node.value, ast.Name):
+        return float(node.attr)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+            and node.func.id == "float" and len(node.args) == 1 \
+            and not node.keywords and isinstance(node.args[0], ast.Constant) \
+            and isinstance(node.args[0].value, str):
+        try:
+            return float(node.args[0].value)
+        except ValueError:
+            return None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op,
+                                                    (ast.USub, ast.UAdd)):
+        inner = _constant_float(node.operand)
+        if inner is None:
+            return None
+        return -inner if isinstance(node.op, ast.USub) else inner
+    if isinstance(node, ast.BinOp) and isinstance(
+            node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+        left, right = _constant_float(node.left), _constant_float(node.right)
+        if left is None or right is None:
+            return None
+        try:
+            return {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
+                    ast.Mult: lambda a, b: a * b,
+                    ast.Div: lambda a, b: a / b}[type(node.op)](left, right)
+        except (ZeroDivisionError, OverflowError):
+            return None
+    return None
+
+
+def _passes_nan(node) -> bool:
+    """Whether an argument written without any variable is nan."""
+    value = _constant_float(node)
+    return value is not None and value != value
+
+
+def _infinity_written(node, bound: frozenset = frozenset()) -> "float | None":
+    """The infinity an argument written without any variable is (`inf`,
+    `-inf`, `oo`, `float("inf")`, `1e309`), None for anything else. A
+    name in `bound` is a variable of the claim (`for oo in [0, 1]`), not
+    an infinity."""
+    if isinstance(node, ast.Name) and node.id in bound:
+        return None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        inner = _infinity_written(node.operand, bound)
+        return None if inner is None else (
+            -inner if isinstance(node.op, ast.USub) else inner)
+    if isinstance(node, ast.Name) and node.id == "oo":
+        return math.inf
+    value = _constant_float(node)
+    return value if value is not None and math.isinf(value) else None
+
+
+def _passes_infinity(node, bound: frozenset = frozenset()) -> bool:
+    """Whether an argument written without any variable is an infinity,
+    a name in `bound` being a variable."""
+    return _infinity_written(node, bound) is not None
+
+
+def _non_finite_passed(node, bound: frozenset = frozenset()) -> "float | None":
+    """Intent:
+        The infinity or nan an argument written without any variable (a
+        name in `bound` is a variable) passes, evaluated whole over the
+        claim's own functions and constants (`_restricted_eval`): `inf`
+        for `abs(-inf)`, and for an argument whose evaluation
+        overflows. None when the argument names a variable, cannot be
+        evaluated, or passes a finite value (`min(inf, 1e200)` passes
+        1e200).
+    """
+    from ._restricted_eval import evaluate
+    if any(isinstance(n, ast.Name) and n.id in bound for n in ast.walk(node)):
+        return None
+    try:
+        value = evaluate(node, {**_SAFE_FUNCS, **MATH_CONSTANTS})
+    except OverflowError:
+        return math.inf
+    except Exception:
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return value
+    return None
+
+
+def _passes_a_non_finite(text: str, bound: frozenset = frozenset()) -> bool:
+    """Whether some `f(...)` call in `text` passes, as written, an
+    argument that is None or whose value is an infinity or nan
+    (`_non_finite_passed`)."""
+    try:
+        tree = ast.parse(text or "0", mode="eval")
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id == "f":
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                if isinstance(arg, ast.Constant) and arg.value is None \
+                        or _non_finite_passed(arg, bound) is not None:
+                    return True
+    return False
+
+
+def _reaches_a_non_finite(node, bound: frozenset = frozenset()) -> bool:
+    """Intent:
+        Whether an argument reaches a value that is not a finite real
+        number through a part of it written without any variable (a
+        name in `bound` is a variable): that part, evaluated over the
+        claim's own functions and constants (`_restricted_eval`), is an
+        infinity or nan, or overflows (`abs(-inf)`, `pi*inf`, `inf %
+        2`, the `inf` in `y*inf`).
+    """
+    from ._restricted_eval import evaluate
+    env = {**_SAFE_FUNCS, **MATH_CONSTANTS}
+    for part in ast.walk(node):
+        if not isinstance(part, ast.expr) or isinstance(part, ast.Constant) \
+                and not isinstance(part.value, float):
+            continue
+        if any(isinstance(n, ast.Name) and n.id in bound for n in ast.walk(part)):
+            continue
+        try:
+            value = evaluate(part, env)
+        except OverflowError:
+            return True
+        except Exception:
+            continue
+        if isinstance(value, (float, complex)) and not _cmath.isfinite(value):
+            return True
+    return False
+
+
+def _non_real_literal_args(text: str, bound: frozenset = frozenset()) -> list:
+    """Intent:
+        The source of every argument of an `f(...)` call in `text`, by
+        position or keyword, that is the literal `None` or `...`, or is
+        nan or an infinity as written (`nan`, `float("nan")`, `inf -
+        inf`, `inf`, `-inf`; a name in `bound` is a variable, not an
+        infinity). Derive reads each argument as a real symbol, so a
+        call passing one of these is a call derive does not model.
+    """
+    try:
+        tree = ast.parse(text or "0", mode="eval")
+    except SyntaxError:
+        return []
+    found: list = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "f"):
+            continue
+        for arg in [*node.args, *(k.value for k in node.keywords)]:
+            if isinstance(arg, ast.Constant) and (
+                    arg.value is None or arg.value is Ellipsis):
+                found.append(ast.unparse(arg))
+            elif _passes_nan(arg) or _passes_infinity(arg, bound) \
+                    or _reaches_a_non_finite(arg, bound):
+                found.append(ast.unparse(arg))
+    return found
+
+
+def _passes_a_named_value(node, bound: frozenset = frozenset()) -> bool:
+    """Whether an argument is the literal `None`, or nan or an infinity
+    as written, a name in `bound` being a variable."""
+    return (isinstance(node, ast.Constant) and node.value is None
+            or _passes_nan(node) or _passes_infinity(node, bound))
+
+
+def _claim_variables(cj, facts) -> frozenset:
+    """The names a claim reads as variables: the function's parameters
+    and the names its domain binds."""
+    return frozenset(facts.params or ()) | frozenset(cj.domain or {})
+
+
+def _named_value_arguments(text: str, params: list,
+                           bound: frozenset = frozenset()) -> "dict | None":
+    """Intent:
+        How the `f(...)` calls in `text` pass `None` or nan as written:
+        `{param: [every argument some call passes for it]}` for each
+        parameter some call passes one of them to. None when a call
+        passes `...`, passes an argument where no named parameter takes
+        it, or stars its arguments.
+    """
+    try:
+        tree = ast.parse(text or "0", mode="eval")
+    except SyntaxError:
+        return None
+    passed: dict = {}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "f"):
+            continue
+        if any(isinstance(a, ast.Starred) for a in node.args) \
+                or any(k.arg is None for k in node.keywords):
+            return None
+        pairs = [*zip(params, node.args),
+                 *((k.arg, k.value) for k in node.keywords)]
+        if len(node.args) > len(params):
+            return None
+        for p, arg in pairs:
+            if isinstance(arg, ast.Constant) and arg.value is Ellipsis:
+                return None
+            if p not in params:
+                return None
+            passed.setdefault(p, []).append(arg)
+    return {p: args for p, args in passed.items()
+            if any(_passes_a_named_value(a, bound) for a in args)}
+
+
+def _never_reads(fn, facts, param: str) -> bool:
+    """Intent:
+        Whether the source shows `fn`'s result cannot depend on what is
+        passed for `param`: `fn` is a plain function with no wrapper
+        and no decorator, `param` is an ordinary named parameter, its
+        name appears nowhere in the body or in a default, and the body
+        names none of `locals`, `vars`, `eval`, `exec`, `globals`,
+        `dir`.
+    """
+    from ._examine import _project_source
+    if not inspect.isfunction(fn) or hasattr(fn, "__wrapped__") \
+            or getattr(fn, "__mathema_facts__", None) is not None:
+        return False
+    try:
+        tree = _project_source(fn)
+    except Exception:
+        return False
+    if not isinstance(tree, ast.FunctionDef) or tree.decorator_list:
+        return False
+    named = {a.arg for a in (*tree.args.posonlyargs, *tree.args.args,
+                             *tree.args.kwonlyargs)}
+    if param not in named or param not in (facts.params or ()):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in (
+                param, "locals", "vars", "eval", "exec", "globals", "dir"):
+            return False
+        if isinstance(node, (ast.Global, ast.Nonlocal)) \
+                and param in node.names:
+            return False
+    return True
+
+
+def _own_names(cj, fn) -> frozenset:
+    """Intent:
+        The names the claim calls that are the function under test
+        itself (`g` in `g(nan, 0.5)` for a claim about `g`): those
+        recorded in `cj.under_test`, and every `funcs` name bound to
+        `fn` or to the function a wrapper of it wraps.
+    """
+    return frozenset(
+        set(cj.under_test or ())
+        | {n for n, v in (cj.funcs or {}).items()
+           if v != n and _is_under_test(v, fn)})
+
+
+def _spelled_as_f(text: str, names: frozenset) -> str:
+    """`text` with every call to one of `names` written as a call to
+    `f`, the rest as written."""
+    if not text or not names:
+        return text
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        return text
+    changed = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id in names:
+            node.func.id = "f"
+            changed = True
+    return ast.unparse(tree) if changed else text
+
+
+def _with_own_name_as_f(ctx: "_ClaimContext", fn) -> "_ClaimContext":
+    """Intent:
+        `ctx` with each call of the function under test by its own name
+        written as a call to `f` (`_own_names`), in the claim's sides,
+        its links and its premises, and those names no longer counted
+        among the other functions the claim calls. A call by its own
+        name is the same call as `f(...)`, so the readings that look for
+        `f(...)` read it too. `ctx` itself when the claim calls no such
+        name.
+    """
+    cj = ctx.cj
+    own = _own_names(cj, fn) & frozenset(ctx.extra or ())
+    if not own:
+        return ctx
+    links = [(_spelled_as_f(a, own), r, _spelled_as_f(b, own))
+             for a, r, b in (cj.links or [])]
+    funcs = {n: v for n, v in (cj.funcs or {}).items() if n not in own}
+    spelled = _dc_replace(cj, lhs=_spelled_as_f(cj.lhs, own),
+                          rhs=_spelled_as_f(cj.rhs, own), links=links,
+                          funcs=funcs,
+                          under_test=frozenset(cj.under_test or ()) - own,
+                          scope_bound=frozenset(cj.scope_bound or ()) - own)
+    premises = None if ctx.assumption is None else [
+        _dc_replace(a, lhs=_spelled_as_f(a.lhs, own),
+                    rhs=_spelled_as_f(a.rhs, own))
+        for a in ctx.assumption]
+    return _dc_replace(ctx, cj=spelled, extra=frozenset(ctx.extra) - own,
+                       assumption=premises)
+
+
+def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
+                      note):
+    """Intent:
+        The exact reading of a claim whose calls pass `None` or nan as
+        written, a named value and not a real number. "unread" when
+        every parameter given one is a parameter the function never
+        reads (`_never_reads`): the result does not depend on it, and
+        derive reads the rest of the claim as it does any other. A
+        proven row when the claim binds a finite domain and visiting
+        every point of it, each call run with the named value passed as
+        itself (`_brute_force.brute_force_proof`), proves it. None
+        otherwise: a call passing `...`, a claim over other functions,
+        a literal with more digits than a double carries, or a sweep
+        that does not prove it, which the probe decides.
+    """
+    cj = ctx.cj
+    if ctx.extra or cj.negated or overlong_literals(cj.raw or ""):
+        return None
+    passed: dict = {}
+    for text in (cj.lhs, cj.rhs or ""):
+        found = _named_value_arguments(text, list(facts.params),
+                                       _claim_variables(cj, facts))
+        if found is None:
+            return None
+        for p, args in found.items():
+            passed.setdefault(p, []).extend(args)
+    if not passed:
+        return None
+    family = ctx.family
+    if family is not None and families._routes_of(family).get("derive") is not None:
+        return None
+    if cj.relation in routes.examine_predicates() or cj.relation == "raises":
+        return None
+    if all(all(_passes_a_named_value(a, _claim_variables(cj, facts))
+               for a in args)
+           and _never_reads(fn, facts, p)
+           for p, args in passed.items()):
+        return "unread"
+    from ._brute_force import brute_force_proof
+    from ._timeout import EXTENSIVE_TIMEOUT_SECONDS, _with_timeout
+    from .runtime_types import calling
+    try:
+        swept = _with_timeout(
+            lambda: brute_force_proof(cj, calling(fn, facts), facts,
+                                      ctx.cj_domain or {}, {},
+                                      assumption=assumption or [],
+                                      resolution=ctx.missing),
+            EXTENSIVE_TIMEOUT_SECONDS)
+    except TimeoutError:
+        return None
+    if swept is None or swept.status != "proven":
+        return None
+    mechanism = swept.meta.get("mathema.derive_route", "brute_force")
+    capped = mechanism.endswith(":within_float64")
+    _computation_line(ctx, facts, swept.meta)
+    return Probe(cj.name, statement, "proven", sketch=swept.sketch,
+                 note=(f"{note}; {swept.sketch}".lstrip("; ")
+                       if capped else note),
+                 condition=swept.quantifier, route=f"derive:{mechanism}",
+                 meta=_provenance_meta(swept))
+
+
+def _raise_read_at_named_values(ctx: "_ClaimContext", fn, facts):
+    """Intent:
+        The raise reading of a `raises` claim whose call passes `None`
+        or nan as written. `try_prove_raises` reads the path to the
+        raise with each parameter the call passes a literal holding
+        exactly that literal, never a real number in its place, so a
+        proven result is an exact reading at the value passed. None for
+        any other claim: a negated one, one over other functions, or one
+        of another relation.
+    """
+    cj = ctx.cj
+    if cj.relation != "raises" or cj.negated or ctx.extra:
+        return None
+    return try_prove_raises(fn, facts, cj.lhs, cj.rhs or None,
+                            domain=ctx.cj_domain, missing=ctx.missing)
+
+
 def _names_in_text(text: str) -> set:
     """The bare names a claim expression reads (its variables, not the
     functions it calls)."""
@@ -136,9 +534,11 @@ def _names_in_text(text: str) -> set:
 
 
 def _literal_call_args(text: str, sig_params: list,
-                       varied: "set | None" = None) -> dict:
-    """`{param: value}` for every `f(...)` call argument that is a plain
-    literal at a real parameter's position: the call passes that value
+                       varied: "set | None" = None,
+                       bound: frozenset = frozenset()) -> dict:
+    """`{param: value}` for every `f(...)` call argument, by position or
+    keyword, that is a plain literal (or nan as written) for a real
+    parameter: the call passes that value
     verbatim, so the parameter is FIXED to it, not synthesized. Unlike
     `_inferred_literal_domain` (numeric only, for branch pruning), this
     keeps every literal kind (a string `"nope"`, a `True`, a number, a
@@ -158,9 +558,18 @@ def _literal_call_args(text: str, sig_params: list,
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id == "f"):
             continue
-        for p, arg in zip(sig_params, node.args):
+        for p, arg in [*zip(sig_params, node.args),
+                       *((k.arg, k.value) for k in node.keywords
+                         if k.arg in sig_params)]:
             if isinstance(arg, ast.Constant):
                 fixed[p] = arg.value
+            elif _passes_nan(arg):
+                fixed[p] = math.nan
+            elif _passes_infinity(arg, bound):
+                fixed[p] = _infinity_written(arg, bound)
+            elif _non_finite_passed(arg, bound) is not None:
+                # `abs(-inf)`: the call passes the infinity it evaluates to
+                fixed[p] = _non_finite_passed(arg, bound)
             elif isinstance(arg, (ast.List, ast.Tuple)):
                 # a literal container (`f([])`, `f([1.0, 2.0])`) passes
                 # that container verbatim
@@ -323,14 +732,82 @@ def _yaml_safe_args(args) -> list:
         A falsifying argument tuple as YAML-safe values a later run can
         replay exactly: numbers pass through, a complex value becomes
         its coordinate spelling, a set or frozenset becomes its members
-        under a `set` or `frozenset` tag, and sequences and mapping
-        values recurse.
+        under a `set` or `frozenset` tag, a string holding a lone
+        surrogate becomes its escaped spelling under an `escaped_str`
+        tag, and sequences and mapping values recurse. A mapping with
+        a key holding a lone surrogate, or with `escaped_str` as its
+        only key, is stored under the `escaped_str` tag as the mapping
+        with each string key in its escaped spelling, so no mapping is
+        ever read back as an escaped string.
     """
     return [_yaml_safe_value(v) for v in args]
 
 
+#: a lone surrogate: a code point from U+D800 to U+DFFF, which a Python
+#: string may hold but no YAML text can spell
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+#: one escape in an `escaped_str` spelling: a doubled backslash, or
+#: `\\u` and four hex digits
+_SURROGATE_ESCAPE = re.compile(r"\\(\\|u[0-9A-Fa-f]{4})")
+
+
+def _escaped_str(text: str) -> str:
+    """Intent:
+        `text` with each backslash doubled and each lone surrogate
+        written `\\uXXXX`, every other character standing as itself;
+        the result holds no lone surrogate, and `_unescaped_str`
+        reverses it.
+    """
+    return "".join(f"\\u{ord(ch):04X}" if 0xD800 <= ord(ch) <= 0xDFFF
+                   else "\\\\" if ch == "\\" else ch
+                   for ch in text)
+
+
+def _decoded_escapes(text: str) -> "str | None":
+    """Intent:
+        The string `_escaped_str` spelled as `text`, or None when `text`
+        is not such a spelling: a backslash not starting a doubled
+        backslash or a `\\uXXXX` escape, or a `\\uXXXX` escape of a
+        code point that is not a surrogate.
+    """
+    pieces, at = [], 0
+    for m in _SURROGATE_ESCAPE.finditer(text):
+        pieces.append(text[at:m.start()])
+        esc = m.group(1)
+        if esc != "\\" and not 0xD800 <= int(esc[1:], 16) <= 0xDFFF:
+            return None
+        pieces.append("\\" if esc == "\\" else chr(int(esc[1:], 16)))
+        at = m.end()
+    rest = text[at:]
+    if "\\" in "".join(pieces[0::2]) + rest:
+        return None
+    return "".join(pieces) + rest
+
+
+def _unescaped_str(text: str) -> "str | None":
+    """Intent:
+        The string `_escaped_str` spelled as `text` when it holds a lone
+        surrogate (the only strings stored that way), else None.
+    """
+    out = _decoded_escapes(text)
+    return out if out is not None and _LONE_SURROGATE.search(out) else None
+
+
+def _escaped_mapping(v: dict) -> bool:
+    """Intent:
+        Whether a mapping witness is stored under the `escaped_str` tag:
+        a string key holds a lone surrogate, or `escaped_str` is its
+        only key.
+    """
+    return list(v) == ["escaped_str"] or any(
+        isinstance(k, str) and _LONE_SURROGATE.search(k) for k in v)
+
+
 def _yaml_safe_value(v):
     """One argument value in the spelling `_yaml_safe_args` stores."""
+    if isinstance(v, str) and _LONE_SURROGATE.search(v):
+        return {"escaped_str": _escaped_str(v)}
     if isinstance(v, complex) and not isinstance(v, (int, float)):
         # tagged, so a string witness that reads as a complex
         # number (`"j"`) can never be mistaken for one
@@ -343,19 +820,33 @@ def _yaml_safe_value(v):
         return {"frozenset" if isinstance(v, frozenset) else "set": members}
     if isinstance(v, (list, tuple)):
         return _yaml_safe_args(v)
+    if isinstance(v, dict) and _escaped_mapping(v):
+        return {"escaped_str": {_escaped_str(k) if isinstance(k, str) else k:
+                                _yaml_safe_value(x) for k, x in v.items()}}
     if isinstance(v, dict):
         return {k: _yaml_safe_value(x) for k, x in v.items()}
     return v
 
 
 def _restored_value(v):
-    """A stored argument value read back: a tagged complex number or
-    set becomes the value it spells, and lists and mapping values
-    recurse."""
+    """A stored argument value read back: a tagged complex number,
+    set or escaped string becomes the value it spells, a mapping under
+    the `escaped_str` tag becomes the mapping with its keys decoded,
+    and lists and mapping values recurse."""
     if isinstance(v, dict) and len(v) == 1:
         (tag, inner), = v.items()
         if tag == "complex" and isinstance(inner, str):
             return complex(inner)
+        if tag == "escaped_str" and isinstance(inner, str):
+            text = _unescaped_str(inner)
+            if text is not None:
+                return text
+        if tag == "escaped_str" and isinstance(inner, dict):
+            keys = [_decoded_escapes(k) if isinstance(k, str) else k
+                    for k in inner]
+            if None not in keys:
+                return {k: _restored_value(x)
+                        for k, x in zip(keys, inner.values())}
         if tag in ("set", "frozenset") and isinstance(inner, list):
             members = [_restored_value(m) for m in inner]
             try:
@@ -602,6 +1093,18 @@ def _guard_points(fn, facts, kinds: dict, domain: dict,
     return out
 
 
+def _lists_value(bound, value) -> bool:
+    """Whether a finite set of `bound` names `value`, and the bound does
+    not take it out."""
+    from .domain import _as_domain
+    try:
+        dom = _as_domain(tuple(bound) if isinstance(bound, list) else bound)
+    except Exception:
+        return False
+    return value not in dom.excluded and any(
+        isinstance(piece, frozenset) and value in piece for piece in dom.pieces)
+
+
 def _sample_in_domain(value, bound) -> bool:
     """Intent:
         Whether one sampled value lies inside its parameter's declared
@@ -627,6 +1130,9 @@ def _sample_in_domain(value, bound) -> bool:
             or not isinstance(value, (int, float)) or value != value:
         return True
     try:
+        if math.isinf(value) and _lists_value(bound, value):
+            # an infinity a finite set names is a point of the domain
+            return True
         if math.isinf(value):
             far = math.copysign(sys.float_info.max, value)
             return bool(domain_contains(far, bound)
@@ -684,17 +1190,45 @@ def _claim_family(cj, fn, facts):
     just keyed by claim name instead of function shape. A safety
     predicate additionally dispatches by its relation (the structured
     field the grammar parsed) when the display name doesn't match,
-    a renamed predicate claim still reaches its family."""
+    a renamed predicate claim still reaches its family.
+
+    A family is never offered a claim that binds, by `let` or `funcs=`,
+    the family's own name or a name it supplies
+    (`_binds_family_name`): what the claim binds means what the claim
+    binds it to, whatever the claim is named."""
     base = families.claim_base_name(cj.name)
     family = families.families().get(base)
-    if family is not None and family.can_handle(fn, facts, cj.name) \
+    if family is not None and not _binds_family_name(cj, base, family) \
+            and families._handles(family, fn, facts, cj.name) \
             and _statement_is_family_claim(cj, base, family, facts):
         return family
     if cj.relation in routes.examine_predicates():
         family = families.families().get(cj.relation)
-        if family is not None:
+        if family is not None and not _binds_family_name(cj, cj.relation, family):
             return family
     return None
+
+
+def _binds_family_name(cj, name: str, family) -> bool:
+    """Intent:
+        Whether the claim binds, by `let` or `funcs=`, the name `name`
+        the family is registered under or a name the family supplies
+        (`families.supplied_names`).
+    """
+    own = _own_bindings(cj)
+    return bool(own) and bool(own & ({name} | families.supplied_names(family)))
+
+
+def _own_bindings(cj) -> set:
+    """Intent:
+        The names the claim binds itself, by `let` or `funcs=`: every
+        name in `cj.funcs` but a called name left to be found in the
+        function's scope, which `claim` records as its own name, and one
+        found there (`cj.scope_bound`).
+    """
+    scope = cj.scope_bound or frozenset()
+    return {n for n, v in (cj.funcs or {}).items()
+            if n not in scope and not (isinstance(v, str) and v == n)}
 
 
 #: the families whose routes read a claim's name rather than its text,
@@ -761,13 +1295,18 @@ def _statement_is_family_claim(cj, base: str, family, facts) -> bool:
         restriction form in docs/conditional-claims.md) and so accepts
         any comparison. A family that dispatches on the function's
         shape and reads the claim's own text (the dot-product, sum and
-        fold lifters) accepts any statement.
+        fold lifters) accepts any statement. A registered family outside
+        core's named kinds also takes a statement whose relation is one it
+        declares (`families.declared_relations`), such as `in`.
     """
     from .claim_families import (MatrixPropertyFamily, OutputPredicateFamily,
                                  _NamedClaimFamily)
     if cj.relation in routes.examine_predicates() \
             or cj.relation not in _COMPARISON_RELATIONS:
-        return cj.relation == base
+        return cj.relation == base or (
+            cj.relation in families.declared_relations(family)
+            and not isinstance(family, (_NamedClaimFamily, MatrixPropertyFamily,
+                                        OutputPredicateFamily)))
     if region_row_kind(base):
         return True
     if base in _DERIVATIVE_FAMILY_FORMS:
@@ -827,7 +1366,7 @@ def _derivative_family_by_statement(cj, fn, facts) -> "tuple | None":
                 continue
             family = families.families().get(base)
             name = f"{base}[{param}]"
-            if family is not None and family.can_handle(fn, facts, name):
+            if family is not None and families._handles(family, fn, facts, name):
                 return family, name
     return None
 
@@ -1503,6 +2042,12 @@ def _real_or_complex(real_fn, complex_fn, exact_fn=None):
     return call
 
 
+def _type_of(value):
+    """The type of one value, as `type(value)` gives it; never the
+    three-argument form, which builds a class."""
+    return type(value)
+
+
 _SAFE_FUNCS = {
     "abs": abs, "min": min, "max": max, "len": len, "sum": sum,
     "dim": _runtime_dim, "det": _runtime_det,
@@ -1510,7 +2055,7 @@ _SAFE_FUNCS = {
     # (preserves_type, is_permutation_of_input): probe-only, harmless,
     # not sympy functions (the derive route reports them unsupported and
     # the probe evaluates them).
-    "sorted": sorted, "type": type,
+    "sorted": sorted, "type": _type_of,
     # a value's text, for a round trip through a parser that returns an
     # object: probe-only, the derive route has no reading of it
     "str": str,
@@ -1804,6 +2349,24 @@ class InvalidConjecture(ValueError):
     `Conjecture` (bad syntax, an unrecognized relation, ...)."""
 
 
+class CanonicalTextError(InvalidConjecture):
+    """Raised by `spec.canonical_claim_text` when the text it rendered
+    for a claim does not read back as that claim (another string
+    literal value, another statement, or text that does not parse), so
+    the claim has no stored text and no record is written for it.
+
+    `claim_name` is the claim's name, `problem` says how the text
+    fails to read back, and `text` is the text rendered; each is None
+    when not given."""
+
+    def __init__(self, message: str = "", *, claim_name: "str | None" = None,
+                 problem: "str | None" = None, text: "str | None" = None):
+        super().__init__(message)
+        self.claim_name = claim_name
+        self.problem = problem
+        self.text = text
+
+
 class ConflictingDomainBinding(InvalidConjecture):
     """Raised by `claim()` when the same name is given a domain both by
     a leading `let name be bounds` and an ordinary `for name in bounds`
@@ -1877,6 +2440,14 @@ def claim(law: str, name: str | None = None, source: str = "user",
     Inside a run scope (`_run_scope.run_scope`) a claim stated again with
     the same text and arguments is parsed once for the run; each call
     gets its own copy of the parse."""
+    _check_tolerance(tolerance)
+    from ._scan import dunder_name
+    reached = dunder_name(law) if isinstance(law, str) else None
+    if reached is not None:
+        # refused before any part of the text is read or evaluated
+        raise InvalidConjecture(
+            f"the name {reached!r} is not claim syntax: a claim never "  # :draft
+            f"reaches a name that begins with two underscores (in {law!r})")
     from . import _run_scope
     kept = _run_scope.kept("claims")
     if kept is not None:
@@ -1892,6 +2463,24 @@ def claim(law: str, name: str | None = None, source: str = "user",
             return _claim_copy(hit)
     return _claim_parse(law, name, source, route, grammar, funcs, tolerance,
                         pseudo_infinity, meta, matrix_names, trials)
+
+
+def _check_tolerance(tolerance) -> None:
+    """Refuse a bare declared tolerance that is not a finite number at
+    least 0 (an infinity, a NaN, a negative number), with the reason;
+    a tolerance kind and None pass."""
+    import math as _math
+    if tolerance is None or isinstance(tolerance, (ToleranceKind, dict)) \
+            or isinstance(tolerance, bool):
+        return
+    try:
+        value = float(tolerance)
+    except (TypeError, ValueError, OverflowError):
+        return
+    if not _math.isfinite(value) or value < 0:
+        raise InvalidConjecture(
+            f"a declared tolerance is a finite number at least 0; "  # :draft
+            f"tolerance={tolerance!r} is not")
 
 
 def _claim_copy(cj: Conjecture) -> Conjecture:
@@ -1986,6 +2575,36 @@ def _claim_parse(law: str, name: str | None, source: str, route: str,
                       meta, matrix_names)
 
 
+def _premise_in_the_grammar(premise: str, law: str) -> None:
+    """Intent:
+        Refuse, with `InvalidConjecture`, a premise that is not an
+        expression of the claim grammar: every node one of
+        `_ALLOWED_NODES` (with `in` and `not in` beside them), an
+        attribute only a non-underscore field of a plain name or `.T`,
+        and a call only of a bare name.
+    """
+    try:
+        tree = ast.parse(premise, mode="eval")
+    except SyntaxError as e:
+        raise InvalidConjecture(f"the premise {premise!r} is not an "  # :draft
+                                f"expression (in {law!r})") from e
+    allowed = _ALLOWED_NODES + (ast.In, ast.NotIn, ast.Attribute)
+    for node in ast.walk(tree):
+        if not isinstance(node, allowed):
+            raise InvalidConjecture(
+                f"{type(node).__name__} is not allowed in a premise "  # :draft
+                f"(in {law!r})")
+        if isinstance(node, ast.Attribute) and (
+                node.attr.startswith("_")
+                or not (node.attr == "T" or isinstance(node.value, ast.Name))):
+            raise InvalidConjecture(
+                f"the attribute {node.attr!r} is not read in a premise "  # :draft
+                f"(in {law!r})")
+        if isinstance(node, ast.Call) and not isinstance(node.func, ast.Name):
+            raise InvalidConjecture(
+                f"only a named function is called in a premise (in {law!r})")  # :draft
+
+
 def _claim(law: str, name: str | None, source: str, route: str,
            grammar: str, funcs: dict | None, tolerance: float | None,
            pseudo_infinity: float | None, meta: dict | None,
@@ -2018,6 +2637,8 @@ def _claim(law: str, name: str | None, source: str, route: str,
     stated_policy = parse_policy(law)
     if stated_policy is not None:
         # a policy claim: what f does with a value that is not there
+        if stated_policy.premise:
+            _premise_in_the_grammar(stated_policy.premise, law)
         text = policy_text(stated_policy)
         body = policy_text(stated_policy, premise=False)
         selector, _, word = body.partition(") ")
@@ -2156,6 +2777,8 @@ def _claim(law: str, name: str | None, source: str, route: str,
     prime_problem = unexpanded_prime_message(text)
     if prime_problem is not None:
         raise InvalidConjecture(prime_problem)
+    from .grammar import fold_none_spellings
+    text = fold_none_spellings(text)
     from . import domain_relations
     try:
         between = domain_relations.parse(
@@ -2693,11 +3316,16 @@ def _parse_assuming_relation(part: str):
         is normalized first (`^` to `**`, unicode relations to ascii).
 
     Notes:
-        `None` when no top-level relation operator is found.
+        `None` when no top-level relation operator is found, or when
+        the text's outermost operator, as Python reads it, is not a
+        comparison by a relation (`k == 2 or k == 1` is an `or`, and
+        `x == 1 if y else z` a conditional expression).
     """
     from types import SimpleNamespace
     from .grammar import normalize as _normalize
     part = _normalize(part.strip())
+    if not _reads_as_one_relation(part):
+        return None
     depth = 0
     i = 0
     while i < len(part):
@@ -2726,6 +3354,28 @@ def _parse_assuming_relation(part: str):
     return None
 
 
+def _unbracketed(part: str) -> str:
+    """Intent:
+        An assuming conjunct with the brackets that enclose all of it
+        removed, while what they enclose reads as one relation as
+        Python reads it: `(k >= 2)` is `k >= 2`. A bracketed `and` or
+        `or` keeps its brackets.
+    """
+    text = part.strip()
+    while text.startswith("(") and text.endswith(")"):
+        masked = mask_strings(text)[0]
+        depth = 0
+        for i, ch in enumerate(masked):
+            depth += (ch in "([{") - (ch in ")]}")
+            if depth == 0 and i < len(masked) - 1:
+                return text
+        inner = text[1:-1].strip()
+        if not _reads_as_one_relation(normalize(inner)):
+            return text
+        text = inner
+    return text
+
+
 def _parse_assuming_links(part: str):
     """Intent:
         One assuming conjunct as its list of plain relations: a single
@@ -2743,6 +3393,7 @@ def _parse_assuming_links(part: str):
     from types import SimpleNamespace
 
     from .grammar import normalize as _normalize
+    part = _unbracketed(part)
     text = _normalize(part.strip())
     try:
         node = ast.parse(text, mode="eval").body
@@ -2810,7 +3461,8 @@ def _conjoin_assuming(first: str, second: str, law: str) -> str:
     from .grammar import parse_domain_safety
 
     def joinable(part: str) -> bool:
-        if _parse_assuming_links(part) is not None:
+        if _parse_assuming_links(part) is not None \
+                or _disjunction_link(part) is not None:
             return True
         parsed = parse_domain_safety(part.strip())
         return (parsed is not None and parsed[0] in _mtx.PROPERTIES
@@ -2824,27 +3476,268 @@ def _conjoin_assuming(first: str, second: str, law: str) -> str:
                 f"relations or structure premises; state the premises in one `assuming` clause, "
                 f"joined with `and` (a bound on two dimensions can be "
                 f"`assuming min(m, n) >= 3`): {law.strip()!r}")
-    return "assuming " + " and ".join(bodies)
+    return "assuming " + " and ".join(
+        f"({body})" if _joined_by_or(body) else body for body in bodies)
 
 
-def _split_top_and(text: str) -> list[str]:
-    """A relation conjunction split at top-level ` and ` only, an
-    `and` nested inside brackets never splits."""
-    parts, depth, start, i = [], 0, 0, 0
-    while i < len(text):
-        ch = text[i]
+#: words that bind more loosely than `and` in a Python expression: one
+#: of them outside brackets means a top-level ` and ` is not the
+#: expression's outermost operator
+_LOOSER_THAN_AND = re.compile(r"\b(?:or|if|else|lambda)\b")
+
+
+def _premise_tree(text: str) -> "ast.expr | None":
+    """Intent:
+        `text` read as a Python expression with its string literals
+        masked, or None when it does not parse as one (mathema syntax
+        such as `|x|`, `~=` or `-->`).
+    """
+    masked = mask_strings(text.strip())[0]
+    try:
+        return ast.parse(masked, mode="eval").body
+    except SyntaxError:
+        return None
+
+
+def _top_level_words(masked: str) -> set:
+    """The words of `_LOOSER_THAN_AND` that stand outside every
+    bracket in the string-masked text `masked`."""
+    depth, outside = 0, []
+    for ch in masked:
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
             depth -= 1
-        elif depth == 0 and text.startswith(" and ", i):
-            parts.append(text[start:i])
+        outside.append(ch if depth == 0 and ch not in ")]}" else " ")
+    return set(_LOOSER_THAN_AND.findall("".join(outside)))
+
+
+def _split_top_and(text: str) -> list[str]:
+    """Intent:
+        An assuming clause as its conjuncts: split at ` and ` only when
+        `and` is the clause's outermost operator, as Python reads it, and
+        only at an ` and ` outside brackets and string literals.
+
+    Notes:
+        `and` binds tighter than `or` and a conditional expression, so
+        `a and b or c` is `(a and b) or c`, one conjunct. Text that does
+        not parse as Python is read the same way: a top-level `or`,
+        `if` or `lambda` keeps the clause whole.
+    """
+    masked, literals = mask_strings(text)
+    tree = _premise_tree(text)
+    if tree is not None:
+        if not (isinstance(tree, ast.BoolOp) and isinstance(tree.op, ast.And)):
+            return [text.strip()] if text.strip() else []
+        cuts = _and_keywords(masked, tree)
+        if cuts is None:
+            return [text.strip()]
+        parts, start = [], 0
+        for at in cuts:
+            parts.append(masked[start:at])
+            start = at + len("and")
+        parts.append(masked[start:])
+        return [unmask_strings(p, literals).strip() for p in parts if p.strip()]
+    if _top_level_words(masked):
+        return [text.strip()] if text.strip() else []
+    parts, depth, start, i = [], 0, 0, 0
+    while i < len(masked):
+        ch = masked[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0 and masked.startswith(" and ", i):
+            parts.append(masked[start:i])
             start = i + 5
             i += 5
             continue
         i += 1
-    parts.append(text[start:])
-    return [p.strip() for p in parts if p.strip()]
+    parts.append(masked[start:])
+    return [unmask_strings(p, literals).strip() for p in parts if p.strip()]
+
+
+def _and_keywords(masked: str, tree: ast.BoolOp) -> "list[int] | None":
+    """Intent:
+        The offsets in `masked` (the text `tree` was parsed from, with
+        its strings masked) of each `and` joining the values of the
+        top-level `and` in `tree`, or None when one of them stands
+        inside brackets (`(a and b)` is one bracketed conjunct).
+    """
+    stripped = masked.strip()
+    lead = len(masked) - len(masked.lstrip())
+    lines = stripped.splitlines(keepends=True)
+
+    def offset(lineno: int, col: int) -> int:
+        before = sum(len(line) for line in lines[:lineno - 1])
+        return lead + before + len(
+            lines[lineno - 1].encode()[:col].decode(errors="ignore"))
+    cuts = []
+    for left, right in zip(tree.values, tree.values[1:]):
+        lo = offset(left.end_lineno or left.lineno, left.end_col_offset or 0)
+        hi = offset(right.lineno, right.col_offset)
+        found = re.search(r"\band\b", masked[lo:hi])
+        if found is None:
+            return None
+        at = lo + found.start()
+        depth = 0
+        for ch in masked[:at]:
+            depth += (ch in "([{") - (ch in ")]}")
+        if depth:
+            return None
+        cuts.append(at)
+    return cuts
+
+
+_RELATION_NODES = (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)
+
+
+def _reads_as_one_relation(part: str) -> bool:
+    """Intent:
+        Whether the normalized conjunct `part` can be a relation (or a
+        chain of relations) as Python reads it: an expression whose
+        outermost operator is a comparison by `<`, `<=`, `>`, `>=`, `==`
+        or `!=`. Text that does not parse as Python qualifies unless an
+        `or`, `if` or `lambda` stands outside its brackets.
+    """
+    tree = _premise_tree(part)
+    if tree is None:
+        return not _top_level_words(mask_strings(part)[0])
+    return isinstance(tree, ast.Compare) and all(
+        isinstance(op, _RELATION_NODES) for op in tree.ops)
+
+
+def _parse_assuming_disjunction(part: str):
+    """Intent:
+        One assuming conjunct whose outermost operator is `or`, as its
+        alternatives: a list with one entry per part the `or` joins,
+        each the list of links that part's conjuncts read as. A part
+        that is itself an `or` (inside brackets) is one link of relation
+        `"or"`, its text as `lhs` and its alternatives as `disjuncts`.
+
+    Notes:
+        `None` when `part` is not an `or` read as Python, or when any
+        part it joins is not a plain relation, a chain of them, or an
+        `and` or `or` of these.
+    """
+    from types import SimpleNamespace
+    text = normalize(part.strip())
+    masked, literals = mask_strings(text)
+    tree = _premise_tree(text)
+    if not (isinstance(tree, ast.BoolOp) and isinstance(tree.op, ast.Or)):
+        return None
+    alternatives = []
+    for value in tree.values:
+        segment = ast.get_source_segment(masked, value)
+        if segment is None:
+            return None
+        links: list = []
+        for conjunct in _split_top_and(unmask_strings(segment, literals)):
+            read = _parse_assuming_links(conjunct)
+            if read is None:
+                nested = _parse_assuming_disjunction(conjunct)
+                if nested is None:
+                    return None
+                read = [SimpleNamespace(lhs=normalize(conjunct.strip()),
+                                        relation="or", rhs="",
+                                        disjuncts=nested)]
+            links.extend(read)
+        if not links:
+            return None
+        alternatives.append(links)
+    return alternatives
+
+
+def _disjunction_link(part: str):
+    """Intent:
+        The link an assuming conjunct joined by `or` reads as:
+        relation `"or"`, the normalized text as `lhs`, an empty `rhs`,
+        and the alternatives `_parse_assuming_disjunction` gives as
+        `disjuncts`. None when it does not read as one.
+    """
+    from types import SimpleNamespace
+    alternatives = _parse_assuming_disjunction(part)
+    if alternatives is None:
+        return None
+    return SimpleNamespace(lhs=normalize(part.strip()), relation="or",
+                           rhs="", disjuncts=alternatives)
+
+
+class UnreadPremise(ValueError):
+    """A premise link that does not read as the relation it names."""
+
+
+def _joined_by_or(part: str) -> bool:
+    """Whether the outermost operator of the assuming conjunct `part`
+    is `or`, as Python reads it, or, for text that does not parse as
+    Python, whether an `or` stands outside its brackets."""
+    text = normalize(part.strip())
+    tree = _premise_tree(text)
+    if tree is None:
+        return "or" in _top_level_words(mask_strings(text)[0])
+    return isinstance(tree, ast.BoolOp) and isinstance(tree.op, ast.Or)
+
+
+def _or_premise_refusal(cj, part: str) -> "Probe":  # :draft
+    """The row for a claim whose assuming clause joins, with `or`, a
+    part the premise reader does not read as a plain relation, or
+    whose `or` it cannot read as Python reads it."""
+    shown = part.strip()
+    if _premise_tree(normalize(shown)) is not None:
+        why = (f"{shown!r} joins something else, so the premise is not "
+               f"read")
+    elif "~=" in normalize(shown):
+        why = (f"{shown!r} uses `~=`, which is not Python, so its `or` "
+               f"is not read; write `abs(a - b) <= ε` for `a ~= b`")
+    elif "\n" in shown:
+        why = (f"{shown!r} breaks across lines outside brackets, so it "
+               f"is not read as one expression; put the clause in "
+               f"brackets or on one line")
+    else:
+        why = (f"{shown!r} does not read as a Python expression, so its "
+               f"`or` is not read")
+    return Probe(cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
+                 "skipped:misspecified", route=None,
+                 note=f"an `or` in an assuming clause joins plain relations "
+                      f"(==, !=, >=, <=, >, <), chains of them, and `and` "
+                      f"or `or` of these; {why}",
+                 meta={"mathema.invalid_conjecture": True})
+
+
+def premise_link_holds(lhs: str, relation: str, rhs: str,
+                       holds: Callable[[str, str, str], bool]) -> bool:
+    """Intent:
+        Whether one premise link holds, `holds(lhs, relation, rhs)`
+        deciding a plain relation. A link of relation `"or"` holds when
+        any of its alternatives holds, an alternative when each of its
+        links holds, tried left to right as Python evaluates `or` and
+        `and`, so a part after the deciding one is never evaluated.
+
+    Raises:
+        UnreadPremise: an `"or"` link whose text does not read as one.
+        Anything `holds` raises, unchanged.
+    """
+    if relation != "or":
+        return holds(lhs, relation, rhs)
+    alternatives = _disjunction_alternatives(lhs)
+    if alternatives is None:
+        raise UnreadPremise(f"not a premise joined by or: {lhs!r}")
+    return any(all(premise_link_holds(left, rel, right, holds)
+                   for left, rel, right in alternative)
+               for alternative in alternatives)
+
+
+@functools.lru_cache(maxsize=1024)
+def _disjunction_alternatives(text: str) -> "tuple | None":
+    """The alternatives of the premise `text` joined by `or`, each a
+    tuple of `(lhs, relation, rhs)` links, read once per text; None
+    when it does not read as one (`_parse_assuming_disjunction`)."""
+    alternatives = _parse_assuming_disjunction(text)
+    if alternatives is None:
+        return None
+    return tuple(tuple((link.lhs, link.relation, link.rhs)
+                       for link in alternative)
+                 for alternative in alternatives)
 
 
 def _interpret_assumption(cj, conjectures):
@@ -2922,6 +3815,12 @@ def _interpret_assumption(cj, conjectures):
         parsed_list = []
         for part in _split_top_and(region_text):
             parsed = _parse_assuming_links(part)
+            if parsed is None:
+                joined = _disjunction_link(part)
+                if joined is not None:
+                    parsed = [joined]
+                elif _joined_by_or(part):
+                    return _or_premise_refusal(cj, part)
             inner = part.strip()[1:-1].strip()
             if (parsed is None and part.strip().startswith("(")
                     and part.strip().endswith(")")
@@ -3008,7 +3907,8 @@ def _interpret_assumption(cj, conjectures):
         region = f"{ref.lhs} {ref.relation} {ref.rhs}"
         return conjuncts_of(region, f"{ref.name} --> {region}")
     if struct_map:
-        relations = conjuncts_of(" and ".join(others), text)
+        relations = conjuncts_of(" and ".join(
+            f"({o})" if _joined_by_or(o) else o for o in others), text)
         if isinstance(relations, Probe):
             return relations
         return (*relations, closed)
@@ -3549,6 +4449,22 @@ def _point_of(text: "str | None") -> dict:
             r"\b([A-Za-z_]\w*) = (-?[0-9.]+(?:e[-+]?\d+)?)\b",
             (text or "").split(":")[0]):
         out[name] = value
+    return out
+
+
+def _stated_point(text: "str | None") -> dict:  # :draft
+    """Intent:
+        `{name: number}` for the `name = number` and `name = p/q` pairs a
+        witness text states before any colon, each as a float.
+    """
+    out: dict = {}
+    for name, top, bottom in re.findall(
+            r"\b([A-Za-z_]\w*) = (-?[0-9.]+(?:e[-+]?\d+)?)(?:/([0-9]+))?(?![\w./])",
+            (text or "").split(":")[0]):
+        try:
+            out[name] = float(top) / float(bottom) if bottom else float(top)
+        except (ValueError, ZeroDivisionError):
+            continue
     return out
 
 
@@ -4466,9 +5382,12 @@ def _validate(src: str, param_names: set[str],
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
                     and node.func.id == "f":
                 node.func.id = F_CALL
-    code = compile(_exact_products(tree), "<conjecture>", "eval")
+    products = _exact_products(tree)
+    code = compile(products, "<conjecture>", "eval")
     from ._exact_side import register_source
+    from ._restricted_eval import register_tree
     register_source(code, src, tree)
+    register_tree(code, products)
     return code, aux
 
 
@@ -4791,7 +5710,8 @@ def pins_into_calls(cj, fn):
         `cj` written with its pins in the call: each `let p be v` that
         pins a parameter of f (`call_defaults`) and that the claim reads
         nowhere else becomes the keyword `p=v` on every call to f that
-        leaves `p` out, and its `let` goes. `cj` unchanged when it pins
+        leaves `p` out (a call that passes `p` by keyword, even into f's
+        `**kwargs`, keeps its own), and its `let` goes. `cj` unchanged when it pins
         nothing that can move.
     """
     import math
@@ -4841,8 +5761,9 @@ def pins_into_calls(cj, fn):
                                             if k.arg is not None})
             except TypeError:
                 continue
+            passed = {k.arg for k in n.keywords if k.arg is not None}
             for p, v in movable.items():
-                if p not in bound.arguments:
+                if p not in bound.arguments and p not in passed:
                     n.keywords.append(ast.keyword(arg=p, value=literal(v)))
                     changed = True
         return ast.unparse(tree) if changed else src
@@ -5535,7 +6456,10 @@ def check_conjectures(fn, conjectures: list[Conjecture],
     Raises:
         InvalidDomain: a function-level or `MATHEMA_PSEUDO_INFINITY`
             value that `let |inf| be` would refuse.
+        ImportError: a registered claim family's package fails to load
+            (`families._require_every_family`), before any claim runs.
     """
+    families._require_every_family()
     from .probing import resolve_trials_downscale
     trials_scale = resolve_trials_downscale(trials_downscale, trials_scale)
     from ._instance_callable import read_through
@@ -5593,6 +6517,14 @@ def check_conjectures(fn, conjectures: list[Conjecture],
         STATED.reset(stated_token)
 
 
+def _tuple_members(bound) -> list:
+    """The tuple members a finite set binding lists, in its order."""
+    from .domain import Domain
+    pieces = bound.pieces if isinstance(bound, Domain) else (bound,)
+    return sorted((v for piece in pieces if isinstance(piece, frozenset)
+                   for v in piece if isinstance(v, tuple)), key=repr)
+
+
 def language_definition_stamp(cj, fn=None) -> dict:
     """Intent:
         The hash of the regular-language definition each language a
@@ -5609,11 +6541,11 @@ def language_definition_stamp(cj, fn=None) -> dict:
         record against.
     """
     from . import regular
-    from .languages import resolve_language
+    from .languages import _term_of, resolve_language
     stamp: dict = {}
     for ref in _named_languages(cj, fn):
         try:
-            document = resolve_language(ref).to_json().get("definition")
+            document = _term_of(resolve_language(ref))
             if regular.is_definition(document):
                 stamp[repr(ref)] = regular.term_hash(document)
         except Exception:
@@ -5791,7 +6723,8 @@ def _check_built(fn, built, values, stated, gates, scalar_empty, fn_mats,
                           matrices_in_view)
     with bars_over_matrices(fn_mats | _BAR_MATRICES.get()), \
             matrices_in_view(fn_mats | runtime_mats), _policy.batch(), \
-            _policy.exceptions_of(fn), complex_in_view(complex_parameters(fn)):
+            _policy.exceptions_of(fn), complex_in_view(complex_parameters(fn)), \
+            families._checking(fn):
         remit = _policy.OUTSIDE_REMIT.set(_policy.OUTSIDE_REMIT.get())
         decisions = _EXACT_DECISIONS.set({})
         try:
@@ -5817,7 +6750,7 @@ def _check_built(fn, built, values, stated, gates, scalar_empty, fn_mats,
             from . import analyze as _analyze
             facts = _analyze(fn)
         if stated:
-            derived = _policy.guard_policies(facts)
+            derived = _policy.guard_policies(facts, fn)
             clash = _policy.contradicting_policies(
                 [_policy.policy_text(_policy.parse_policy(
                     (f"{c.assuming}, " if c.assuming else "") + f"{c.lhs} {c.rhs}".strip()))
@@ -5848,7 +6781,7 @@ def _check_built(fn, built, values, stated, gates, scalar_empty, fn_mats,
                                    "mathema.surface": cj.source}))
         if gates:
             facts = facts if facts is not None else _effective_facts(fn, None)
-            guards = _policy.guard_policies(facts)
+            guards = _policy.guard_policies(facts, fn)
             stated_rows = [p for p in out if (p.meta or {}).get("mathema.policy")]
             for cj in gates:
                 row = _policy.safety_gate(cj, fn, facts, domain or {}, stated_rows,
@@ -5903,44 +6836,248 @@ def _language_hook_failure(exc: BaseException) -> "tuple | None":
 
 def _around_failing_languages(run, claims: list) -> list:
     """Intent:
-        `run(claims)`, the rows of the claims; when a language one claim
-        ranges over raises from one of its hooks, that claim's row is
-        `skipped` with the language, the hook and the exception named,
-        and the other claims are adjudicated again without it, so one
-        broken language never ends the check.
+        `run(claims)`, the rows of the claims. `run` gives a claim whose
+        adjudication a language's hook or a package's code raised in
+        its row itself (`_check_conjectures`), and adjudicates the rest
+        once. A raise that reaches here with a claim in hand (one
+        `_check_conjectures` holds no boundary for) is caught here: that
+        claim's row says so (`_language_raised_row`,
+        `_package_raised_row`) and the other claims are adjudicated
+        again without it, so one broken language or package never ends
+        the check. That claim's row stands where it was declared
+        (`_in_declared_order`), and what the aborted pass filed in the
+        policy batch is forgotten (`_batch_mark`) before the other
+        claims run again.
 
     Raises:
         TimeoutError: as `run` does.
         Exception: any exception `run` raises that no language hook
             raised, or that no claim of `claims` was being adjudicated
-            when it was raised.
+            when it was raised; for a package's raise with no claim of
+            `claims` in hand, the package's own exception when no outer
+            check is adjudicating a claim.
+        families._PackageRaised: a package's raise with no claim of
+            `claims` in hand, inside an outer check, whose claim in hand
+            takes the row.
     """
-    failed: list = []
+    outer = _ADJUDICATING.get()
+    faulted: list = []
     remaining = list(claims)
     while True:
         holder: dict = {"cj": None}
         token = _ADJUDICATING.set(holder)
+        rewind = _batch_mark()
         try:
-            return run(remaining) + failed if remaining else failed
+            rows = run(remaining) if remaining else []
+            return _in_declared_order(rows, faulted, claims)
         except TimeoutError:
             raise
+        except families._PackageRaised as raised:
+            culprit = next((c for c in remaining if c is holder["cj"]), None)
+            if culprit is None:
+                if outer is not None:
+                    raise
+                raise raised.error from None
+            rewind()
+            faulted.append((culprit, _package_raised_row(culprit, raised)))
+            remaining.remove(culprit)
         except Exception as exc:
             hook = _language_hook_failure(exc)
             culprit = next((c for c in remaining if c is holder["cj"]), None)
             if hook is None or culprit is None:
                 raise
-            name, where = hook
-            failed.append(Probe(
-                culprit.name,
-                statement_text(culprit.relation, culprit.lhs, culprit.rhs),
-                "skipped", route=None,
-                note=(f"L[{name}] raised {type(exc).__name__} in its "
-                      f"{where}(): {exc}; the claim cannot be evaluated "
-                      f"over that language"),
-                meta={"mathema.surface": culprit.source}))
+            rewind()
+            faulted.append((culprit, _language_raised_row(culprit, hook, exc)))
             remaining.remove(culprit)
         finally:
             _ADJUDICATING.reset(token)
+
+
+def _language_raised_row(cj, hook: tuple, exc: BaseException) -> "Probe":
+    """Intent:
+        The `skipped` row of a claim over a language whose hook raised:
+        `hook` is `(language name, hook)` (`_language_hook_failure`) and
+        `exc` the exception.
+    """
+    name, where = hook
+    return Probe(
+        cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
+        "skipped", route=None,
+        note=(f"L[{name}] raised {type(exc).__name__} in its "
+              f"{where}(): {exc}; the claim cannot be evaluated "
+              f"over that language"),
+        meta={"mathema.surface": cj.source})
+
+
+def _batch_mark():
+    """Intent:
+        A function that puts the active policy batch back as it is now:
+        every call, draw and finding filed after this mark forgotten.
+        A no-op with no batch active.
+    """
+    from . import policy as _policy
+    current = _policy.active_batch()
+    if current is None:
+        return lambda: None
+    lists = {name: len(getattr(current, name))
+             for name in ("calls", "introduced", "unrepeatable", "undecided")}
+    maps = {name: dict(getattr(current, name)) for name in ("draws", "origins")}
+
+    def rewind() -> None:
+        for name, n in lists.items():
+            del getattr(current, name)[n:]
+        for name, kept in maps.items():
+            held = getattr(current, name)
+            held.clear()
+            held.update(kept)
+    return rewind
+
+
+def _in_declared_order(rows: list, faulted: list, claims: list) -> list:
+    """Intent:
+        `rows` with each `(claim, row)` of `faulted` placed before the
+        first row of a claim declared after that claim, so a claim a
+        language's or package's raise kept from a verdict keeps its
+        place.
+    """
+    first: dict = {}
+    for i, c in enumerate(claims):
+        first.setdefault(c.name, i)
+    index = {id(c): i for i, c in enumerate(claims)}
+    waiting = sorted(((index.get(id(c), len(claims)), row) for c, row in faulted),
+                     key=lambda pair: pair[0])
+    out: list = []
+    for row in rows:
+        at = first.get(row.name)
+        while waiting and at is not None and waiting[0][0] < at:
+            out.append(waiting.pop(0)[1])
+        out.append(row)
+    out.extend(row for _, row in waiting)
+    return out
+
+
+#: the verdicts a family's probe may return
+_FAMILY_PROBE_VERDICTS = frozenset({"proven", "falsified", "holds", "unknown",
+                                    "skipped"})
+
+
+def _family_probe_result(result, closed: bool = True,
+                         by_core: bool = True, rerun=None) -> tuple:
+    """Intent:
+        A family probe's result as `(verdict, checked, cx, established,
+        meta)` (`claim_families.split_probe_result`), its meta a copy,
+        empty when it has none. With `closed`, the verdict must be one of
+        `_FAMILY_PROBE_VERDICTS`; any other is read as skipped. Inside
+        a check (`families._checking`) a falsification with no witness,
+        from any family, is `unknown`, marked uncorroborated with the
+        reason `corroboration.NO_WITNESS`; one whose witness mathema did
+        not execute (`corroboration.witness_was_run`; the probe is
+        mathema's own when `by_core`) is the same `unknown`, its reason
+        `corroboration.WITNESS_NOT_RUN`, unless `rerun(counterexample)`
+        runs the text witness through the call and reproduces it
+        (`claim_families._ran_text_witness`), when the falsification
+        stands with the meta of that run.
+
+    Raises:
+        ValueError: the result has the wrong number of elements, or,
+            with `closed`, a verdict outside `_FAMILY_PROBE_VERDICTS`,
+            or its meta cannot be copied (`families._BrokenValue`).
+        TypeError: the result cannot be read so.
+    """
+    from .claim_families import split_probe_result
+    verdict, checked, cx, established, meta = split_probe_result(result)
+    if closed and (not isinstance(verdict, str)
+                   or verdict not in _FAMILY_PROBE_VERDICTS):
+        raise families._BrokenValue(f"a family probe returned verdict {verdict!r}, "  # :draft
+                                    f"outside {sorted(_FAMILY_PROBE_VERDICTS)}")
+    copied = _copied_meta(meta) if meta else {}
+    if verdict == "falsified" and not cx and families._IN_CHECK.get():
+        from .corroboration import NO_WITNESS
+        return ("unknown", checked, None, None,
+                {**copied, "mathema.corroboration": "uncorroborated",
+                 "mathema.corroboration_reason": NO_WITNESS})
+    if verdict == "falsified" and families._IN_CHECK.get():
+        from .corroboration import unrun_witness_meta, witness_was_run
+        if not witness_was_run(copied, by_core):
+            ran, why = rerun(cx) if rerun is not None else (None, None)
+            if ran is not None:
+                kept = {k: v for k, v in copied.items()
+                        if k not in ("mathema.witness_executed",
+                                     "mathema.corroboration")}
+                return verdict, checked, cx, established, {**kept, **ran}
+            said = (f"the family's counterexample ({cx}) was not run"  # :draft
+                    + (f" ({why})" if why else "")
+                    + ", and a falsification needs a run of the code that "
+                      "shows it")
+            return ("unknown", checked, said, None, unrun_witness_meta(copied))
+    return verdict, checked, cx, established, copied
+
+
+def _ran_family_text_witness(fn, facts, target: str, cx: str,
+                             domain: dict) -> tuple:
+    """A run of a family's text witness through the call, as `(meta,
+    why)` (`claim_families._ran_text_witness`)."""
+    from .claim_families import _ran_text_witness
+    return _ran_text_witness(fn, facts, target, cx, domain)
+
+
+def _copied_meta(meta: dict) -> dict:
+    """Intent:
+        A deep copy of a family probe's `meta`.
+
+    Raises:
+        ValueError: the copy failed in code that is not mathema's (a
+            value with no copy, or whose own `__deepcopy__` raises), as
+            `families._BrokenValue`.
+        Exception: the copy failed in mathema's own code.
+    """
+    import copy
+    try:
+        return copy.deepcopy(meta)
+    except families._FATAL:
+        raise
+    except Exception as error:
+        if families._innermost_is_core(error):
+            raise
+        raise families._BrokenValue(f"a family probe's meta cannot be "  # :draft
+                                    f"copied: {type(error).__name__}: {error}") from error
+
+
+def _package_raised_row(cj, raised) -> "Probe":
+    """Intent:
+        The row of a claim whose adjudication reached a package's code
+        that raised: `unknown` when a route raised, `skipped` when the
+        package's `can_handle` or `routes()` did, the note naming
+        the package, the call and the exception, and never a verdict on
+        the claim itself. When the function under check raised while the
+        package's code ran it (`by_function`), the row is `unknown` and
+        its note says the function raised.
+    """
+    error = raised.error
+    if raised.by_function:
+        return Probe(
+            cj.name, statement_text(cj.relation, cj.lhs, cj.rhs), "unknown", route=None,
+            note=(f"f raised {type(error).__name__} while {raised.package}'s "  # :draft
+                  f"claim family ran it: {error}; the claim is not adjudicated"),
+            meta={"mathema.surface": cj.source,
+                  "mathema.function_raised": {"package": raised.package,  # :draft
+                                              "call": raised.call,
+                                              "error": type(error).__name__}})
+    where = {"can_handle": "its claim family's can_handle()",
+             "routes": "its claim family's routes()",
+             "suggest_targets": "its claim family's suggest_targets()",
+             "route": "a route of its claim family",
+             "contract": "what a route of its claim family returned"}.get(
+                 raised.call, f"its claim family's {raised.call}")
+    return Probe(
+        cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
+        "unknown" if raised.call in ("route", "contract") else "skipped", route=None,
+        note=(f"{raised.package} raised {type(error).__name__} in {where}: "  # :draft
+              f"{error}; the claim is not adjudicated"),
+        meta={"mathema.surface": cj.source,
+              "mathema.package_raised": {"package": raised.package,  # :draft
+                                         "call": raised.call,
+                                         "error": type(error).__name__}})
 
 
 def _unrepeatable(row, witness: str):
@@ -6145,8 +7282,10 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         return _sampling_cache[0]
 
     out: list[Probe] = []
+    # each claim's premises resolved in this batch, by name
+    rests_on: dict = {}
 
-    def _stamped(probe, cj, canonical=True, written=None):
+    def _stamped(probe, cj, canonical=True, written=None, restate=None):
         # one statement, every surface: the row, the display, and the
         # store all carry the canonical ascii text, which re-parses to
         # this claim (sections, quantifier, premise and all). The
@@ -6203,13 +7342,36 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         if reading and probe.name == cj.name \
                 and reading not in (probe.note or ""):
             probe.note = f"{probe.note or ''}; {reading}".lstrip("; ")
+        # a computation row prints the domain its claim prints
+        left_out = (probe.meta or {}).get("mathema.listed_left_out") or restate
+        if left_out and cj.domain and (restate or not probe.name.startswith(f"{cj.name}[")):
+            if canonical and not restate:
+                # the row prints the domain without the values left out;
+                # the claim as written is kept beside it, so the record
+                # still reads as the claim its author wrote
+                probe.meta = {**(probe.meta or {}),  # :draft
+                              "mathema.statement_as_written":
+                                  canonical_claim_text(pins_into_calls(cj, fn))}
+            cj = _dc_replace(cj, domain={
+                p2: _without_listed(b, left_out[p2]) if p2 in left_out else b
+                for p2, b in cj.domain.items()})
         if canonical:
             # the renderer is total over everything claim() accepts, so
             # a failure here is a renderer bug worth a loud crash, never
             # a claim to quietly record under a different spelling; a
             # pin is written in the call
             cj = pins_into_calls(cj, fn)
-            probe.statement = canonical_claim_text(cj)
+            try:
+                probe.statement = canonical_claim_text(cj)
+            except ValueError as error:
+                if "integer string conversion" not in str(error):
+                    raise
+                # Python refuses to write out an integer past its digit
+                # limit (`2 ** 100000`): the statement stays as written
+                said = ("the claim holds an integer of more digits than Python "
+                        "writes out, so the statement is kept as written")  # :draft
+                if said not in (probe.note or ""):
+                    probe.note = f"{probe.note or ''}; {said}".lstrip("; ")
         if cj.domain:
             probe.domain = {p2: domain_bound_to_json(b)
                             for p2, b in cj.domain.items()}
@@ -6367,643 +7529,812 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
     outer_remit = _outside_remit.get()
     from ._called_text import forget_realised
     function_facts, function_kinds = facts, kinds
+    # the claim in hand when a language or a package raises is the one
+    # that gets the row, only at the outermost check of this boundary; a
+    # nested check (a correction) lets the raise reach the claim it serves
+    owns_boundary = adjudicating is not None and not adjudicating.get("owned")
+    if owns_boundary:
+        adjudicating["owned"] = True
     for cj in ordered:
-        facts, kinds = function_facts, function_kinds
-        _policy_claim.set(cj.name)
-        forget_realised()
-        _outside_remit.set(outer_remit or cj.route == MATH_ONLY_ROUTE)
-        if adjudicating is not None:
-            adjudicating["cj"] = cj
-        if overflow_links and not cj.overflow_safe \
-                and "is_defined" in (region_row_kind(cj.name),
-                                     cj.relation):
-            cj = _dc_replace(cj, overflow_safe=overflow_links)
-        if cj.resolved_pseudo_infinity is None:
-            # the working copy carries the operational infinity that
-            # applies to this claim's computation; a claim synthesized
-            # from an outer one (a chain link, a roll-up child) arrives
-            # already resolved
-            cj = _dc_replace(cj, resolved_pseudo_infinity=
-                             resolve_pseudo_infinity(cj.pseudo_infinity,
-                                                     pseudo_infinity))
-        math_only = cj.route == MATH_ONLY_ROUTE
-        if math_only:
-            # the opt-out adjudicates exactly as a derive claim; only the
-            # companion it would spawn is withheld
-            cj = _dc_replace(cj, route="derive")
-        undrawn = _undrawable_drawn(cj, fn, facts, domain)
-        if undrawn is not None:
-            out.append(_stamped(Probe(
-                cj.name, _chain_statement(cj) if cj.links else
-                statement_text(cj.relation, cj.lhs, cj.rhs),
-                "skipped", route="probe", note=undrawn,
-                meta={"mathema.probe_gap": "input-synthesis"}), cj))
-            continue
-        gate_premise = _gate_premise_refusal(cj)
-        if cj.links and gate_premise is not None:
-            # a gate written as a premise is refused once for the claim,
-            # never once per link
-            out.append(_stamped(Probe(cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
-                                      "skipped:misspecified", route=None,
-                                      note=gate_premise), cj))
-            continue
-        if cj.links and region_row_kind(cj.name) is None:
-            # a chained comparison is the conjunction of its links: run
-            # each link through the full ordinary adjudication (same
-            # domain/funcs/assuming/route) and fold, so no proof path is
-            # duplicated; the exact combination rule tuple claims use
-            chained, companion = _adjudicate_chain(
-                cj, fn, facts, domain, trials, trials_scale, extensive,
-                float_companions=(float_companions and not math_only
-                                  and cj.route in ("derive", "best")))
-            if math_only and chained.verdict == "proven":
-                chained.meta = {**(chained.meta or {}),
-                                "mathema.float_companion":
-                                    "none (derive:math_only)"}
-            # the links bound the chain's call names; one bound to the
-            # function under test is f, with nothing to `let`
-            cj.under_test = cj.under_test | {n for n, v in cj.funcs.items()
-                                             if v != n and _is_under_test(v, fn)}
-            lines = (chained.meta or {}).pop("mathema.chain_lines", None) or []
-            out.append(_stamped(chained, cj))
-            if companion is not None:
-                _emit_companion(out, _stamped(companion, cj), cj.name)
-            out.extend(lines)
-            continue
-        if (cj.relation in routes.safety_predicates() and cj.lhs == "f"
-                and "f" not in facts.params
-                and not getattr(families.families().get(cj.relation),
-                                "whole_function", False)):
-            # the function-wide spelling: the predicate over f is the
-            # conjunction of the predicate over every numeric parameter
-            # (a family that examines the whole function at once, the
-            # computation roll-up, adjudicates `f` itself below)
-            out.append(_stamped(_adjudicate_function_wide_safety(
-                cj, fn, facts, domain, trials, trials_scale, extensive), cj))
-            continue
-        statement = statement_text(cj.relation, cj.lhs, cj.rhs)
-        if cj.negated:
-            statement = f"not {statement.strip()}"
-        # no provenance prose: the source rides
-        # meta["mathema.surface"] (and the compact rows' own
-        # source field), and verdicts are always mathema's own, the
-        # note carries only claim-specific substance
-        note = _bind_scope_functions(cj, fn).lstrip("; ")
-        reach = _system_reach(cj)
-        if reach is not None:
-            out.append(_stamped(Probe(
-                cj.name, statement, "skipped:misspecified", route=None,
-                note=f"{note}; {reach}".lstrip("; ")), cj))
-            continue
-        # an explicit route that can't evaluate this claim's forms
-        # (probe asked to differentiate/integrate, ...) skips up front,
-        # with the reason in the sketch, never mis-adjudicated or
-        # reported as an "unresolved bound function"
-        unsupported = routes.unsupported_forms(cj.route, cj)
-        if unsupported == ["d"] and cj.route == "probe" \
-                and _derivative_family_decides(cj, fn, facts):
-            # a derivative-sign statement the probe decides with the
-            # family's own technique
-            unsupported = []
-        other_spelling = (_derivative_outside_the_family_forms(cj, facts)
-                          if unsupported == ["d"] and cj.route == "probe"
-                          else None)
-        if other_spelling is not None:
-            out.append(_stamped(Probe(
-                cj.name, statement, "skipped", route=None, note=note,
-                sketch=f"not implemented on the probe route: d outside the "
-                       f"shape claims' spellings; {other_spelling}"), cj))
-            continue
-        if unsupported:
-            out.append(_stamped(Probe(
-                cj.name, statement, "skipped", route=None, note=note,
-                sketch=f"not implemented on the {cj.route} route: "
-                       f"{', '.join(unsupported)}, the {cj.route} route's "
-                       f"vocabulary does not evaluate these forms"), cj))
-            continue
-        shadowed = _shadowed_constants(cj.lhs, cj.rhs, set(facts.params))
-        if shadowed:
-            note += (f"; {', '.join(shadowed)} read as the parameter"
-                     f"{'s' if len(shadowed) > 1 else ''}, not the math "
-                     f"constant, "
-                     + ", ".join(_CONSTANT_SPELLINGS[c] for c in shadowed))
-        assumption = _interpret_assumption(cj, conjectures)
-        if isinstance(assumption, Probe):
-            out.append(_stamped(assumption, cj))
-            continue
-        verdict_cap = None
-        defined_mode = False
-        discharged: list = []
-        premise_structures: dict = {}
-        if assumption is not None and assumption[0] == "structure":
-            # a matrix-structure premise narrows synthesis (and, on the
-            # derive route, becomes a sympy assumption); it is not a
-            # region, so it does not touch the domain box
-            _kind, display, premise_structures = assumption
-            statement = f"assuming {display}, {statement}"
-            cj = _dc_replace(cj, assuming=f"assuming {display}")
-            assumption = None
-        if assumption is not None and assumption[0] in ("defined",
-                                                         "defined-pinned"):
-            expansion = _defined_expansion(fn, facts, cj)
-            if assumption[0] == "defined-pinned":
-                pinned = assumption[2]
-                if _region_texts_agree(pinned, expansion):
-                    # the pin still describes the code: keep its exact
-                    # spelling, so the record stays byte-stable
-                    expansion = pinned
-                else:
-                    note += (f"; the pinned definedness region "
-                             f"({pinned}) no longer matches the code; "
-                             f"recomputed as "
-                             f"({expansion or 'no raise regions'})")
-            premise = (f"assuming f is defined --> {expansion}"
-                       if expansion else "assuming f is defined")
-            statement = f"{premise}, {statement}"
-            cj = _dc_replace(cj, assuming=premise)
-            assumption = None
-            defined_mode = True
-        elif assumption is not None and assumption[0] == "verdict":
-            _kind, display, refs, lemmas = assumption
-            statement = f"assuming {display}, {statement}"
-            cj = _dc_replace(cj, assuming=f"assuming {display}")
-            ref_name = refs[0][0]
-            # a reference the caller places in a premise cycle across
-            # functions is reported as a cycle like a sibling one
-            cycled = [name for name, _ in refs
-                      if isinstance((known_premises or {}).get(name), dict)
-                      and known_premises[name].get("cycle")]
-            if cycled:
-                ref_name = cycled[0]
-            if cj.name in premise_cycles or cycled:
+        claimed, kept, rewind = cj, len(out), _batch_mark()
+        try:
+            facts, kinds = function_facts, function_kinds
+            _policy_claim.set(cj.name)
+            forget_realised()
+            _outside_remit.set(outer_remit or cj.route == MATH_ONLY_ROUTE)
+            if adjudicating is not None:
+                adjudicating["cj"] = cj
+            if overflow_links and not cj.overflow_safe \
+                    and "is_defined" in (region_row_kind(cj.name),
+                                         cj.relation):
+                cj = _dc_replace(cj, overflow_safe=overflow_links)
+            if cj.resolved_pseudo_infinity is None:
+                # the working copy carries the operational infinity that
+                # applies to this claim's computation; a claim synthesized
+                # from an outer one (a chain link, a roll-up child) arrives
+                # already resolved
+                cj = _dc_replace(cj, resolved_pseudo_infinity=
+                                 resolve_pseudo_infinity(cj.pseudo_infinity,
+                                                         pseudo_infinity))
+            math_only = cj.route == MATH_ONLY_ROUTE
+            if math_only:
+                # the opt-out adjudicates exactly as a derive claim; only the
+                # companion it would spawn is withheld
+                cj = _dc_replace(cj, route="derive")
+            undrawn = _undrawable_drawn(cj, fn, facts, domain)
+            if undrawn is not None:
                 out.append(_stamped(Probe(
-                    cj.name, statement, "skipped", route=None,
-                    note=f"{note}; premise cycle: {cj.name} and "
-                         f"{ref_name} rest on each other, so neither can "
-                         f"be established first",
-                    meta={"mathema.premise": "dependency-cycle"}), cj))
+                    cj.name, _chain_statement(cj) if cj.links else
+                    statement_text(cj.relation, cj.lhs, cj.rhs),
+                    "skipped", route="probe", note=undrawn,
+                    meta={"mathema.probe_gap": "input-synthesis"}), cj))
                 continue
-            if ref_name in duplicate_names:
+            gate_premise = _gate_premise_refusal(cj)
+            if cj.links and gate_premise is not None:
+                # a gate written as a premise is refused once for the claim,
+                # never once per link
+                out.append(_stamped(Probe(cj.name, statement_text(cj.relation, cj.lhs, cj.rhs),
+                                          "skipped:misspecified", route=None,
+                                          note=gate_premise), cj))
+                continue
+            if cj.links and region_row_kind(cj.name) is None:
+                # a chained comparison is the conjunction of its links: run
+                # each link through the full ordinary adjudication (same
+                # domain/funcs/assuming/route) and fold, so no proof path is
+                # duplicated; the exact combination rule tuple claims use
+                chained, companion = _adjudicate_chain(
+                    cj, fn, facts, domain, trials, trials_scale, extensive,
+                    float_companions=(float_companions and not math_only
+                                      and cj.route in ("derive", "best")))
+                if math_only and chained.verdict == "proven":
+                    chained.meta = {**(chained.meta or {}),
+                                    "mathema.float_companion":
+                                        "none (derive:math_only)"}
+                # the links bound the chain's call names; one bound to the
+                # function under test is f, with nothing to `let`
+                cj.under_test = cj.under_test | {n for n, v in cj.funcs.items()
+                                                 if v != n and _is_under_test(v, fn)}
+                lines = (chained.meta or {}).pop("mathema.chain_lines", None) or []
+                out.append(_stamped(chained, cj))
+                if companion is not None:
+                    _emit_companion(out, _stamped(companion, cj), cj.name)
+                out.extend(lines)
+                continue
+            if (cj.relation in routes.safety_predicates() and cj.lhs == "f"
+                    and "f" not in facts.params
+                    and not families._attribute(families.families().get(cj.relation),
+                                                "whole_function", False)):
+                # the function-wide spelling: the predicate over f is the
+                # conjunction of the predicate over every numeric parameter
+                # (a family that examines the whole function at once, the
+                # computation roll-up, adjudicates `f` itself below)
+                out.append(_stamped(_adjudicate_function_wide_safety(
+                    cj, fn, facts, domain, trials, trials_scale, extensive), cj))
+                continue
+            statement = statement_text(cj.relation, cj.lhs, cj.rhs)
+            if cj.negated:
+                statement = f"not {statement.strip()}"
+            # no provenance prose: the source rides
+            # meta["mathema.surface"] (and the compact rows' own
+            # source field), and verdicts are always mathema's own, the
+            # note carries only claim-specific substance
+            note = _bind_scope_functions(cj, fn).lstrip("; ")
+            reach = _system_reach(cj)
+            if reach is not None:
                 out.append(_stamped(Probe(
-                    cj.name, statement, "unknown", route=None,
-                    note=f"{note}; prerequisite {ref_name!r} names more "
-                         f"than one claim in this batch, so there is no "
-                         f"one verdict to rest on; give them distinct "
-                         f"names",
-                    meta={"mathema.premise": "ambiguous-reference"}), cj))
+                    cj.name, statement, "skipped:misspecified", route=None,
+                    note=f"{note}; {reach}".lstrip("; ")), cj))
                 continue
-            in_batch = {name for name, _ in refs
-                        if any(p.name == name for p in out)}
-            external: dict = {}
-            hints: list = []
-            ambiguous: list = []
-            for name, _wanted in refs:
-                if name in in_batch:
+            # an explicit route that can't evaluate this claim's forms
+            # (probe asked to differentiate/integrate, ...) skips up front,
+            # with the reason in the sketch, never mis-adjudicated or
+            # reported as an "unresolved bound function"
+            unsupported = routes.unsupported_forms(cj.route, cj)
+            if unsupported == ["d"] and cj.route == "probe" \
+                    and _derivative_family_decides(cj, fn, facts):
+                # a derivative-sign statement the probe decides with the
+                # family's own technique
+                unsupported = []
+            other_spelling = (_derivative_outside_the_family_forms(cj, facts)
+                              if unsupported == ["d"] and cj.route == "probe"
+                              else None)
+            if other_spelling is not None:
+                out.append(_stamped(Probe(
+                    cj.name, statement, "skipped", route=None, note=note,
+                    sketch=f"not implemented on the probe route: d outside the "
+                           f"shape claims' spellings; {other_spelling}"), cj))
+                continue
+            if unsupported:
+                out.append(_stamped(Probe(
+                    cj.name, statement, "skipped", route=None, note=note,
+                    sketch=f"not implemented on the {cj.route} route: "
+                           f"{', '.join(unsupported)}, the {cj.route} route's "
+                           f"vocabulary does not evaluate these forms"), cj))
+                continue
+            shadowed = _shadowed_constants(cj.lhs, cj.rhs, set(facts.params))
+            if shadowed:
+                note += (f"; {', '.join(shadowed)} read as the parameter"
+                         f"{'s' if len(shadowed) > 1 else ''}, not the math "
+                         f"constant, "
+                         + ", ".join(_CONSTANT_SPELLINGS[c] for c in shadowed))
+            assumption = _interpret_assumption(cj, conjectures)
+            if isinstance(assumption, Probe):
+                out.append(_stamped(assumption, cj))
+                continue
+            verdict_cap = None
+            defined_mode = False
+            discharged: list = []
+            premise_structures: dict = {}
+            if assumption is not None and assumption[0] == "structure":
+                # a matrix-structure premise narrows synthesis (and, on the
+                # derive route, becomes a sympy assumption); it is not a
+                # region, so it does not touch the domain box
+                _kind, display, premise_structures = assumption
+                statement = f"assuming {display}, {statement}"
+                cj = _dc_replace(cj, assuming=f"assuming {display}")
+                assumption = None
+            if assumption is not None and assumption[0] in ("defined",
+                                                             "defined-pinned"):
+                expansion = _defined_expansion(fn, facts, cj)
+                if assumption[0] == "defined-pinned":
+                    pinned = assumption[2]
+                    if _region_texts_agree(pinned, expansion):
+                        # the pin still describes the code: keep its exact
+                        # spelling, so the record stays byte-stable
+                        expansion = pinned
+                    else:
+                        note += (f"; the pinned definedness region "
+                                 f"({pinned}) no longer matches the code; "
+                                 f"recomputed as "
+                                 f"({expansion or 'no raise regions'})")
+                premise = (f"assuming f is defined --> {expansion}"
+                           if expansion else "assuming f is defined")
+                statement = f"{premise}, {statement}"
+                cj = _dc_replace(cj, assuming=premise)
+                assumption = None
+                defined_mode = True
+            elif assumption is not None and assumption[0] == "verdict":
+                _kind, display, refs, lemmas = assumption
+                statement = f"assuming {display}, {statement}"
+                cj = _dc_replace(cj, assuming=f"assuming {display}")
+                ref_name = refs[0][0]
+                # a reference the caller places in a premise cycle across
+                # functions is reported as a cycle like a sibling one
+                cycled = [name for name, _ in refs
+                          if isinstance((known_premises or {}).get(name), dict)
+                          and known_premises[name].get("cycle")]
+                if cycled:
+                    ref_name = cycled[0]
+                if cj.name in premise_cycles or cycled:
+                    out.append(_stamped(Probe(
+                        cj.name, statement, "skipped", route=None,
+                        note=f"{note}; premise cycle: {cj.name} and "
+                             f"{ref_name} rest on each other, so neither can "
+                             f"be established first",
+                        meta={"mathema.premise": "dependency-cycle"}), cj))
                     continue
-                info = (known_premises or {}).get(name)
-                if isinstance(info, str):
-                    hints.append(info)
-                elif isinstance(info, dict) and info.get("verdict"):
-                    # resolved outside the batch (a verified row under
-                    # another key, or an accepted library-stub row):
-                    # the premise is satisfied at that evidence level
-                    external[name] = info
-                elif isinstance(info, dict) and info.get("ambiguous"):
-                    ambiguous.append((name, info["ambiguous"]))
-                elif isinstance(info, dict) and info.get("hint"):
-                    hints.append(info["hint"])
-            if ambiguous:
-                name, keys = ambiguous[0]
-                out.append(_stamped(Probe(
-                    cj.name, statement, "unknown", route=None,
-                    note=f"{note}; prerequisite {name!r} matches claims "
-                         f"under {', '.join(keys)}; qualify it "
-                         f"({keys[0]}.{name})",
-                    meta={"mathema.premise": "ambiguous-reference"}), cj))
+                if ref_name in duplicate_names:
+                    out.append(_stamped(Probe(
+                        cj.name, statement, "unknown", route=None,
+                        note=f"{note}; prerequisite {ref_name!r} names more "
+                             f"than one claim in this batch, so there is no "
+                             f"one verdict to rest on; give them distinct "
+                             f"names",
+                        meta={"mathema.premise": "ambiguous-reference"}), cj))
+                    continue
+                in_batch = {name for name, _ in refs
+                            if any(p.name == name for p in out)}
+                external: dict = {}
+                hints: list = []
+                ambiguous: list = []
+                for name, _wanted in refs:
+                    if name in in_batch:
+                        continue
+                    info = (known_premises or {}).get(name)
+                    if isinstance(info, str):
+                        hints.append(info)
+                    elif isinstance(info, dict) and info.get("verdict"):
+                        # resolved outside the batch (a verified row under
+                        # another key, or an accepted library-stub row):
+                        # the premise is satisfied at that evidence level
+                        external[name] = info
+                    elif isinstance(info, dict) and info.get("ambiguous"):
+                        ambiguous.append((name, info["ambiguous"]))
+                    elif isinstance(info, dict) and info.get("hint"):
+                        hints.append(info["hint"])
+                if ambiguous:
+                    name, keys = ambiguous[0]
+                    out.append(_stamped(Probe(
+                        cj.name, statement, "unknown", route=None,
+                        note=f"{note}; prerequisite {name!r} matches claims "
+                             f"under {', '.join(keys)}; qualify it "
+                             f"({keys[0]}.{name})",
+                        meta={"mathema.premise": "ambiguous-reference"}), cj))
+                    continue
+                missing = [name for name, _ in refs
+                           if name not in in_batch and name not in external]
+                if missing:
+                    named = ", ".join(repr(m) for m in missing)
+                    hint = ("; " + "; ".join(hints)) if hints else ""
+                    out.append(_stamped(Probe(
+                        cj.name, statement, "unknown", route=None,
+                        note=f"{note}; prerequisite {named} is not a claim "
+                             f"in this batch, nothing to rest this claim on"
+                             f"{hint}",
+                        meta={"mathema.premise": "missing-prerequisite"}), cj))
+                    continue
+                resolved = [(name, wanted,
+                             next(p for p in out if p.name == name))
+                            for name, wanted in refs if name in in_batch]
+                rests_on[cj.name] = [name for name, _w, _ref in resolved
+                                     if name in in_batch]
+                resolved += [
+                    (name, wanted,
+                     Probe(name, name, external[name]["verdict"],
+                           route=external[name].get("route"),
+                           note=external[name].get("provenance", "")))
+                    for name, wanted in refs if name in external]
+                # a row decided on a route ending `:within_float64` holds,
+                # and still answers `is proven`: what rests on it is capped
+                # to holds below, with the reason in its note
+                unmet = [(name, wanted, ref) for name, wanted, ref in resolved
+                         if not (ref.verdict == "proven"
+                                 or (ref.verdict == "holds"
+                                     and (getattr(ref, "route", None) or "")
+                                     .endswith(":within_float64"))
+                                 if wanted == "proven"
+                                 else ref.verdict in ("proven", "holds"))]
+                if unmet:
+                    name, wanted, ref = unmet[0]
+                    out.append(_stamped(Probe(
+                        cj.name, statement, "unknown", route=None,
+                        note=f"{note}; prerequisite {name} is "
+                             f"{ref.verdict}, not {wanted}, nothing to rest "
+                             f"this claim on",
+                        meta={"mathema.premise": "unmet-prerequisite"}), cj))
+                    continue
+                # the weakest lemma bounds the conclusion; an external
+                # premise is named by its provenance so the cap says whose
+                # word it rests on
+                # a row decided within float64 caps what rests on it
+                # at float64, and at holds where that row holds
+                on_float64 = [(name, ref) for name, _, ref in resolved
+                              if (getattr(ref, "route", None) or "")
+                              .endswith(":within_float64")]
+                within = [(external[name].get("provenance", name)
+                           if name in external else name)
+                          for name, ref in on_float64]
+                within_held = any(ref.verdict == "holds" for _n, ref in on_float64)
+                empirical = [
+                    (external[name].get("provenance", name)
+                     if name in external else name)
+                    for name, _, ref in resolved if ref.verdict == "holds"
+                    and not (getattr(ref, "route", None) or "")
+                    .endswith(":within_float64")]
+                if empirical:
+                    verdict_cap = ("holds", ", ".join(empirical))
+                elif within:
+                    # a proof capped at float64 caps what rests on it
+                    verdict_cap = ("within_float64:holds" if within_held
+                                   else "within_float64", ", ".join(within))
+                discharged = lemmas
+                assumption = None
+            elif assumption is not None:
+                statement = f"assuming {assumption[1]}, {statement}"
+                cj = _dc_replace(cj, assuming=f"assuming {assumption[1]}")
+                if len(assumption) > 3:
+                    # structure conjuncts beside the relations
+                    premise_structures = assumption[3]
+            validated = _validate_claim(cj, statement, note, facts, domain, fn=fn)
+            if isinstance(validated, Probe):
+                # a claim in another grammar is still the claim written,
+                # `let` sections and bound functions included, so its row
+                # keeps the canonical text and re-reads as the same claim;
+                # any other rejected claim has no canonical form (it was
+                # never a claim), so its record keeps what was written
+                # a skipped claim's record states it whole, quantifier
+                # included, so it reads back as the claim that was written;
+                # text that was never a claim (an unknown relation) keeps
+                # what was written
+                out.append(_stamped(validated, cj, canonical=_renders(cj)))
                 continue
-            missing = [name for name, _ in refs
-                       if name not in in_batch and name not in external]
-            if missing:
-                named = ", ".join(repr(m) for m in missing)
-                hint = ("; " + "; ".join(hints)) if hints else ""
-                out.append(_stamped(Probe(
-                    cj.name, statement, "unknown", route=None,
-                    note=f"{note}; prerequisite {named} is not a claim "
-                         f"in this batch, nothing to rest this claim on"
-                         f"{hint}",
-                    meta={"mathema.premise": "missing-prerequisite"}), cj))
-                continue
-            resolved = [(name, wanted,
-                         next(p for p in out if p.name == name))
-                        for name, wanted in refs if name in in_batch]
-            resolved += [
-                (name, wanted,
-                 Probe(name, name, external[name]["verdict"],
-                       route=external[name].get("route"),
-                       note=external[name].get("provenance", "")))
-                for name, wanted in refs if name in external]
-            unmet = [(name, wanted, ref) for name, wanted, ref in resolved
-                     if not (ref.verdict == "proven" if wanted == "proven"
-                             else ref.verdict in ("proven", "holds"))]
-            if unmet:
-                name, wanted, ref = unmet[0]
-                out.append(_stamped(Probe(
-                    cj.name, statement, "unknown", route=None,
-                    note=f"{note}; prerequisite {name} is "
-                         f"{ref.verdict}, not {wanted}, nothing to rest "
-                         f"this claim on",
-                    meta={"mathema.premise": "unmet-prerequisite"}), cj))
-                continue
-            # the weakest lemma bounds the conclusion; an external
-            # premise is named by its provenance so the cap says whose
-            # word it rests on
-            empirical = [
-                (external[name].get("provenance", name)
-                 if name in external else name)
-                for name, _, ref in resolved if ref.verdict == "holds"]
-            within = [(external[name].get("provenance", name)
-                       if name in external else name)
-                      for name, _, ref in resolved
-                      if (getattr(ref, "route", None) or "")
-                      .endswith(":within_float64")]
-            if empirical:
-                verdict_cap = ("holds", ", ".join(empirical))
-            elif within:
-                # a proof capped at float64 caps what rests on it
-                verdict_cap = ("within_float64", ", ".join(within))
-            discharged = lemmas
-            assumption = None
-        elif assumption is not None:
-            statement = f"assuming {assumption[1]}, {statement}"
-            cj = _dc_replace(cj, assuming=f"assuming {assumption[1]}")
-            if len(assumption) > 3:
-                # structure conjuncts beside the relations
-                premise_structures = assumption[3]
-        validated = _validate_claim(cj, statement, note, facts, domain, fn=fn)
-        if isinstance(validated, Probe):
-            # a claim in another grammar is still the claim written,
-            # `let` sections and bound functions included, so its row
-            # keeps the canonical text and re-reads as the same claim;
-            # any other rejected claim has no canonical form (it was
-            # never a claim), so its record keeps what was written
-            # a skipped claim's record states it whole, quantifier
-            # included, so it reads back as the claim that was written;
-            # text that was never a claim (an unknown relation) keeps
-            # what was written
-            out.append(_stamped(validated, cj, canonical=_renders(cj)))
-            continue
-        ctx = validated
-        ctx.bound_as_values = tuple(_bound_as_values(fn, facts, ctx.cj_domain))
-        if ctx.bound_as_values:
-            # every route that runs the code calls f with these values
-            facts = _dc_replace(facts, param_kinds={
-                **facts.param_kinds,
-                **{p: "unknown" for p in ctx.bound_as_values}})
-            kinds = {**kinds, **{p: "unknown" for p in ctx.bound_as_values}}
-        written_domain = {p: b for p, b in (ctx.record_domain or {}).items()
-                          if p not in ctx.implied}
-        cj_record = _dc_replace(cj, domain=written_domain) if written_domain else cj
-        if assumption is not None:
-            ctx.assumption = assumption[2]
-            ctx.assumption_display = assumption[1]
-        elif discharged:
-            # what the lemmas establish is available to this proof, not
-            # just the fact that they were established
-            lent = _lemma_conjuncts(discharged, cj, ctx.cj_domain)
-            if lent:
-                ctx.assumption = lent
-                ctx.assumption_display = ", ".join(
-                    f"{r.lhs} {r.relation} {r.rhs}" for r in lent)
-        ctx.assume_defined = defined_mode
-        ctx.exclude_own_guards = (not defined_mode and
-                                  _reads_working_domain(fn, facts, cj, domain))
-        ctx.premise_structures = premise_structures
-        ctx.companion_mode = (
-            "math_only" if math_only else
-            "spawn" if float_companions and cj.route in ("derive", "best")
-            else None)
-        ctx.companion_budget = cj.trials if cj.trials is not None else trials
-        _corrections.forget_miss()
+            ctx = validated
+            ctx.bound_as_values = tuple(_bound_as_values(fn, facts, ctx.cj_domain))
+            if ctx.bound_as_values:
+                # every route that runs the code calls f with these values
+                facts = _dc_replace(facts, param_kinds={
+                    **facts.param_kinds,
+                    **{p: "unknown" for p in ctx.bound_as_values}})
+                kinds = {**kinds, **{p: "unknown" for p in ctx.bound_as_values}}
+            written_domain = {p: b for p, b in (ctx.record_domain or {}).items()
+                              if p not in ctx.implied}
+            cj_record = _dc_replace(cj, domain=written_domain) if written_domain else cj
+            if assumption is not None:
+                ctx.assumption = assumption[2]
+                ctx.assumption_display = assumption[1]
+            elif discharged:
+                # what the lemmas establish is available to this proof, not
+                # just the fact that they were established
+                lent = _lemma_conjuncts(discharged, cj, ctx.cj_domain)
+                if lent:
+                    ctx.assumption = lent
+                    ctx.assumption_display = ", ".join(
+                        f"{r.lhs} {r.relation} {r.rhs}" for r in lent)
+            ctx.assume_defined = defined_mode
+            ctx.exclude_own_guards = (not defined_mode and
+                                      _reads_working_domain(fn, facts, cj, domain))
+            ctx.premise_structures = premise_structures
+            ctx.companion_mode = (
+                "math_only" if math_only else
+                "spawn" if (float_companions or _writes_an_end_no_double_holds(
+                    ctx.cj_domain)) and cj.route in ("derive", "best")
+                else None)
+            ctx.companion_budget = cj.trials if cj.trials is not None else trials
+            _corrections.forget_miss()
 
-        def _adjudicate_correction(text, cj=cj):
-            offered = claim(text, name=cj.name, route=cj.route, funcs=cj.funcs,
-                            tolerance=cj.tolerance)
-            rows = _check_conjectures(fn, [offered], domain=domain,
-                                      trials=trials, trials_scale=trials_scale,
-                                      facts=facts)
-            return next(p.verdict for p in rows if p.name == offered.name)
+            def _adjudicate_correction(text, cj=cj):
+                offered = claim(text, name=cj.name, route=cj.route, funcs=cj.funcs,
+                                tolerance=cj.tolerance)
+                # the correction is adjudicated as its own claim; the claim in
+                # hand is still the one a package's raise is laid on after it
+                holder = _ADJUDICATING.get()
+                in_hand = holder["cj"] if holder is not None else None
+                try:
+                    rows = _check_conjectures(fn, [offered], domain=domain,
+                                              trials=trials, trials_scale=trials_scale,
+                                              facts=facts)
+                finally:
+                    if holder is not None:
+                        holder["cj"] = in_hand
+                return next(p.verdict for p in rows if p.name == offered.name)
 
-        def stamp(probe, _cap=None):
-            # `condition` is rendered text that gets read back,
-            # docsync compares a verified row by feeding
-            # f"{condition}, {statement}" through the claim grammar,
-            # so it may only ever hold what the grammar accepts. An
-            # assumed region reaches it the way a declared one does:
-            # the premise narrows the quantified interval itself
-            # (symbolic._prove._tighten_domain_by_assumption), and the
-            # premise text rides in the statement.
-            probe = _stamped(probe, cj_record, written=cj.domain or {})
-            if _cap and classify_verdict(probe.verdict) == "proven":
-                # a claim can be no better established than what it
-                # rests on: resting a proof on a lemma that is itself
-                # only empirically supported makes this evidence too,
-                # whichever route reached it. Stated in the note and in
-                # meta, never applied silently.
-                capped_to, ref_name = _cap
-                if capped_to == "within_float64":
-                    if not (probe.route or "").endswith(":within_float64"):
-                        probe.route = f"{probe.route or 'derive'}:within_float64"
-                        probe.note = (f"{probe.note}; rests on {ref_name}, "
-                                      f"whose proof is capped at "
-                                      f"within_float64 (every point run in "
-                                      f"float64), so this proof is capped "
-                                      f"there too").lstrip("; ")
+            def stamp(probe, _cap=None):
+                # `condition` is rendered text that gets read back,
+                # docsync compares a verified row by feeding
+                # f"{condition}, {statement}" through the claim grammar,
+                # so it may only ever hold what the grammar accepts. An
+                # assumed region reaches it the way a declared one does:
+                # the premise narrows the quantified interval itself
+                # (symbolic._prove._tighten_domain_by_assumption), and the
+                # premise text rides in the statement.
+                probe = _stamped(probe, cj_record, written=cj.domain or {})
+                if _cap and classify_verdict(probe.verdict) == "proven":
+                    # a claim can be no better established than what it
+                    # rests on: resting a proof on a lemma that is itself
+                    # only empirically supported makes this evidence too,
+                    # whichever route reached it. Stated in the note and in
+                    # meta, never applied silently.
+                    capped_to, ref_name = _cap
+                    if capped_to.startswith("within_float64"):
+                        if capped_to.endswith(":holds"):
+                            # what rests on a float64 sweep met only within
+                            # the allowance holds too
+                            probe.verdict = "holds"
+                        if not (probe.route or "").endswith(":within_float64"):
+                            probe.route = f"{probe.route or 'derive'}:within_float64"
+                            probe.note = (f"{probe.note}; rests on {ref_name}, "
+                                          f"whose proof is capped at "
+                                          f"within_float64 (every point run in "
+                                          f"float64), so this proof is capped "
+                                          f"there too").lstrip("; ")
+                            probe.meta = {**(probe.meta or {}),
+                                          "mathema.capped_by": ref_name}
+                    else:
+                        probe.verdict = capped_to
+                        probe.note = (f"{probe.note}; rests on {ref_name}, whose "
+                                      f"own evidence is empirical (holds), capped "
+                                      f"to {capped_to}").lstrip("; ")
                         probe.meta = {**(probe.meta or {}),
                                       "mathema.capped_by": ref_name}
-                else:
-                    probe.verdict = capped_to
-                    probe.note = (f"{probe.note}; rests on {ref_name}, whose "
-                                  f"own evidence is empirical (holds), capped "
-                                  f"to {capped_to}").lstrip("; ")
-                    probe.meta = {**(probe.meta or {}),
-                                  "mathema.capped_by": ref_name}
-            return _corrections.with_corrections(probe, cj, _adjudicate_correction)
-        if cj.route not in ("derive", "best", "probe", "examine"):
-            out.append(_stamped(Probe(
-                cj.name, statement, "skipped", route=None,
-                note=f"unknown route {cj.route!r}"), cj_record))
-            continue
-        _kept, call_pins, pin_problem = call_defaults(fn, cj)
-        if pin_problem is not None:
-            out.append(stamp(Probe(
-                cj.name, statement, "skipped:misspecified", route=None,
-                note=f"{ctx.note}; {pin_problem}")))
-            continue
-        sizes_conflict = _fixed_size_conflict(fn, facts, ctx.cj_domain)
-        if sizes_conflict is not None:
-            # the bindings fix one shared dimension to two sizes: no
-            # value satisfies the claim's own domain, on any route
-            out.append(stamp(Probe(
-                cj.name, statement, "skipped:misspecified", route=None,
-                note=f"{ctx.note}; {sizes_conflict}",
-                meta={"mathema.invalid_conjecture": True,
-                      "mathema.premise": "dimension-conflict"})))
-            continue
-        # the family is resolved for every concrete route: the derive
-        # stage reads its derive half, and the probe stage reads its
-        # probe:algorithmic half, a plain route="probe" claim on a
-        # family-owned name reaches the family's own empirical
-        # technique rather than the generic sampling loop
-        ctx.family = _claim_family(cj, fn, facts)
-        from . import _premises
-        from .types import shapes_from_signature
-        not_read = _premises.pinned_container_words(
-            ctx.assumption, kinds, ctx.cj_domain,
-            frozenset(shapes_from_signature(fn)))
-        if not_read is not None:
-            out.append(stamp(Probe(cj.name, statement, "unknown", route=None,
-                                   note=not_read)))
-            continue
-        emptied = _empty_premise_parameter(ctx, facts)
-        clash = None if emptied is not None else _fixed_dim_clash(ctx)
-        if clash is not None:
-            # a literal dimension in the binding and a premise on the same
-            # dimension that refuses it: the same vacuous premise, naming
-            # both
-            emptied, premise_text, axis_words = clash
-            out.append(stamp(Probe(
-                cj.name, statement, "skipped", route=None,
-                note=f"{ctx.note}; the premise ({premise_text}) admits no "
-                     f"value of {emptied} in its declared domain "
-                     f"{_shapes.domain_text(ctx.cj_domain[emptied])}: "
-                     f"{emptied} {axis_words} by its binding, so the "
-                     f"claim quantifies over nothing and is vacuous; "
-                     f"state a premise the binding can satisfy",
-                meta={"mathema.empty_premise": emptied})))
-            continue
-        if emptied is not None:
-            out.append(stamp(Probe(
-                cj.name, statement, "skipped", route=None,
-                note=f"{ctx.note}; the premise ({ctx.assumption_display}) "
-                     f"admits no value of {emptied} in its declared "
-                     f"domain, so the claim quantifies over nothing and "
-                     f"is vacuous; state a premise the domain can "
-                     f"satisfy",
-                meta={"mathema.empty_premise": emptied})))
-            continue
-        if cj.relation == "=:=":
-            # function equivalence has its own ladder (form hash ->
-            # symbolic difference -> code-vs-code sampling); neither
-            # generic stage applies. A mathematics line derive decided
-            # comes with its computation row, `<name>[float]`
-            main, computation = _adjudicate_equivalence(ctx, fn, facts)
-            main = stamp(main)
-            out.append(main)
-            if computation is not None:
-                _emit_companion(out, _stamped(computation, cj_record,
-                                              written=cj.domain or {}),
-                                main.name)
-            continue
-        if getattr(ctx.family, "examined_only", False) and not (
-                cj.relation == getattr(ctx.family, "_base_name", None)
-                or (cj.relation == "==" and (cj.lhs or "").replace(" ", "")
-                    == (cj.rhs or "").replace(" ", ""))):
-            # a claim that shares the family's name and states something
-            # else is an ordinary claim
-            ctx.family = None
-        if getattr(ctx.family, "examined_only", False):
-            # decided by examining the source, on every route: nothing
-            # about this family runs the function
-            out.append(stamp(_adjudicate_examined(ctx, fn, facts),
-                             _cap=verdict_cap))
-            continue
-        # a pin the claim writes in every call to f is part of the call
-        # derive reads; only a pin no call writes (`let p be v`) is not
-        written = _pins_in_calls(cj)
-        unread_pins = {p: v for p, v in call_pins.items() if p not in written}
-        unresolved = _unresolved_bound_names(cj)
-        if unresolved:
-            out.append(stamp(_unresolved_bound_probe(ctx, fn, unresolved),
-                             _cap=verdict_cap))
-            continue
-        grounded = (None if unread_pins or ctx.family is not None
-                    or ctx.assumption else _ground_proof_of(ctx, fn, facts))
-        if grounded is not None and (grounded.status == "disproven"
-                                     or cj.route == "probe"):
-            # a ground claim is decided at its own call: a failure there
-            # is the falsification, its call the witness
-            out.append(stamp(_ground_probe(ctx, grounded, cj.route),
-                             _cap=verdict_cap))
-            continue
-        from .probing import LanguageDrawFailed
-        try:
-            if unread_pins:
-                # the derive route reads the call the claim writes, never a
-                # pinned parameter it does not pass, so a pinned claim is
-                # adjudicated by execution
-                ctx.derive_undecided = Probe(
-                    cj.name, statement, "unknown", route="derive",
-                    note=f"{ctx.note}; the derive route does not model the "
-                         f"pinned parameter(s) {', '.join(sorted(unread_pins))}",
-                    meta={"mathema.derive_status": "unsupported"})
-            elif cj.route in ("derive", "best", "examine"):
-                # route="best" IS the cascade: its derive attempt engages
-                # the extensive ladder inside the same try_prove call (the
-                # fast attempt runs once; the ladder only starts where it
-                # left off), so nothing is ever re-derived on the way down.
-                # "examine" cascades the same way: structural half first,
-                # empirical half when structure can't establish the fact.
-                derived = _adjudicate_derive(
-                    ctx, fn, facts,
-                    extensive or cj.route in ("best", "examine"))
-                if grounded is not None and (derived is None
-                                             or derived.verdict not in
-                                             ("proven", "falsified")):
-                    # a ground claim that holds at its own call and no
-                    # symbolic proof covers: the call decides it
-                    ctx.companion = None
-                    out.append(stamp(_ground_probe(ctx, grounded, cj.route),
-                                     _cap=verdict_cap))
-                    continue
-                if derived is not None:
-                    derived, lines = _with_empty_input_lines(
-                        derived, ctx, fn, facts, float_companions,
-                        conjectures)
-                    out.append(stamp(derived, _cap=verdict_cap))
-                    unavailable = _unavailable_runtime_types(facts,
-                                                             ctx.cj_domain)
-                    if ctx.companion is not None and unavailable:
-                        ctx.companion = _dc_replace(
-                            ctx.companion, verdict="skipped",
-                            counterexample=None,
-                            note=_not_run_words(unavailable),
-                            meta={**(ctx.companion.meta or {}),
-                                  "mathema.probe_gap": "input-synthesis"})
-                    if ctx.companion is not None:
-                        _emit_companion(out, _stamped(ctx.companion, cj_record,
-                                                      written=cj.domain or {}),
-                                        derived.name)
-                    if float_companions:
-                        out.extend(_stamped(line, cj, canonical=False) for line in lines)
-                    continue
-            # the derive stage couldn't settle it: fall through to the
-            # probe stage, same as an ordinary probe claim. On route
-            # "derive" the probe is a falsifier only: its executed
-            # counterexample falsifies, and anything else leaves the
-            # claim unknown with derive's reason (`_derive_alone`).
-            unavailable = _unavailable_runtime_types(facts, ctx.cj_domain)
-            if unavailable:
-                undecided = ctx.derive_undecided
-                reason = (undecided.note if undecided is not None
-                          else ctx.note) or ""
-                out.append(stamp(Probe(
-                    cj.name, ctx.statement, "skipped", route=None,
-                    note=f"{reason}; {_not_run_words(unavailable)}".lstrip("; "),
-                    meta={"mathema.probe_gap": "input-synthesis"}),
-                    _cap=verdict_cap))
+                return _corrections.with_corrections(probe, cj, _adjudicate_correction)
+            if cj.route not in ("derive", "best", "probe", "examine"):
+                out.append(_stamped(Probe(
+                    cj.name, statement, "skipped", route=None,
+                    note=f"unknown route {cj.route!r}"), cj_record))
                 continue
-            from .runtime_types._receivers import ReceiverRefused
-            import copy
-            stashed = copy.deepcopy(ctx.derive_undecided)
-            raw = None
+            _kept, call_pins, pin_problem = call_defaults(fn, cj)
+            if pin_problem is not None:
+                out.append(stamp(Probe(
+                    cj.name, statement, "skipped:misspecified", route=None,
+                    note=f"{ctx.note}; {pin_problem}")))
+                continue
+            sizes_conflict = _fixed_size_conflict(fn, facts, ctx.cj_domain)
+            if sizes_conflict is not None:
+                # the bindings fix one shared dimension to two sizes: no
+                # value satisfies the claim's own domain, on any route
+                out.append(stamp(Probe(
+                    cj.name, statement, "skipped:misspecified", route=None,
+                    note=f"{ctx.note}; {sizes_conflict}",
+                    meta={"mathema.invalid_conjecture": True,
+                          "mathema.premise": "dimension-conflict"})))
+                continue
+            # the family is resolved for every concrete route: the derive
+            # stage reads its derive half, and the probe stage reads its
+            # probe:algorithmic half, a plain route="probe" claim on a
+            # family-owned name reaches the family's own empirical
+            # technique rather than the generic sampling loop
+            ctx.family = _claim_family(cj, fn, facts)
+            refused_at = _named_point_refused(ctx, fn, facts, statement)
+            if refused_at is not None:
+                out.append(stamp(refused_at))
+                continue
+            from . import _premises
+            from .types import shapes_from_signature
+            not_read = _premises.pinned_container_words(
+                ctx.assumption, kinds, ctx.cj_domain,
+                frozenset(shapes_from_signature(fn)))
+            if not_read is not None:
+                out.append(stamp(Probe(cj.name, statement, "unknown", route=None,
+                                       note=not_read)))
+                continue
+            emptied = _empty_premise_parameter(ctx, facts)
+            clash = None if emptied is not None else _fixed_dim_clash(ctx)
+            if clash is not None:
+                # a literal dimension in the binding and a premise on the same
+                # dimension that refuses it: the same vacuous premise, naming
+                # both
+                emptied, premise_text, axis_words = clash
+                out.append(stamp(Probe(
+                    cj.name, statement, "skipped", route=None,
+                    note=f"{ctx.note}; the premise ({premise_text}) admits no "
+                         f"value of {emptied} in its declared domain "
+                         f"{_shapes.domain_text(ctx.cj_domain[emptied])}: "
+                         f"{emptied} {axis_words} by its binding, so the "
+                         f"claim quantifies over nothing and is vacuous; "
+                         f"state a premise the binding can satisfy",
+                    meta={"mathema.empty_premise": emptied})))
+                continue
+            if emptied is not None:
+                out.append(stamp(Probe(
+                    cj.name, statement, "skipped", route=None,
+                    note=f"{ctx.note}; the premise ({ctx.assumption_display}) "
+                         f"admits no value of {emptied} in its declared "
+                         f"domain, so the claim quantifies over nothing and "
+                         f"is vacuous; state a premise the domain can "
+                         f"satisfy",
+                    meta={"mathema.empty_premise": emptied})))
+                continue
+            if cj.relation == "=:=":
+                # function equivalence has its own ladder (form hash ->
+                # symbolic difference -> code-vs-code sampling); neither
+                # generic stage applies. A mathematics line derive decided
+                # comes with its computation row, `<name>[float]`
+                main, computation = _adjudicate_equivalence(ctx, fn, facts)
+                main = stamp(main)
+                out.append(main)
+                if computation is not None:
+                    _emit_companion(out, _stamped(computation, cj_record,
+                                                  written=cj.domain or {}),
+                                    main.name)
+                continue
+            if families._attribute(ctx.family, "examined_only", False) and not (
+                    cj.relation == families._attribute(ctx.family, "_base_name")
+                    or (cj.relation == "==" and (cj.lhs or "").replace(" ", "")
+                        == (cj.rhs or "").replace(" ", ""))):
+                # a claim that shares the family's name and states something
+                # else is an ordinary claim
+                ctx.family = None
+            if families._attribute(ctx.family, "examined_only", False):
+                # decided by examining the source, on every route: nothing
+                # about this family runs the function
+                out.append(stamp(_adjudicate_examined(ctx, fn, facts),
+                                 _cap=verdict_cap))
+                continue
+            # a pin the claim writes in every call to f is part of the call
+            # derive reads; only a pin no call writes (`let p be v`) is not
+            written = _pins_in_calls(cj)
+            unread_pins = {p: v for p, v in call_pins.items() if p not in written}
+            unresolved = _unresolved_bound_names(cj, ctx.family)
+            if unresolved:
+                out.append(stamp(_unresolved_bound_probe(ctx, fn, unresolved),
+                                 _cap=verdict_cap))
+                continue
+            grounded = (None if unread_pins or ctx.family is not None
+                        or ctx.assumption else _ground_proof_of(ctx, fn, facts))
+            if grounded is not None and (grounded.status == "disproven"
+                                         or cj.route == "probe"):
+                # a ground claim is decided at its own call: a failure there
+                # is the falsification, its call the witness
+                out.append(stamp(_ground_probe(ctx, grounded, cj.route),
+                                 _cap=verdict_cap))
+                continue
+            from .probing import LanguageDrawFailed
             try:
-                raw = _adjudicate_probe(ctx, fn, facts, kinds, _sampling)
-                probed = _arbitrate_empirical_fallback(raw, ctx)
-            except ReceiverRefused as refused:
-                probed = Probe(cj.name, ctx.statement, "skipped", route="probe",
-                               note=f"{ctx.note}; no evaluable inputs: "
-                                    f"{refused}".lstrip("; "),
-                               meta={"mathema.probe_gap": "input-synthesis"})
-            # a miss of derive's reconstruction falsifies, on every route,
-            # only where the code run at its point fails the claim exactly
-            not_a_witness = (
-                _lifted_miss_unexecuted(ctx, fn, facts, probed)
-                if probed.verdict == "falsified"
-                and probed.route == "probe:lifted_numeric" else None)
-            # a negation proven at an executed point is a witness, as a
-            # falsification is
-            witnessed = probed.verdict == "falsified" or (
-                cj.negated and probed.verdict == "proven"
-                and (probed.route or "").startswith("probe"))
-            if not_a_witness is not None or (cj.route == "derive"
-                                             and not witnessed):
-                ctx.derive_undecided = stashed
-                probed = _derive_alone(ctx, raw if raw is not None else probed,
-                                       not_a_witness=not_a_witness)
+                if unread_pins:
+                    # the derive route reads the call the claim writes, never a
+                    # pinned parameter it does not pass, so a pinned claim is
+                    # adjudicated by execution
+                    ctx.derive_undecided = Probe(
+                        cj.name, statement, "unknown", route="derive",
+                        note=f"{ctx.note}; the derive route does not model the "
+                             f"pinned parameter(s) {', '.join(sorted(unread_pins))}",
+                        meta={"mathema.derive_status": "unsupported"})
+                elif cj.route in ("derive", "best", "examine"):
+                    # route="best" IS the cascade: its derive attempt engages
+                    # the extensive ladder inside the same try_prove call (the
+                    # fast attempt runs once; the ladder only starts where it
+                    # left off), so nothing is ever re-derived on the way down.
+                    # "examine" cascades the same way: structural half first,
+                    # empirical half when structure can't establish the fact.
+                    derived = _adjudicate_derive(
+                        ctx, fn, facts,
+                        extensive or cj.route in ("best", "examine"))
+                    if grounded is not None and (derived is None
+                                                 or derived.verdict not in
+                                                 ("proven", "falsified")):
+                        # a ground claim that holds at its own call and no
+                        # symbolic proof covers: the call decides it
+                        ctx.companion = None
+                        grounded_row = _ground_probe(ctx, grounded, cj.route,
+                                                     facts)
+                        out.append(stamp(grounded_row, _cap=verdict_cap))
+                        if ctx.companion is not None:
+                            # the call holds read exactly where its
+                            # computation fails: the computation line
+                            _emit_companion(out, _stamped(
+                                ctx.companion, cj_record,
+                                written=cj.domain or {}), grounded_row.name)
+                        continue
+                    if derived is not None:
+                        derived, lines = _with_empty_input_lines(
+                            derived, ctx, fn, facts, float_companions,
+                            conjectures)
+                        out.append(stamp(derived, _cap=verdict_cap))
+                        unavailable = _unavailable_runtime_types(facts,
+                                                                 ctx.cj_domain)
+                        if ctx.companion is not None and unavailable:
+                            ctx.companion = _dc_replace(
+                                ctx.companion, verdict="skipped",
+                                counterexample=None,
+                                note=_not_run_words(unavailable),
+                                meta={**(ctx.companion.meta or {}),
+                                      "mathema.probe_gap": "input-synthesis"})
+                        if ctx.companion is not None:
+                            _emit_companion(out, _stamped(
+                                ctx.companion, cj_record, written=cj.domain or {},
+                                restate=(derived.meta or {}).get("mathema.listed_left_out")),
+                                derived.name)
+                        if float_companions:
+                            out.extend(_stamped(line, cj, canonical=False) for line in lines)
+                        continue
+                # the derive stage couldn't settle it: fall through to the
+                # probe stage, same as an ordinary probe claim. On route
+                # "derive" the probe is a falsifier only: its executed
+                # counterexample falsifies, and anything else leaves the
+                # claim unknown with derive's reason (`_derive_alone`).
+                unavailable = _unavailable_runtime_types(facts, ctx.cj_domain)
+                if unavailable:
+                    undecided = ctx.derive_undecided
+                    reason = (undecided.note if undecided is not None
+                              else ctx.note) or ""
+                    out.append(stamp(Probe(
+                        cj.name, ctx.statement, "skipped", route=None,
+                        note=f"{reason}; {_not_run_words(unavailable)}".lstrip("; "),
+                        meta={"mathema.probe_gap": "input-synthesis"}),
+                        _cap=verdict_cap))
+                    continue
+                from .runtime_types._receivers import ReceiverRefused
+                import copy
+                stashed = copy.deepcopy(ctx.derive_undecided)
+                raw = None
+                try:
+                    raw = _adjudicate_probe(ctx, fn, facts, kinds, _sampling)
+                    probed = _arbitrate_empirical_fallback(raw, ctx)
+                    if probed.verdict == "unknown":
+                        probed = _listed_result_not_admitted(ctx, fn, facts) or probed
+                    if probed.verdict == "holds":
+                        probed = _probe_with_listed_sentinels(
+                            probed, _listed_sentinels_fail(
+                                ctx, fn, facts, ctx.cj_domain, _bound_callables(ctx.cj),
+                                [(a.lhs, a.relation, a.rhs) for a in ctx.assumption or []],
+                                ctx.statement, ctx.note))
+                except ReceiverRefused as refused:
+                    probed = Probe(cj.name, ctx.statement, "skipped", route="probe",
+                                   note=f"{ctx.note}; no evaluable inputs: "
+                                        f"{refused}".lstrip("; "),
+                                   meta={"mathema.probe_gap": "input-synthesis"})
+                # a miss of derive's reconstruction falsifies, on every route,
+                # only where the code run at its point fails the claim exactly
+                not_a_witness = (
+                    _lifted_miss_unexecuted(ctx, fn, facts, probed)
+                    if probed.verdict == "falsified"
+                    and probed.route == "probe:lifted_numeric" else None)
+                # a negation proven at an executed point is a witness, as a
+                # falsification is
+                witnessed = probed.verdict == "falsified" or (
+                    cj.negated and probed.verdict == "proven"
+                    and (probed.route or "").startswith("probe"))
+                if not_a_witness is not None or (cj.route == "derive"
+                                                 and not witnessed):
+                    ctx.derive_undecided = stashed
+                    probed = _derive_alone(ctx, raw if raw is not None else probed,
+                                           not_a_witness=not_a_witness)
 
-            def probed_with(bound, cj=cj):
-                # the claim on the probe route under `let |inf| be bound`:
-                # its one line is the computation
-                again = check_conjectures(
-                    fn, [_dc_replace(_with_infinity(cj, bound), route="probe")],
-                    domain=domain, trials=trials,
-                    trials_downscale=trials_scale, facts=facts,
-                    extensive=extensive, known_premises=known_premises)
-                return next((p.verdict for p in again if p.name == cj.name),
-                            None)
-            params = list(getattr(facts, "params", None) or ())
-            if probed.verdict == "falsified":
-                # the probe line itself: the claim's mathematics is not
-                # known at its witness beyond what the conditioning read
-                _settle_infinity_offer(probed, probed_with, params,
-                                       ctx.cj_domain)
-            if ctx.companion is not None \
-                    and ctx.companion.verdict == "falsified":
-                # no proof stands behind this line: only the B its
-                # conditioning gives is offered, never one found by search
-                _settle_infinity_offer(ctx.companion, probed_with, params,
-                                       ctx.cj_domain)
-            if ctx.companion is None and probed.verdict == "holds" \
-                    and _stands_in_for_derive(ctx):
-                # the probe stood in for derive on the mathematics: the
-                # computation line runs the corners a proof's companion
-                # would, and is kept where it falsifies (the stand-in's
-                # own draws already say where the computation held)
-                _spawn_float_companion(
-                    ctx, probed, fn, facts, _bound_funcs_of(cj),
-                    [(a.lhs, a.relation, a.rhs) for a in ctx.assumption or ()])
-                if ctx.companion is None \
-                        or ctx.companion.verdict != "falsified":
-                    ctx.companion = None
-                    probed.meta.pop("mathema.float_companion", None)
-            if ctx.guard_refused:
-                refused = (f"{ctx.guard_refused} draw"
-                           f"{'s' if ctx.guard_refused != 1 else ''} refused "
-                           f"by f's own guard, outside the working domain")
-                probed.note = f"{probed.note or ''}; {refused}".lstrip("; ")
-                probed.meta = {**(probed.meta or {}),
-                               "mathema.guard_refused": ctx.guard_refused}
-            if ctx.path_no_value:
-                outside = (f"{ctx.path_no_value} draw"
-                           f"{'s' if ctx.path_no_value != 1 else ''} outside "
-                           f"the binding: the path has no value")
-                probed.note = f"{probed.note or ''}; {outside}".lstrip("; ")
-                probed.meta = {**(probed.meta or {}),
-                               "mathema.path_no_value": ctx.path_no_value}
-            probed, lines = _with_empty_input_lines(probed, ctx, fn, facts,
-                                                    float_companions,
-                                                    conjectures)
-            out.append(stamp(probed, _cap=verdict_cap))
-            if ctx.companion is not None:
-                companion = _stamped(ctx.companion, cj_record,
-                                     written=cj.domain or {})
-                _fold_stand_in_draws(probed, companion)
-                _emit_companion(out, companion, probed.name)
-            if float_companions:
-                out.extend(_stamped(line, cj, canonical=False) for line in lines)
-        except LanguageDrawFailed as e:
-            # the language produced no member to evaluate the claim at
-            out.append(stamp(Probe(
-                cj.name, statement, "skipped", route=None,
-                note=f"{ctx.note}; {e}",
-                meta={"mathema.probe_gap": "input-synthesis"})))
+                def probed_with(bound, cj=cj):
+                    # the claim on the probe route under `let |inf| be bound`:
+                    # its one line is the computation
+                    again = check_conjectures(
+                        fn, [_dc_replace(_with_infinity(cj, bound), route="probe")],
+                        domain=domain, trials=trials,
+                        trials_downscale=trials_scale, facts=facts,
+                        extensive=extensive, known_premises=known_premises)
+                    return next((p.verdict for p in again if p.name == cj.name),
+                                None)
+                params = list(getattr(facts, "params", None) or ())
+                if probed.verdict == "falsified":
+                    # the probe line itself: the claim's mathematics is not
+                    # known at its witness beyond what the conditioning read
+                    _settle_infinity_offer(probed, probed_with, params,
+                                           ctx.cj_domain)
+                if ctx.companion is not None \
+                        and ctx.companion.verdict == "falsified":
+                    # no proof stands behind this line: only the B its
+                    # conditioning gives is offered, never one found by search
+                    _settle_infinity_offer(ctx.companion, probed_with, params,
+                                           ctx.cj_domain)
+                written_end = (ctx.companion_mode == "spawn"
+                               and _writes_an_end_no_double_holds(ctx.cj_domain))
+                if ctx.companion is None and probed.verdict == "holds" \
+                        and (_stands_in_for_derive(ctx) or written_end):
+                    # the probe stood in for derive on the mathematics: the
+                    # computation line runs the corners a proof's companion
+                    # would, and is kept where it falsifies (the stand-in's
+                    # own draws already say where the computation held)
+                    _spawn_float_companion(
+                        ctx, probed, fn, facts, _bound_funcs_of(cj),
+                        [(a.lhs, a.relation, a.rhs) for a in ctx.assumption or ()])
+                    if (ctx.companion is None
+                            or ctx.companion.verdict != "falsified") \
+                            and not written_end:
+                        # a written end no double holds reports its
+                        # computation line whatever it finds
+                        ctx.companion = None
+                        probed.meta.pop("mathema.float_companion", None)
+                if ctx.guard_refused:
+                    refused = (f"{ctx.guard_refused} draw"
+                               f"{'s' if ctx.guard_refused != 1 else ''} refused "
+                               f"by f's own guard, outside the working domain")
+                    probed.note = f"{probed.note or ''}; {refused}".lstrip("; ")
+                    probed.meta = {**(probed.meta or {}),
+                                   "mathema.guard_refused": ctx.guard_refused}
+                if ctx.path_no_value:
+                    outside = (f"{ctx.path_no_value} draw"
+                               f"{'s' if ctx.path_no_value != 1 else ''} outside "
+                               f"the binding: the path has no value")
+                    probed.note = f"{probed.note or ''}; {outside}".lstrip("; ")
+                    probed.meta = {**(probed.meta or {}),
+                                   "mathema.path_no_value": ctx.path_no_value}
+                probed, lines = _with_empty_input_lines(probed, ctx, fn, facts,
+                                                        float_companions,
+                                                        conjectures)
+                out.append(stamp(probed, _cap=verdict_cap))
+                if ctx.companion is not None:
+                    companion = _stamped(ctx.companion, cj_record,
+                                         written=cj.domain or {})
+                    _fold_stand_in_draws(probed, companion)
+                    _emit_companion(out, companion, probed.name)
+                if float_companions:
+                    out.extend(_stamped(line, cj, canonical=False) for line in lines)
+            except LanguageDrawFailed as e:
+                # the language produced no member to evaluate the claim at
+                out.append(stamp(Probe(
+                    cj.name, statement, "skipped", route=None,
+                    note=f"{ctx.note}; {e}",
+                    meta={"mathema.probe_gap": "input-synthesis"})))
+        except TimeoutError:
+            raise
+        except families._PackageRaised as raised:
+            if not owns_boundary:
+                raise
+            rewind()
+            del out[kept:]
+            out.append(_package_raised_row(claimed, raised))
+        except Exception as exc:
+            hook = _language_hook_failure(exc) if owns_boundary else None
+            if hook is None:
+                raise
+            rewind()
+            del out[kept:]
+            out.append(_language_raised_row(claimed, hook, exc))
+    _split_through_premises(out, rests_on, [c.name for c in conjectures])
     out.sort(key=lambda p: _emit_position(p, conjectures, declared_order))
     return out
 
 
+def _computation_cause(out: list, name: str, inherited: dict) -> "str | None":
+    """Intent:
+        Why the claim `name`'s computation line is not a pass while its
+        own row is not falsified: its root cause, the claim it inherited
+        one from (`inherited`), else its own computation line
+        `<name>[float]` where that is falsified or unknown. None when
+        its computation line passes, or its own row fails (a premise
+        whose own row fails leaves what rests on it unmet already).
+    """
+    main = next((p for p in out if p.name == name
+                 and not (p.meta or {}).get("mathema.companion_of")), None)
+    if main is None or main.verdict in ("falsified", "unknown", "skipped") \
+            and not str(main.route or "").startswith("probe"):
+        return inherited.get(name)
+    if name in inherited:
+        return inherited[name]
+    for line in out:
+        if (line.meta or {}).get("mathema.companion_of") == name \
+                and line.verdict in ("falsified", "unknown"):
+            return line.name
+    return None
+
+
+def _split_through_premises(out: list, rests_on: dict, order: list) -> None:
+    """Intent:
+        Split each claim as the premises it rests on are split, through
+        every chain: a premise whose computation line is falsified or
+        unknown beside an own row that is not falsified, whether its own
+        or inherited from a premise of its own, leaves the claim resting
+        on it with a computation line at best `unknown`, naming the root
+        cause, so the claim reads `unknown`. The claim's mathematics row
+        rests on the premise's and keeps its verdict; a claim decided on
+        the probe route has its own row as its computation line, which
+        reads `unknown`. A computation line of its own that is falsified
+        stays falsified.
+    """
+    inherited: dict = {}
+    changed = True
+    while changed:
+        changed = False
+        for name in order:
+            if name in inherited or name not in rests_on:
+                continue
+            causes = []
+            for premise in rests_on[name]:
+                cause = _computation_cause(out, premise, inherited)
+                if cause and cause not in causes:
+                    causes.append(cause)
+            if causes:
+                inherited[name] = ", ".join(causes)
+                _split_with_premises(out, name, inherited[name])
+                changed = True
+
+
+def _split_with_premises(out: list, name: str, causes: str) -> None:
+    """Intent:
+        Give the claim `name` the computation line `_split_through_premises`
+        reads for it: `causes`, the root causes, named on a computation
+        line at best `unknown`.
+    """
+    from .gates import FLOAT_FAMILY, companion_name
+    main = next((p for p in out if p.name == name
+                 and not (p.meta or {}).get("mathema.companion_of")), None)
+    if main is None:
+        return
+    said = (f"rests on {causes}, which is not a pass: the computation "  # :draft
+            f"line this claim rests on fails or is undecided, so its own "
+            f"is not decided")
+    if str(main.route or "").startswith("probe"):
+        # on the probe route the claim's own row is its computation line
+        if main.verdict != "falsified":
+            main.verdict = "unknown"
+            main.note = f"{main.note}; {said}".lstrip("; ")
+            main.meta = {**(main.meta or {}),
+                         "mathema.rests_on_computation": causes}  # :draft
+        return
+    own = [q for q in out if (q.meta or {}).get("mathema.companion_of") == name]
+    for line in own:
+        if line.verdict != "falsified":
+            line.verdict = "unknown"
+            line.note = f"{line.note}; {said}".lstrip("; ")
+            line.meta = {**(line.meta or {}),
+                         "mathema.rests_on_computation": causes}  # :draft
+    if own:
+        return
+    out.insert(out.index(main) + 1, Probe(
+        companion_name(name), main.statement, "unknown", route="probe",
+        note=said, meta={"mathema.companion_of": name,
+                         "mathema.family": FLOAT_FAMILY,
+                         "mathema.rests_on_computation": causes}))  # :draft
+
+
 # parameter kinds whose values run along a real direction
 _DIRECTION_KINDS = frozenset({"scalar", "unknown", "int", *SEQUENCE_KINDS})
-
 
 def pseudo_infinity_stamp(cj, facts, parent_domain: "dict | None") -> "dict | None":
     """Intent:
@@ -8171,6 +9502,123 @@ def _bound_funcs_of(cj) -> dict:
         return {}
 
 
+def _claim_side_has_exact_value(code_l, code_r, env: dict,
+                                callees: dict) -> "bool | None":
+    """Intent:
+        Whether the claim's sides have a value at the point `env` when
+        read exactly: every number of the point and every result of a
+        callee in `callees` read as the exact rational it holds, and the
+        claim's own functions (`exp`, `log`, ...) as sympy's over the
+        reals. True when each side is a finite real number there; False
+        when a side divides by zero, leaves the reals at any step or is
+        not finite in that reading; None when it cannot be read so (a
+        value or function with no exact reading).
+    """
+    import sympy
+
+    from ._math_vocab import _MATH_ATTRS, _SYMPY_FUNCS
+
+    class _NoReading(Exception):
+        pass
+
+    class _NotReal(Exception):
+        pass
+
+    def real_only(function):
+        # the claim's functions are the real ones: `log(-1)`, `sqrt(-1)`
+        # and a negative number to a fractional power have no value
+        def call(*args):
+            out = function(*args)
+            if isinstance(out, sympy.Basic):
+                if out.is_extended_real is False:
+                    raise _NotReal
+                if out.is_extended_real is None:
+                    raise _NoReading
+            return out
+        return call
+
+    def exact(value):
+        if isinstance(value, bool):
+            raise _NoReading
+        if isinstance(value, int):
+            return sympy.Integer(value)
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise _NoReading
+            return sympy.Rational(value)
+        raise _NoReading
+
+    def read_callee(callee):
+        def call_exactly(*args):
+            floats = [float(a) if isinstance(a, sympy.Basic) else a
+                      for a in args]
+            return exact(callee(*floats))
+        return call_exactly
+
+    scope: dict = {}
+    for name, value in env.items():
+        if name == "__builtins__":
+            continue
+        if name in callees:
+            continue
+        if name in _SYMPY_FUNCS:
+            scope[name] = real_only(_SYMPY_FUNCS[name])
+        elif name in _MATH_ATTRS:
+            scope[name] = _MATH_ATTRS[name]
+        elif callable(value) or (isinstance(value, float)
+                                 and not math.isfinite(value)):
+            # a word the claim may not read; read, it has no exact value
+            continue
+        else:
+            try:
+                scope[name] = exact(value)
+            except _NoReading:
+                return None
+    for name, fn_ in _SYMPY_FUNCS.items():
+        scope.setdefault(name, real_only(fn_))
+    from ._linalg_eval import _OPERATORS, ARITH
+    # the claim's own arithmetic (`a / b` compiles to this word) on the
+    # exact values
+    scope[ARITH] = real_only(lambda op, a, b: _OPERATORS[op](a, b))
+    for name, callee in callees.items():
+        scope[name] = read_callee(callee)
+    try:
+        sides = [eval(code, {"__builtins__": {}}, scope)
+                 for code in (code_l, code_r) if code is not None]
+    except (ZeroDivisionError, _NotReal):
+        return False
+    except Exception:
+        return None
+    for side in sides:
+        if isinstance(side, (int, float)) and not isinstance(side, bool):
+            side = sympy.sympify(side)
+        if not isinstance(side, sympy.Basic) or not side.is_number:
+            return None
+        if side.has(sympy.zoo, sympy.nan, sympy.oo, -sympy.oo):
+            return False
+        if side.is_real is False:
+            return False
+        if side.is_finite is not True or side.is_real is not True:
+            return None
+    return True
+
+
+def _claim_side_valued_exactly(code_l, code_r, env: dict,
+                               callees: dict) -> bool:
+    """Intent:
+        `_claim_side_has_exact_value` under the fast wall-clock cap:
+        True only when the claim's sides are shown to have a finite
+        value at `env` read exactly.
+    """
+    from ._timeout import FAST_TIMEOUT_SECONDS, _with_timeout
+    try:
+        return _with_timeout(
+            lambda: _claim_side_has_exact_value(code_l, code_r, env, callees),
+            FAST_TIMEOUT_SECONDS) is True
+    except TimeoutError:
+        return False
+
+
 def _exactly_decided(cj, code_l, code_r, env, callees, ok, *,
                      within: "float | None" = None, input_scaled: float = 0.0,
                      side: "int | None" = None):
@@ -8468,8 +9916,14 @@ def _arbitrate_empirical_fallback(probed: "Probe", ctx: "_ClaimContext") -> "Pro
         # form with no point evaluation had no reproduction attempted,
         # so that note names the missing witness instead.
         from .corroboration import (EXACT_ARITHMETIC_ONLY,
-                                    EXACT_ARITHMETIC_ONLY_NOTE)
-        if (fallback.meta or {}).get("mathema.corroboration_unexecutable"):
+                                    EXACT_ARITHMETIC_ONLY_NOTE,
+                                    WITNESS_NOT_RUN)
+        if ((fallback.meta or {}).get("mathema.corroboration_reason")
+                == WITNESS_NOT_RUN):
+            # a family's counterexample mathema did not run: the row's
+            # own note says so, and nothing points at mathema's engines
+            pass
+        elif (fallback.meta or {}).get("mathema.corroboration_unexecutable"):
             winner.note = (f"{winner.note}; derive found a disproof it could "
                            f"not check by running the code, since this claim "
                            f"has no single point to evaluate")
@@ -8570,6 +10024,10 @@ class _ClaimContext:
     companion_witness: "dict | None" = None
     # the caller's explicit trials, which bound the companion's points too
     companion_budget: "int | None" = None
+    # the point derive names when it falsifies the claim on the function
+    # a wrapper that only catches wraps, `{name: number}`: the probe runs
+    # the wrapper there first
+    wrapped_witness: "dict | None" = None  # :draft
     # each bound parameter's missing-value resolution, `{param:
     # domain.MissingDefaults}`: the members the hole class stands for
     # and the spellings of absence, the values a listed sentinel is
@@ -8600,6 +10058,10 @@ def _claim_array_ranks(cj_domain: dict, fn, facts) -> dict:
             structures = structures_from_signature(fn)
         except Exception:
             shapes, structures = {}, {}
+    # a parameter the claim binds to numbers is a number, whatever its
+    # marker says of that number
+    structures = {p: props for p, props in structures.items()
+                  if not _binds_numbers((cj_domain or {}).get(p))}
     return linalg.array_ranks(cj_domain, shapes,
                               getattr(facts, "param_kinds", None),
                               structures)
@@ -8734,6 +10196,11 @@ def _needs_language(cj, statement: str, note: str, error) -> "Probe":
     """The row for a claim naming a language nothing in this process
     serves: unknown, never falsified, with the package that adds the
     named languages (mathema-language) in the note and the gap in meta."""
+    reason = getattr(error, "reason", None)  # :draft
+    if reason is not None:
+        return Probe(cj.name, statement, "skipped", route=None,
+                     note=f"{note}; {reason}".lstrip("; "),
+                     meta={"mathema.probe_gap": "language-unresolved"})
     return Probe(cj.name, statement, "unknown", route=None,
                  note=f"{note}; needs mathema-language: {error}".lstrip("; "),
                  meta={"mathema.probe_gap": "language-unresolved"})
@@ -9222,6 +10689,14 @@ def _validate_claim(cj, statement: str, note: str, facts,
                      note=f"{note}; domain key(s) {unknown_keys} don't match "
                           f"any real parameter (real parameters: "
                           f"{list(facts.params)})")
+    for p, kind in (facts.param_kinds or {}).items():
+        listed = _tuple_members(cj_domain.get(p))
+        if listed and kind in ("scalar", "int", "complex", "bool", "string"):
+            return Probe(  # :draft
+                cj.name, statement, "skipped:misspecified", route=None,
+                note=(f"{note}; {p} takes one value ({kind}), and its set lists "
+                      f"the tuple {listed[0]!r}: a tuple is a member only for a "
+                      f"parameter that takes a tuple"))
     undeclared = _undeclared_names(cj, _declared_names(cj, cj_domain, facts, fn))
     if undeclared:
         name = undeclared[0]
@@ -9277,64 +10752,332 @@ def _admitted_scalar_points(ctx) -> list:
     return out
 
 
+def _an_ordinary_value(bound):
+    """Intent:
+        One value, not a missing one, that `bound` admits: a listed
+        member, an interval's closed end or midpoint, else 0, 1 or -1
+        when the bound admits it. `_NO_VALUE` when none of these is
+        admitted. An unbound parameter (`None`) reads over the reals, so
+        0.0.
+    """
+    from .domain import _as_domain, _Sentinel, domain_contains
+    if bound is None:
+        return 0.0
+    dom = _as_domain(bound)
+    candidates: list = []
+    for piece in dom.pieces:
+        if isinstance(piece, frozenset):
+            candidates += sorted((v for v in piece
+                                  if v is not None and not isinstance(v, _Sentinel)),
+                                 key=repr)
+        elif isinstance(piece, tuple) and len(piece) == 2:
+            lo, hi = piece
+            candidates += [lo, hi]
+            if all(isinstance(v, (int, float)) and math.isfinite(v)
+                   for v in (lo, hi)):
+                candidates.append((lo + hi) / 2)
+    candidates += [0.0, 1.0, -1.0]
+    for value in candidates:
+        if isinstance(value, float) and not math.isfinite(value):
+            continue
+        try:
+            if domain_contains(value, bound):
+                return value
+        except Exception:
+            continue
+    return _NO_VALUE
+
+
+_NO_VALUE = object()
+
+
+def _all_plain_scalars(facts, cj_domain: dict) -> bool:
+    """Whether every parameter is a single value: none is read as a
+    sequence, a table or a matrix, and no bound gives one a shape."""
+    from .domain import _as_domain
+    kinds = getattr(facts, "param_kinds", None) or {}
+    for p in facts.params:
+        if kinds.get(p, "scalar") not in ("scalar", "unknown"):
+            return False
+        bound = (cj_domain or {}).get(p)
+        try:
+            if bound is not None and getattr(_as_domain(bound), "dims", ()):
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def _definedness_at_listed_missing(ctx, fn, facts, cj_domain: dict, proof):
+    """Intent:
+        A proven `is_defined`, or an undecided one with no premise over
+        single-valued parameters, checked at every missing value its
+        domain lists (`{1, None}`, `[0, 1] | absent`, `{nan}`):
+        the body's raise region is read over the real numbers, so each
+        listed value is run, every other parameter at one ordinary value
+        of its domain. `disproven` with the first raising call as an
+        executed witness. Otherwise an undecided `proof` comes back
+        unchanged, and a proven one unchanged when nothing is listed,
+        saying each listed value returned when every call returns, and
+        `undecided` when a listed value cannot be run because some other
+        parameter has no ordinary value to call it with.
+    """
+    from .domain import (ABSENT, NO_ANNOTATION, _as_domain, _member_sort_key,
+                         _set_sentinels, realise_sentinel)
+    from .gates import _fmt_point
+    from .runtime_types import calling
+    from .symbolic._proof_support import ProofResult
+    listed: dict = {}
+    for p in facts.params:
+        bound = (cj_domain or {}).get(p)
+        if bound is None:
+            continue
+        dom = _as_domain(bound)
+        sentinels = set(_set_sentinels(dom))
+        if dom.absent:
+            sentinels.add(ABSENT)
+        if not sentinels:
+            continue
+        policy = ctx.missing.get(p, NO_ANNOTATION)
+        listed[p] = [v for s in sorted(sentinels, key=_member_sort_key)
+                     for v in realise_sentinel(s, policy.members, policy.absence)]
+    if not listed:
+        return proof
+    base = {p: _an_ordinary_value((cj_domain or {}).get(p)) for p in facts.params}
+    run = calling(fn, facts, _declared_elements(cj_domain))
+    from ._brute_force import _raised_at
+    for p, values in listed.items():
+        others = [q for q in facts.params if q != p and base[q] is _NO_VALUE]
+        if others and proof.status != "proven":
+            return proof
+        if others:
+            return ProofResult(
+                "undecided",
+                sketch=(f"is_defined: the domain lists missing values for "  # :draft
+                        f"{p}, and no ordinary value of {', '.join(others)} "
+                        f"was found to run them with"))
+        for value in values:
+            point = {**base, p: value}
+            raised = _raised_at(run, facts, point)
+            if raised is not None:
+                where = _fmt_point(point, list(facts.params))
+                return ProofResult(
+                    "disproven",
+                    sketch=(f"is_defined: the listed value {p} = {value!r} "  # :draft
+                            f"was run, and f raised {raised}"),
+                    counterexample=f"{where}: raised {raised}",
+                    meta={"mathema.corroboration": "reproduced",
+                          "mathema.witness_executed": True})
+    if proof.status != "proven":
+        return proof
+    shown = ", ".join(f"{p} = {v!r}" for p, vs in listed.items() for v in vs)
+    return ProofResult(
+        proof.status,
+        sketch=(f"{proof.sketch}; f returned at each listed missing "  # :draft
+                f"value, run ({shown})"),
+        counterexample=proof.counterexample, quantifier=proof.quantifier,
+        meta=dict(proof.meta or {}))
+
+
 def _listed_sentinels_fail(ctx, fn, facts, cj_domain: dict, bound_funcs,
                            assumption, statement: str, note: str) -> "Probe | None":
     """Intent:
         After a proof over the reals, the claim's own listed sentinels
         executed: every sentinel an enumerated binding lists
         (`{0.25, None}`, `{missing}`) belongs to the claim's point set,
-        so the function is called at each, against in-domain points of
-        the other parameters (their domain corners), and a raise or a
-        failing relation there falsifies the claim itself. Returns a
+        so the function is called at each, against the other
+        parameters' values (`_listed_value_points`). A point where the
+        relation fails falsifies the claim; a point where the function
+        raises or gives no value is not judged here, the listed value is
+        judged by its policy row. Returns a
         falsified `Probe` naming the first failing point, listed
-        sentinels in the order absence, the class, then members; a
-        `Probe` carrying only `meta["mathema.missing"]["tried"]` when
-        every one holds; None when the claim lists none or its points
-        cannot be evaluated here.
+        sentinels in the order absence, the class, then members; else a
+        `Probe` carrying `meta["mathema.missing"]["tried"]`: `holds`
+        on the route `derive:listed_value_sampled`, `n` the distinct
+        listed-value points run, with a note saying what was run, when a
+        listed value held at the domain's corners and drawn points of
+        the other parameters rather than at every combination of them;
+        `proven` otherwise, and when the claim cannot be evaluated at a
+        point, its note then saying the listed value is judged by its
+        policy row. None when the claim lists none.
     """
-    from .domain import (ABSENT, NO_ANNOTATION, _as_domain, _is_enumerated,
-                         _member_sort_key, _set_sentinels, realise_sentinel)
+    from .domain import (ABSENT, NO_ANNOTATION, _as_domain, clause_admitted,
+                         named_missing, realise_sentinel)
+
+    from . import _brute_force
+    from .domain import _sentinel_word
     from .gates import _fmt_point, _point_evaluator
+    from .probing import _N_BASE
     from .runtime_types import calling
     listed: dict = {}
+    on_policy: dict = {}
     for p, bound in (cj_domain or {}).items():
         dom = _as_domain(bound)
-        if not p.isidentifier() or dom.base_type == "L" or not _is_enumerated(dom):
-            continue
-        sentinels = sorted(set(_set_sentinels(dom)), key=_member_sort_key)
-        if not sentinels:
+        if not p.isidentifier() or dom.base_type == "L" or dom.dims:
             continue
         policy = ctx.missing.get(p, NO_ANNOTATION)
+        pinned = [s for s in clause_admitted(dom)
+                  if _premise_names_value(assumption, p, s)]
+        if pinned:
+            # a value the type clause admits that a premise names
+            # (`assuming x == None`) is a point of the claim
+            dom = _dc_replace(dom, listed=tuple(dom.listed) + tuple(pinned))
+            cj_domain = {**cj_domain, p: dom}
+        sentinels = list(named_missing(dom, policy))
+        for s in clause_admitted(dom):
+            # a value the type clause admits is the policy's
+            on_policy.setdefault(p, []).append(s)
+        if p in on_policy:
+            on_policy[p] = [(s, v) for s in on_policy[p]
+                            for v in realise_sentinel(s, policy.members, policy.absence)]
+        if not sentinels:
+            continue
         listed[p] = [(s, v) for s in sentinels
                      for v in realise_sentinel(s, policy.members, policy.absence)]
+    if on_policy:
+        _run_for_policy_rows(ctx, fn, facts, cj_domain, bound_funcs, assumption,
+                             on_policy)
     if not listed:
         return None
     deps = _point_evaluator(ctx.cj, calling(fn, facts, _declared_elements(cj_domain)),
                             facts, cj_domain,
                             bound_funcs, assumption)
     if deps is None:
-        return None
+        return _listed_values_not_run(ctx, fn, facts, cj_domain, listed, statement,
+                                      bound_funcs, assumption)
     names = list(deps["names"])
-    bases = [c for c in deps["corners"][:8] if deps["admits"](c)] or deps["corners"][:1]
     tried: dict = {}
     failures: list = []
+    sampled: list = []
+    notes: list = []
+    mismatched: list = []
+    left_out: dict = {}
+    lowered = False
+    distinct = 0
     for p, values in listed.items():
         if p not in names:
             continue
+        others = [n for n in names if n != p]
+        axes = _listed_value_axes(others, cj_domain, listed)
+        of_others = f" of {', '.join(others)}" if others else ""  # :draft
         for sentinel, value in values:
+            if _excluded_by_premise(ctx.cj, fn, facts, cj_domain, bound_funcs,
+                                    assumption, names, p, value):
+                continue
             tried.setdefault(p, []).append(repr(value))
-            for base in bases:
-                point = {**base, p: value}
-                if deps["evaluate"](point) is False:
+            points, combinations, over, corners = _listed_value_points(
+                deps, names, p, value, others, axes, listed)
+            swept = combinations is None and axes is not None
+            started = _listed_value_clock()
+            run = held = 0
+            stopped = failed = False
+            classified: list = []
+            for point in points:
+                if swept and _listed_value_clock() - started \
+                        > _brute_force._SWEEP_SECONDS:
+                    stopped = True
+                    break
+                run += 1
+                outcome = deps["evaluate"](point)
+                # :draft
+                if outcome is False:
                     rank = (0 if sentinel == ABSENT else 1 if sentinel.member is None
                             else 2)
                     failures.append((rank, point))
+                    failed = True
                     break
+                if outcome is True:
+                    held += 1
+                elif _at_named_value_of_another(point, p, listed):
+                    # a point where a parameter named earlier sits at one
+                    # of its own named values was judged in its turn
+                    continue
+                elif len(classified) < _N_BASE:
+                    classified.append(point)
+            if failed:
+                continue
+            distinct += run
+            shown = _fmt_point({p: value}, [p])
+            ran = _corners_and_draws(run, corners)
+            if stopped:
+                sampled.append(
+                    # :draft
+                    f"the sweep's time budget stopped the listed value {shown} "
+                    f"after {run} of its {len(points)} points{of_others}, which "
+                    f"held at {held}, which is evidence, not a proof")
+            elif classified and (held == 0 or (judged := _listed_value_judged(
+                    fn, facts, p, sentinel, shown, classified)).wrong is not None
+                    or judged.left_out):
+                # a point with no value is judged wherever it falls, also
+                # where the value held at other points of the others
+                outcome = judged if held else _listed_value_judged(
+                    fn, facts, p, sentinel, shown, classified)
+                if outcome.wrong is not None:
+                    mismatched.append((outcome.wrong, outcome.text))
+                    continue
+                if outcome.left_out:
+                    left_out.setdefault(p, []).append(_sentinel_word(
+                        sentinel, ascii_mode=True))
+                    lowered = lowered or outcome.lowers
+                    if outcome.row is None:
+                        notes.append(
+                            # :draft
+                            f"the listed value {shown} was run at {ran}{of_others}; "
+                            f"{outcome.text}" if not swept else outcome.text)
+                    else:
+                        notes.append(
+                            # :draft
+                            (f"the listed value {shown} was run at {ran}{of_others} "
+                             f"and {outcome.text}" if not swept else
+                             f"the listed value {shown} {outcome.text.replace(' at each', '')}")
+                            # :draft
+                            + f", which no guard or stated row covers, so {shown} "
+                              f"is left out of the domain and judged by the policy "
+                              f"row {outcome.row}")
+                elif not swept:
+                    notes.append(
+                        # :draft
+                        f"the listed value {shown} was run at {ran}"
+                        f"{of_others} and {outcome.text}")
+            elif swept:
+                continue
+            elif combinations is not None:
+                sampled.append(
+                    # :draft
+                    f"the {combinations} combinations{of_others} are over the "
+                    f"sweep's {over} budget, so the listed value {shown} was "
+                    f"run at {ran} of them and held at {held}, which is "
+                    f"evidence, not a proof")
+            else:
+                sampled.append(
+                    # :draft
+                    f"the listed value {shown} was run at {ran}{of_others} "
+                    f"and held at {held}, which is evidence, not a proof")
     from .probing import executed_missing, with_executed
     meta = with_executed({"mathema.missing": {"tried": tried}},
                          executed_missing(deps)) or {}
+    if left_out:
+        meta["mathema.listed_left_out"] = left_out
+    if not failures and mismatched:
+        point, text = mismatched[0]
+        witness = _fmt_point(point, names)
+        return Probe(ctx.cj.name, statement, "falsified", route="derive",
+                     counterexample=witness, note=note,
+                     # :draft
+                     sketch=(f"the real members are proven, and at the claim's "
+                             f"own listed point {witness} {text}"),
+                     meta={**meta, "mathema.corroboration": "reproduced",
+                           "mathema.witness_executed": True})
     if not failures:
-        return Probe(ctx.cj.name, statement, "proven", meta=meta)
+        if sampled:
+            return Probe(ctx.cj.name, statement, "holds", meta=meta,
+                         n=distinct,
+                         route="derive:listed_value_sampled",  # :draft
+                         # :draft
+                         note="the real points were derived; "
+                              + "; ".join(sampled + notes))
+        return Probe(ctx.cj.name, statement, "holds" if lowered else "proven",
+                     meta=meta, note="; ".join(notes) or None)
     point = sorted(failures, key=lambda f: f[0])[0][1]
     witness = _fmt_point(point, names)
     from ._brute_force import _raised_at
@@ -9347,6 +11090,889 @@ def _listed_sentinels_fail(ctx, fn, facts, cj_domain: dict, bound_funcs,
                          + (f": the function raised {raised}" if raised else "")),
                  meta={**meta, "mathema.corroboration": "reproduced",
                        "mathema.witness_executed": True})
+
+
+def _listed_result_not_admitted(ctx, fn, facts) -> "Probe | None":
+    """Intent:
+        A falsified `Probe` for a claim no route decided, when at one of
+        the missing values it names f returns None or nan, which its
+        return annotation does not admit; the other parameters at a
+        point inside their domains, the point one the claim's premises
+        admit. A method bound to an instance or a class is called
+        without its receiver. None otherwise.
+    """
+    from .domain import NO_ANNOTATION, _as_domain, named_missing, realise_sentinel
+    from .gates import _fmt_point
+    from .symbolic._prove import _call_parameters
+    called = _call_parameters(fn, list(facts.params))
+    assumption = [(a.lhs, a.relation, a.rhs) for a in ctx.assumption or []]
+    bound_funcs = _bound_callables(ctx.cj)
+    admits = _premise_admits(ctx.cj, fn, facts, ctx.cj_domain or {}, bound_funcs,
+                             assumption, called)
+    if admits is None:
+        return None
+    for p, bound in (ctx.cj_domain or {}).items():
+        if p not in called:
+            continue
+        try:
+            dom = _as_domain(bound)
+        except Exception:
+            continue
+        if dom.base_type == "L" or dom.dims:
+            continue
+        policy = ctx.missing.get(p, NO_ANNOTATION)
+        base = {q: _listed_value_inside((ctx.cj_domain or {}).get(q))
+                for q in called if q != p}
+        for sentinel in named_missing(dom, policy):
+            for value in realise_sentinel(sentinel, policy.members, policy.absence):
+                point = {**base, p: value}
+                if not admits(point):
+                    continue
+                try:
+                    result = _call_by_name(fn, point)
+                except Exception:
+                    continue
+                if not (result is None or (isinstance(result, float)
+                                           and result != result)):
+                    continue
+                shown = _fmt_point({p: value}, [p])
+                outcome = _listed_value_judged(fn, facts, p, sentinel, shown, [point])
+                if outcome.wrong is None:
+                    continue
+                witness = _fmt_point(point, called)
+                said = f"at {witness} {outcome.text}"  # :draft
+                return Probe(ctx.cj.name, ctx.statement, "falsified", route="derive",
+                             counterexample=witness, note=said, sketch=said,
+                             meta={"mathema.corroboration": "reproduced",
+                                   "mathema.witness_executed": True})
+    return None
+
+
+def _has_ordinary_values(bound) -> bool:
+    """Intent:
+        Whether a binding admits a value other than a missing one: an
+        interval, a named type, or a set with a member that is not a
+        sentinel.
+    """
+    from .domain import _as_domain, _sentinel_piece
+    try:
+        dom = _as_domain(bound)
+    except Exception:
+        return True
+    return any(not _sentinel_piece(piece) and not (
+        isinstance(piece, frozenset) and all(_is_sentinel_or_none(v) for v in piece))
+        for piece in dom.pieces) or (not dom.pieces and dom.base_type != "L")
+
+
+def _is_sentinel_or_none(value) -> bool:
+    from .domain import is_sentinel
+    return value is None or is_sentinel(value)
+
+
+def _at_named_value_of_another(point: dict, p: str, listed: dict) -> bool:
+    """Intent:
+        Whether some parameter of `point` named before `p` sits at one of
+        its own named missing values (`listed`, as
+        `_listed_sentinels_fail` builds it), so the point is judged in
+        that parameter's turn. A point where several parameters sit at
+        their named values (`x = None, y = None`) is judged once, in the
+        turn of the first of them.
+    """
+    for q, values in (listed or {}).items():
+        if q == p:
+            return False
+        if q not in point:
+            continue
+        here = repr(point[q])
+        if any(repr(v) == here for _s, v in values):
+            return True
+    return False
+
+
+def _restates_missing_defaults(dom, defaults) -> bool:  # :draft
+    """Intent:
+        `domain.restates_missing_defaults`.
+    """
+    from .domain import restates_missing_defaults
+    return restates_missing_defaults(dom, defaults)
+
+
+def _listed_value_clock() -> float:
+    """Intent:
+        The seconds clock a listed value's sweep reads for its time
+        budget (`time.perf_counter`).
+    """
+    import time
+    return time.perf_counter()
+
+
+def _listed_value_axes(others: list, cj_domain: dict, listed: dict) -> "list | None":
+    """Intent:
+        Each of the `others` parameters' values, one list per parameter
+        (`[]` when there are none), when each is bound to a finite set:
+        its members, then the sentinels it lists (`listed`, as
+        `_listed_sentinels_fail` builds it). None when some parameter is
+        not finite, its own listed values aside.
+    """
+    from .domain import _member_sort_key
+    axes = []
+    for n in others:
+        bound = (cj_domain or {}).get(n)
+        members = _finite_members(bound)
+        if members is None and (n not in listed or _has_ordinary_values(bound)):
+            return None
+        axes.append(sorted(members or (), key=_member_sort_key)
+                    + [v for _s, v in listed.get(n, ())])
+    return axes
+
+
+def _listed_value_points(deps, names: list, p: str, value, others: list,
+                         axes, listed: "dict | None" = None) -> tuple:
+    """Intent:
+        `(points, combinations, over, corners)`: the points a listed value `value` of
+        `p` is run at, each one the domain and the claim's assumptions
+        admit, its coordinates in `names` order. Every combination of
+        `axes` when the other parameters are all finite and the
+        combinations fit the brute-force point budget and, by a timed
+        estimate of a few points, `_brute_force._SWEEP_SECONDS`;
+        `combinations` is then None. Otherwise the domain's corners
+        followed by `probing._N_BASE` draws of the other parameters from
+        `deps["sample"]` with the sampler's fixed seed, then the corners
+        with each other parameter at each of its own named values
+        (`listed`, as `_listed_sentinels_fail` builds it); `combinations`
+        is the number of combinations of finite `axes` that were over
+        the budget, else None, and `over` names the budget, `point` or
+        `time`. Points are distinct; `corners` is how many of the first
+        points are the domain's corners.
+    """
+    import itertools
+    import math
+    import random
+
+    from . import _brute_force
+    from ._sampling import _RNG_SEED
+    from .probing import _N_BASE
+
+    def ordered(point: dict) -> dict:
+        return {n: point[n] for n in names if n in point}
+    combinations = None
+    over = "point"
+    if axes is not None:
+        combinations = math.prod(len(a) for a in axes)
+        if combinations <= _brute_force.BRUTE_FORCE_POINT_BUDGET:
+            over = "time"
+            grid = [ordered({**dict(zip(others, combo)), p: value})
+                    for combo in itertools.product(*axes)]
+            points = [c for c in grid if deps["admits"](c)]
+            trial = points[::max(1, len(points) // 5)][:5]
+            started = _listed_value_clock()
+            for pt in trial:
+                try:
+                    deps["evaluate"](pt)
+                except Exception:
+                    pass
+            per_point = (_listed_value_clock() - started) / max(1, len(trial))
+            if per_point * len(points) <= _brute_force._SWEEP_SECONDS:
+                return points, None, None, 0
+    rng = random.Random(_RNG_SEED)
+    seen: set = set()
+
+    def distinct(candidates: list) -> list:
+        kept = []
+        for c in candidates:
+            key = tuple(repr(v) for v in c.values())
+            if key not in seen and deps["admits"](c):
+                seen.add(key)
+                kept.append(c)
+        return kept
+    corners = distinct([ordered({**c, p: value}) for c in deps["corners"][:8]])
+    drawn = distinct([ordered({**{n: deps["sample"](n, rng) for n in others},
+                               p: value})
+                      for _ in range(_N_BASE)])
+    # each other parameter at each of its own named values, the rest at
+    # the domain's corners
+    named_others = distinct([ordered({**c, q: v, p: value})
+                             for q, values in (listed or {}).items()
+                             if q in others for _s, v in values
+                             for c in deps["corners"][:8]])
+    return (corners + drawn + named_others, combinations,
+            over if combinations is not None else None, len(corners))
+
+
+def _corners_and_draws(run: int, corners: int) -> str:
+    """Intent:
+        How many of the first `run` points of a listed value's plan
+        were the domain's corners (the plan's first `corners` points)
+        and how many were drawn: `4 corners and 130 drawn points`.
+    """
+    at_corners = min(run, corners)
+    drawn = run - at_corners
+    parts = []
+    if at_corners:
+        parts.append(f"{at_corners} corner" + ("s" if at_corners != 1 else ""))  # :draft
+    if drawn or not parts:
+        parts.append(f"{drawn} drawn point" + ("s" if drawn != 1 else ""))  # :draft
+    return " and ".join(parts)
+
+
+def _stated_policies(conjectures) -> tuple:
+    """Intent:
+        The policy each policy claim among `conjectures` states.
+    """
+    from .policy import parse_policy
+    found = []
+    for c in conjectures:
+        if getattr(c, "relation", None) != "policy":
+            continue
+        stated = parse_policy(f"{c.lhs} {c.rhs}".strip())
+        if stated is not None:
+            found.append(stated)
+    return tuple(found)
+
+
+def _stated_raise(p: str, what: str, member, raised: str):
+    """Intent:
+        The stated policy row that says f raises `raised` (or any
+        exception, when the row names none) for the `what` kind of `p`
+        (`absent`, `missing`, with `member`), or None. A row with a
+        premise covers only part of the inputs and is not read here. The
+        rows are those of the claims being checked
+        (`_empty_input.STATED`).
+    """
+    from ._empty_input import STATED
+    for stated in _stated_policies(STATED.get()):
+        if stated.kind == what and stated.parameter in (None, p) \
+                and stated.member in (None, member) \
+                and stated.behaviour == "raises" and not stated.premise \
+                and stated.exception in (None, raised):
+            return stated
+    return None
+
+
+def _judging_row(p: str, what: str, member) -> str:
+    """Intent:
+        The name of the policy row that judges the `what` kind of `p`
+        (`absent`, `missing`, with `member`): the stated policy claim
+        about it, when the claims being checked hold one with no
+        premise, else the default row `what[p]`.
+    """
+    from ._empty_input import STATED
+    from .policy import parse_policy
+    for c in STATED.get() or ():
+        if getattr(c, "relation", None) != "policy":
+            continue
+        stated = parse_policy(f"{c.lhs} {c.rhs}".strip())
+        if stated is not None and stated.kind == what \
+                and stated.parameter in (None, p) and stated.member in (None, member) \
+                and not stated.premise:
+            return c.name
+    return f"{what}[{p}]"
+
+
+class _ListedOutcome:
+    """What the function did at a named missing value no run decided:
+    `text` says it; `wrong` is the point where the result breaks the
+    return annotation, else None; `left_out` whether the value leaves
+    the printed domain; `lowers` whether that lowers a proof to holds;
+    `row` the policy row that judges a raise nothing covers, else None."""
+
+    def __init__(self, text, wrong=None, left_out=False, lowers=False, row=None):
+        self.text, self.wrong = text, wrong
+        self.left_out, self.lowers, self.row = left_out, lowers, row
+
+
+def _listed_value_judged(fn, facts, p: str, sentinel, shown: str,
+                         points: list) -> "_ListedOutcome":
+    """Intent:
+        Judge a named missing value at `points`, the points where the
+        relation was not decided, by what the function did there. A
+        None or nan result is judged against the return annotation: one
+        that does not admit it gives the first such point as `wrong`;
+        one it admits, or no annotation, leaves the value out of the
+        printed domain. A raise leaves the value out of the printed
+        domain: behind the function's own raising guard, or one a stated
+        policy row says f raises, the note names the guard or the row;
+        a raise nothing covers names the policy row (`row`) that judges
+        it. A call that returned an ordinary value is said and left as
+        it is. Each outcome at more than one kind of point is said with
+        its count.
+    """
+    import inspect
+    from collections import Counter
+
+    from ._brute_force import _raised_at
+    from ._missing_words import declared_optional_return
+    from .policy import _guard_for, guard_policies
+    from .runtime_types import calling
+    call_fn = calling(fn, facts, ())
+    counts: Counter = Counter()
+    first: dict = {}
+    for point in points:
+        raised = _raised_at(call_fn, facts, point)
+        if raised:
+            kind = f"raised {raised}"
+        else:
+            try:
+                value = _call_by_name(fn, point)
+            except Exception:
+                value = 0.0
+            kind = ("returned None" if value is None else
+                    "returned nan" if isinstance(value, float) and value != value
+                    else "gave no value")
+        counts[kind] += 1
+        first.setdefault(kind, point)
+    what = "absent" if sentinel.kind == "absent" else "missing"
+    try:
+        annotation = inspect.signature(fn).return_annotation
+    except (TypeError, ValueError):
+        annotation = inspect.Signature.empty
+    declared = None
+    if annotation is not inspect.Signature.empty:
+        from ._annotation_text import annotation_text
+        declared = annotation_text(annotation)
+
+    def admitted(result: str) -> bool:
+        if declared is None:
+            return True
+        if result == "None":
+            return declared_optional_return(fn) is not None
+        return "float" in declared or declared in ("Any", "object")
+    for kind in sorted(counts):
+        if kind.startswith("returned ") and not admitted(kind.split(" ", 1)[1]):
+            # :draft
+            return _ListedOutcome(f"f returned {kind.split(' ', 1)[1]}, which its "
+                                  f"return type {declared} does not admit",
+                                  wrong=first[kind])
+    if "gave no value" in counts:
+        if len(counts) == 1:
+            return _ListedOutcome("gave no value at each")  # :draft
+        return _ListedOutcome(", ".join(  # :draft
+            f"{k.replace('returned ', 'gave ')} at {n}"
+            for k, n in sorted(counts.items())))
+    parts: list = []
+    row = None
+    many = len(counts) > 1
+    results = [f"{k.split(' ', 1)[1]}" + (f" at {counts[k]}" if many else "")
+               for k in sorted(counts) if k.startswith("returned ")]
+    if results:
+        parts.append(
+            # :draft
+            f"f returned {' and '.join(results)} there, and its return is not "
+            f"annotated" if declared is None else
+            # :draft
+            f"f returned {' and '.join(results)} there, which its return type "
+            f"{declared} admits")
+    for kind in sorted(counts):
+        if kind.startswith("returned "):
+            continue
+        raised = kind.split(" ", 1)[1]
+        guard = _guard_for(guard_policies(facts), fn, p, what, sentinel.member)
+        if guard is not None and guard[0] == "raises":
+            # :draft
+            parts.append(f"{shown} raises {raised}, from the guard on "
+                         f"line {guard[2]} ({what}[{p}])")
+            continue
+        stated = _stated_raise(p, what, sentinel.member, raised)
+        if stated is not None:
+            from .policy import policy_text
+            # :draft
+            parts.append(f"{shown} raises {raised}, as the stated row "
+                         f"{policy_text(stated)} says")
+            continue
+        row = _judging_row(p, what, sentinel.member)
+        parts.append(f"raised {raised}")  # :draft
+    if row is not None:
+        raised_counts = [f"raised {k.split(' ', 1)[1]} at {counts[k]}"
+                         for k in sorted(counts) if k.startswith("raised ")]
+        text = (", ".join(parts[:1 if results else 0] + raised_counts) if many  # :draft
+                else f"{parts[0]} at each")  # :draft
+        return _ListedOutcome(text, left_out=True, row=row)
+    returned = [part for part in parts if part.startswith("f returned ")]
+    raised_parts = [part for part in parts if not part.startswith("f returned ")]
+    text = "; ".join(
+        ([f"{shown} is left out of the domain: " + returned[0]]  # :draft
+         if returned else []) + raised_parts)
+    return _ListedOutcome(text, left_out=True)
+
+
+def _premise_names_value(assumption, p: str, sentinel) -> bool:
+    """Intent:
+        Whether a premise pins `p` to the missing value `sentinel` itself
+        (`x == None`, `None == x`, `x == nan`), making that value a point
+        of the claim.
+    """
+    from .domain import ABSENT
+    word = "None" if sentinel == ABSENT else str(getattr(sentinel, "member", None) or "")
+    if not word:
+        return False
+    for lhs, relation, rhs in assumption or ():
+        sides = {str(lhs).strip(), str(rhs).strip()}
+        if relation == "==" and sides == {p, word}:
+            return True
+    return False
+
+
+def _run_for_policy_rows(ctx, fn, facts, cj_domain: dict, bound_funcs, assumption,
+                         on_policy: dict) -> None:
+    """Intent:
+        Run each missing value a type clause admits (`on_policy`, `{param:
+        [(sentinel, value), ...]}`) at the claim's points the premises
+        admit: every combination of the other parameters when each is
+        finite and they fit the brute-force budget, else one point inside
+        their domains. What f does there is filed for the parameter's
+        policy row (`policy.record_observed`), never judged against the
+        claim.
+    """
+    from ._missing_words import value_shown
+    from .domain import ABSENT
+    from ._missing_policy import classify_call, keys_of, unseen_kinds
+    from .policy import record_call, record_observed
+    from .symbolic._prove import _call_parameters
+    called = _call_parameters(fn, list(facts.params))
+    admits = _premise_admits(ctx.cj, fn, facts, cj_domain, bound_funcs, assumption,
+                             called)
+    if admits is None:
+        return
+    for p, values in on_policy.items():
+        if p not in called:
+            continue
+        others = [q for q in called if q != p]
+        base = {q: _listed_value_inside((cj_domain or {}).get(q)) for q in others}
+        grid = _raises_grid(others, cj_domain, {})
+        for sentinel, value in values:
+            plan = ([{**dict(zip(others, combo)), p: value} for combo in grid]
+                    if grid is not None else [{**base, p: value}])
+            kind = "absent" if sentinel == ABSENT else "missing"
+            word = "None" if value is None else value_shown(value)
+            for point in plan:
+                if not admits(point):
+                    continue
+                out, raised = _called_at(fn, point)
+                present = None
+                if raised:
+                    # a raise is f's answer to the missing value only
+                    # where the same call with it present does not raise
+                    at = {**point, p: _listed_value_inside((cj_domain or {}).get(p))}
+                    present_out, present_raised = _called_at(fn, at)
+                    if present_raised:
+                        record_observed(p, kind, word,  # :draft
+                                        f"raises {raised}, as it does with a "
+                                        f"value present ({present_raised})")
+                        continue
+                    present = (at, present_out, None)
+                record_observed(p, kind, word,
+                                f"raises {raised}" if raised else  # :draft
+                                f"returns {value_shown(out)}")  # :draft
+                keys = keys_of(point)
+                record_call(point, out, raised, keys=keys, present=present,
+                            behaviour=classify_call(point, out, raised,
+                                                    unseen_kinds(point, keys)))
+
+
+def _called_at(fn, point: dict) -> tuple:
+    """`(output, raised)`: f called at `point` by name, `raised` the name
+    of the exception it raised, None when it returned."""
+    try:
+        return _call_by_name(fn, point), None
+    except Exception as exc:
+        return None, type(exc).__name__
+
+
+def _premise_admits(cj, fn, facts, cj_domain: dict, bound_funcs, assumption,
+                    params: list):
+    """Intent:
+        `admits(point)`: whether the claim's domain and its premises
+        (`assumption`, `(lhs, relation, rhs)` triples) admit `point`, a
+        mapping of the parameters `params` the call fills, read as the
+        point evaluator reads them for a value claim. Every point is
+        admitted when there is no premise; None when there is one and
+        the evaluator cannot be built for this claim.
+    """
+    if not assumption:
+        return lambda point: True
+    from .gates import _point_evaluator
+    from .runtime_types import calling
+    call = f"f({', '.join(params)})"
+    stand_in = _dc_replace(cj, relation="==", lhs=call, rhs=call, links=None)
+    try:
+        deps = _point_evaluator(stand_in, calling(fn, facts, _declared_elements(cj_domain)),
+                                facts, cj_domain, bound_funcs, list(assumption))
+    except Exception:
+        return None
+    return None if deps is None else deps["admits"]
+
+
+def _premise_parameters(premise, params) -> set:
+    """Intent:
+        The parameters among `params` a premise triple names on either
+        side; every one of them when a side does not parse.
+    """
+    import ast
+    named: set = set()
+    for side in (premise[0], premise[2]):
+        try:
+            tree = ast.parse(str(side), mode="eval")
+        except SyntaxError:
+            return set(params)
+        named |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    return named & set(params)
+
+
+def _excluded_by_premise(cj, fn, facts, cj_domain: dict, bound_funcs, assumption,
+                         params: list, p: str, value) -> bool:
+    """Intent:
+        Whether the premises that name no parameter but `p` refuse `p`
+        at `value` (`assuming x != None` refuses x = None), so the value
+        is no point of the claim whatever the other parameters are.
+    """
+    only = [a for a in assumption or () if _premise_parameters(a, params) <= {p}]
+    if not only:
+        return False
+    admits = _premise_admits(cj, fn, facts, cj_domain, bound_funcs, only, params)
+    return admits is not None and not admits({p: value})
+
+
+def _listed_values_not_run(ctx, fn, facts, cj_domain: dict, listed: dict,
+                           statement: str, bound_funcs=(), assumption=()) -> "Probe":
+    """Intent:
+        The outcome at the named missing values of a claim that cannot
+        be evaluated at a point (a derivative, a raises claim): the
+        function is called once at each, the other parameters at a
+        point of their domains. A raises claim is falsified at a value
+        where the call returns, or raises another exception than the one
+        claimed; a raise of the claimed one keeps the value in the
+        domain, the proof lowered to holds when other parameters were
+        fixed at one point, unless nothing reads the listed parameter
+        (`_unread_parameters`), so its values change nothing the proof
+        covers. A method bound to an instance or a class is called
+        without its receiver. Otherwise a None or nan result its return
+        type does not admit falsifies at that value; where the function
+        returns an ordinary number, on a branch derive did not read, the
+        value leaves the printed domain and the proof over the real
+        points is lowered to holds; else the proof stands, and the value
+        is judged by its policy row and leaves the printed domain.
+    """
+    import math
+
+    from ._missing_words import value_shown
+    from .domain import _sentinel_word
+    from .gates import _fmt_point
+    from .symbolic._prove import _call_parameters, _unread_parameters
+    # a method bound to an instance or a class holds its receiver, so the
+    # call fills the parameters after it
+    called = _call_parameters(fn, list(facts.params))
+    raises = ctx.cj.relation == "raises"
+    # a parameter the body never reads, past wrappers (read for the call
+    # the claim writes) and domain guards that let each of its listed
+    # values through, does not change what the call does: the proof over
+    # the real points covers its listed values at every point of the
+    # others
+    unread: frozenset = frozenset()
+    if raises:
+        from .symbolic._base import call_keywords
+        with call_keywords(ctx.cj.lhs):
+            unread = _unread_parameters(fn, facts, cj_domain, missing=ctx.missing)
+    expected = _resolve_exception_type(ctx.cj.rhs, fn) if raises and ctx.cj.rhs else None
+    admits = _premise_admits(ctx.cj, fn, facts, cj_domain, bound_funcs, assumption,
+                             called)
+    left_out: dict = {}
+    notes: list = []
+    lowered = False
+    for p, values in listed.items():
+        if p not in called:
+            continue
+        base = {q: _listed_value_inside((cj_domain or {}).get(q))
+                for q in called if q != p}
+        others = [q for q in called if q != p]
+        grid = _raises_grid(others, cj_domain, listed) if raises else None
+        for sentinel, value in values:
+            if _excluded_by_premise(ctx.cj, fn, facts, cj_domain, bound_funcs,
+                                    assumption, called, p, value):
+                continue
+            shown = _fmt_point({p: value}, [p])
+            if raises:
+                # a raises claim is run at every combination of the
+                # other parameters when each is finite, else at one
+                # point of them and at each of their own named values;
+                # only the points the premises admit are the claim's
+                plan = ([{**dict(zip(others, combo)), p: value} for combo in grid]
+                        if grid is not None else
+                        [{**base, p: value}] + [{**base, q: v, p: value}
+                                                for q, named in listed.items()
+                                                if q in base for _s, v in named])
+                plan = [pt for pt in plan if admits is not None and admits(pt)]
+                if not plan:
+                    lowered = True
+                    # :draft
+                    notes.append(f"the listed value {shown} was not run: the "
+                                 f"premise is not read as admitting a point "
+                                 f"it was to be run at")
+                    continue
+                failed = None
+                for point in plan:
+                    raised = None
+                    try:
+                        _call_by_name(fn, point)
+                    except Exception as exc:
+                        raised = exc
+                    if raised is not None and (expected is None
+                                               or isinstance(raised, expected)):
+                        continue
+                    failed = point, raised
+                    break
+                if failed is None:
+                    lowered = lowered or (bool(base) and grid is None
+                                          and p not in unread)
+                    continue
+                point, raised = failed
+                result = None
+                if raised is None:
+                    try:
+                        result = _call_by_name(fn, point)
+                    except Exception as exc:
+                        raised = exc
+                witness = _fmt_point(point, called)
+                # :draft
+                said = (f"at {witness} f returned {value_shown(result)} instead of "
+                        f"raising {ctx.cj.rhs}" if raised is None else
+                        # :draft
+                        f"at {witness} f raised {type(raised).__name__} instead of "
+                        f"{ctx.cj.rhs}")
+                return Probe(ctx.cj.name, statement, "falsified", route="derive",
+                             counterexample=witness, note=said, sketch=said,
+                             meta={"mathema.corroboration": "reproduced",
+                                   "mathema.witness_executed": True})
+            point = {**base, p: value}
+            if admits is None or not admits(point):
+                lowered = True
+                # :draft
+                notes.append(f"the listed value {shown} was not run: the premise "
+                             f"is not read as admitting the point it was to be "
+                             f"run at")
+                continue
+            raised = None
+            try:
+                result = _call_by_name(fn, point)
+            except Exception as exc:
+                raised, result = exc, None
+            witness = _fmt_point(point, called)
+            if raised is None and (result is None or (
+                    isinstance(result, float) and result != result)):
+                outcome = _listed_value_judged(fn, facts, p, sentinel, shown, [point])
+                if outcome.wrong is not None:
+                    said = f"at {witness} {outcome.text}"
+                    return Probe(ctx.cj.name, statement, "falsified", route="derive",
+                                 counterexample=witness, note=said, sketch=said,
+                                 meta={"mathema.corroboration": "reproduced",
+                                       "mathema.witness_executed": True})
+            ordinary = (raised is None and isinstance(result, (int, float))
+                        and not isinstance(result, bool) and math.isfinite(result))
+            left_out.setdefault(p, []).append(_sentinel_word(sentinel, ascii_mode=True))
+            if ordinary:
+                lowered = True
+                notes.append(
+                    # :draft
+                    f"f returns a value at {shown}, on a branch derive did not "
+                    f"read, so {shown} is left out of the domain and the claim "
+                    f"holds over the rest")
+            else:
+                what = "absent" if sentinel.kind == "absent" else "missing"
+                # :draft
+                notes.append(f"the listed value {shown} is judged by its policy row "
+                             f"{_judging_row(p, what, sentinel.member)}")
+    if raises and lowered and not left_out:
+        notes.append(
+            # :draft
+            "the listed values raised as claimed at one point of the other "
+            "parameters and at each of their named values, which is "
+            "evidence, not a proof")
+    return Probe(ctx.cj.name, statement, "holds" if lowered else "proven",
+                 meta={"mathema.listed_named": _named_words(listed),  # :draft
+                       **({"mathema.listed_left_out": left_out} if left_out else {})},
+                 # :draft
+                 note="the relation was derived over the real points; "
+                      + "; ".join(notes) if notes else
+                 "the relation was derived over the real points")
+
+
+def link_claim_groups(probes: list) -> None:
+    """Intent:
+        Give each mathematics row that left a named missing value out of
+        its printed domain (`meta["mathema.listed_left_out"]`) the
+        policy rows that judge that value, under
+        `meta["mathema.claim_group"]`: one entry per row, its name, its
+        verdict and the value, so a policy row's verdict reaches the
+        claim it was written in.
+    """
+    policy_rows = [p for p in probes if (p.meta or {}).get("mathema.policy")]
+    for row in probes:
+        left_out = dict((row.meta or {}).get("mathema.listed_left_out") or {})
+        # a value a claim that is not run at a point (a raises claim, a
+        # derivative) names and keeps is judged by the same rows
+        for param, words in ((row.meta or {}).get("mathema.listed_named") or {}).items():
+            left_out[param] = [*left_out.get(param, []),
+                               *(w for w in words if w not in left_out.get(param, []))]
+        group = []
+        for param, words in left_out.items():
+            for word in words:
+                kind = "absent" if word == "absent" else "missing"
+                shown = "None" if word == "absent" else word
+                for other in policy_rows:
+                    pol = other.meta["mathema.policy"]
+                    if pol.get("kind") == kind and pol.get("parameter") in (None, param):
+                        group.append({"row": other.name, "verdict": other.verdict,
+                                      "value": f"{param} = {shown}"})
+        if group:
+            row.meta = {**row.meta, "mathema.claim_group": group}  # :draft
+
+
+def grouped_verdict(verdict: str, meta: "dict | None") -> str:  # :draft
+    """Intent:
+        A claim row's verdict with its group read in: a proven or holds
+        claim whose group (`meta["mathema.claim_group"]`) holds a
+        falsified policy row is falsified, and one whose group holds an
+        unknown row is unknown, as its headline reads.
+    """
+    if str(verdict).split(":", 1)[0] not in ("proven", "holds"):
+        return verdict
+    group = [e for e in (meta or {}).get("mathema.claim_group") or ()
+             if isinstance(e, dict)]
+    if any(e.get("verdict") == "falsified" for e in group):
+        return "falsified"
+    if any(str(e.get("verdict")).split(":", 1)[0] == "unknown" for e in group):
+        return "unknown"
+    return verdict
+
+
+def _named_words(listed: dict) -> dict:
+    """Intent:
+        `{param: [word]}`: the words (`absent`, `nan`, `missing`) of the
+        missing values each parameter's binding names (`listed`, as
+        `_listed_sentinels_fail` builds it), each once.
+    """
+    from .domain import _sentinel_word
+    out: dict = {}
+    for p, values in (listed or {}).items():
+        for sentinel, _value in values:
+            word = _sentinel_word(sentinel, ascii_mode=True)
+            if word not in out.setdefault(p, []):
+                out[p].append(word)
+    return out
+
+
+def _raises_grid(others: list, cj_domain: dict, listed: dict) -> "list | None":
+    """Intent:
+        Every combination of the `others` parameters' values (each a
+        finite set's members, then its own named values) as tuples in
+        `others` order, when each is finite and the combinations fit
+        the brute-force point budget; None otherwise.
+    """
+    import itertools
+    import math
+
+    from ._brute_force import BRUTE_FORCE_POINT_BUDGET
+    axes = _listed_value_axes(others, cj_domain, listed)
+    if axes is None or math.prod(len(a) for a in axes) > BRUTE_FORCE_POINT_BUDGET:
+        return None
+    return list(itertools.product(*axes))
+
+
+def _listed_value_inside(bound):
+    """Intent:
+        One ordinary value inside a domain bound: a finite set's least
+        member, an interval's midpoint, else 0.5.
+    """
+    members = _finite_members(bound)
+    if members:
+        from .domain import _member_sort_key
+        return sorted(members, key=_member_sort_key)[0]
+    interval = _guard_interval(bound) if bound is not None else None
+    if interval is not None:
+        return (interval[0] + interval[1]) / 2
+    return 0.5
+
+
+def _without_listed(bound, words: list):
+    """Intent:
+        `bound` with the named missing values `words` (`absent`, `nan`,
+        `missing`) left out: a finite set's members removed, a domain's
+        sentinel pieces removed and its absence cleared. Nothing is
+        excluded in their place, so the domain names what remains and
+        no more: `[0, 1] | {None}` without None is the plain `[0, 1]`,
+        whose text reads back as a claim naming nothing.
+    """
+    from dataclasses import replace
+
+    from .domain import Domain, _Sentinel, _sentinel_word
+
+    def named(v) -> bool:
+        if v is None:
+            return "absent" in words
+        if isinstance(v, float) and v != v:
+            return "nan" in words
+        return isinstance(v, _Sentinel) and _sentinel_word(v, ascii_mode=True) in words
+    if isinstance(bound, frozenset):
+        return frozenset(v for v in bound if not named(v))
+    if not isinstance(bound, Domain):
+        return bound
+    pieces = []
+    for piece in bound.pieces:
+        if isinstance(piece, frozenset):
+            piece = frozenset(v for v in piece if not named(v))
+            if not piece:
+                continue
+        pieces.append(piece)
+    out = replace(bound, pieces=tuple(pieces))
+    if "absent" in words:
+        out = replace(out, absent=False)
+    return out
+
+
+def _probe_with_listed_sentinels(probed: "Probe", listed: "Probe | None") -> "Probe":
+    """Intent:
+        A probe's holds with its named missing values judged
+        (`_listed_sentinels_fail`) as a proof's are: falsified, on the
+        probe route, at a listed point that fails or whose result its
+        return type does not admit; else the holds carrying the
+        outcome's meta (the values left out of the printed domain among
+        it) and its note. The verdict is never raised above holds.
+    """
+    if listed is None:
+        return probed
+    if listed.verdict == "falsified":
+        said = (listed.sketch or "").replace("the real members are proven, and ", "")
+        return Probe(probed.name, probed.statement, "falsified", route="probe",
+                     counterexample=listed.counterexample,
+                     note=f"{probed.note or ''}; {said}".lstrip("; "),
+                     meta={**(probed.meta or {}), **(listed.meta or {})})
+    probed.meta = {**(probed.meta or {}), **(listed.meta or {})}
+    note = (listed.note or "").replace("the real points were derived; ", "") \
+        .replace("the relation was derived over the real points; ", "")
+    if note:
+        probed.note = f"{probed.note or ''}; {note}"
+    return probed
+
+
+def _with_listed_sentinels(proven: "Probe", listed: "Probe | None") -> "Probe":
+    """Intent:
+        A proof over the reals with its listed sentinels' outcome
+        (`_listed_sentinels_fail`) applied: the falsified row when a
+        listed point fails; else the proof carrying the outcome's meta
+        and note, lowered to the outcome's `holds`, its route and its
+        `n` when the listed values were run at a sample of points.
+    """
+    if listed is None:
+        return proven
+    if listed.verdict == "falsified":
+        return listed
+    proven.meta = {**(proven.meta or {}), **(listed.meta or {})}
+    if listed.verdict == "holds":
+        proven.verdict = "holds"
+        if listed.route:
+            proven.route, proven.n = listed.route, listed.n
+    if listed.note:
+        proven.note = f"{proven.note or ''}; {listed.note}"  # :draft
+    return proven
 
 
 def _container_holes(p: str, record, resolution: dict) -> tuple:
@@ -9566,7 +12192,11 @@ def _fill_value(bound):
     elif math.isinf(lo):
         point = hi - 1.0
     else:
+        # the halves are added only where the sum of the ends
+        # overflows, since halving a subnormal end rounds it
         point = (lo + hi) / 2.0
+        if math.isinf(point):
+            point = lo / 2.0 + hi / 2.0
     if integral:
         point = float(math.floor(point))
         for candidate in (point, point + 1.0, lo, hi):
@@ -9661,6 +12291,549 @@ def _set_element(bound) -> "str | None":
     return None
 
 
+def _named_infinite_points(cj) -> list:
+    """Intent:
+        The infinite points a claim names, as (parameter, value): an
+        infinite member of a finite set it binds (`{0, inf}`), and an
+        infinite closed end of an interval it writes (`[0, oo]`). An
+        open end (`[0, oo)`) names no point, nor does a space of
+        vectors or matrices or a language.
+    """
+    from .domain import _as_domain
+
+    def infinite(v) -> bool:
+        return isinstance(v, float) and math.isinf(v)
+
+    named: list = []
+    for p, bound in (cj.domain or {}).items():
+        if isinstance(bound, list):
+            bound = tuple(bound)
+        try:
+            dom = _as_domain(bound)
+        except Exception:
+            continue
+        if dom.dims or dom.base_type == "L":
+            continue
+        for piece in dom.pieces:
+            if isinstance(piece, frozenset):
+                values = sorted(v for v in piece if infinite(v))
+            elif isinstance(piece, tuple) and len(piece) == 2:
+                values = [v for v, closed in (
+                    (piece[0], getattr(piece, "closed_lo", True)),
+                    (piece[1], getattr(piece, "closed_hi", True)))
+                    if closed and infinite(v)]
+            else:
+                values = []
+            named += [(p, v) for v in values
+                      if v not in dom.excluded and (p, v) not in named]
+    return named
+
+
+def _named_point_refused(ctx: "_ClaimContext", fn, facts,
+                         statement: str) -> "Probe | None":
+    """Intent:
+        The falsified row of a value claim that names an infinite point
+        (`_named_infinite_points`) at which the function's own guard
+        refuses the call, or None. The draws stand a finite reach in
+        for an infinite end, so the named point itself is called here:
+        a raise there by a `raise` of f's own body or by a mathema
+        guard around it is the witness, with the exception named.
+
+    Notes:
+        Read only for a comparison with no premise, whose every call of
+        f passes each parameter as itself; the other parameters take an
+        ordinary value of their bounds. A call that returns, or raises
+        from anything else, is left to the claim's ordinary reading.
+    """
+    from ._examine import _MATHEMA_DIR
+    from .gates import _fmt_point
+    from .runtime_types import calling
+    ctx = _with_own_name_as_f(ctx, fn)
+    cj = ctx.cj
+    if (ctx.family is not None or cj.negated or cj.links or ctx.extra
+            or ctx.assumption or ctx.assume_defined):
+        return None
+    if cj.relation == "raises":
+        return _named_point_raise_missed(ctx, fn, facts, statement)
+    if cj.relation not in _COMPARISON_RELATIONS:
+        return None
+    missed = _listed_missing_point_fails(ctx, fn, facts, statement)
+    if missed is not None:
+        return missed
+    named = _named_infinite_points(cj)
+    params = list(facts.params)
+    if not named or not params:
+        return None
+    calls = 0
+    for text in (cj.lhs, cj.rhs or "0"):
+        try:
+            tree = ast.parse(text, mode="eval")
+        except SyntaxError:
+            return None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                    and node.func.id == "f":
+                calls += 1
+                if node.keywords or [getattr(a, "id", None)
+                                     for a in node.args] != params:
+                    return None
+    if not calls:
+        return None
+    run = calling(fn, facts, _declared_elements(ctx.cj_domain))
+    for p, value in named:
+        if p not in params:
+            continue
+        point = {q: value if q == p
+                 else _an_ordinary_value((ctx.cj_domain or {}).get(q))
+                 for q in params}
+        if any(v is _NO_VALUE for v in point.values()):
+            continue
+        try:
+            run(*[point[q] for q in params])
+        except Exception as exc:
+            tb = exc.__traceback__
+            while tb is not None and tb.tb_next is not None:
+                tb = tb.tb_next
+            raised_in = os.path.abspath(tb.tb_frame.f_code.co_filename) \
+                if tb is not None else ""
+            if not (deliberate_raise(exc, fn)
+                    or raised_in.startswith(_MATHEMA_DIR + os.sep)):
+                continue
+            where = _fmt_point(point, params)
+            name = _exits.exception_name(exc)
+            return Probe(
+                cj.name, statement, "falsified", route="probe",
+                counterexample=(f"{where}: raised {name}, at a point the "  # :draft
+                                f"claim names and f's own guard refuses"),
+                note=ctx.note,
+                meta={"mathema.corroboration": "reproduced",
+                      "mathema.witness_executed": True})
+    return None
+
+
+def _listed_missing_members(bound, defaults=None) -> tuple:
+    """Intent:
+        The missing values a parameter's binding lists, as written: a
+        member that is None, nan or a sentinel (`missing`, `absent`) of
+        a finite set, and `absent` for a domain joined with it
+        (`[0, 1] | absent`). Only values the claim names count
+        (`domain.named_missing`, `defaults` the parameter's
+        `MissingDefaults`): a value a type clause admits is the
+        parameter's policy. Empty for a binding that lists none.
+    """
+    from .domain import ABSENT, _as_domain, is_sentinel, named_missing
+
+    def missing(v) -> bool:
+        return (v is None or is_sentinel(v)
+                or (isinstance(v, float) and v != v))
+
+    if isinstance(bound, (frozenset, set)):
+        return tuple(v for v in bound if missing(v))
+    if isinstance(bound, list):
+        bound = tuple(bound)
+    try:
+        dom = _as_domain(bound)
+    except Exception:
+        return ()
+    if dom.dims or dom.base_type == "L":
+        return ()
+    named = named_missing(dom, defaults)
+    absent_named = ABSENT in named
+    hole_named = any(s != ABSENT for s in named)
+    found = [v for piece in dom.pieces if isinstance(piece, frozenset)
+             for v in piece if missing(v)
+             and (absent_named if (v is None or v == ABSENT) else hole_named)]
+    if getattr(dom, "absent", False) and absent_named:
+        found.append(ABSENT)
+    return tuple(found)
+
+
+def _ordinary_values(bound) -> "frozenset | None":
+    """Intent:
+        A few present values `bound` admits, to run beside a listed
+        missing value: every member when the binding is finite and
+        small, else the ends and midpoint of each finite interval and an
+        ordinary value (`_an_ordinary_value`). None when it admits none
+        of these.
+    """
+    from .domain import _as_domain, domain_contains, finite_members
+    listed = _listed_missing_members(bound)
+    members = finite_members(bound, 16)
+    if members is not None:
+        present = frozenset(v for v in members if v is not None
+                            and not (isinstance(v, float) and v != v))
+        return present or None
+    values: set = set()
+    try:
+        dom = _as_domain(tuple(bound) if isinstance(bound, list) else bound)
+        pieces = dom.pieces
+    except Exception:
+        pieces = ()
+    for piece in pieces:
+        if isinstance(piece, (tuple, list)) and len(piece) == 2 \
+                and all(isinstance(v, (int, float)) and math.isfinite(v)
+                        for v in piece):
+            lo, hi = piece
+            values.update((lo, (lo + hi) / 2, hi))
+    ordinary = _an_ordinary_value(bound)
+    if ordinary is not _NO_VALUE:
+        values.add(ordinary)
+    kept = frozenset(v for v in values
+                     if v not in listed and _admits(bound, v, domain_contains))
+    return kept or None
+
+
+def _admits(bound, value, domain_contains) -> bool:
+    """Whether `bound` admits `value`, False where it cannot say."""
+    try:
+        return bool(domain_contains(value, bound))
+    except Exception:
+        return False
+
+
+def _listed_missing_point_fails(ctx: "_ClaimContext", fn, facts,
+                                statement: str) -> "Probe | None":
+    """Intent:
+        The falsified row of a value claim at a missing value its
+        domain lists (`_listed_missing_members`), or None. Each such
+        value is run as a point the claim names: the parameter that
+        lists it takes only its missing values, every other variable a
+        few present values of its binding (`_ordinary_values`), and the
+        claim is judged at each point exactly as a finite sweep judges
+        it (`_brute_force.brute_force_proof`). A point where the claim
+        fails, and holds with a present value in the missing value's
+        place, is the witness.
+
+    Notes:
+        Read only where the whole domain is not one finite sweep, which
+        the derive stage visits itself, and only as a falsifier: a
+        sweep that finds no failure leaves the claim to its ordinary
+        reading.
+    """
+    from ._brute_force import BRUTE_FORCE_POINT_BUDGET, _sweep_grid
+    cj = ctx.cj
+    domain = dict(ctx.cj_domain or {})
+    if not domain or any(p not in domain for p in facts.params):
+        return None
+    listing = {p: _listed_missing_members(b, ctx.missing.get(p))
+               for p, b in domain.items()}
+    if not any(listing.values()):
+        return None
+    written = [p for p in facts.params if p in (cj.domain or {})]
+    if _sweep_grid(written, domain, BRUTE_FORCE_POINT_BUDGET,
+                   ctx.missing) is not None:
+        return None
+    from . import policy
+    # these calls are filed in a batch of their own, so the check's
+    # policy evidence is the check's own
+    own_batch = policy._BATCH.set(policy.Batch())
+    filed_under = policy._CLAIM.get()
+    try:
+        return _missing_point_sweeps(ctx, fn, facts, statement, domain,
+                                     listing)
+    finally:
+        policy._CLAIM.set(filed_under)
+        policy._BATCH.reset(own_batch)
+
+
+def _missing_point_sweeps(ctx: "_ClaimContext", fn, facts, statement: str,
+                          domain: dict, listing: dict) -> "Probe | None":
+    """Intent:
+        The sweeps of `_listed_missing_point_fails`: for each parameter
+        that lists missing values (`listing`), the claim judged at those
+        values beside a few present values of every other variable, and
+        again with present values in their place. The falsified row at
+        the first point that fails only at the missing value, or None.
+    """
+    from ._brute_force import brute_force_proof
+    from ._timeout import EXTENSIVE_TIMEOUT_SECONDS, _with_timeout
+    from .runtime_types import calling
+    cj = ctx.cj
+    for p, missing in listing.items():
+        if not missing:
+            continue
+        restricted: dict = {p: frozenset(missing)}
+        for q, bound in domain.items():
+            if q == p:
+                continue
+            present = _ordinary_values(bound)
+            if present is None:
+                restricted = {}
+                break
+            restricted[q] = present
+        if not restricted:
+            continue
+        try:
+            swept = _with_timeout(
+                lambda: brute_force_proof(cj, calling(fn, facts), facts,
+                                          restricted, _bound_funcs_of(cj),
+                                          resolution=ctx.missing),
+                EXTENSIVE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            continue
+        if swept is None or swept.status != "disproven":
+            continue
+        at = dict(getattr(swept, "witness", None) or {})
+        present = _ordinary_values(domain[p])
+        if not at or present is None:
+            continue
+        beside = {**{q: frozenset([v]) for q, v in at.items() if q != p},
+                  p: present}
+        try:
+            also = _with_timeout(
+                lambda: brute_force_proof(cj, calling(fn, facts), facts,
+                                          beside, _bound_funcs_of(cj),
+                                          resolution=ctx.missing),
+                EXTENSIVE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            continue
+        if also is None or also.status == "disproven":
+            # the claim fails there with a present value too: the
+            # missing value is not what fails it
+            continue
+        return Probe(
+            cj.name, statement, "falsified", route="probe",
+            counterexample=swept.counterexample,
+            sketch=(f"{swept.sketch}; the point is at a missing value "  # :draft
+                    f"the claim's domain lists").lstrip("; "),
+            note=ctx.note,
+            meta={"mathema.corroboration": "reproduced",
+                  "mathema.witness_executed": True})
+    return None
+
+
+def _listed_infinite_members(cj) -> dict:
+    """Intent:
+        `{parameter: (infinity, ...)}` for every infinite member of a
+        finite set the claim binds (`{1, inf}`, `{-inf}`). A closed
+        infinite end of an interval (`[0, oo]`) is read over the reals
+        on the mathematics row and run on the computation row, so it is
+        not listed here.
+    """
+    from .domain import _as_domain
+    listed: dict = {}
+    for p, bound in (cj.domain or {}).items():
+        try:
+            dom = _as_domain(tuple(bound) if isinstance(bound, list) else bound)
+        except Exception:
+            continue
+        if dom.dims or dom.base_type == "L":
+            continue
+        found = sorted({v for piece in dom.pieces if isinstance(piece, frozenset)
+                        for v in piece if isinstance(v, float) and math.isinf(v)
+                        and v not in dom.excluded})
+        if found:
+            listed[p] = tuple(found)
+    return listed
+
+
+def _listed_infinity_run(ctx: "_ClaimContext", fn, facts, statement: str,
+                         listing: dict, assumption) -> "tuple":
+    """Intent:
+        `(falsified, ran)`: the claim run at each infinity its finite
+        sets list (`listing`, from `_listed_infinite_members`), each
+        listed value passed as itself beside a few present values of
+        every other variable (`_ordinary_values`), and judged as a
+        finite sweep judges a point (`_brute_force.brute_force_proof`).
+        `falsified` is the falsified row at the first point that fails,
+        else None; `ran` names the listed values a sweep visited
+        without a failure.
+    """
+    from ._brute_force import brute_force_proof
+    from ._timeout import EXTENSIVE_TIMEOUT_SECONDS, _with_timeout
+    from .gates import _fmt_point
+    from .runtime_types import calling
+    cj = ctx.cj
+    domain = dict(ctx.cj_domain or {})
+    ran: list = []
+    for p, values in listing.items():
+        restricted: dict = {p: frozenset(values)}
+        for q, bound in domain.items():
+            if q == p:
+                continue
+            present = _ordinary_values(bound)
+            if present is None:
+                restricted = {}
+                break
+            restricted[q] = present
+        if not restricted:
+            continue
+        try:
+            swept = _with_timeout(
+                lambda: brute_force_proof(cj, calling(fn, facts), facts,
+                                          restricted, _bound_funcs_of(cj),
+                                          assumption=assumption or [],
+                                          resolution=ctx.missing),
+                EXTENSIVE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            continue
+        if swept is None:
+            # the sweep declined (an impure function, among others): the
+            # points are run one by one, as a sweep judges each
+            failed = _listed_points_evaluated(ctx, fn, facts, statement,
+                                              restricted, assumption)
+            if failed is not None:
+                return failed, ran
+            continue
+        if swept.status == "disproven":
+            return Probe(
+                cj.name, statement, "falsified", route="probe",
+                counterexample=swept.counterexample,
+                sketch=(f"{swept.sketch}; the point is an infinity the "  # :draft
+                        f"claim's domain lists").lstrip("; "),
+                note=ctx.note,
+                meta={"mathema.corroboration": "reproduced",
+                      "mathema.witness_executed": True}), ran
+        if swept.status == "proven":
+            ran += [_fmt_point({p: v}, [p]) for v in values]
+    return None, ran
+
+
+def _listed_points_evaluated(ctx: "_ClaimContext", fn, facts, statement: str,
+                             restricted: dict, assumption) -> "Probe | None":
+    """Intent:
+        The falsified row at the first point of `restricted` (each
+        variable's few values) where the claim fails, judged by the
+        point evaluator the probe uses, or None. The points are run
+        until the sweep's time budget is spent.
+    """
+    from . import _brute_force
+    import itertools
+
+    from .gates import _fmt_point, _point_evaluator
+    from .runtime_types import calling
+    try:
+        deps = _point_evaluator(
+            ctx.cj, calling(fn, facts, _declared_elements(ctx.cj_domain)),
+            facts, ctx.cj_domain, _bound_funcs_of(ctx.cj), assumption or [])
+    except Exception:
+        return None
+    if deps is None:
+        return None
+    names = list(deps["names"])
+    if any(n not in restricted for n in names):
+        return None
+    axes = [sorted(restricted[n], key=repr) for n in names]
+    started = _listed_value_clock()
+    for values in itertools.product(*axes):
+        if _listed_value_clock() - started > _brute_force._SWEEP_SECONDS:
+            return None
+        point = dict(zip(names, values))
+        if deps["evaluate"](point) is False:
+            return Probe(
+                ctx.cj.name, statement, "falsified", route="probe",
+                counterexample=_fmt_point(point, names),
+                sketch="the point is an infinity the claim's domain lists",  # :draft
+                note=ctx.note,
+                meta={"mathema.corroboration": "reproduced",
+                      "mathema.witness_executed": True})
+    return None
+
+
+def _named_point_raise_missed(ctx: "_ClaimContext", fn, facts,
+                              statement: str) -> "Probe | None":
+    """Intent:
+        The falsified row of a `raises(...)` claim at an infinite point
+        its domain lists (`_named_infinite_points`), or None. The point
+        is called as itself, each other variable of the claim taking an
+        ordinary value of its bound: a call of f there that returns, or
+        raises an exception other than the one claimed, is the witness.
+
+    Notes:
+        A call that raises the claimed exception, or an evaluation that
+        fails before f is called, leaves the claim to its ordinary
+        reading.
+    """
+    from .gates import _fmt_point
+    from .runtime_types import calling
+    cj = ctx.cj
+    named = _named_infinite_points(cj)
+    if not named:
+        return None
+    wanted = _resolve_exception_type(cj.rhs, fn) if cj.rhs else None
+    if cj.rhs and wanted is None:
+        return None
+    try:
+        code = compile(cj.lhs, "<raises>", "eval")
+    except SyntaxError:
+        return None
+    order = {q: i for i, q in enumerate(facts.params)}
+    variables = sorted((ctx.cj_domain or {}).keys(),
+                       key=lambda q: order.get(q, len(order)))
+    run = calling(fn, facts, _declared_elements(ctx.cj_domain))
+    for p, value in named:
+        point = {q: value if q == p
+                 else _an_ordinary_value((ctx.cj_domain or {}).get(q))
+                 for q in variables}
+        if any(v is _NO_VALUE for v in point.values()):
+            continue
+        raised: list = []
+
+        def tagged(*args, **kwargs):
+            try:
+                return run(*args, **kwargs)
+            except Exception as exc:
+                raised.append(exc)
+                raise
+
+        env = {**_SAFE_FUNCS, **MATH_CONSTANTS,
+               **_bound_funcs_of(cj), "f": tagged, **point}
+        where = _fmt_point(point, variables)
+        try:
+            returned = eval(code, {"__builtins__": {}}, env)
+        except Exception:
+            if not raised or wanted is None \
+                    or isinstance(raised[0], wanted):
+                continue
+            outcome = (f"raised {_exits.exception_name(raised[0])}, "
+                       f"claimed {cj.rhs}")
+        else:
+            if raised:
+                continue
+            outcome = f"returned {returned!r} instead of raising"
+        return Probe(
+            cj.name, statement, "falsified", route="probe",
+            counterexample=f"{where}: {outcome}, at a point the claim names",  # :draft
+            note=ctx.note,
+            meta={"mathema.corroboration": "reproduced",
+                  "mathema.witness_executed": True})
+    return None
+
+
+def _binds_numbers(bound) -> bool:
+    """Intent:
+        Whether a claim's binding of one parameter is a set of numbers:
+        a real interval, a finite set that lists a number, or R, Z or N
+        with no dimensions. False for no binding (a parameter read over
+        its undeclared reach included), a space of vectors or matrices
+        (`R^n`, `R^(n,n)`), and a language.
+    """
+    from .domain import _as_domain, is_sentinel
+    if bound is None or getattr(bound, "bare", False):
+        return False
+    if isinstance(bound, list):
+        bound = tuple(bound)
+    try:
+        dom = _as_domain(bound)
+    except Exception:
+        return False
+    if dom.dims or dom.base_type not in ("R", "Z", "N"):
+        return False
+
+    def number(v) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    for piece in dom.pieces:
+        if isinstance(piece, frozenset):
+            members = [v for v in piece if not is_sentinel(v)]
+            if not all(number(v) for v in members):
+                return False
+        elif not (isinstance(piece, tuple) and len(piece) == 2
+                  and all(number(v) for v in piece)):
+            return False
+    return bool(dom.pieces) or dom.explicit_type or isinstance(bound, str)
+
+
 def _declared_elements(cj_domain) -> dict:
     """Intent:
         The element types a claim's bindings declare for the calls'
@@ -9728,6 +12901,21 @@ def _lists_sentinel(bound) -> bool:
         return _is_enumerated(dom) and bool(_set_sentinels(dom))
     except Exception:
         return False
+
+
+def _names_missing(bound, value, defaults=None) -> bool:
+    """Whether a written binding names the missing value `value` in any
+    spelling (`domain.names_missing_value`): `None` through a listed
+    `None`, `| {None}` or `: float|absent`; a hole through a listed
+    `nan`, `| {nan}` or `: float|nan`. A value only the annotation
+    admits is not named, nor is one a type clause admits by restating
+    the default of `defaults` (the parameter's `MissingDefaults`).
+    """
+    from .domain import names_missing_value
+    from .probing import inputs_missing
+    if bound is None or not inputs_missing([value]):
+        return False
+    return names_missing_value(bound, value, defaults)
 
 
 def _missing_laps(rng, kinds: dict, cj_domain: dict, resolution: dict,
@@ -10378,6 +13566,693 @@ def replace_proof(proof, status: str, sketch: str):
                        quantifier=proof.quantifier, meta=dict(proof.meta))
 
 
+def _computation_line(ctx: "_ClaimContext", facts, meta) -> None:
+    """Intent:
+        Set the claim's computation line, `<name>[float]`, from a
+        sweep's `_brute_force.COMPUTATION_WITNESS` (a point the claim
+        holds at read exactly, which its float64 computation fails past
+        the tolerance and float64's precision, reproduced in a child
+        process): `falsified` with that witness, beside a mathematics
+        line the exact reading decides. Nothing when the sweep has none.
+    """
+    from ._brute_force import COMPUTATION_WITNESS
+    from .gates import companion_name, companion_representation
+    from .records import delta_text
+    found = (meta or {}).get(COMPUTATION_WITNESS)
+    if not found:
+        return
+    descriptor, _rep, rep_word = companion_representation(
+        ctx.cj_domain or {}, facts)
+    unrun = found.get("not_reproduced")
+    ctx.companion = Probe(
+        companion_name(ctx.cj.name, descriptor), ctx.statement, "falsified",
+        route="probe", counterexample=found["counterexample"],
+        note=(((f"the {rep_word} computation of {ctx.cj.name} gives an "  # :draft
+                f"infinity or a NaN at {found['at']}, where the claim "
+                f"holds in exact arithmetic; ")
+               if found["gap"] == float("inf") else
+               (f"the {rep_word} computation of {ctx.cj.name} misses the "  # :draft
+                f"claim by {delta_text(found['gap'])} at {found['at']}, "
+                f"past the tolerance and {rep_word}'s precision there "
+                f"({delta_text(found['precision'])}), where the claim holds "
+                f"in exact arithmetic; "))
+              + (f"uncorroborated: {unrun}" if unrun else  # :draft
+                 "a run in a fresh child process reproduced it")),
+        meta=({"mathema.not_reproduced": unrun} if unrun else
+              {"mathema.corroboration": "reproduced",
+               "mathema.reproduced_in": "a child process"})  # :draft
+        | {"mathema.witness_executed": True})
+
+
+def _beyond_precision_row(cj, statement: str, note: str,
+                          swept) -> "Probe | None":
+    """Intent:
+        The `unknown` row of a sweep that ran every point where some
+        point with no exact value missed the relation beyond float64's
+        precision there (`_brute_force.BEYOND_PRECISION`): the sketch
+        names the largest such miss and its point and offers `~=` with
+        an ε that covers it. None for any other sweep.
+    """
+    from ._brute_force import BEYOND_PRECISION
+    if swept is None or (swept.meta or {}).get(BEYOND_PRECISION) is None:
+        return None
+    return Probe(cj.name, statement, "unknown", route="derive:brute_force",
+                 sketch=swept.sketch,
+                 note=f"{note + '; ' if note else ''}{swept.sketch}",
+                 meta={"mathema.derive_status": "undecided",
+                       **_provenance_meta(swept)})
+
+
+def _executed_disproof(proof, by_core: bool = True) -> bool:
+    """Whether a disproof's witness is a call mathema ran
+    (`corroboration.witness_was_run`; the route that gave it is
+    mathema's own when `by_core`): the only disproof a negation is
+    proven from."""
+    return witness_was_run(proof.meta, by_core)
+
+
+def _unexecuted_negation(proof, cj):
+    """Intent:
+        The not-form `cj` of a claim whose positive was disproven without
+        an executed witness (a line read from the source, which may sit
+        in a branch no call reaches): undecided, saying so, never proven.
+    """
+    from .symbolic._proof_support import ProofResult
+    return ProofResult(
+        "undecided",
+        sketch=("the source shows a line where "  # :draft
+                + (proof.counterexample or proof.sketch or "")
+                + ", but no run reached it: `"
+                + (cj.written or cj.raw) + "` is not proven"),
+        meta=dict(proof.meta or {}))
+
+
+def _witness_points(facts, cj_domain: dict, tests=()) -> list:
+    """The points of `_witness_search`, without what it says of the
+    budget."""
+    return _witness_search(facts, cj_domain, tests)[0]
+
+
+def _witness_search(facts, cj_domain: dict, tests=()) -> tuple:
+    """Intent:
+        `(points, short)`: a few points of the claim's domain to look
+        for a witness at, in this order: every parameter at its bound's
+        upper end, at its lower end, at its midpoint, and at one
+        ordinary value (`_an_ordinary_value`), a parameter with no
+        interval at its ordinary value throughout; then, for each
+        number an `if` test in `tests` (sources) compares a parameter
+        with (in a chained comparison, each number in the chain), that
+        parameter at the number and at the float on each side of it,
+        and for a bound over the integers at the integers around it,
+        and for a bound that lists numbers at the listed numbers nearest
+        it on each side, where its bound admits them; then each
+        parameter at each
+        missing value its bound admits (`domain.admitted`, realised:
+        nan, None); then, for a bound over the integers, at a few small
+        integers it admits; then each parameter at every number its
+        bound lists (the members of a finite set), in order. No more
+        than `WITNESS_POINTS` points. `short` is None when every point
+        of that order is among them, else `(members tried, members
+        listed, points in the order)`: the budget was reached. Empty
+        points when some parameter has no ordinary value.
+
+    Notes:
+        A parameter over the integers has an integer for its ordinary
+        value: the first of 0, 1, -1 its bound admits.
+    """
+    import itertools
+    from .domain import (ABSENT, _as_domain, _Sentinel, admitted,
+                         domain_contains, realise_sentinel)
+
+    def inside(value, bound) -> bool:
+        try:
+            return bound is None or bool(domain_contains(value, bound))
+        except Exception:
+            return False
+
+    def over_integers(bound) -> bool:
+        try:
+            return bound is not None and \
+                _as_domain(bound).base_type in ("Z", "N")
+        except Exception:
+            return False
+
+    def key(point: dict) -> tuple:
+        def one(v):
+            if type(v) in (int, float) and v == v:
+                try:
+                    return ("number", float(v))
+                except OverflowError:
+                    return ("number", repr(v))
+            return (type(v).__name__, repr(v))
+        return tuple((k, one(point[k])) for k in sorted(point))
+
+    base = {p: _an_ordinary_value((cj_domain or {}).get(p))
+            for p in facts.params}
+    for p, value in base.items():
+        bound = (cj_domain or {}).get(p)
+        if value is _NO_VALUE and over_integers(bound):
+            base[p] = next((k for k in (0, 1, -1) if inside(k, bound)),
+                           _NO_VALUE)
+    if any(v is _NO_VALUE for v in base.values()):
+        return [], None
+    points: list = []
+    seen: dict = {}
+    members = [0, 0]
+
+    def add(point: dict, member: bool = False) -> None:
+        found = key(point)
+        if found not in seen:
+            seen[found] = len(points)
+            points.append(point)
+        if member:
+            members[0] += seen[found] < WITNESS_POINTS
+            members[1] += 1
+
+    for pick in (lambda lo, hi: hi, lambda lo, hi: lo,
+                 lambda lo, hi: (lo + hi) / 2):
+        point = dict(base)
+        for p in facts.params:
+            bound = (cj_domain or {}).get(p)
+            if not (isinstance(bound, (list, tuple)) and len(bound) == 2
+                    and all(isinstance(b, (int, float)) and math.isfinite(b)
+                            for b in bound)):
+                continue
+            value = pick(*bound)
+            try:
+                if domain_contains(value, bound):
+                    point[p] = value
+            except Exception:
+                pass
+        add(point)
+    add(dict(base))
+    listed_of: dict = {}
+    for p in facts.params:
+        bound = (cj_domain or {}).get(p)
+        if bound is None:
+            continue
+        try:
+            pieces = _as_domain(bound).pieces
+        except Exception:
+            pieces = ()
+        listed_of[p] = sorted(
+            (v for piece in pieces if isinstance(piece, frozenset)
+             for v in piece
+             if type(v) in (int, float) and not isinstance(v, _Sentinel)
+             and math.isfinite(v)), key=lambda v: (v, repr(v)))
+    for source in sorted(tests):
+        try:
+            tree = ast.parse(source, mode="eval")
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Compare):
+                continue
+            sides = [node.left, *node.comparators]
+            for name, number in itertools.permutations(sides, 2):
+                if not (isinstance(name, ast.Name) and name.id in base
+                        and isinstance(number, ast.Constant)
+                        and type(number.value) in (int, float)
+                        and math.isfinite(number.value)):
+                    continue
+                at = float(number.value)
+                bound = (cj_domain or {}).get(name.id)
+                around = [math.nextafter(at, math.inf), at,
+                          math.nextafter(at, -math.inf)]
+                if over_integers(bound):
+                    around += [math.floor(at) + 1, math.ceil(at),
+                               math.floor(at), math.ceil(at) - 1]
+                listed = listed_of.get(name.id, [])
+                if listed:
+                    import bisect
+                    at_or_after = bisect.bisect_left(listed, at)
+                    after = bisect.bisect_right(listed, at)
+                    around += [listed[i] for i in (at_or_after - 1, after)
+                               if 0 <= i < len(listed)]
+                for value in around:
+                    if inside(value, bound):
+                        add({**base, name.id: value})
+    for p in facts.params:
+        bound = (cj_domain or {}).get(p)
+        if bound is None:
+            continue
+        try:
+            absent, holes = admitted(bound)
+            missing = [v for s in ([ABSENT] if absent else []) + list(holes)
+                       for v in realise_sentinel(s)]
+        except Exception:
+            continue
+        for value in missing:
+            add({**base, p: value})
+    for p in facts.params:
+        bound = (cj_domain or {}).get(p)
+        if bound is None or not over_integers(bound):
+            continue
+        for value in (0, 1, -1, 2, -2):
+            if inside(value, bound):
+                add({**base, p: value})
+    for p in facts.params:
+        bound = (cj_domain or {}).get(p)
+        for value in listed_of.get(p, []):
+            if inside(value, bound):
+                add({**base, p: value}, member=True)
+    short = (None if len(points) <= WITNESS_POINTS
+             else (members[0], members[1], len(points)))
+    return points[:WITNESS_POINTS], short
+
+
+# :draft how many points one witness search tries: a budget of calls
+WITNESS_POINTS = 24
+
+
+def _same_point(a: dict, b: dict) -> bool:
+    """Whether two points hold the same values, nan equal to nan."""
+    return a.keys() == b.keys() and all(
+        a[k] is b[k] or a[k] == b[k]
+        or (isinstance(a[k], float) and isinstance(b[k], float)
+            and a[k] != a[k] and b[k] != b[k])
+        for k in a)
+
+
+def _negation_witnessed(ctx, fn, facts, disproof=None):
+    """Intent:
+        The proof of `not is_state_safe(f)` or `not is_deterministic(f)`
+        by a witness that was run, a result that says why none could be
+        looked for, or None when none was found. Each claim says a call
+        exists: one after which a module-level value the examination
+        names as written has changed, or two calls with the same
+        arguments whose results differ. The calls are made in a child
+        process (`_contained.witness`) at a few points of the claim's
+        domain (`_witness_points`); the sketch names the point and what
+        changed, describes each value by its type and size and never
+        shows one, and says the child imported the module afresh.
+        Nothing in this process is called or changed.
+
+    Notes:
+        The function is run only when its examination read everything
+        and found no write other than to module-level values of its
+        project, draws from the shared random generator, items of
+        `os.environ`, text printed to standard output and an entry of
+        `sys.modules` assigned under a key written out, of each of
+        which the child has its own, so that the calls change nothing
+        outside the child. A call that raises has written what it wrote
+        before the raise, and returns no result to compare. A function
+        that writes anything else, or that no child can import, is not
+        called: `not is_state_safe(f)` is then read from the source
+        where it shows a call that writes (`_write_read_as_run`), a
+        function that opens a file for writing is undecided, saying
+        that file writers are not run, and a function no child can
+        import is undecided with the reason otherwise. An environment
+        variable is named only when the source writes its name out.
+    """
+    from . import _contained
+    from ._examine import _unwrapped, examine
+    from .claim_families import _generator_parameter
+    from .gates import _fmt_point
+    from .symbolic._proof_support import ProofResult
+    kind = getattr(ctx.family, "_base_name", None)
+    if kind not in ("is_state_safe", "is_deterministic"):
+        return None
+    effects = examine(fn, _generator_parameter(fn, facts)
+                      if kind == "is_state_safe" else None)
+    # an item of os.environ written is written in the child's own copy
+    in_environ = [site for site in effects.writes
+                  if " changes os.environ (" in site.text]
+    drawn = [site for site in effects.writes
+             if "the shared random generator" in site.text]
+    printed = [site for site in effects.writes
+               if site.text.endswith(" calls print(), which writes to "
+                                     "standard output")]
+    entered = {site: ast.literal_eval(found.group(1))
+               for site in effects.writes
+               if (found := re.search(
+                   r" changes sys\.modules \(sys\.modules\[('[^'\\]*'"
+                   r"|\"[^\"\\]*\")\] = \.\.\.\)$", site.text))}
+    runnable = not (effects.unknowns or effects.unknown_writes) and all(
+        "module-level" in site.text
+        or site in drawn or site in in_environ or site in printed
+        or site in entered
+        for site in effects.writes)
+    cj_domain = ctx.cj_domain or {}
+    names = list(facts.params)
+    meta = dict(getattr(disproof, "meta", None) or {})
+    why_not = _contained.not_importable(fn)
+    if why_not is not None or not runnable:
+        shown = (disproof.counterexample or disproof.sketch or ""
+                 if disproof is not None else "")
+        read = (_write_read_as_run(fn, facts, effects, cj_domain)
+                if kind == "is_state_safe" else None)
+        if read is not None:
+            what, conditions, point = read
+            if conditions:
+                under = " and ".join(
+                    f"`{source}`" if taken else f"`not ({source})`"
+                    for source, taken in conditions)
+                where = (f"under {under}, which holds at "
+                         f"{_fmt_point(point, names)} in the claim's domain")
+            else:
+                where = "which every call executes"
+            return ProofResult(
+                "proven",
+                sketch=("the positive claim is falsified, and that "
+                        "evidence proves the negation: " + shown
+                        + f"; read from the source and not run: f {what} "  # :draft
+                        f"as the first statement of its body, {where}"),
+                meta=meta)
+        if kind == "is_state_safe" and any(
+                site.text.endswith(" opens a file for writing")
+                for site in effects.writes):
+            return ProofResult(
+                "undecided",
+                sketch=("a file is opened for writing; whether it is "  # :draft
+                        "changed is not decided without running, and "
+                        "file writers are not run: " + shown),
+                meta=meta)
+        if why_not is None:
+            return None
+        return ProofResult(
+            "undecided",
+            sketch=(f"f cannot be run contained ({why_not}, so no child "  # :draft
+                    "process can import it), no call was run to witness "
+                    "the negation, and the positive claim is falsified "
+                    "only from the source: " + shown),
+            meta=meta)
+    points, short = _witness_search(facts, cj_domain, effects.own_tests)
+    if not points:
+        return None
+    watched = set(effects.module_writes)
+    own = _unwrapped(fn)
+    rebinds = f"{getattr(own, '__name__', '')} rebinds the module-level "
+    for site in effects.writes:
+        # `global n; n += 1` in f itself: the name is in f's own module
+        if site.text.startswith(rebinds) and getattr(own, "__module__", None):
+            watched.add((own.__module__, site.text[len(rebinds):]))
+    seen = _contained.witness(
+        fn, kind, [[point[p] for p in names] for point in points],
+        sorted(watched), _declared_elements(cj_domain),
+        environ=bool(in_environ), generators=bool(drawn),
+        stdout=bool(printed),
+        entries=({"sys.modules": sorted(set(entered.values()))}
+                 if entered else None))
+    if "failed" in seen or (not seen.get("seen") and seen.get("unread")):
+        return ProofResult(
+            "undecided",
+            sketch=("no witness of the negation was seen: "  # :draft
+                    + _shown(seen.get("failed") or seen.get("unread"), 240)),
+            meta=meta)
+    if not seen.get("seen") and short is not None:
+        tried, listed, ordered = short
+        searched = (f"{tried} of the {listed} members of the claim's set "
+                    f"were tried" if listed
+                    else f"{WITNESS_POINTS} of {ordered} points were tried")
+        return ProofResult(
+            "undecided",
+            sketch=(f"no witness of the negation was seen: the budget of "  # :draft
+                    f"{WITNESS_POINTS} points was reached before the "
+                    f"search was done, and {searched}"),
+            meta=meta)
+    ran = seen.get("ran")
+    if not seen.get("seen") and isinstance(ran, int) and ran > 0:
+        calls = f"{ran} point{'' if ran == 1 else 's'} of the claim's domain"
+        happened = ("the call was run at " + calls + ", and nothing "  # :draft
+                    "it holds changed"
+                    if kind == "is_state_safe" else
+                    "the call was run twice at " + calls + ", and the "  # :draft
+                    "two results did not differ")
+        return ProofResult(
+            "undecided",
+            sketch=("the positive claim is falsified only from the source, "  # :draft
+                    "and " + happened + ", so its negation is not proven: "
+                    + (disproof.counterexample or disproof.sketch or ""
+                       if disproof is not None else "")),
+            meta=meta)
+    try:
+        point = points[seen["point"]] if seen.get("seen") else None
+    except (IndexError, TypeError):
+        point = None
+    if point is None:
+        return None
+    where = _fmt_point(point, names) or "the call with no arguments"
+    ran = (f"the call at {where} was run in a child process that "  # :draft
+           f"imported f's module afresh, and ")
+    what = seen.get("seen")
+    if kind == "is_state_safe" and what == "write" \
+            and seen.get("name") in {name for _module, name in watched}:
+        said = ran + (f"the module-level {_shown(seen.get('name'))} "  # :draft
+                      f"changed ({_shown(seen.get('before'))} before it, "
+                      f"{_shown(seen.get('after'))} after it)")
+    elif kind == "is_state_safe" and what == "environ":
+        def length(n) -> str:
+            return ("not set" if not isinstance(n, int)
+                    else f"{n} character{'' if n == 1 else 's'} long")
+        name = str(seen.get("name"))
+        written_out = any(repr(name) in site.text or f'"{name}"' in site.text
+                          for site in in_environ)
+        variable = (f"the environment variable {_shown(name)}"
+                    if written_out else
+                    "an environment variable whose name the source does "  # :draft
+                    "not write out")
+        said = ran + (f"{variable} was "  # :draft
+                      f"{length(seen.get('before'))} before it and "
+                      f"{length(seen.get('after'))} after it")
+    elif kind == "is_state_safe" and what == "generator" \
+            and seen.get("name") in ("random", "numpy.random"):
+        said = ran + (f"the state of the shared random generator "  # :draft
+                      f"({_shown(seen.get('name'))}) changed")
+    elif kind == "is_state_safe" and what == "stdout" \
+            and isinstance(seen.get("count"), int):
+        count = seen["count"]
+        said = ran + (f"{count} character{'' if count == 1 else 's'} "  # :draft
+                      f"{'was' if count == 1 else 'were'} written to "
+                      f"standard output")
+    elif kind == "is_state_safe" and what == "entry" \
+            and seen.get("key") in entered.values():
+        said = ran + (f"sys.modules[{str(seen.get('key'))!r}] changed "  # :draft
+                      f"({_shown(seen.get('before'))} before it, "
+                      f"{_shown(seen.get('after'))} after it)")
+    elif kind == "is_deterministic" and what == "results":
+        said = (f"two calls at {where} were run in a child process that "  # :draft
+                f"imported f's module afresh, and returned two results "
+                f"that differ ({_shown(seen.get('first'))}, then "
+                f"{_shown(seen.get('second'))})")
+    else:
+        return None
+    return ProofResult(
+        "proven",
+        sketch=f"proven by a witness: {said}",  # :draft
+        meta={"mathema.corroboration": "reproduced",
+              "mathema.witness_executed": True})
+
+
+def _shown(text, limit: "int | None" = None) -> str:
+    """Words a child process sent back (a name, or a value described
+    by its type and size), as one line no longer than `limit`."""
+    from ._contained import SHOWN
+    limit = limit or SHOWN
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def _write_read_as_run(fn, facts, effects, cj_domain) -> "tuple | None":
+    """Intent:
+        `(what, conditions, point)` when the source of `fn` shows a call
+        that writes outside it, else None. `what` says the write, a
+        recognised one (`_recognised_write`) that is the first statement
+        of the body, or the first statement of the branch of an `if`
+        that is itself first, at any depth. `conditions` are the tests
+        on the way to it, as (source, True for the body or False for the
+        else), and `point` is a point of the claim's domain
+        (`_witness_points`) at which every one of them is taken, None
+        when there are no conditions: the write runs on every call.
+
+    Notes:
+        Before the write only a docstring, `global`, `pass` and the
+        import of a standard-library module already loaded may stand:
+        none can raise or return. A test is read only in the form the
+        unreachable-code rule reads (`_literal_test_region`: one
+        parameter nothing binds again against numeric literals, joined
+        by `and`, `or`, `not`), in the function's own body; it is
+        evaluated at the point as Python evaluates it, a float or an
+        integer against a literal.
+    """
+    from ._examine import _project_source
+    from .claim_families import _literal_test_region
+    if not inspect.isfunction(fn) or hasattr(fn, "__wrapped__") \
+            or inspect.isgeneratorfunction(fn) \
+            or inspect.iscoroutinefunction(fn) \
+            or inspect.isasyncgenfunction(fn):
+        return None
+    try:
+        tree = _project_source(fn)
+    except Exception:
+        return None
+    if not isinstance(tree, ast.FunctionDef) or tree.decorator_list:
+        return None
+    modules: dict = {}
+    declared_global: set = set()
+
+    def first_of(body, top: bool = False):
+        body = list(body)
+        if top and body and isinstance(body[0], ast.Expr) \
+                and isinstance(body[0].value, ast.Constant) \
+                and isinstance(body[0].value.value, str):
+            body = body[1:]
+        for stmt in body:
+            if isinstance(stmt, ast.Global):
+                declared_global.update(stmt.names)
+            # :draft the import of a loaded standard-library module is
+            # read as unable to raise
+            elif isinstance(stmt, ast.Import) and all(
+                    "." not in a.name and a.name in sys.stdlib_module_names
+                    and a.name in sys.modules for a in stmt.names):
+                for a in stmt.names:
+                    modules[a.asname or a.name] = sys.modules[a.name]
+            elif not isinstance(stmt, ast.Pass):
+                return stmt
+        return None
+
+    def found(body, conditions, top=False):
+        first = first_of(body, top)
+        if first is None:
+            return None
+        what = _recognised_write(first, fn, tree, modules, declared_global)
+        if what is not None:
+            return what, conditions
+        if not isinstance(first, ast.If):
+            return None
+        source = ast.unparse(first.test)
+        read = _literal_test_region(source)
+        if read is None or read[0] not in effects.fixed_params \
+                or source not in effects.own_tests \
+                or source in effects.nested_tests:
+            return None
+        return (found(first.body, [*conditions, (source, True, read[0])])
+                or found(first.orelse, [*conditions, (source, False, read[0])]))
+
+    got = found(tree.body, [], top=True)
+    if got is None:
+        return None
+    what, conditions = got
+    if not conditions:
+        return what, [], None
+    for point in _witness_points(facts, cj_domain, effects.own_tests):
+        try:
+            if all(type(point[name]) in (int, float)
+                   and bool(eval(compile(source, "<test>", "eval"),
+                                 {"__builtins__": {}},
+                                 {name: point[name]})) == taken
+                   for source, taken, name in conditions):
+                return what, [(s, t) for s, t, _n in conditions], point
+        except Exception:
+            continue
+    return None
+
+
+def _recognised_write(stmt, fn, tree, modules: dict,
+                      declared_global: set) -> "str | None":
+    """Intent:
+        What a statement writes outside the call, when it is one of the
+        writes read from the source: `NAME.append(arg)` on a
+        module-level list; `NAME += k` under `global NAME` for a
+        module-level integer and a non-zero integer literal `k`; and
+        `del os.environ["K"]` for a key set when it is read. Each
+        changes what it writes on every call that reaches it. None for
+        any other statement: `os.environ["K"] = "V"` changes nothing
+        when the variable already holds V, and `open(path, mode)`
+        changes a file only where the path can be written, neither of
+        which the source shows.
+
+    Notes:
+        `arg` is a parameter or a literal. A name is module-level when
+        nothing in the function binds it; `modules` holds the modules
+        the body's leading imports bind. Each value's type is the one
+        held when it is read.
+    """
+    import builtins
+    params = {a.arg for a in (*tree.args.posonlyargs, *tree.args.args,
+                              *tree.args.kwonlyargs)}
+    every = set(params)
+    for extra in (tree.args.vararg, tree.args.kwarg):
+        if extra is not None:
+            every.add(extra.arg)
+    stored = {node.id for node in ast.walk(tree)
+              if isinstance(node, ast.Name)
+              and isinstance(node.ctx, (ast.Store, ast.Del))}
+    bound = {node.name for node in ast.walk(tree) if node is not tree
+             and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                   ast.ClassDef))}
+    imported = {(alias.asname or alias.name).split(".")[0]
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.Import, ast.ImportFrom))
+                for alias in node.names}
+    scope = getattr(fn, "__globals__", None) or {}
+    free = set(getattr(fn.__code__, "co_freevars", ()))
+    missing = object()
+
+    def value_of(name: str):
+        """What a name read in the body holds: a leading import's
+        module, or the module-level value when nothing binds it."""
+        if name in modules and name not in stored and name not in every \
+                and name not in bound:
+            return modules[name]
+        if name in every or name in free or name in bound \
+                or name in imported or name in stored:
+            return missing
+        if name in scope:
+            return scope[name]
+        return getattr(builtins, name, missing)
+
+    def module_level(name: str) -> bool:
+        return (name in scope and name not in every and name not in free
+                and name not in bound and name not in imported)
+
+    def environ_item(target) -> "str | None":
+        if not (isinstance(target, ast.Subscript)
+                and isinstance(target.slice, ast.Constant)
+                and isinstance(target.slice.value, str)):
+            return None
+        holder = target.value
+        if isinstance(holder, ast.Attribute) and holder.attr == "environ" \
+                and isinstance(holder.value, ast.Name) \
+                and value_of(holder.value.id) is os:
+            return target.slice.value
+        if isinstance(holder, ast.Name) and value_of(holder.id) is os.environ:
+            return target.slice.value
+        return None
+
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+        call = stmt.value
+        target = call.func
+        if not (isinstance(target, ast.Attribute) and target.attr == "append"
+                and isinstance(target.value, ast.Name)
+                and len(call.args) == 1 and not call.keywords):
+            return None
+        name, arg = target.value.id, call.args[0]
+        if not module_level(name) or name in stored \
+                or name in declared_global or type(scope[name]) is not list:
+            return None
+        if (isinstance(arg, ast.Constant)
+                or isinstance(arg, ast.Name) and arg.id in params
+                and arg.id not in stored):
+            return f"appends to the module-level {name}"
+        return None
+    if isinstance(stmt, ast.AugAssign) and isinstance(stmt.op, ast.Add) \
+            and isinstance(stmt.target, ast.Name):
+        name, step = stmt.target.id, stmt.value
+        if (name in declared_global and module_level(name)
+                and type(scope[name]) is int
+                and isinstance(step, ast.Constant)
+                and type(step.value) is int and step.value != 0):
+            return f"adds to the module-level {name}"
+        return None
+    if isinstance(stmt, ast.Delete) and len(stmt.targets) == 1:
+        key = environ_item(stmt.targets[0])
+        if key is not None and key in os.environ:
+            return f"deletes os.environ[{key!r}]"
+        return None
+    return None
+
+
 def _provenance_meta(proof) -> dict:
     """Intent:
         The proof-mechanism provenance worth carrying onto the output
@@ -10399,7 +14274,8 @@ def _provenance_meta(proof) -> dict:
                 "mathema.corroboration_reason", "mathema.definitions",
                 "mathema.exact_witness", "mathema.witness_exact_run",
                 "mathema.sweep_inexact",
-                "mathema.sweep_precision"):
+                "mathema.sweep_precision", "mathema.sweep_beyond_precision",
+                "mathema.reproduced_in", "mathema.not_reproduced"):
         if key in proof.meta:
             meta[key] = proof.meta[key]
     return meta
@@ -10416,6 +14292,7 @@ from .gates import (  # noqa: E402
     _float_companion as _float_companion,
     _fmt_point as _fmt_point,
     _point_evaluator as _point_evaluator,
+    passed_not_called as passed_not_called,
 )
 
 def _stmt_lines(nodes) -> set:
@@ -10479,13 +14356,18 @@ def _adjudicate_examined(ctx: "_ClaimContext", fn, facts) -> "Probe":
     """Intent:
         The row for a family decided by examination alone: proven,
         falsified with the examined site as the witness, or unknown with
-        what could not be read, on the examine route.
+        what could not be read, on the examine route. A disproof from a
+        package's examination is unknown and uncorroborated, its reason
+        `corroboration.WITNESS_NOT_RUN`, and so is its negation unless
+        mathema's own witness call proves it (`_negation_witnessed`):
+        only mathema's own examinations disprove with a site in the
+        source.
     """
     cj, statement, note = ctx.cj, ctx.statement, ctx.note
-    derive = ctx.family.routes()["derive"]
+    derive = families._routes_of(ctx.family)["derive"]
     try:
         from ._tolerance import bare as _bare_tolerance
-        proof = families.call_route(derive, fn, facts, cj.lhs, cj.rhs,
+        proof = families._call_derive(derive, fn, facts, cj.lhs, cj.rhs,
                                     cj.relation, domain=ctx.cj_domain,
                                     tolerance=_bare_tolerance(
                                         cj.tolerance, "an examined family"))
@@ -10495,11 +14377,40 @@ def _adjudicate_examined(ctx: "_ClaimContext", fn, facts) -> "Probe":
         return Probe(cj.name, statement, "unknown", route="examine",
                      note=f"{note}; the examination failed: "
                           f"{type(exc).__name__}: {exc}".lstrip("; "))
+    from .corroboration import WITNESS_NOT_RUN
+    unrun = proof is not None and (
+        proof.status == "disproven" and not families._is_core(derive)
+        or proof.status == "undecided"
+        and (proof.meta or {}).get("mathema.corroboration_reason") == WITNESS_NOT_RUN)
+    if unrun and cj.negated:
+        # the package's word decides nothing, and mathema's own witness
+        # call, run in a child process, may still prove the negation
+        witnessed = _negation_witnessed(ctx, fn, facts)
+        if witnessed is not None and witnessed.status == "proven":
+            return Probe(cj.name, statement, "proven", route="examine",
+                         sketch=witnessed.sketch, note=note,
+                         meta=dict(witnessed.meta or {}) or None)
+    if proof is not None and proof.status == "disproven" \
+            and not families._is_core(derive):
+        # a package's examination is held to the rule every family is:
+        # its witness is not a run, so it decides neither the claim nor
+        # its negation
+        return Probe(cj.name, statement, "unknown", route="examine",
+                     sketch=proof.sketch,
+                     note=(f"{note}; the family's counterexample "  # :draft
+                           f"({proof.counterexample}) was not run, and a "
+                           f"falsification needs a run of the code that "
+                           f"shows it").lstrip("; "),
+                     meta=unrun_witness_meta(proof.meta))
     if proof is not None and cj.negated:
         if proof.status == "proven":
             proof = replace_proof(proof, "disproven",
                                   "the positive claim is proven, so its "
                                   "negation is falsified: " + (proof.sketch or ""))
+        elif proof.status == "disproven" \
+                and not _executed_disproof(proof, families._is_core(derive)):
+            proof = (_negation_witnessed(ctx, fn, facts, proof)
+                     or _unexecuted_negation(proof, cj))
         elif proof.status == "disproven":
             proof = replace_proof(proof, "proven",
                                   "the positive claim is falsified, and that "
@@ -10996,28 +14907,43 @@ def _validator_statement(fn, cj_domain) -> "tuple | str | None":
     return validator, param, base, stated
 
 
+def _every_text_language():
+    """Intent:
+        The language of every text: a `StringLanguage` named `text`
+        that holds every `str`, its persisted form stating the term
+        over all code points (any number of characters, each any code
+        point) under `TERM_KEY` and, as the same term, under the
+        earlier key `definition`, which a predicate word's `refine`
+        may still read from its base language.
+    """
+    from . import regular
+    from .languages import TERM_KEY, StringLanguage
+    term = {"kind": regular.KIND, "version": regular.VERSION,
+            "alphabet": [[0, regular.MAX_CODE_POINT]], "exact": True,
+            "language": {"op": "repeat", "arg": {"op": "chars",
+                                                 "ranges": [[0, regular.MAX_CODE_POINT]]},
+                         "min": 0, "max": None}}
+    return StringLanguage("text", char_ok=lambda c: True,
+                          schema={TERM_KEY: term, "definition": term})  # :draft
+
+
 def _accepted_over_every_text(validator):
     """The language of every text the validator's match accepts, as the
     registered predicate word reading the match states it over a
     language of all text; a phrase saying why there is none when the
     word does not apply there or states no definition."""
     from . import regular
-    from .languages import StringLanguage, word_reading_call
+    from .languages import _term_of, word_reading_call
     reading = word_reading_call(validator.accepts)
     if reading is None:
         return "no registered predicate word reads the call"
     word, arguments = reading
-    every = StringLanguage("text", char_ok=lambda c: True, schema={"definition": {
-        "kind": regular.KIND, "version": regular.VERSION,
-        "alphabet": [[0, regular.MAX_CODE_POINT]], "exact": True,
-        "language": {"op": "repeat", "arg": {"op": "chars",
-                                             "ranges": [[0, regular.MAX_CODE_POINT]]},
-                     "min": 0, "max": None}}})
+    every = _every_text_language()
     try:
         if word.applies is not None and not word.applies(every):
             return f"the word {word.word} does not apply to every text"
         over = word.refine(every, arguments, False)
-        if regular.is_definition(over.to_json().get("definition")):
+        if regular.is_definition(_term_of(over)):
             return over
     except Exception as e:
         return f"the word {word.word} gives no language over every text ({e})"
@@ -11098,11 +15024,14 @@ def _validator_reading_check(fn, validator, stated, domain, *, over=None,
         (returned unchanged, or True,
         for an accepted text; the validator's own exception, or False,
         for a refused one). Returns the assumption the proof rests on,
-        as `domain_relations.check_definition` does: `checked` with the
-        seed and the number of texts run, `assumed` when no member
-        could be drawn or a drawn text was skipped because a
-        language's `contains` raised on it (the artefact names the
-        skipped texts), or `refuted` with the `disagreement`.
+        as `domain_relations.check_definition` does, with its `axiom`
+        (the id taken over the definitions of the parameter's
+        languages): `assumed`, with
+        the corroboration record of the texts run and of those skipped
+        because a language's `contains` raised on them (the artefact
+        names the skipped texts), or `refuted` with the
+        `disagreement`. A reading whose stated language does not
+        resolve carries no corroboration.
     """
     import random
 
@@ -11111,10 +15040,12 @@ def _validator_reading_check(fn, validator, stated, domain, *, over=None,
     text = stated if isinstance(stated, str) else repr(stated)
     seed = domain_relations._guard_seed(f"reading of {text}")
     rng = random.Random(seed)
-    out = {"language": text,
-           "statement": f"{getattr(fn, '__name__', 'f')} accepts a text exactly when it "  # :draft
-                        f"is in {text}",
-           "status": "assumed", "artefact": {"seed": seed, "texts run": 0}}
+    out = domain_relations._with_axiom(
+        {"language": text,
+         "statement": f"{getattr(fn, '__name__', 'f')} accepts a text exactly when it "  # :draft
+                      f"is in {text}",
+         "status": "assumed", "artefact": {"seed": seed, "texts run": 0}},
+        *(node for _, _, most, least in domain.read for node in (most, least)))
     try:
         accepted_language = over if over is not None else resolve_language(stated)
     except Exception:
@@ -11129,6 +15060,7 @@ def _validator_reading_check(fn, validator, stated, domain, *, over=None,
             skipped.append(value)
             return None
     drawn: list = []
+    draws = 0
     for piece, language, most, least in domain.read:
         try:
             drawn.extend(h.value for h in language.hazards())
@@ -11139,6 +15071,7 @@ def _validator_reading_check(fn, validator, stated, domain, *, over=None,
                 drawn.append(language.sample(rng))
             except Exception:
                 break
+            draws += 1
         # the strings the definition check compares, so a member is run
         # even where the language's own sampler draws none
         compared = domain_relations._guard_strings(
@@ -11170,8 +15103,10 @@ def _validator_reading_check(fn, validator, stated, domain, *, over=None,
     shown = list(dict.fromkeys(skipped))
     out["artefact"].update({"texts skipped": len(shown), "skipped": [
         repr(v) for v in shown[:domain_relations.GUARD_SKIPPED_SHOWN]]})
-    if out["artefact"]["texts run"] and not shown:
-        out["status"] = "checked"
+    out["corroboration"] = domain_relations.corroboration_record(  # :draft
+        out["artefact"]["texts run"], len(shown), seed, draws=draws,
+        **{"draws cap": domain_relations.GUARD_DRAWS,  # :draft
+           "definition strings cap": _READING_FROM_DEFINITION})  # :draft
     return out
 
 
@@ -11210,7 +15145,7 @@ def _validator_proof(cj, fn, cj_domain):
     from . import domain_relations, regular
     from ._validators import read_validator
     from .domain import domain_contains
-    from .languages import resolve_language
+    from .languages import _term_of, resolve_language
     from .symbolic._proof_support import ProofResult
     if len(cj_domain) != 1:
         return None
@@ -11250,7 +15185,7 @@ def _validator_proof(cj, fn, cj_domain):
     if domain is None:
         return undecided(f"the domain of {param} states no regular-language definition")
     try:
-        document = resolve_language(stated).to_json().get("definition")
+        document = _term_of(resolve_language(stated))
     except Exception as e:
         return undecided(f"{stated!r} does not resolve ({e})")
     if not regular.is_definition(document):
@@ -11281,7 +15216,7 @@ def _validator_proof(cj, fn, cj_domain):
                     f"{over}" + (f" ({beyond.reason})" if beyond.reason else ""))
             stated_text = f"the texts {validator.described()} accepts"  # :draft
             path = f"smt: membership, {cj.lhs.strip()} in {stated_text}"
-            document = over.to_json().get("definition")
+            document = _term_of(over)
             at_most, at_least = regular.bounds(document)
             alphabet = alphabet + regular.alphabet_of(document)
             stated_defined = domain_relations._Defined(
@@ -11348,7 +15283,7 @@ def _validator_proof(cj, fn, cj_domain):
             why = why or "the definitions do not settle where the function is defined"  # :draft
             continue
         text = found.member
-        if not regular.places(text, inside, outside):
+        if not regular._places(text, inside, outside):
             why = why or domain_relations.UNCONFIRMED
             continue
         value = text[len(prefix):len(text) - len(suffix)]
@@ -11749,7 +15684,7 @@ def _chained_definedness_proof(family_derive, fn, facts, cj, cj_domain,
     matched: list = []
     total = None
     for lhs, rel, rhs in cj.links:
-        proof = families.call_route(family_derive, fn, facts, lhs, rhs, rel,
+        proof = families._call_derive(family_derive, fn, facts, lhs, rhs, rel,
                                     domain=cj_domain,
                                     tolerance=cj.tolerance,
                                     assumption=assumption)
@@ -11806,6 +15741,188 @@ def _text_set_members(bound) -> "list | None":
     return sorted(set(values))
 
 
+def _kinds_the_claim_passes(cj, cj_domain: dict, inner) -> "dict | None":  # :draft
+    """Intent:
+        `{parameter: kind}` for the plain function `inner`: what each
+        parameter holds over every call `f(...)` the claim's two sides
+        write, each variable of the claim a number of its bound. None
+        unless each call fills every parameter by position with an
+        expression read as a finite number that cannot fail to evaluate
+        (`finite_number`), and the function takes nothing else.
+    """
+    import ast
+    from ._raise_reading import _union, finite_number, kind_of_bound
+    code = inner.__code__
+    if code.co_kwonlyargcount or code.co_flags & 0x0C:
+        return None
+    params = code.co_varnames[:code.co_argcount]
+    of_claim = {name: kind_of_bound(bound) for name, bound in (cj_domain or {}).items()}
+    found: dict = {}
+    for side in (cj.lhs, cj.rhs):
+        try:
+            tree = ast.parse(side, mode="eval")
+        except (SyntaxError, ValueError):
+            return None
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "f"):
+                continue
+            if node.keywords or len(node.args) != len(params):
+                return None
+            for param, argument in zip(params, node.args):
+                kind = finite_number(argument, of_claim, None)
+                if kind is None:
+                    return None
+                found[param] = _union(found[param], kind) if param in found else kind
+    return found if len(found) == len(params) and params else None
+
+
+def _lists_a_missing_value(bound) -> bool:  # :draft
+    """Intent:
+        Whether a claim's binding lists a missing value as one of its own
+        points: a sentinel (`None`, `nan`, `absent`, `missing` in any
+        spelling) or a float nan in a finite set, a sentinel in a set
+        piece of a domain, or absence a domain admits (`{1.0}|absent`).
+    """
+    from .domain import Domain, is_sentinel
+    if isinstance(bound, frozenset):
+        return any(v is None or is_sentinel(v) or (type(v) is float and v != v)
+                   for v in bound)
+    if isinstance(bound, Domain):
+        return bool(bound.absent) or any(
+            isinstance(piece, frozenset) and _lists_a_missing_value(piece)
+            for piece in bound.pieces)
+    return False
+
+
+def _through_a_wrapper_that_only_catches(ctx: "_ClaimContext", fn) -> "Probe | None":  # :draft
+    """Intent:
+        The proven row for a comparison of values claimed on a wrapper
+        that returns the wrapped function's own value wherever that
+        function returns (`only_catches`), or None. Two things are shown
+        of the wrapped function over the claim's whole domain: derive
+        proves the claim itself on it, as its own claim through every
+        gate of the derive stage; and no step of its body can raise in
+        Python's float and integer arithmetic at the values the claim
+        passes (`step_that_may_raise`). With both, the wrapper returns
+        the function's values and the claim holds on it.
+
+    Notes:
+        derive's proof of a value claim reasons over real numbers and
+        says nothing where a call raises (a float power or `math.exp`
+        past the largest float), which is where the wrapper returns an
+        `except` clause's value: so the second part is read from the
+        body, never from a derive proof. Not attempted for a claim with a
+        premise, a tolerance, bound functions, a family of its own, a
+        negation, or one that assumes the function is defined or sets its
+        own guards aside: those are proofs over part of the domain.
+
+        Where derive falsifies the claim on the wrapped function, the
+        point it names is kept on `ctx.wrapped_witness` for the probe to
+        run the wrapper at; nothing is concluded from it here.
+
+        Not attempted where the claim's domain lists a missing value
+        (`_lists_a_missing_value`): derive's proof on the wrapped function
+        accepts a raise there, which is where the wrapper returns an
+        `except` clause's value instead, so the listed point is judged by
+        running it on the wrapper.
+    """
+    from ._raise_reading import step_that_may_raise
+    from .symbolic._base import only_catches
+    cj = ctx.cj
+    if cj.relation not in ("==", "!=", "<=", ">=", "<", ">") or cj.route not in ("derive", "best") \
+            or ctx.family is not None or ctx.extra or ctx.assumption is not None \
+            or ctx.assume_defined or ctx.exclude_own_guards or cj.tolerance is not None \
+            or cj.negated or getattr(cj, "funcs", None):
+        return None
+    inner = only_catches(fn)
+    if inner is None or not any(re.search(r"\bf\(", side) for side in (cj.lhs, cj.rhs)):
+        return None
+    if any(_lists_a_missing_value(bound) for bound in (ctx.cj_domain or {}).values()):
+        return None
+    try:
+        (row,) = check_conjectures(inner, [_dc_replace(cj, route="derive")])
+    except Exception:
+        return None
+    if row.verdict == "falsified":
+        ctx.wrapped_witness = _stated_point(row.counterexample)
+        return None
+    if row.verdict != "proven" or not str(row.route or "").startswith("derive"):
+        return None
+    kinds = _kinds_the_claim_passes(cj, ctx.cj_domain, inner)
+    if kinds is None or step_that_may_raise(inner, kinds) is not None:
+        return None
+    name = getattr(fn.__code__, "co_qualname", fn.__code__.co_name)
+    return Probe(
+        cj.name, ctx.statement, "proven", route="derive", note=ctx.note,
+        # :draft
+        sketch=(f"the wrapper `{name}` returns what `{inner.__name__}` returns "
+                f"wherever it returns; derive proves of `{inner.__name__}` the same "
+                f"claim ({row.sketch or row.route}), and no step of its body can raise "
+                f"in float arithmetic over the claim's domain, so it returns on the "
+                f"whole domain"),
+        meta={"mathema.derive_route": "derive"})
+
+
+def _literal_fraction(literal: str):
+    """The rational a number literal writes, or None."""
+    from decimal import Decimal, InvalidOperation
+    from fractions import Fraction
+    try:
+        return Fraction(Decimal(literal))
+    except (InvalidOperation, ValueError, OverflowError):
+        return None
+
+
+def _writes_an_end_no_double_holds(cj_domain: dict) -> bool:
+    """Whether an interval end of the claim's domain is a number written
+    that no double holds (`domain.written_end`): its computation line
+    runs at the doubles the function receives, beside the mathematics."""
+    from .domain import Interval, written_end
+    for bound in (cj_domain or {}).values():
+        for piece in getattr(bound, "pieces", None) or (bound,):
+            if isinstance(piece, Interval) and len(piece) == 2 and (
+                    written_end(piece, 0) is not None
+                    or written_end(piece, 1) is not None):
+                return True
+    return False
+
+
+def _with_written_ends(cj_domain: dict) -> dict:
+    """Intent:
+        `cj_domain` with each interval end a double does not hold
+        (`domain.written_end`) as the rational written, for derive to
+        read exactly.
+    """
+    import dataclasses
+
+    import sympy
+
+    from .domain import Domain, Interval, written_end
+
+    def exact(piece):
+        if not (isinstance(piece, Interval) and len(piece) == 2):
+            return piece
+        written = (written_end(piece, 0), written_end(piece, 1))
+        if written == (None, None):
+            return piece
+        out = Interval(*(sympy.Rational(w.numerator, w.denominator)
+                         if w is not None else v
+                         for w, v in zip(written, piece)),
+                       closed_lo=piece.closed_lo, closed_hi=piece.closed_hi)
+        out.exact_lo, out.exact_hi = written
+        return out
+
+    out: dict = {}
+    for p, bound in (cj_domain or {}).items():
+        if isinstance(bound, Domain):
+            out[p] = dataclasses.replace(
+                bound, pieces=tuple(exact(q) for q in bound.pieces))
+        else:
+            out[p] = exact(bound)
+    return out
+
+
 def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                        extensive: bool) -> "Probe | None":
     """Intent:
@@ -11823,6 +15940,23 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     cj, statement, note = ctx.cj, ctx.statement, ctx.note
     exact_law = False
     cj_domain, family = ctx.cj_domain, ctx.family
+    # derive reads each domain end as the number written; an end with
+    # more digits than a double carries keeps derive from deciding the
+    # claim (below), and is read as before
+    written_domain = _with_written_ends(cj_domain)
+    from .symbolic._base import call_keywords
+    from .symbolic._prove import suspended_call_refusal
+    with call_keywords(cj.lhs if cj.relation == "raises" else None):
+        suspended = suspended_call_refusal(fn)
+    if suspended is not None:
+        through = _through_a_wrapper_that_only_catches(ctx, fn)  # :draft
+        if through is not None:
+            return through
+        ctx.derive_undecided = Probe(
+            cj.name, statement, "unknown", route="derive",
+            note=f"{note}; {suspended}".lstrip("; "),
+            meta={"mathema.derive_status": "unsupported"})
+        return None
     # A registered family's own "derive" route is tried before
     # the ordinary derive_ineligible check below; it doesn't
     # go through try_prove()'s lhs/rhs machinery at all (a
@@ -11837,6 +15971,10 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     # claim then gets adjudicated over a region its author excluded.
     assumption = (None if ctx.assumption is None else
                   [(a.lhs, a.relation, a.rhs) for a in ctx.assumption])
+    # a premise joined by `or` is read only point by point: the symbolic
+    # routes read each premise as one relation, so a finite domain is
+    # swept and any other is left to the probe
+    joined_by_or = any(a.relation == "or" for a in ctx.assumption or ())
     built = _receiver_premises(fn, facts)
     if built:
         # derive ranges over the instances the receiver's class builds
@@ -11865,7 +16003,66 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                   f"the body reads as a sequence").lstrip("; "),
             meta={"mathema.derive_status": "undecided"})
         return None
-    family_derive = family.routes().get("derive") if family is not None else None
+    as_f = _with_own_name_as_f(ctx, fn)
+    # a name the claim binds or the function takes is a variable, not
+    # the constant it may also spell
+    variables = _claim_variables(as_f.cj, facts)
+    non_real = sorted(set(_non_real_literal_args(as_f.cj.lhs, variables)
+                          + _non_real_literal_args(as_f.cj.rhs or "", variables)
+                          + [arg for a, _r, b in (as_f.cj.links or [])
+                             for arg in (_non_real_literal_args(a, variables)
+                                         + _non_real_literal_args(b or "",
+                                                                  variables))]))
+    as_f_premises = assumption
+    if as_f is not ctx:
+        as_f_premises = (None if as_f.assumption is None else
+                         [(a.lhs, a.relation, a.rhs) for a in as_f.assumption])
+        if built:
+            as_f_premises = (as_f_premises or []) + built
+    named = (_named_value_call(as_f, fn, facts, as_f_premises, statement, note)
+             if non_real else None)
+    if isinstance(named, Probe):
+        return named
+    exact = (_raise_read_at_named_values(as_f, fn, facts)
+             if non_real and named != "unread" else None)
+    if non_real and named != "unread" and (exact is None
+                                           or exact.status != "proven"):
+        # a call passing None is one concrete call that
+        # derive's real symbols do not model, so running it decides
+        unread = (f"; {exact.sketch}" if exact is not None and exact.sketch
+                  and exact.status in ("undecided", "unliftable") else "")
+        ctx.derive_undecided = Probe(
+            cj.name, statement, "unknown", route="derive",
+            note=(f"{note}; the claim calls f with {', '.join(non_real)}, "  # :draft
+                  f"which derive does not read as a real number, so the "
+                  f"call is run{unread}").lstrip("; "),
+            meta={"mathema.derive_status": "undecided"})
+        return None
+    listed_infinities = (_listed_infinite_members(as_f.cj)
+                         if cj.relation != "raises"
+                         and cj.relation not in routes.examine_predicates()
+                         else {})
+    if listed_infinities:
+        # derive reads each variable as a real number, so an infinity a
+        # set lists is a point it does not model: the point is run, and
+        # the rest of the claim is left to the probe
+        failed, ran = _listed_infinity_run(as_f, fn, facts, statement,
+                                           listed_infinities, as_f_premises)
+        if failed is not None:
+            return failed
+        shown = ", ".join(_fmt_point({p: v}, [p])
+                          for p, vs in listed_infinities.items() for v in vs)
+        held = (f"; the listed {'value' if len(ran) == 1 else 'values'} "  # :draft
+                f"{', '.join(ran)} held where run" if ran else "")
+        ctx.derive_undecided = Probe(
+            cj.name, statement, "unknown", route="derive",
+            note=(f"{note}; the claim's domain lists {shown}, which derive "  # :draft
+                  f"does not read as a real number, so it is run{held}"
+                  ).lstrip("; "),
+            meta={"mathema.derive_status": "undecided"})
+        return None
+    family_derive = (families._routes_of(family).get("derive")
+                     if family is not None and not joined_by_or else None)
     # literals a double does not read exactly reach only the ordinary
     # prover exactly (`exact_literal_text`); every other derive route
     # reads the parsed doubles, so it does not decide such a claim
@@ -11880,7 +16077,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             note=f"{note}; {overlong_reason}",
             meta={"mathema.derive_status": "undecided"})
         return None
-    reserved = getattr(family, "reserved", None)
+    reserved = families._attribute(family, "reserved")
     if reserved:
         # a family defined but not adjudicated in this release: the
         # derive half reports skipped with the reason, and the probe
@@ -11906,12 +16103,43 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             family_derive, fn, facts, cj, cj_domain, assumption)
     else:
         with _lengths_scope(cj, family, facts):
-            family_proof = (families.call_route(family_derive, fn, facts,
+            family_proof = (families._call_derive(family_derive, fn, facts,
                                                 cj.lhs, cj.rhs, cj.relation,
                                                 domain=cj_domain,
                                                 tolerance=cj.tolerance,
                                                 assumption=assumption)
                             if family_derive is not None else None)
+    if (family_proof is not None
+            and (family_proof.status == "proven"
+                 or family_proof.status == "undecided" and not assumption
+                 and _all_plain_scalars(facts, cj_domain))
+            and "is_defined" in (region_row_kind(cj.name), cj.relation)):
+        family_proof = _definedness_at_listed_missing(ctx, fn, facts,
+                                                      cj_domain, family_proof)
+        # a disproof this step made is mathema's own run at a listed
+        # missing value, whichever family answered before it
+        ran_listed = family_proof.status == "disproven"
+    else:
+        ran_listed = False
+    by_core = ran_listed or (family_derive is not None
+                             and families._is_core(family_derive))
+    if (family_proof is not None and family_proof.status == "disproven"
+            and (cj.negated or cj.relation not in _COMPARISON_RELATIONS)
+            and not (by_core and family_proof.meta.get("mathema.witness_certified"))
+            and not witness_was_run(family_proof.meta, by_core)):
+        # a disproof whose counterexample mathema did not execute decides
+        # neither the claim nor its negation: the claim's own verdict is
+        # unknown, and the probe stage decides
+        ctx.derive_undecided = Probe(
+            cj.name, statement, "unknown", route="derive",
+            sketch=family_proof.sketch,
+            note=(f"{note}; derive found a disproof but the family's "  # :draft
+                  f"counterexample ({family_proof.counterexample}) was not "
+                  f"run, and a falsification needs a run of the code that "
+                  f"shows it").lstrip("; "),
+            meta={"mathema.derive_status": "undecided",
+                  **unrun_witness_meta(_provenance_meta(family_proof))})
+        return None
     if family_proof is not None and cj.negated:
         # the not-form: a decided positive claim decides its negation
         # the other way (the falsifying witness IS the proof); an
@@ -11920,6 +16148,9 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             family_proof = replace_proof(family_proof, "disproven",
                                          "the positive claim is proven, so its "
                                          "negation is falsified: " + (family_proof.sketch or ""))
+        elif (family_proof.status == "disproven"
+              and not _executed_disproof(family_proof, by_core)):
+            family_proof = _unexecuted_negation(family_proof, cj)
         elif family_proof.status == "disproven":
             family_proof = replace_proof(family_proof, "proven",
                                          "the positive claim is falsified, and that "
@@ -11965,7 +16196,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                      meta=_provenance_meta(family_proof))
     if family_proof is not None and family_proof.status == "disproven" \
             and cj.relation in _COMPARISON_RELATIONS \
-            and not family_proof.meta.get("mathema.witness_executed"):
+            and not witness_was_run(family_proof.meta, by_core):
         # a value claim's disproof needs an executed witness whatever
         # the claim is named: it is decided as the same claim under any
         # other name is, by the ordinary derive route and its
@@ -12029,7 +16260,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     # that applies but does not decide leaves its reason as the derive
     # note should nothing below decide the claim either.
     definitions_hint = None
-    if not ctx.assume_defined and not overlong_all:
+    if not ctx.assume_defined and not overlong_all and not joined_by_or:
         from .definitions import prove_through_definitions
         dproof = prove_through_definitions(
             cj, fn, facts, cj_domain, assumption,
@@ -12049,10 +16280,9 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             listed = _listed_sentinels_fail(ctx, fn, facts, cj_domain,
                                             _bound_callables(cj), assumption or [],
                                             statement, note)
-            if listed is not None:
-                if listed.verdict == "falsified":
-                    return listed
-                proven.meta = {**(proven.meta or {}), **listed.meta}
+            proven = _with_listed_sentinels(proven, listed)
+            if proven.verdict == "falsified":
+                return proven
             _spawn_float_companion(ctx, proven, fn, facts,
                                    _bound_callables(cj), assumption or [])
             return proven
@@ -12092,6 +16322,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         mproof = None
         from .symbolic._matrix_lemmas import structure_properties
         if (not cj.negated and not cj.links and not overlong_all
+                and not joined_by_or
                 and (cj.relation in ("==", "~=", ">", ">=", "<", "<=", "!=")
                      or cj.relation in structure_properties())):
             _structs = dict(structures_from_signature(fn))
@@ -12177,7 +16408,14 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                              if getattr(b, "base_type", None) == "L")
     row_domain, row_reason = (_row_lift_domain(fn, facts, cj_domain)
                               if language_params else (None, ""))
-    if cj.relation in ("in", "not in"):
+    if joined_by_or:
+        from .symbolic._proof_support import ProofResult
+        proof = ProofResult(
+            "unliftable",
+            sketch="derive reads each premise as one relation, and "
+                   "this one joins relations with `or`, so it is decided "
+                   "point by point")
+    elif cj.relation in ("in", "not in"):
         # membership is decided by execution: the lift has no reading
         # of a value's membership in a language or a set
         from .symbolic._proof_support import ProofResult
@@ -12240,13 +16478,15 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         # unliftable from try_prove_raises itself, same as any
         # other undecidable derive claim.
         proof = try_prove_raises(fn, facts, cj.lhs, cj.rhs or None,
-                                 domain=cj_domain)
+                                 domain=cj_domain,
+                                 bound_names=frozenset(bound_funcs or ()),
+                                 missing=ctx.missing)
     else:
         exact_law = True
         with _lengths_scope(cj, family, facts):
             proof = try_prove(fn, facts, exact_literal_text(cj.lhs),
                               exact_literal_text(cj.rhs), cj.relation,
-                              domain=cj_domain, tolerance=cj.tolerance,
+                              domain=written_domain, tolerance=cj.tolerance,
                               extensive=extensive, funcs=bound_funcs or None,
                               assumption=assumption,
                               assume_defined=ctx.assume_defined,
@@ -12290,12 +16530,17 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             return witnessed
     elif proof.status in ("undecided", "unliftable"):
         swept = _brute_force_fallback()
+        beyond = _beyond_precision_row(cj, statement, note, swept)
+        if beyond is not None:
+            _computation_line(ctx, facts, swept.meta)
+            return beyond
         if swept is not None and swept.meta.get("mathema.sweep_holds") \
                 and swept.meta.get("mathema.sweep_inexact") \
                 and cj.route == "derive":
             # every point executed and agreed, but some only inexactly:
             # no proof, and on the derive route no holds either; the
             # probe's falsifier still runs
+            _computation_line(ctx, facts, swept.meta)
             ctx.derive_undecided = Probe(
                 cj.name, statement, "unknown", route="derive",
                 sketch=swept.sketch,
@@ -12307,6 +16552,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         if swept is not None and swept.meta.get("mathema.sweep_holds"):
             # every point executed and agreed, over a function the strict
             # examination could not show pure: holds, never proven
+            _computation_line(ctx, facts, swept.meta)
             return Probe(cj.name, statement, "holds", route="derive:brute_force",
                          sketch=swept.sketch,
                          note=f"{note + '; ' if note else ''}{swept.sketch}",
@@ -12316,9 +16562,17 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     from collections import Counter
     overlong = Counter(overlong_literals(cj.raw or ""))
     if exact_law:
-        # the law's own literals reached the proof exactly
+        # the law's own literals reached the proof exactly, and so did
+        # each domain end written as a rational
         overlong -= Counter(overlong_literals(cj.lhs or "")
                             + overlong_literals(cj.rhs or ""))
+        carried = {abs(e) for bound in cj_domain.values()
+                   for piece in getattr(bound, "pieces", (bound,))
+                   for e in (getattr(piece, "exact_lo", None),
+                             getattr(piece, "exact_hi", None))
+                   if e is not None}
+        overlong -= Counter(lit for lit in list(overlong.elements())
+                            if _literal_fraction(lit) in carried)
     overlong = list(overlong)
     if overlong and proof.status in ("proven", "disproven"):
         # the parse read these literals as the nearest double, a
@@ -12378,19 +16632,22 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                        sketch=proof.sketch, note=note,
                        condition=proof.quantifier, route=route,
                        meta=meta)
-        if not route.startswith("derive:brute_force"):
-            listed = _listed_sentinels_fail(ctx, fn, facts, cj_domain, bound_funcs,
-                                            assumption or [], statement, note)
-            if listed is not None:
-                if listed.verdict == "falsified":
-                    return listed
-                proven.meta = {**(proven.meta or {}), **listed.meta}
+        # a sweep of a finite set ran each named missing value too; what
+        # the function gave back there is judged as on every route
+        listed = _listed_sentinels_fail(ctx, fn, facts, cj_domain, bound_funcs,
+                                        assumption or [], statement, note)
+        proven = _with_listed_sentinels(proven, listed)
+        if proven.verdict == "falsified":
+            return proven
         # a derive proof is exact arithmetic; the computation is the
         # float companion's claim. A proof by executing every point of a
-        # finite set already is the computation, and spawns none
+        # finite set already is the computation, and spawns none, unless
+        # a point read exactly holds where its computation fails
         if not route.startswith("derive:brute_force"):
             _spawn_float_companion(ctx, proven, fn, facts, bound_funcs,
                                    assumption or [])
+        else:
+            _computation_line(ctx, facts, proof.meta)
         return proven
     if proof.status == "disproven":
         # a brute-force disproof names its own mechanism for the same
@@ -12400,9 +16657,12 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         dis_route = ("derive:brute_force"
                      if proof.meta.get("mathema.derive_route") == "brute_force"
                      else "derive")
+        unrun = proof.meta.get("mathema.not_reproduced")
         falsified = Probe(cj.name, statement, "falsified", route=dis_route,
                           sketch=proof.sketch,
-                          counterexample=proof.counterexample, note=note,
+                          counterexample=proof.counterexample,
+                          note=(f"{note}; uncorroborated: {unrun}".lstrip("; ")  # :draft
+                                if unrun else note),
                           meta=_provenance_meta(proof))
         # a symbolic decider can be wrong, only trust the disproof
         # once it reproduces against the REAL function
@@ -12433,11 +16693,16 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         # it confirms the symbolic disproof was the engine bug the gate
         # suspected.
         swept = _brute_force_fallback()
+        beyond = _beyond_precision_row(cj, statement, note, swept)
+        if beyond is not None:
+            _computation_line(ctx, facts, swept.meta)
+            return beyond
         if swept is not None:
             if swept.status == "proven":
                 mechanism = swept.meta.get("mathema.derive_route",
                                            "brute_force")
                 capped = mechanism.endswith(":within_float64")
+                _computation_line(ctx, facts, swept.meta)
                 proven = Probe(cj.name, statement, "proven",
                                sketch=swept.sketch,
                                note=(f"{note}; {swept.sketch}".lstrip("; ")
@@ -12649,12 +16914,16 @@ def _derive_alone(ctx: "_ClaimContext", probed: "Probe",
     return fallen
 
 
-def _unresolved_bound_names(cj) -> list:
+def _unresolved_bound_names(cj, family=None) -> list:
     """Intent:
         The names a claim binds (by `funcs=` or by a call it makes) that
-        resolve to no function, sorted.
+        resolve to no function, sorted, leaving out the names `family`,
+        the family that takes the claim, supplies
+        (`families.supplied_names`).
     """
-    return sorted(n for n, v in _bound_callables(cj).items() if v is None)
+    supplied = families.supplied_names(family)
+    return sorted(n for n, v in _bound_callables(cj).items()
+                  if v is None and n not in supplied)
 
 
 def _called_names(cj) -> set:
@@ -12705,12 +16974,74 @@ def _names_in_words(names: list) -> str:
     return ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def _binding_failure(name: str, ref: str, called: bool) -> str:
+#: what `_bound_value` gives for a path that names nothing, a function
+#: or a module
+_NO_VALUE = object()
+
+
+def _bound_value(ref: str):
+    """Intent:
+        The module value a dotted `ref` names when it names one that is
+        not a function (`pkg.mod.RULES`, a tuple; None itself; a class
+        method as the class holds it), else `_NO_VALUE`.
+    """
+    from .targets import _import_module
+    parts = ref.split(".")
+    for cut in range(len(parts) - 1, 0, -1):
+        try:
+            obj: object = _import_module(".".join(parts[:cut]), ".")
+        except Exception:
+            continue
+        for attr in parts[cut:]:
+            obj = inspect.getattr_static(obj, attr, _NO_VALUE)
+            if obj is _NO_VALUE:
+                return _NO_VALUE
+        if callable(obj) or inspect.ismodule(obj):
+            return _NO_VALUE
+        return obj
+    return _NO_VALUE
+
+
+def _bound_value_words(ref: str) -> "str | None":
+    """Intent:
+        What a binding's `ref` names when it is a module value and not a
+        function (`pkg.mod.RULES, a tuple value, not a function`;
+        `pkg.mod.NONE, which is None, not a function`;
+        `pkg.mod.Cls.make, a class method, not a plain function`), else
+        None.
+    """
+    value = _bound_value(ref)
+    if value is _NO_VALUE:
+        return None
+    if value is None:
+        return f"{ref}, which is None, not a function"  # :draft
+    if isinstance(value, classmethod):
+        return f"{ref}, a class method, not a plain function"  # :draft
+    if isinstance(value, property):
+        return f"{ref}, a property, not a function"  # :draft
+    return f"{ref}, a {type(value).__name__} value, not a function"  # :draft
+
+
+def _binding_failure(name: str, ref: str, called: bool,
+                     used: bool = False) -> str:
     """Intent:
         The sentence saying why the explicit binding `name = ref` named
-        no function, with its fix.
+        no function, with its fix. `called` is whether the statement
+        calls `name`, `used` whether it names it at all.
     """
     import importlib
+    value = _bound_value_words(ref)
+    if value is not None:
+        if not (called or used):
+            fix = (f"Fix the path, or remove the binding (the statement "
+                   f"does not use {name}).")
+        elif isinstance(_bound_value(ref), classmethod):
+            fix = ("A binding names a plain function or a static method: "
+                   "bind one that calls the class method.")  # :draft
+        else:
+            fix = ("A binding names a function: write the value into the "
+                   "claim, or bind a function that gives it.")  # :draft
+        return f"{name} is bound to {value}. {fix}"
     module, _, attr = ref.rpartition(".")
     try:
         importlib.import_module(module or ref)
@@ -12752,9 +17083,12 @@ def _unresolved_bound_message(cj, fn, unresolved: list) -> str:
             f"{'them' if many else 'it'}:" + (" " if many else "\n")
             + f"funcs={{{binds}}}")
         short.append(f"{names} {'are' if many else 'is'} not defined")
+    used = _names_in_claim(cj)
     for n, ref in explicit.items():
-        sentences.append(_binding_failure(n, ref, n in called))
-        short.append(f"{n} is bound to {ref}, which does not resolve")
+        sentences.append(_binding_failure(n, ref, n in called, n in used))
+        value = _bound_value_words(ref)
+        short.append(f"{n} is bound to {value}" if value is not None
+                     else f"{n} is bound to {ref}, which does not resolve")
     if explicit:
         title = "claim has a binding that does not resolve"
     else:
@@ -12803,30 +17137,56 @@ def _ground_proof_of(ctx: "_ClaimContext", fn, facts):
         return None
 
 
-def _ground_probe(ctx: "_ClaimContext", proof, route: str) -> "Probe":
+def _ground_probe(ctx: "_ClaimContext", proof, route: str,
+                  facts=None) -> "Probe":
     """Intent:
         The record of a ground claim decided at its own call. On the
         probe route: `falsified` with the call as the witness, else
         `holds`. On a derive route the mechanism is the one-point sweep,
         `derive:brute_force`: `falsified` with the call as an executed
-        witness, `proven` when the function is shown pure, else `holds`.
+        witness, `proven` when the function is shown pure and the call
+        has an exact value or meets the relation within its tolerance
+        in float64 (the latter on `derive:brute_force:within_float64`),
+        `unknown` when the call has no exact value and misses the
+        relation beyond float64's precision there, else `holds`.
     """
+    from ._brute_force import BEYOND_PRECISION
     cj, note = ctx.cj, ctx.note
     said = "evaluated once, at the claim's own call"
     note = f"{note}; {said}".lstrip("; ")
     meta = {k: v for k, v in _provenance_meta(proof).items()
             if route != "probe" or k != "mathema.derive_route"}
+    from ._brute_force import FLOAT_FAILURE
+    failed = (proof.meta or {}).get(FLOAT_FAILURE)
+    if route == "probe" and failed:
+        # on the probe route the float run is the result: the call
+        # failed its relation in float64
+        return Probe(cj.name, ctx.statement, "falsified", route="probe",
+                     counterexample=failed, note=note, meta=meta)
     if proof.status == "disproven":
-        if route != "probe":
+        unrun = (proof.meta or {}).get("mathema.not_reproduced")
+        if route != "probe" and not unrun:
             meta["mathema.corroboration"] = "reproduced"
+        if unrun:
+            note = f"{note}; uncorroborated: {unrun}"  # :draft
         return Probe(cj.name, ctx.statement, "falsified",
                      route="probe" if route == "probe" else "derive:brute_force",
                      sketch=None if route == "probe" else proof.sketch,
                      counterexample=proof.counterexample, note=note,
                      meta=meta)
+    mechanism = proof.meta.get("mathema.derive_route", "brute_force")
+    if proof.meta.get(BEYOND_PRECISION) is not None:
+        # the call has no exact value and its float64 computation misses
+        # the relation beyond float64's precision: no evidence either way
+        return Probe(cj.name, ctx.statement, "unknown",
+                     route="probe" if route == "probe" else "derive:brute_force",
+                     sketch=None if route == "probe" else proof.sketch,
+                     note=f"{note}; {proof.sketch}", meta=meta)
     verdict = ("proven" if proof.status == "proven" and route != "probe"
                else "holds")
     note = f"{note}; {proof.sketch}"
+    if route != "probe" and facts is not None:
+        _computation_line(ctx, facts, proof.meta)
     passed = proof.meta.get("mathema.ground_pass_gap")
     if route == "probe" and passed is not None:
         # the call is the computation line: the gap its pass fell within
@@ -12843,7 +17203,6 @@ def _ground_probe(ctx: "_ClaimContext", proof, route: str) -> "Probe":
                      if k.startswith("mathema.derive_") or k == "mathema.timeout"})
         meta["mathema.derive_route"] = proof.meta.get("mathema.derive_route",
                                                       "brute_force")
-    mechanism = proof.meta.get("mathema.derive_route", "brute_force")
     return Probe(cj.name, ctx.statement, verdict,
                  route="probe" if route == "probe" else f"derive:{mechanism}",
                  sketch=None if route == "probe" else proof.sketch,
@@ -13603,14 +17962,15 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         if by_statement is not None:
             algo_family = by_statement[0]
             family_cj = _dc_replace(cj, name=by_statement[1])
-    algo_route = (algo_family.routes().get("probe:algorithmic")
+    algo_route = (families._routes_of(algo_family).get("probe:algorithmic")
                   if algo_family is not None else None)
     if algo_route is not None:
         # the probe is registered under "probe:algorithmic", but a member
         # may name a more specific mechanism to stamp (fuzz + shrink ->
         # "probe:minimal_example"); the stamped subroute has its own rung
         # on EVIDENCE_LADDER.
-        probe_route = getattr(algo_family, "probe_route", "probe:algorithmic")
+        probe_route = families._attribute(algo_family, "probe_route",
+                                          "probe:algorithmic")
         setup = sampling()
         from . import _premises
         from .runtime_types import calling
@@ -13622,7 +17982,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                               f"on the probe route: {e}")
         family_fn = calling(fn, facts, _declared_elements(cj_domain))
         with _premises.active(guard):
-            algo_result = algo_route(
+            algo_result = families._guarded(
+                algo_route, "route", algo_route,
                 guard.wrap(family_fn) if guard is not None else family_fn,
                 facts, family_cj, {**cj_domain, **ctx.receiver}, setup.rng,
                 setup.budget)
@@ -13633,12 +17994,14 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
             # sketch, and then the family's own record meta, copied onto
             # the record, whose `mathema.sampled` text (what was sampled)
             # joins the note
-            import copy
-
-            from .claim_families import split_probe_result
-            verdict, checked, cx, established, algo_meta = \
-                split_probe_result(algo_result)
-            algo_meta = copy.deepcopy(algo_meta) if algo_meta else {}
+            verdict, checked, cx, established, algo_meta = families._contract(
+                algo_route, functools.partial(
+                    _family_probe_result,
+                    closed=not families._is_core(algo_route),
+                    by_core=families._is_core(algo_route),
+                    rerun=lambda text: _ran_family_text_witness(
+                        family_fn, facts, str(family_cj.lhs or "").strip(),
+                        text, cj_domain)), algo_result)
             if by_statement is not None:
                 note = f"{note}; {_how_the_family_checks(by_statement[1])}".lstrip("; ")
             if algo_meta.get("mathema.sampled"):
@@ -13827,7 +18190,11 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # a parameter's structure comes from its signature marker and from
     # an `assuming A is symmetric` premise; both narrow synthesis the
     # same way, the premise's set unioned onto the marker's
-    param_structures = dict(structures_from_signature(fn))
+    # a parameter the claim binds to numbers is drawn as a number: its
+    # marker then says something of that number, and names no matrix
+    param_structures = {p: props
+                        for p, props in structures_from_signature(fn).items()
+                        if not _binds_numbers((cj.domain or {}).get(p))}
     for _pp, _props in (ctx.premise_structures or {}).items():
         param_structures[_pp] = tuple(sorted(
             set(param_structures.get(_pp, ())) | set(_props)))
@@ -13860,6 +18227,15 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         budget = cj.trials
     critical_hints, truncated_hints = setup.critical_hints, setup.truncated_hints
     extra_cycles, probe_route = setup.extra_cycles, setup.route
+    if ctx.wrapped_witness:  # :draft
+        # the point derive names on the function a catching wrapper
+        # wraps is among the first draws of its parameter
+        from .probing import _SpecialCycle as _Cycle
+        critical_hints, extra_cycles = dict(critical_hints), dict(extra_cycles)
+        for _p, _v in ctx.wrapped_witness.items():
+            if _p in facts.params:
+                critical_hints[_p] = [_v, *critical_hints.get(_p, [])]
+                extra_cycles[_p] = _Cycle(rng, values=critical_hints[_p])
     # whether a draw evaluated this pass sat on an analytically
     # discovered critical point (`SamplingSetup.earned_route`)
     drew_critical = False
@@ -13894,8 +18270,11 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     f_call = LastCall()
     from .probing import parameter_defaults
     f_call.defaults = parameter_defaults(fn)
-    from ._missing_words import declared_optional_return
+    from ._missing_words import claim_states_none, declared_optional_return
     declared_return = declared_optional_return(fn)
+    # a claim stating None as a side declares the absence, as the return
+    # type would
+    states_none = claim_states_none(cj)
     # a membership whose right-hand side names a missing value asks
     # about the missing output itself, and is judged at every point
     asks_missing = _asks_missing(cj)
@@ -13949,9 +18328,13 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
 
     def completed_at(point_args) -> bool:
         # a missing input the claim's own binding does not list: the
-        # parameter's binding, or the binding of the path that reached it
+        # parameter's binding, or the binding of the path that reached it.
+        # A value the claim's call writes (`f(nan)`) is a point the claim
+        # names, judged by it  :draft
         from ._missing_policy import keys_of
         for p, v in zip(kinds, point_args):
+            if p in written_by_the_call:
+                continue
             for q, _k, _m in keys_of({p: v}, executed_record.paths):
                 if not _lists_sentinel(cj_domain.get(q if q in cj_domain else p)):
                     return True
@@ -14037,11 +18420,23 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # 0.35)`) fixes that parameter to the literal; the call passes it
     # verbatim, so sampling must not overwrite it with a synthesized
     # value (which would misreport the witness, e.g. `"nope"` as 0).
+    # a call by the function's own name is the same call as `f(...)`
+    own = _own_names(cj, fn) & frozenset(ctx.extra or ())
     varied: set = set()
-    literal_args = _literal_call_args(cj.lhs, facts.params, varied)
+    variables = _claim_variables(cj, facts)
+    literal_args = _literal_call_args(_spelled_as_f(cj.lhs, own),
+                                      facts.params, varied, variables)
     if cj.rhs:
-        literal_args.update(_literal_call_args(cj.rhs, facts.params, varied))
+        literal_args.update(_literal_call_args(_spelled_as_f(cj.rhs, own),
+                                               facts.params, varied, variables))
     literal_args = {p: v for p, v in literal_args.items() if p not in varied}
+    written_by_the_call = frozenset(literal_args)
+    # an argument the call passes, as written, that is None or an
+    # infinity or nan: the run at it is the claim's call, never a
+    # computation finding
+    written_non_finite = (
+        _passes_a_non_finite(_spelled_as_f(cj.lhs, own), variables)
+        or _passes_a_non_finite(_spelled_as_f(cj.rhs or "", own), variables))
     # a library call's defaulted parameters the claim leaves alone stay
     # at their defaults, and a pinned one at its pin: fixed values, not
     # samples, and a pin is passed on every call of f
@@ -14061,6 +18456,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     pinned += [c for c in _guard_points(fn, facts, kinds, cj_domain,
                                         literal_args)
                if c not in pinned]
+    #: the points where both sides had no value at an infinity
+    undefined_points: list = []
     call_raised = [None]   # the LABEL of the callee that raised, or None
     # the callee that last raised, with the arguments it was called with
     call_raised_at: list = [None]
@@ -14167,7 +18564,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # a witness names each argument the claim reads or passes, by name,
     # and each parameter held at its default or pin, the value it ran at
     arg_names, shown_names = _witness_labels(cj, kinds, cj_domain)
-    shown_names = (shown_names | {p for p in {**kept_defaults, **call_pins}
+    shown_names = (shown_names | {p for p in {**kept_defaults, **call_pins,
+                                              **literal_args}
                                   if p in kinds}
                    if shown_names is not None else None)
     table_columns = {p: _table_columns(p, cj, facts)
@@ -14340,6 +18738,10 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     bound_tagged = {name: (f_call.wrap(_tagged(v, name)) if _is_under_test(v, fn)
                            else _tagged(v, name))
                     for name, v in bound_funcs.items()}
+    # a bound function the claim only passes as an argument is passed
+    # as the object the reference names
+    for name in passed_not_called(cj.lhs, cj.rhs, original_bound):
+        bound_tagged[name] = original_bound[name]
     # the lengths the samples inside the premise region actually had,
     # per sequence parameter, for the sampling note
     sequence_params = [p for p, k in kinds.items()
@@ -14669,6 +19071,28 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                     cx = (f"{_point_text(args)}: the claim is false here, "
                           f"its own side read exactly as written")
                     break
+            if not call_raised[0] and claim_side_has_no_value(e) \
+                    and _claim_side_valued_exactly(
+                        code_l, code_r, env, {"f": fn_call, **bound_funcs}):
+                # the division by zero, or the argument outside a
+                # function's real domain, is the float evaluation's
+                # alone (an underflow to 0.0): read exactly, the claim's
+                # side has a value here, so the point is no
+                # counterexample and is left undecided
+                call_raised[0] = call_nan[0] = call_inf[0] = None
+                call_hole[0] = None
+                if undecided_at is None:
+                    undecided_at = (
+                        f"{_point_text(args)}: the claim's own "  # :draft
+                        f"side divided by a float that rounded "
+                        f"to zero, while read exactly it has a "
+                        f"value" if isinstance(e, ZeroDivisionError) else
+                        f"{_point_text(args)}: the claim's own "  # :draft
+                        f"side has no float value ({e}) because a float "
+                        f"before it rounded, while read exactly it has a "
+                        f"value")
+                undecided += 1
+                continue
             if not call_raised[0]:
                 if isinstance(e, (IndexError, ZeroDivisionError)):
                     # the claim's own expression has no value at this
@@ -14962,6 +19386,15 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 break
             continue
         missing_in = at_missing(args)
+        from .gates import _both_undefined, _infinite_arguments
+        if not missing_in and _both_undefined(lv, rv) \
+                and _infinite_arguments(tuple(args), {}):
+            # both sides have no value at an infinity the claim names:
+            # the point is undecided, never a counterexample
+            if _point_text(args) not in undefined_points:
+                undefined_points.append(_point_text(args))
+            call_raised[0] = call_nan[0] = call_inf[0] = call_hole[0] = None
+            continue
         if missing_in and (admitted_hole(args)
                            or classified(args, f_call.outputs() or [lv, rv])):
             # an admitted hole, or a missing output at a listed one:
@@ -15008,7 +19441,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                                          None, inf_args, inf_kwargs)
         derive_overflow = inf_cause != "no value"
         if float_gave_out and (ctx.companion_mode == "spawn" or stands_in) \
-                and (exact_at is True or derive_overflow):
+                and (exact_at is True or derive_overflow) \
+                and not written_non_finite:
             # the float computation gave no value (an overflow to inf or
             # nan) where the claim holds in exact arithmetic: a failure
             # of the computation, carried by the `[float]` line; where the
@@ -15105,9 +19539,10 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 else:
                     from .policy import record_introduced
                     record_introduced(dict(zip(kinds, args)))
-                    if absence_agrees(lv, rv, cj.relation):
-                        # a None the return type does not declare is no
-                        # value, though both sides are that None
+                    if absence_agrees(lv, rv, cj.relation) and not states_none:
+                        # a None neither the return type nor the claim
+                        # declares is no value, though both sides are that
+                        # None
                         checked += 1
                         cx = (f"{_point_text(args)}: "
                               f"{undeclared_none_words(fn)}")
@@ -15558,6 +19993,21 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         return Probe(cj.name, statement, "unknown", route="probe",
                      note=f"{note}; {inconclusive_words}".lstrip("; "),
                      meta=dict(missing_meta))
+    if checked == 0 and executed_record.classified and executed_record.first \
+            and cj.relation == "raises":
+        from ._missing_words import value_shown
+        answered = [((p2, member), (value, output))
+                    for (p2, member), (value, output, raised, _b)
+                    in executed_record.first.items() if not raised]
+        if answered:
+            (p2, _member), (value, output) = answered[0]
+            return Probe(cj.name, statement, "falsified", route="probe",
+                         counterexample=f"{p2} = {value_shown(value)}",
+                         # :draft
+                         note=(f"{note}; at {p2} = {value_shown(value)} f returned "
+                               f"{value_shown(output)} instead of raising "
+                               f"{cj.rhs}").lstrip("; "),
+                         meta={**missing_meta, "mathema.witness_executed": True})
     if checked == 0 and executed_record.classified and executed_record.first:
         # every point executed was a missing input the code raised at or
         # answered with a missing value: nothing left to compare
@@ -15567,6 +20017,13 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         return Probe(cj.name, statement, "unknown", route="probe",
                      note=f"{note}; {said}".lstrip("; "),
                      meta={**missing_meta, "mathema.missing_unknown": True})
+    if undefined_points:
+        # a point where both sides have no value decides nothing, and the
+        # claim is not shown to hold there
+        return Probe(cj.name, statement, "unknown", n=checked, route="probe",
+                     note=(f"{note}; at {'; '.join(undefined_points[:3])} "  # :draft
+                           f"both sides have no value, so the claim is "
+                           f"undecided there").lstrip("; "))
     if checked == 0:
         why = ("; no sampled point satisfied the assuming clause"
                if assum_eval is not None else "; no evaluable inputs")
@@ -15626,8 +20083,10 @@ EVIDENCE_LADDER = (
     ("probe:semi_analytical", "probe:algorithmic", "probe:minimal_example",
      "probe:counterfactual"),
     # a compendium definition row (`axiom`) is trusted testimony, as
-    # strong as a plain holds and never stronger
-    ("probe", "probe:lifted_numeric", "axiom"),
+    # strong as a plain holds and never stronger; a proof over the real
+    # points whose listed missing value was run at sampled points of the
+    # other parameters is a sampled holds  # :draft
+    ("probe", "probe:lifted_numeric", "axiom", "derive:listed_value_sampled"),
     ("documented",),
     ("declared",),
 )

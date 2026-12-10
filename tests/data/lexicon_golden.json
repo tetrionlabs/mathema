@@ -1399,6 +1399,31 @@
   "unicode": "∀ order.side ∈ {\"buy\", \"sell\", absent} \\ {null}, len(f(order)) ≥ 1",
   "ascii": "for order.side in {\"buy\", \"sell\", absent} \\ {null}, len(f(order)) >= 1"
  },
+ "union_missing_judged": {
+  "input": "for rate in [0, 1] | {missing} : float|missing, f(rate) >= 0",
+  "unicode": "∀ rate ∈ [0.0, 1.0] ∪ {∅} ⊂ ℝ ∪ {∅}, f(rate) ≥ 0",
+  "ascii": "for rate in [0.0, 1.0] | {missing} : float|missing, f(rate) >= 0"
+ },
+ "clause_missing_policy_row": {
+  "input": "for rate in [0, 1] : float|missing, f(rate) >= 0",
+  "unicode": "∀ rate ∈ [0.0, 1.0] ⊂ ℝ ∪ {∅}, f(rate) ≥ 0",
+  "ascii": "for rate in [0.0, 1.0] : float|missing, f(rate) >= 0"
+ },
+ "union_nan_judged": {
+  "input": "for rate in [0, 1] | {nan} : float|nan, f(rate) >= 0",
+  "unicode": "∀ rate ∈ [0.0, 1.0] ∪ {nan} ⊂ ℝ ∪ {nan}, f(rate) ≥ 0",
+  "ascii": "for rate in [0.0, 1.0] | {nan} : float|nan, f(rate) >= 0"
+ },
+ "union_absent_judged": {
+  "input": "for spread in [0, 1] | {None} : float|absent, f(spread) >= 0",
+  "unicode": "∀ spread ∈ [0.0, 1.0] ∪ {absent} ⊂ ℝ ∪ {absent}, f(spread) ≥ 0",
+  "ascii": "for spread in [0.0, 1.0] | {absent} : float|absent, f(spread) >= 0"
+ },
+ "clause_absent_policy_row": {
+  "input": "for spread in [0, 1] : float|absent, f(spread) >= 0",
+  "unicode": "∀ spread ∈ [0.0, 1.0] ⊂ ℝ ∪ {absent}, f(spread) ≥ 0",
+  "ascii": "for spread in [0.0, 1.0] : float|absent, f(spread) >= 0"
+ },
  "let_scale_seq_sharpe_premise": {
   "input": "for returns in [-0.1, 0.1]^n, let s = mathema.f.scale_seq, let c be [0.1, 10], assuming std(returns, ddof=1) > 0, f(s(returns, c)) ~= f(returns)",
   "unicode": "assuming std(returns, ddof=1) > 0, let s = mathema.f.scale_seq, let c be [0.1, 10.0], ∀ returns ∈ ([-0.1, 0.1] ∪ {∅})ⁿ ⊂ ℝ, f(s(returns, c)) ≈ f(returns)",

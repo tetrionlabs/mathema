@@ -47,6 +47,8 @@ UNIT_ROUNDOFF = 2.0 ** -53
 #: the values it is read against: what a correctly rounded chain of a
 #: handful of operations may lose
 PRECISION_FACTOR = 8
+#: the smallest positive float64, 2^-1074: no rounding is finer
+SMALLEST_FLOAT64 = 2.0 ** -1074
 #: the growth a backward-stable computation may show over its condition
 #: number times the unit roundoff before the loss is the code's
 STABILITY_FACTOR = 2 ** 10
@@ -260,10 +262,13 @@ def _scalar(u, v, relation: str, declared, input_scaled, side,
         return u <= v + tol
     if relation == ">=":
         return u >= v - tol
+    # a tolerance the claim declares on a strict ordering is read as ε
+    # on the computation line, as for the closed ones
+    strict_slack = tol if declared is not None and tol > 0 else None
     if relation == "<":
-        return u < v
+        return u < v or (strict_slack is not None and u - v <= strict_slack)
     if relation == ">":
-        return u > v
+        return u > v or (strict_slack is not None and v - u <= strict_slack)
     return None
 
 
@@ -458,7 +463,14 @@ def float_miss(lv, rv, relation: str, declared=None,
             u = Fraction(u)
         if isinstance(v, decimal.Decimal):
             v = Fraction(v)
-        if relation in ("<", ">", "!="):
+        if relation in ("<", ">") and declared is not None \
+                and float(declared) > 0:
+            # how far a strict ordering is passed, against the tolerance
+            # the claim declares on it
+            diff = Fraction(u) - Fraction(v)
+            gap = max(Fraction(0), diff if relation == "<" else -diff)
+            tol = allowance(None, declared, input_scaled)
+        elif relation in ("<", ">", "!="):
             gap, tol = Fraction(0), Fraction(0)
         else:
             reference = _reference_of(u, v, side) if scale is None else scale
@@ -503,7 +515,8 @@ def precision_miss(lv, rv, relation: str, declared=None,
         passes ε, the bare `declared` tolerance else `DEFAULT_TOLERANCE`,
         and 0 for a relation they satisfy outright); float64's own
         precision at the point, `PRECISION_FACTOR` unit roundoffs of
-        `magnitude + kappa * returned`; and `magnitude`, that of the
+        `magnitude + kappa * returned`, and never less than one ulp of
+        `magnitude` or `SMALLEST_FLOAT64`; and `magnitude`, that of the
         value compared against (the reference side's, `side`, else the
         larger side's; the largest entry over arrays). `kappa` is the
         computation's relative condition number at the point and
@@ -535,8 +548,13 @@ def precision_miss(lv, rv, relation: str, declared=None,
     except OverflowError:
         magnitude = float("inf")
     spread = kappa * float(returned) if kappa is not None else 0.0
-    return (miss, PRECISION_FACTOR * UNIT_ROUNDOFF * (magnitude + spread),
-            magnitude)
+    bound = PRECISION_FACTOR * UNIT_ROUNDOFF * (magnitude + spread)
+    # never below one unit in the last place of the value compared
+    # against, nor below the smallest positive float64, 2^-1074: at a
+    # subnormal or zero value rounding is absolute, not relative
+    import math
+    floor = math.ulp(magnitude) if math.isfinite(magnitude) else 0.0
+    return (miss, max(bound, floor, SMALLEST_FLOAT64), magnitude)
 
 
 def _exactly_equal(lv, rv) -> bool:

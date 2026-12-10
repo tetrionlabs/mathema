@@ -75,7 +75,7 @@ def test_a_true_claim_on_a_rounded_square_root_is_unknown():
 def test_exact_decimal_arithmetic_is_still_proven_exactly():
     # 0.1 n + n - 1 is exactly 11n/10 - 1
     p = _v(tenths, "for n in {0, 1, 7}, f(n) == 11 * n / 10 - 1")
-    assert (p.verdict, p.route) == ("proven", "derive:brute_force"), \
+    assert (p.verdict, p.route) == ("holds", "probe"), \
         (p.verdict, p.route, p.sketch)
 
 

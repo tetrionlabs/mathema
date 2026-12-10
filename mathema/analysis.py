@@ -16,6 +16,7 @@ import inspect
 import re
 import textwrap
 from dataclasses import dataclass, field
+from . import _effect_table
 from . import identity
 from . import types as _types
 from .intent import parse_doc
@@ -24,16 +25,33 @@ from ._signatures import callable_signature
 if TYPE_CHECKING:
     from .koine.document import Document
 
-_IO_FUNCS = {"print", "input", "open", "exec", "eval", "__import__"}
-_IO_MODULES = {"os", "sys", "subprocess", "socket", "requests", "urllib",
-               "shutil", "http", "sqlite3", "pickle", "json"}
-_CLOCK_MODULES = {"time", "datetime"}
-_RANDOM_MODULES = {"random", "secrets"}
+_IO_FUNCS = set(_effect_table.names(reader="analysis.io"))
+_IO_MODULES = set(_effect_table.names(space="module", reader="analysis.io"))
+_CLOCK_MODULES = set(_effect_table.names(space="module",
+                                         reader="analysis.clock"))
+_RANDOM_MODULES = set(_effect_table.names(space="module",
+                                          reader="analysis.random"))
 _MATH_MODULES = {"math", "cmath", "statistics", "np", "numpy"}
-_MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "update",
-             "add", "discard", "sort", "reverse", "setdefault", "write",
-             "writelines", "popitem"}
+_MUTATORS = set(_effect_table.names(space="method",
+                                    reader="analysis.mutator"))
 _SEQ_HINTS = ("list", "sequence", "iterable", "tuple", "ndarray", "array", "set")
+#: container type names beyond the plain hints: the compound spellings of
+#: `typing`, `collections.abc` and `numpy.typing`
+_SEQ_NAMES = frozenset({"frozenset", "abstractset", "mutableset",
+                        "mutablesequence", "arraylike"})
+
+
+def _names_a_container(text: str) -> bool:
+    """Intent:
+        Whether a lowercased annotation text names a container type:
+        an identifier in it is a sequence hint (`list`, `set`,
+        `sequence`, ...), a compound container name (`frozenset`,
+        `mutablesequence`, `arraylike`), or ends with `array`
+        (`ndarray`, a `floatarray` alias). A name that only contains a
+        hint (`settings`, `playlist`, `offset`) names none.
+    """
+    return any(t in _SEQ_HINTS or t in _SEQ_NAMES or t.endswith("array")
+               for t in re.findall(r"[a-z_][a-z0-9_]*", text))
 # a bare parameter turned into an array by one of these calls, or read
 # through one of these array attributes, is sequence-like even without an
 # annotation (`np.asarray(x).shape[0]`, `len(np.asarray(x))`): the array
@@ -403,6 +421,92 @@ def _top_level_split(text: str, sep: str) -> list[str]:
     return parts
 
 
+def _annotation_as_reference(body, param: str):
+    """Intent:
+        `body`'s annotation of `param` with the names that do not resolve
+        left as references (`annotationlib.Format.FORWARDREF`, Python
+        3.14 on), or None when it cannot be read or does not resolve.
+    """
+    try:
+        import annotationlib
+        found = annotationlib.get_annotations(
+            body, format=annotationlib.Format.FORWARDREF).get(param)
+    except Exception:
+        return None
+    return None if isinstance(found, annotationlib.ForwardRef) else found
+
+
+def _resolved_hint(fn, param: str):
+    """Intent:
+        The type `fn`'s annotation of `param` names at run time, resolved
+        against `fn`'s module as `typing.get_type_hints` resolves it, or
+        None when it has none or it cannot be resolved.
+    """
+    import typing
+    try:
+        body = inspect.unwrap(getattr(fn, "__func__", fn))
+    except Exception:
+        return None
+    try:
+        raw = (getattr(body, "__annotations__", None) or {}).get(param)
+    except Exception:
+        # on Python 3.14 reading the annotations evaluates them, and one
+        # name that does not resolve raises for all of them: each is read
+        # on its own, a name that does not resolve as a reference
+        raw = _annotation_as_reference(body, param)
+    if raw is None:
+        return None
+
+    def holder():
+        pass
+    holder.__annotations__ = {param: raw}
+    try:
+        return typing.get_type_hints(
+            holder, globalns=getattr(body, "__globals__", None)).get(param)
+    except Exception:
+        return None
+
+
+def _resolved_annotations(fn, params: list[str]) -> dict[str, str]:
+    """Intent:
+        `{param: text}` for each parameter whose annotation resolves at
+        run time (`typing.get_type_hints`), as the lowercased text of
+        the type it names: an alias `IntList = list[int]` as
+        `list[int]`, `Optional[IntList]` as `optional[list[int]]`. A
+        class that subclasses a list, tuple, set or frozenset, a named
+        tuple aside, reads as `list`. Empty when the hints cannot be
+        resolved.
+    """
+    import typing
+
+    from ._annotation_text import annotation_text
+    out: dict[str, str] = {}
+    for p in params:
+        hint = _resolved_hint(fn, p)
+        if hint is None:
+            continue
+        if inspect.isclass(hint) and issubclass(
+                hint, (list, tuple, set, frozenset)) \
+                and not hasattr(hint, "_fields"):
+            out[p] = "list"
+            continue
+        if typing.get_origin(hint) is typing.Literal:
+            out[p] = "literal[" + ", ".join(
+                repr(v) for v in typing.get_args(hint)) + "]"
+            continue
+        try:
+            out[p] = annotation_text(hint).lower()
+        except Exception:
+            continue
+    return out
+
+
+#: an annotation written as a bare name, or a name in an `Optional[...]`
+#: or `X | None`: the spellings an alias is written in
+_ALIAS_SPELLING = re.compile(
+    r"['\"]?(optional\[)?[a-z_][a-z0-9_.]*\]?( *\| *none)?['\"]?")
+
+
 @dataclass(frozen=True)
 class ParamUses:
     """Intent:
@@ -632,11 +736,16 @@ def _note_container_uses(node, note, container: dict) -> None:
             note(container, side.id, node, (_written(node), kind))
 
 
-def _param_kinds(fdef: ast.FunctionDef, params: list[str]) -> dict[str, str]:
+def _param_kinds(fdef: ast.FunctionDef, params: list[str],
+                 resolved: "dict[str, str] | None" = None) -> dict[str, str]:
     kinds: dict[str, str] = {}
     ann = {a.arg: ast.unparse(a.annotation).lower()
            for a in [*fdef.args.posonlyargs, *fdef.args.args, *fdef.args.kwonlyargs]
            if a.annotation is not None}
+    # a name, an alias or a class, is read as the type it resolves to
+    for p, text in list(ann.items()):
+        if (resolved or {}).get(p) and _ALIAS_SPELLING.fullmatch(text):
+            ann[p] = resolved[p]
     uses = param_uses(fdef, params)
     iterated, arithmetic, mapping = uses.iterated, uses.arithmetic, uses.mapping
     for p in params:
@@ -652,6 +761,36 @@ def _param_kinds(fdef: ast.FunctionDef, params: list[str]) -> dict[str, str]:
         else:
             kinds[p] = "unknown"
     return kinds
+
+
+#: the scalar kinds a type's own name states, each as the whole name:
+#: `int`, `int64`, `integer`, `integral`, `intenum`, `intflag`; `float32`,
+#: `floating`, `real`, `number`
+_SCALAR_NAMES = (("string", re.compile(r"str(ing)?_?")),
+                 ("bool", re.compile(r"bool(ean)?_?")),
+                 ("int", re.compile(r"int(\d+|eger|egral|enum|flag)?_?")),
+                 ("complex", re.compile(r"complex(\d+)?_?")),
+                 ("scalar", re.compile(r"float(\d+|ing)?_?|real|number")))
+
+
+def _scalar_kind(a: str) -> "str | None":
+    """Intent:
+        The scalar kind the leading type name of an annotation's
+        lowercased text states (`int64` is "int", `float` "scalar"),
+        when that whole name is a scalar type's: a name that only starts
+        with one (`intlist`, `floatlist`, `strset`) states none. Every
+        type of the `numbers` module is "scalar".
+    """
+    m = re.match(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*", a)
+    name = m.group(0) if m else ""
+    if name in ("numbers.integral", "enum.intenum", "enum.intflag"):
+        return "int"
+    if name.startswith("numbers."):
+        return "scalar"
+    for kind, pattern in _SCALAR_NAMES:
+        if pattern.fullmatch(name):
+            return kind
+    return None
 
 
 def annotation_kind(text: str) -> "str | None":
@@ -671,19 +810,12 @@ def annotation_kind(text: str) -> "str | None":
     if head in ("dict", "mapping", "mutablemapping", "ordereddict",
                 "defaultdict", "counter") or "mapping" in head:
         return "dict"
-    if any(h in head for h in _SEQ_HINTS):
+    if _names_a_container(head):
         return "sequence"
-    if a.startswith("str"):
-        return "string"
-    if a.startswith("bool"):
-        return "bool"
-    if a.startswith("int"):
-        return "int"
-    if a.startswith("complex"):
-        return "complex"
-    if a.startswith(("float", "real", "number")):
-        return "scalar"
-    if any(h in a for h in _SEQ_HINTS):
+    scalar = _scalar_kind(a)
+    if scalar is not None:
+        return scalar
+    if _names_a_container(a):
         # a container anywhere deeper in the annotation
         # (Optional[list[float]], Union[list, ...]) still reads as a
         # sequence
@@ -790,7 +922,7 @@ def finite_annotation_domains(fn) -> dict:
 def _returns_kind(fdef: ast.FunctionDef) -> str:
     if fdef.returns is not None:
         a = _annotation_base(ast.unparse(fdef.returns).lower())
-        if any(h in a for h in _SEQ_HINTS):
+        if _names_a_container(a):
             return "sequence"
         if a.startswith("bool"):
             return "bool"
@@ -1420,7 +1552,8 @@ def _python_facts(fn: Callable[..., Any]) -> Facts:
     from .runtime_types import (detect_parameters, promotions,
                                 undrawable_parameters, usage_hints,
                                 with_unsupported)
-    param_kinds = _param_kinds(fdef, params)
+    param_kinds = _param_kinds(fdef, params,
+                               _resolved_annotations(fn, params))
     detected = detect_parameters(fn)
     undrawable = undrawable_parameters(fn, detected)
     for p in undrawable:
