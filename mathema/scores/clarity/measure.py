@@ -38,7 +38,7 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import combinations
 
-from mathema._clarity_bits._types import (
+from mathema.scores.clarity.types import (
     DRAWS, REMAINDER, ZERO, Answer, Evidence, Figure, Gate,
     Group, Question, Region, Rules,
 )

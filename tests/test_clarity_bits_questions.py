@@ -15,16 +15,16 @@ import textwrap
 
 import pytest
 
-from mathema._clarity_bits._measure import (
+from mathema.scores.clarity.measure import (
     gated_rollup, group_figure, posed_bits, posterior, total,
 )
-from mathema._clarity_bits._questions import (
+from mathema.scores.clarity.questions import (
     CHARACTER_RULES, LIKENESS_QUESTIONS, LIKENESSES, PAIR_QUESTIONS,
     QUESTION_TYPES, RESULT_LIKENESS_QUESTIONS, RESULTS7_IMPLICATIONS,
     SOLO_LIKENESS_QUESTIONS, VERSION,
     Posed, allowed_tuples, pose, rollup,
 )
-from mathema._clarity_bits._types import Figure
+from mathema.scores.clarity.types import Figure
 
 L = math.log2
 CHAR = ("character.direction", "character.curvature",
@@ -673,7 +673,7 @@ def test_ids_are_the_same_in_another_process():
         import json, sys
         sys.path.insert(0, %r)
         import test_clarity_bits_questions as t
-        from mathema._clarity_bits._questions import (
+        from mathema.scores.clarity.questions import (
             RESULTS7_IMPLICATIONS, pose)
         out = []
         for fn in (t.double, t.add, t.uses_helper):

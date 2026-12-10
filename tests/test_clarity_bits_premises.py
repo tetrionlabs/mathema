@@ -20,19 +20,19 @@ from types import SimpleNamespace
 import pytest
 import sympy
 
-from mathema._clarity_bits._evidence import Reading
-from mathema._clarity_bits._measure import binary_entropy_bits, posterior
-from mathema._clarity_bits._premises import (
+from mathema.scores.clarity.evidence import Reading
+from mathema.scores.clarity.measure import binary_entropy_bits, posterior
+from mathema.scores.clarity.premises import (
     FOLLOWS, PROVEN, RULED_OUT, SAMPLED, UNDECIDED, Outcome, Query,
     answer_queries, asked, evidence_from_premises, premises_of,
     split_regions,
 )
-from mathema._clarity_bits._questions import pose
-from mathema._clarity_bits._regions import Axis, PathRegion, Partition, Refused
-from mathema._clarity_bits._score import (
+from mathema.scores.clarity.questions import pose
+from mathema.scores.clarity.regions import Axis, PathRegion, Partition, Refused
+from mathema.scores.clarity.score import (
     Unmoved, score_claims, score_function, score_posed, unmoved,
 )
-from mathema._clarity_bits._types import DRAWS, PROOF, REMAINDER, WITNESS
+from mathema.scores.clarity.types import DRAWS, PROOF, REMAINDER, WITNESS
 
 X = sympy.Symbol("x", real=True)
 INF = float("inf")

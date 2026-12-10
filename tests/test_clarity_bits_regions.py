@@ -5,13 +5,13 @@ from typing import Optional
 import pytest
 import sympy
 
-from mathema._clarity_bits._regions import (
+from mathema.scores.clarity.regions import (
     FINITE_DOUBLES, MAX_ORDINAL, NoneCase, PathRegion, RegionRules,
     double_of_ordinal, double_ordinal, doubles_between, draw,
     integers_between, locate, magnitude_band_share, partition, refused_of,
     regions_of,
 )
-from mathema._clarity_bits._types import REMAINDER, Region, Rules
+from mathema.scores.clarity.types import REMAINDER, Region, Rules
 
 CALLS: list = []
 

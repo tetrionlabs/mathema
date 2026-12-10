@@ -5,11 +5,11 @@
 A verified claim row (what `mathema verify` and `mathema check` record:
 statement, verdict, route, n, and the domain the claim binds) is a
 premise when its verdict is proven, or when it holds by a stated number
-of generated draws (`_evidence.generated_draws`); every other row is not.
+of generated draws (`evidence.generated_draws`); every other row is not.
 
 The claimed region is the claim's binding, measured against the
 function's partition under the measure the region weights use
-(`_regions`): for each region, the share of it the binding covers. A
+(`regions`): for each region, the share of it the binding covers. A
 claim with no binding covers the whole domain. A binding that leaves
 some returning region, or the remainder, partly uncovered does not
 cover the whole accepted domain. A claim that carries its own `assuming`
@@ -19,7 +19,7 @@ so it is read as covering none of it.
 Each posed question is asked of each premise as queries
 (`Query`): one per answer of the question ("is the answer a?"), and
 one per default property of the function whose engine row answers the
-question (`_evidence.ENGINE_ROWS`: the property holds exactly under a
+question (`evidence.ENGINE_ROWS`: the property holds exactly under a
 set of the question's answers). A checker answers each query with an
 `Outcome`: the answer set follows from the premise, is ruled out by
 it, or is undecided. `engine_checker` asks the engine, through a claim
@@ -69,12 +69,12 @@ from typing import Any
 
 import sympy
 
-from mathema._clarity_bits._evidence import (
+from mathema.scores.clarity.evidence import (
     CHECK_SECONDS, ROW_ANSWERS, Location, Reading, _base, _question_for,
     _verdict, generated_draws, location_of, on_question,
 )
-from mathema._clarity_bits._questions import REGION, Posed
-from mathema._clarity_bits._types import (
+from mathema.scores.clarity.questions import REGION, Posed
+from mathema.scores.clarity.types import (
     DRAWS, PROOF, REMAINDER, WITNESS, Evidence, Region, Rules,
 )
 from mathema._timeout import _with_timeout
@@ -286,7 +286,7 @@ def _masses(guards: Sequence[Any], partition: Any,
             rules: Rules) -> list[float]:
     """mu of each guard over the numeric part of the domain, the guards
     disjoint and covering it, by the measure the region weights use."""
-    from mathema._clarity_bits._regions import _shares, region_rules
+    from mathema.scores.clarity.regions import _shares, region_rules
     symbols = {a.name: sympy.Symbol(a.name, real=True)
                for a in partition.axes}
     shares = _shares(list(guards), partition.axes, symbols,
@@ -341,7 +341,7 @@ def premises_of(claims: Iterable[object], posed: Posed, partition: Any,
                 rules: Rules = Rules()) -> tuple[Premise, ...]:
     """The premises among a function's verified claim rows, each with
     its claimed region: the share of each region of `partition` (a
-    `_regions.Partition`, or None when the function has none) its
+    `regions.Partition`, or None when the function has none) its
     binding covers, under the measure the weights use. A row with no
     binding covers the whole domain; with no partition, a bound row
     covers none of it."""
@@ -403,7 +403,7 @@ def split_regions(regions: Sequence[Region], premises: Sequence[Premise],
     all is kept as it is, and so is the remainder. With no partition no
     region is cut, and a premise covering a region in part covers none
     of it."""
-    from mathema._clarity_bits._regions import PathRegion
+    from mathema.scores.clarity.regions import PathRegion
     out: list[Region] = []
     parents: list[tuple[str, str]] = []
     inside: list[tuple[str, frozenset[str]]] = []
@@ -716,7 +716,7 @@ def _locate(point: Mapping[str, float] | None,
             pieces: Pieces | None) -> str | None:
     if point is None or pieces is None:
         return None
-    from mathema._clarity_bits._regions import locate
+    from mathema.scores.clarity.regions import locate
     try:
         at = locate(pieces.regions, {k: float(v) for k, v in point.items()})
     except (TypeError, ValueError):

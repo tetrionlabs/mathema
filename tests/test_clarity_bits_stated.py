@@ -14,15 +14,15 @@ from types import SimpleNamespace
 import pytest
 import sympy
 
-from mathema._clarity_bits._evidence import Reading
-from mathema._clarity_bits._measure import posterior
-from mathema._clarity_bits._premises import (
+from mathema.scores.clarity.evidence import Reading
+from mathema.scores.clarity.measure import posterior
+from mathema.scores.clarity.premises import (
     UNDECIDED, Outcome, evidence_stated, premises_of, stated_outright,
 )
-from mathema._clarity_bits._questions import pose
-from mathema._clarity_bits._regions import Axis, PathRegion, Partition
-from mathema._clarity_bits._score import score_claims, score_function
-from mathema._clarity_bits._types import DRAWS, PROOF, REMAINDER, WITNESS
+from mathema.scores.clarity.questions import pose
+from mathema.scores.clarity.regions import Axis, PathRegion, Partition
+from mathema.scores.clarity.score import score_claims, score_function
+from mathema.scores.clarity.types import DRAWS, PROOF, REMAINDER, WITNESS
 
 X = sympy.Symbol("x", real=True)
 INF = float("inf")

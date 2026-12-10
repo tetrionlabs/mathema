@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """Functions the claims about premises read by region
-(`mathema._clarity_bits._premises`) are stated over. Each builds a
+(`mathema.scores.clarity.premises`) are stated over. Each builds a
 small function's partition by hand, reads one verified claim row as a
 premise, answers the queries with a fixed stand-in, and returns a
 number a claim can compare."""
@@ -11,14 +11,14 @@ from types import SimpleNamespace
 
 import sympy
 
-from mathema._clarity_bits._evidence import Reading
-from mathema._clarity_bits._premises import (
+from mathema.scores.clarity.evidence import Reading
+from mathema.scores.clarity.premises import (
     FOLLOWS, UNDECIDED, Outcome, answer_queries, premises_of,
 )
-from mathema._clarity_bits._questions import pose
-from mathema._clarity_bits._regions import Axis, PathRegion, Partition
-from mathema._clarity_bits._score import score_claims, score_posed
-from mathema._clarity_bits._types import REMAINDER
+from mathema.scores.clarity.questions import pose
+from mathema.scores.clarity.regions import Axis, PathRegion, Partition
+from mathema.scores.clarity.score import score_claims, score_posed
+from mathema.scores.clarity.types import REMAINDER
 
 _X = sympy.Symbol("x", real=True)
 

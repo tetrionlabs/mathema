@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """Functions the claims about the regions of the bits measure
-(`mathema._clarity_bits._regions`) are stated over. Each takes numbers a
+(`mathema.scores.clarity.regions`) are stated over. Each takes numbers a
 claim can draw and returns a count, a share or a value a claim can
 compare: counts of finite doubles between two ends, region weights of
 the two step functions below on a stated interval, and the value of the
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-from mathema._clarity_bits import _regions as R
+from mathema.scores.clarity import regions as R
 
 _N = R.FINITE_DOUBLES
 

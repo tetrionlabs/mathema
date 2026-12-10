@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """Functions the claims about scoring in bits
-(`mathema._clarity_bits._score`) are stated over. Each takes numbers a
+(`mathema.scores.clarity.score`) are stated over. Each takes numbers a
 claim can draw, poses a small function, supplies its evidence, and
 returns a figure a claim can compare."""
 from __future__ import annotations
 
-from mathema._clarity_bits._measure import (
+from mathema.scores.clarity.measure import (
     declaration_likelihood, draws_indicator,
 )
-from mathema._clarity_bits._questions import pose
-from mathema._clarity_bits._score import (
+from mathema.scores.clarity.questions import pose
+from mathema.scores.clarity.score import (
     FunctionScore, pool, score_posed,
 )
-from mathema._clarity_bits._types import (
+from mathema.scores.clarity.types import (
     DECLARATION, DRAWS, Evidence, Figure,
 )
 

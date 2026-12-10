@@ -48,10 +48,10 @@ import textwrap
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from mathema._clarity_bits._measure import (
+from mathema.scores.clarity.measure import (
     gated_rollup, total, weighted_children,
 )
-from mathema._clarity_bits._types import Figure, Gate, Group, Question, Rules
+from mathema.scores.clarity.types import Figure, Gate, Group, Question, Rules
 
 VERSION = "draft-1"
 """The version of the question list and of the posing rules."""

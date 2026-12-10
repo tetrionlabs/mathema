@@ -2,10 +2,10 @@
 # Copyright 2026 Tetrion Ltd
 """Clarity of a function and of a set of functions, in bits.
 
-For a function f with its questions posed (`_questions.pose`) and its
-evidence read (`_evidence`), every group gets a posterior from the
+For a function f with its questions posed (`questions.pose`) and its
+evidence read (`evidence`), every group gets a posterior from the
 evidence about it, and the function's figure is the roll-up of
-`_questions.rollup`: the top groups add their figures, each gate adds
+`questions.rollup`: the top groups add their figures, each gate adds
 its parent's bits and its children weighted by the parent's posterior,
 and each joint gate adds its children weighted by the product of the
 parents' posteriors. Each group therefore enters the figure once, with
@@ -24,7 +24,7 @@ function's. A settled share can be negative; each one is named in the
 notes.
 
 `score_posed` and `pool` are pure given the evidence; `score_function`
-and `score_many` read the evidence through `_evidence.engine_reading`.
+and `score_many` read the evidence through `evidence.engine_reading`.
 """
 from __future__ import annotations
 
@@ -32,21 +32,21 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from mathema._clarity_bits._evidence import (
+from mathema.scores.clarity.evidence import (
     CHECK_SECONDS, Reading, declared_likenesses, engine_reading,
     location_of, read_rows,
 )
 from mathema._timeout import _with_timeout
-from mathema._clarity_bits._measure import (
+from mathema.scores.clarity.measure import (
     ContradictoryEvidence, evidence_in_region, group_figure, posterior,
     regional_figure, shapley_shares, total,
 )
-from mathema._clarity_bits._premises import (
+from mathema.scores.clarity.premises import (
     Checker, Query, evidence_from_premises, evidence_stated, once,
     premises_of, relocate, split_regions,
 )
-from mathema._clarity_bits._questions import Implication, Posed, pose, rollup
-from mathema._clarity_bits._types import (
+from mathema.scores.clarity.questions import Implication, Posed, pose, rollup
+from mathema.scores.clarity.types import (
     DRAWS, GUARD, POINTS, REMAINDER, WITNESS, ZERO, Evidence, Figure,
     Group, Region, Rules,
 )
@@ -331,7 +331,7 @@ def _partition(fn: Callable[..., object], rules: Rules,
     """The engine's partition of `fn` (None when it is not read within
     `check_seconds` or fails), the regions Mapping is posed over, and a
     note saying why."""
-    from mathema._clarity_bits._regions import partition
+    from mathema.scores.clarity.regions import partition
     try:
         part = _with_timeout(lambda: partition(fn, rules=rules),
                              check_seconds)
@@ -383,15 +383,15 @@ def score_claims(fn: Callable[..., object], posed: Posed,
                  check_seconds: int = CHECK_SECONDS) -> FunctionScore:
     """The score of a posed function under `reading` and its verified
     claim rows. Proven claims, and claims holding by stated generated
-    draws, are read as premises (`_premises`): each region a premise
+    draws, are read as premises (`premises`): each region a premise
     covers in part is cut into the part it covers and the rest, the
     evidence located in a cut region reaches each of its parts, and
     every query is put to every premise by `checker` (the engine by
     default), and every listed answer a premise states outright
-    (`_premises.STATED_OUTRIGHT`) is read over its region with its
+    (`premises.STATED_OUTRIGHT`) is read over its region with its
     strength; a fact a premise gives twice counts once (`once`). A
     falsified claim is read as an engine row
-    (`_evidence.read_rows`), a witness where its name maps to a
+    (`evidence.read_rows`), a witness where its name maps to a
     question. Any other claim is named in the notes."""
     claims = list(claims)
     premises = premises_of(claims, posed, partition, rules)

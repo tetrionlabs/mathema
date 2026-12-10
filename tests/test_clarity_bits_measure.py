@@ -10,7 +10,7 @@ import random
 
 import pytest
 
-from mathema._clarity_bits._measure import (
+from mathema.scores.clarity.measure import (
     ContradictoryEvidence, binary_entropy_bits, shapley_shares,
     weighted_children, declaration_likelihood,
     declared_factor, draws_factor, draws_indicator, draws_likelihood,
@@ -21,7 +21,7 @@ from mathema._clarity_bits._measure import (
     regional_figure, settled_bits, total, witness_likelihood,
     with_remainder,
 )
-from mathema._clarity_bits._types import (
+from mathema.scores.clarity.types import (
     DECLARATION, DRAWS, GUARD, POINTS, POLICY_RUN, PROOF, REMAINDER,
     WITNESS, Evidence, Figure, Gate, Group, Question, Region, Rules, single,
 )

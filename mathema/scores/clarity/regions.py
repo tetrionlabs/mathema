@@ -75,7 +75,7 @@ import sympy
 from sympy.core.function import AppliedUndef
 from sympy.core.relational import Relational
 
-from mathema._clarity_bits._types import REMAINDER, Region, Rules
+from mathema.scores.clarity.types import REMAINDER, Region, Rules
 
 # Finite float64 values
 

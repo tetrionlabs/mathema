@@ -24,20 +24,20 @@ from typing import Literal
 
 import pytest
 
-from mathema._clarity_bits._evidence import (
+from mathema.scores.clarity.evidence import (
     ENGINE_ROWS, Location, generated_draws, read_annotations, read_effects,
     read_rows,
 )
-from mathema._clarity_bits._measure import (
+from mathema.scores.clarity.measure import (
     binary_entropy_bits, declaration_likelihood, draws_indicator,
     proof_likelihood, witness_likelihood,
 )
-from mathema._clarity_bits._questions import TYPES, pose
-from mathema._clarity_bits._score import (
+from mathema.scores.clarity.questions import TYPES, pose
+from mathema.scores.clarity.score import (
     CLAIM, DERIVED, FunctionScore, origin, pool, profile, score_function,
     score_posed, unmoved,
 )
-from mathema._clarity_bits._types import (
+from mathema.scores.clarity.types import (
     DECLARATION, DRAWS, GUARD, POLICY_RUN, PROOF, WITNESS, ZERO, Evidence,
 )
 
@@ -432,7 +432,7 @@ def test_every_member_of_a_literal_run_is_a_guard_on_refusal():
 
 
 def _opening_left(posed, evidence):
-    from mathema._clarity_bits._measure import posterior
+    from mathema.scores.clarity.measure import posterior
     g = _on(posed, "effects.opening")
     post = posterior(g, [e for e in evidence if e.group_id == g.id])
     return {a[0] for a, p in zip(g.allowed, post) if p > 0}
@@ -510,7 +510,7 @@ def _effects_module():
 def _opening_posterior(name):
     s = score_function(getattr(_effects_module(), name))
     (g,) = [g for g in s.groups if g.id == "effects.opening"]
-    from mathema._clarity_bits._measure import posterior
+    from mathema.scores.clarity.measure import posterior
     posed = pose(getattr(_effects_module(), name))
     post = posterior(posed.group("effects.opening"), g.evidence)
     return dict(zip((a[0] for a in posed.group("effects.opening").allowed),
@@ -642,7 +642,7 @@ def maybe_switch(on: bool | None) -> float:
 
 
 def test_six_likenesses_with_flag():
-    from mathema._clarity_bits._types import Rules
+    from mathema.scores.clarity.types import Rules
     assert Rules().likenesses == ("number", "flag", "text", "sequence",
                                   "mapping", "other")
 
@@ -741,8 +741,8 @@ def run_down(n: float) -> float:
 
 
 def _two(w1=0.5, w2=0.5):
-    from mathema._clarity_bits._measure import with_remainder
-    from mathema._clarity_bits._types import Region
+    from mathema.scores.clarity.measure import with_remainder
+    from mathema.scores.clarity.types import Region
     return with_remainder([Region("r1", w1), Region("r2", w2)])
 
 
@@ -793,8 +793,8 @@ def test_unlocated_draws_reach_no_region():
 
 
 def test_splitting_a_region_with_the_same_answers_changes_nothing():
-    from mathema._clarity_bits._measure import with_remainder
-    from mathema._clarity_bits._types import Region
+    from mathema.scores.clarity.measure import with_remainder
+    from mathema.scores.clarity.types import Region
     posed = pose(band, single_region=False)
     whole = score_posed(posed, [_bound_evidence(posed, "r1")],
                         regions=_two(0.4, 0.6))

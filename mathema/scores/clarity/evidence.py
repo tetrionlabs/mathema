@@ -13,7 +13,7 @@ parameter of the function (the float64 companion `name[float]`, whose
 property is the float computation's, not the function's).
 
 A row's verdict is read as a likelihood over the answers of the
-question (`Evidence` from `_types`), on every group that holds the
+question (`Evidence` from `types`), on every group that holds the
 question:
 
 - proven: a proof that the answer lies in the row's set;
@@ -79,12 +79,12 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from mathema._timeout import BADGES_STEP_TIMEOUT_SECONDS, _with_timeout
-from mathema._clarity_bits._measure import (
+from mathema.scores.clarity.measure import (
     declaration_likelihood, draws_indicator, policy_run_likelihood,
     proof_likelihood, witness_likelihood,
 )
-from mathema._clarity_bits._questions import LIKENESSES, POLICIES, Posed
-from mathema._clarity_bits._types import (
+from mathema.scores.clarity.questions import LIKENESSES, POLICIES, Posed
+from mathema.scores.clarity.types import (
     DECLARATION, DRAWS, GUARD, POLICY_RUN, PROOF, REMAINDER, WITNESS,
     Evidence, Group, Region, Rules,
 )
@@ -454,7 +454,7 @@ def _located(row: object, regions: Sequence[Region]) -> str | None:
     point = (getattr(row, "meta", None) or {}).get("mathema.witness_point")
     if not isinstance(point, Mapping):
         return None
-    from mathema._clarity_bits._regions import locate
+    from mathema.scores.clarity.regions import locate
     try:
         at = locate(regions, {k: float(v) for k, v in point.items()})
     except (TypeError, ValueError):

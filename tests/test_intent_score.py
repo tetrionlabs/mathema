@@ -10,7 +10,7 @@ from fractions import Fraction
 
 import pytest
 
-from mathema import _intent_score as score
+from mathema.scores import intent as score
 
 
 def _words(n: int) -> str:

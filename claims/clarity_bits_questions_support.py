@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """Functions the claims about posing the question list
-(`mathema._clarity_bits._questions`) are stated over. Each takes a
+(`mathema.scores.clarity.questions`) are stated over. Each takes a
 count a claim can draw, poses the question list for a function of that
 many parameters, and returns a count or a figure a claim can compare.
 
@@ -9,11 +9,11 @@ A function of n parameters is built from its signature alone, so its
 source is not readable and posing reads only the signature."""
 from __future__ import annotations
 
-from mathema._clarity_bits import _measure as M
-from mathema._clarity_bits._questions import (
+from mathema.scores.clarity import measure as M
+from mathema.scores.clarity.questions import (
     RESULTS7_IMPLICATIONS, Posed, pose, rollup,
 )
-from mathema._clarity_bits._types import Figure
+from mathema.scores.clarity.types import Figure
 
 
 def _count(n: int, least: int) -> int:

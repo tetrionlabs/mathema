@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """Functions the claims about the bits measure of clarity
-(`mathema._clarity_bits._measure`) are stated over. Each takes numbers
+(`mathema.scores.clarity.measure`) are stated over. Each takes numbers
 or lists of numbers a claim can draw, builds the groups, evidence and
 regions the measure reads, and returns a figure a claim can compare.
 
@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import math
 
-from mathema._clarity_bits import _measure as M
-from mathema._clarity_bits._types import (
+from mathema.scores.clarity import measure as M
+from mathema.scores.clarity.types import (
     DECLARATION, DRAWS, PROOF, Evidence, Figure, Group, Region,
 )
 
