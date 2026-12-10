@@ -482,7 +482,70 @@ class Interval(tuple):
 
     def __reduce__(self):
         # pickled with its ends, so a child process gets the same interval
-        return (type(self), (self[0], self[1], self.closed_lo, self.closed_hi))
+        if written_end(self, 0) is None and written_end(self, 1) is None:
+            return (type(self), (self[0], self[1], self.closed_lo,
+                                 self.closed_hi))
+        return (_written_interval, (self[0], self[1], self.closed_lo,
+                                    self.closed_hi, written_end(self, 0),
+                                    written_end(self, 1)))
+
+
+def _written_interval(lo, hi, closed_lo, closed_hi, exact_lo,
+                      exact_hi) -> Interval:
+    """An `Interval` rebuilt from its pickled parts, with each end as
+    written."""
+    piece = Interval(lo, hi, closed_lo, closed_hi)
+    piece.exact_lo, piece.exact_hi = exact_lo, exact_hi
+    return piece
+
+
+def written_end(piece, at: int) -> "fractions.Fraction | None":
+    """Intent:
+        End `at` (0 the low, 1 the high) of an interval as the rational
+        its text wrote, where a double does not hold it (`1/3`,
+        `0.30000000000000000001`, `-1e-400`); None where the double the
+        interval holds reads as the number written, or no rational was
+        written.
+    """
+    exact = getattr(piece, "exact_lo" if at == 0 else "exact_hi", None)
+    if exact is None:
+        return None
+    value = piece[at]
+    if isinstance(value, float) and math.isfinite(value) and \
+            fractions.Fraction(repr(value)) == exact:
+        return None
+    if isinstance(value, (int, fractions.Fraction)) and value == exact:
+        return None
+    return exact
+
+
+def exact_end(piece, at: int):
+    """End `at` of an interval as the exact number derive reads: the
+    rational written where a double does not hold it (`written_end`),
+    else the end itself."""
+    written = written_end(piece, at)
+    return written if written is not None else piece[at]
+
+
+def written_end_text(value: "fractions.Fraction") -> str:
+    """Intent:
+        A rational as text that reads back as exactly it: a decimal
+        where it has one (`0.30000000000000000001`, `1e-400`), else
+        `n/d` (`1/3`).
+    """
+    import decimal
+    den = value.denominator
+    for p in (2, 5):
+        while den % p == 0:
+            den //= p
+    if den != 1:
+        return f"{value.numerator}/{value.denominator}"
+    digits = len(str(abs(value.numerator))) + len(str(value.denominator)) + 2
+    with decimal.localcontext() as ctx:
+        ctx.prec = digits
+        text = str((decimal.Decimal(value.numerator)
+                    / decimal.Decimal(value.denominator)).normalize())
+    return text.replace("E", "e")
 
 
 class ReachInterval(Interval):
@@ -2545,8 +2608,14 @@ def _render_piece(piece, *, ascii_mode: bool, as_int: bool = False) -> str:
         return f"[{_render_complex(complex(lo))}, {_render_complex(complex(hi))}]"
     if as_int:
         lo, hi = _as_int_if_whole(lo), _as_int_if_whole(hi)
-    return repr(Interval(lo, hi, closed_lo=getattr(piece, "closed_lo", True),
-                         closed_hi=getattr(piece, "closed_hi", True)))
+    shown = repr(Interval(lo, hi, closed_lo=getattr(piece, "closed_lo", True),
+                          closed_hi=getattr(piece, "closed_hi", True)))
+    written = (written_end(piece, 0), written_end(piece, 1))
+    if written == (None, None):
+        return shown
+    ends = [written_end_text(w) if w is not None else repr(v)
+            for w, v in zip(written, (lo, hi))]
+    return f"{shown[0]}{ends[0]}, {ends[1]}{shown[-1]}"
 
 
 def _render_complex(z: complex) -> str:
@@ -2877,9 +2946,15 @@ def domain_bound_to_json(b) -> str | dict:
     if isinstance(b, frozenset):
         return {"set": [_json_value(v) for v in sorted(b, key=_member_sort_key)]}
     lo, hi = b
-    return {"lo": _endpoint_to_json(lo), "hi": _endpoint_to_json(hi),
+    out = {"lo": _endpoint_to_json(lo), "hi": _endpoint_to_json(hi),
            "closed_lo": getattr(b, "closed_lo", True),
            "closed_hi": getattr(b, "closed_hi", True)}
+    # an end a double does not hold is stored as written, beside it
+    for key, at in (("exact_lo", 0), ("exact_hi", 1)):  # :draft record keys exact_lo, exact_hi
+        written = written_end(b, at)
+        if written is not None:
+            out[key] = written_end_text(written)
+    return out
 
 
 def _endpoint_to_json(v):
@@ -2924,8 +2999,12 @@ def domain_bound_from_json(v: Any) -> Any:
                       listed=tuple(_value_from_json(x) for x in v.get("listed", ())))
     if "set" in v:
         return frozenset(_value_from_json(x) for x in v["set"])
-    return Interval(_endpoint_from_json(v["lo"]), _endpoint_from_json(v["hi"]),
-                    closed_lo=v.get("closed_lo", True), closed_hi=v.get("closed_hi", True))
+    piece = Interval(_endpoint_from_json(v["lo"]), _endpoint_from_json(v["hi"]),
+                     closed_lo=v.get("closed_lo", True),
+                     closed_hi=v.get("closed_hi", True))
+    for key in ("exact_lo", "exact_hi"):
+        setattr(piece, key, _exact_bound(str(v[key])) if key in v else None)
+    return piece
 
 
 def _endpoint_from_json(v):
@@ -4067,7 +4146,7 @@ def bound_to_sympy_set(bound: Any) -> sympy.Set:
         if isinstance(piece, frozenset):
             return sympy.FiniteSet(*[exact_number(v) for v in piece
                                      if not isinstance(v, _Sentinel)])
-        lo, hi = exact_number(piece[0]), exact_number(piece[1])
+        lo, hi = exact_number(exact_end(piece, 0)), exact_number(exact_end(piece, 1))
         return sympy.Interval(lo, hi,
                               left_open=not getattr(piece, "closed_lo", True),
                               right_open=not getattr(piece, "closed_hi", True))
