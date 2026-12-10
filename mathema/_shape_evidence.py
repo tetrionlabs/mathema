@@ -1078,8 +1078,10 @@ _BLAMES_ONE = (
     r"object of type '(\w+)' has no len\(\)",
     r"bad operand type for unary [^:]+: '(\w+)'",
     r"unhashable type: '(\w+)'",
+    r"cannot use '(\w+)' as an? [\w ]+ \(unhashable type: '\1'\)",
     r"can't multiply sequence by non-int of type '(\w+)'",
     r"%\w format: an? [\w ]+ is required, not (\w+)",
+    r"format argument: %\w requires an? [\w ]+, not (\w+)",
 )
 
 
@@ -1119,7 +1121,7 @@ def _blamed_operands(node, message: str, name: str,
     if isinstance(node, ast.Call) and "not callable" in message:
         return [node.func]
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) \
-            and " format: " in message:
+            and (" format: " in message or message.startswith("format argument")):
         # the value formatted, never the format string
         return [node.right]
     found = _operand_nodes(node)

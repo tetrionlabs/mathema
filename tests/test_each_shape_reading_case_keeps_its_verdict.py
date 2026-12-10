@@ -1361,13 +1361,11 @@ CASES = [
 
 
 # Python 3.10 records no column of the operation that raised, so where
-# one line holds several operations a raise on a drawn value is a draw
-# defect there rather than a finding; and a static `__call__` is not read
-# as callable. Each entry says less than 3.11 does, never more.
+# one line holds several operations and one of them reads as another
+# operand's raise, the raise is a finding there rather than a draw
+# defect; and a static `__call__` is not read as callable.
 BEFORE_3_11 = {
-    ('settle', 's_len_and_gt', 'f(x) >= 0'): 'unknown',
-    ('settle', 'r_list_default', 'f(axes) >= 1'): 'unknown',
-    ('r3a', 'cmp_and_idx', 'f(x) == f(x)'): 'unknown',
+    ('settle', 'i_strmul_plus_float', 'f(x) == f(x)'): 'falsified',
     ('r3a', 'static_inst', 'f(x) == f(x)'): 'skipped:misspecified',
 }
 
