@@ -492,3 +492,11 @@ def test_the_settings_record_is_frozen():
     import dataclasses
     with pytest.raises(dataclasses.FrozenInstanceError):
         score.DEFAULTS.r = 0.5
+
+
+def test_a_link_fragment_is_not_a_tag():
+    doc = ("Sends it, see https://example.org/guide.html#retries and\n"
+           "[clients](/advanced/clients/#request-instances) and\n"
+           "<https://docs.python.org/3/library/stdtypes.html\n"
+           "#printf-style-string-formatting>.")
+    assert score.read_tags(doc) == ()

@@ -101,7 +101,9 @@ DEFAULTS = Settings()
 
 # --- words and statements ----------------------------------------------
 
-_TAG = re.compile(r"(?<![\w#])#([A-Za-z][A-Za-z0-9_-]{1,40})\b")
+_TAG = re.compile(r"(?<![\w#/])#([A-Za-z][A-Za-z0-9_-]{1,40})\b")
+# a link, with a fragment wrapped onto the following line
+_LINK = re.compile(r"\S*://\S*(?:\n[ \t]*#\S*)?")
 _ADORNMENT = re.compile(r"^\s*([=\-~^*+#\"'`:._<>!$%&,;?@\\|/])\1{2,}\s*$")
 _SECTIONS = (
     "Args", "Arguments", "Parameters", "Params", "Other Parameters",
@@ -501,7 +503,8 @@ def read_tags(doc: str | None) -> tuple[str, ...]:
     """Intent:
         The tags a docstring carries, lowercased, in first-seen order:
         the entries of a `Tags:` block or one-line `Tags: a, b`, and
-        every inline `#tag`.
+        every inline `#tag`. A `#` inside a link, or opening a link's
+        fragment wrapped onto the next line, is not a tag.
     """
     lines = _clean(doc)
     found: list[str] = []
@@ -511,7 +514,7 @@ def read_tags(doc: str | None) -> tuple[str, ...]:
         block = [m.group(1)] if m else []
     for line in block:
         found += [t.lstrip("#") for t in re.split(r"[,\s]+", line) if t]
-    found += _TAG.findall("\n".join(lines))
+    found += _TAG.findall(_LINK.sub(" ", "\n".join(lines)))
     out: list[str] = []
     for tag in (t.lower() for t in found):
         if tag and tag not in out:
