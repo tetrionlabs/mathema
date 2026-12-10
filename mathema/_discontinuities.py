@@ -69,7 +69,7 @@ class Coverage:
                     f"points)")
         planned = self.at_discontinuities + self.edge_cases + self.random
         if self.stopped:
-            head = (f"({trials:,} trials before the sweep's time ran out, "
+            head = (f"({trials:,} trials before the sweep's time ran out, "  # :draft
                     f"of {planned:,} planned: ")
         elif trials < planned:
             # stopped at the first failure: the counts are what was planned
