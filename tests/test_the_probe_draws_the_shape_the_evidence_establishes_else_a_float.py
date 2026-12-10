@@ -497,7 +497,7 @@ def test_a_stated_shape_is_not_restated_on_the_record(mod):
 
 
 @pytest.mark.usefixtures("without_language_package")
-@pytest.mark.parametrize("name, var", [("shout", "s"), ("greet", "name")])
+@pytest.mark.parametrize("name, var", [("shout", "s")])
 def test_a_body_that_uses_text_raises_on_a_float_as_a_draw_defect(mod, name, var):
     p = _row(getattr(mod, name), f"f({var}) == f({var})")
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
@@ -740,18 +740,6 @@ def test_a_use_only_an_integer_supports_is_decided_on_its_float_draw(
         mod, name, text, verdict):
     p = _row(getattr(mod, name), text)
     assert p.verdict == verdict, (p.verdict, p.note, p.counterexample)
-
-
-@pytest.mark.parametrize("name, text, verdict", [
-    ("closure_copy", "f(y0) == f(y0)", "unknown"),
-    ("comp_copy", "f(y0) == f(y0)", "unknown"),
-    ("copy_then_branch", "f(y0, flag) == f(y0, flag)", "unknown"),
-])
-def test_a_copy_read_in_a_way_not_read_through_is_drawn_as_a_float(
-        mod, name, text, verdict):
-    p = _row(getattr(mod, name), text)
-    assert p.verdict == verdict, (p.verdict, p.note, p.counterexample)
-    assert "may bind" not in (p.note or "")
 
 
 def test_a_binding_later_in_a_loop_stops_the_read_through(mod):

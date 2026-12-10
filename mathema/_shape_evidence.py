@@ -554,7 +554,10 @@ def _passed_on(fn, fdef, params: list, depth: int) -> dict:
             if not (isinstance(arg, ast.Name) and arg.id in pset):
                 continue
             shape = callee_shape(callee, target, depth - 1)
-            if shape.evidence is not None and shape.established:
+            # a callee taking a bool says nothing of what the caller
+            # takes: a number passed on is still a number
+            if shape.evidence is not None and shape.established \
+                    and shape.evidence.shape != "bool":
                 out.setdefault(arg.id, []).append(Evidence(  # :draft
                     "body use", shape.evidence.shape,
                     f"passed to {callee.__name__}({target}), "
@@ -922,8 +925,7 @@ def _sources_text(pieces: list) -> str:
 
 
 def wrong_shape_use(fn, values: dict, exc: BaseException,
-                    drawn: "set | frozenset | None" = None,
-                    held_explains: bool = True) -> "tuple[str, int] | None":
+                    drawn: "set | frozenset | None" = None) -> "tuple[str, int] | None":
     """Intent:
         `(param, line)` when `exc`, a TypeError or AttributeError, was
         raised by an operation in `fn`'s own body (not in a function it
@@ -936,8 +938,9 @@ def wrong_shape_use(fn, values: dict, exc: BaseException,
         None); only a drawn parameter is named. None otherwise, and
         when the message also names the type of another operand whose
         value was not drawn (a literal, a held value, a default), whose
-        type then explains the raise as well (unless `held_explains` is
-        False, for a value whose shape was assumed).
+        type then explains the raise as well, and, for a TypeError, when
+        another operand is neither a literal nor a name (a call, an
+        attribute read), whose value may explain it.
     """
     if not isinstance(exc, (TypeError, AttributeError)):
         return None
@@ -971,7 +974,7 @@ def wrong_shape_use(fn, values: dict, exc: BaseException,
     else:
         nodes = [n for n in ast.walk(read) if _at(n, positions, offset, fn)]
     found = [_named_operand(fn, n, values, drawn, runtime, rebound, message,
-                            held_explains) for n in nodes]
+                            isinstance(exc, TypeError)) for n in nodes]
     if len(nodes) > 1 and positions[2] is None:
         named = [f[0] for f in found if f is not None]
         return (named[0], line) if named else None
@@ -1007,20 +1010,31 @@ def _raising_positions(tb) -> "tuple | None":
 
 
 def _named_operand(fn, node, values: dict, drawn: set, runtime: dict,
-                   rebound, message: str, held_explains: bool):
+                   rebound, message: str, unread_explains: bool):
     """Intent:
         For one operation node that may have raised: `(param, True)`
         when a drawn parameter it applies to is named by the message,
         `(param, False)` when another operand's type (a literal, a held
-        value, a local) named in the message explains it as well, None
-        when no drawn parameter it applies to is named.
+        value, a local) named in the message explains it as well, or,
+        with `unread_explains`, when another operand is neither a
+        literal nor a name (a call, an attribute read) and so may hold
+        any value, None when no drawn parameter it applies to is named.
     """
     operands = _operand_nodes(node)
     names = [n for o in operands
              if (n := _drawn_operand(o, values, drawn, runtime)) is not None]
-    held = {t.__name__ for o in operands
-            if _drawn_operand(o, values, drawn, runtime) is None
-            and (t := _held_type(fn, o, values, runtime)) is not None}
+    others = [(o, _held_type(fn, o, values, runtime)) for o in operands
+              if _drawn_operand(o, values, drawn, runtime) is None]
+    held = {t.__name__ for _o, t in others if t is not None}
+    # the function a call names and an index cannot explain a raise on
+    # the value they apply to; any other operand that is neither a
+    # literal nor a name may
+    beside = (getattr(node, "func", None), getattr(node, "slice", None))
+    unread = unread_explains and any(
+        not isinstance(o, (ast.Name, ast.Constant))
+        and type(o) not in _LITERAL_TYPES
+        and not any(o is b for b in beside)
+        for o, _t in others)
     # "cannot use 'list' as a dict key" names the container, not an operand
     import re
     plain = re.sub(r"as an? \w+ key", "", message)
@@ -1030,8 +1044,8 @@ def _named_operand(fn, node, values: dict, drawn: set, runtime: dict,
         type_name = type(runtime[name]).__name__
         if not _names_type(message, type_name):
             continue
-        if held_explains and any(h != type_name and _names_type(plain, h)
-                                 for h in held):
+        if unread or any(h != type_name and _names_type(plain, h)
+                         for h in held):
             return name, False
         return name, True
     return None
@@ -1139,91 +1153,6 @@ def _direct_operands(node) -> list:
 _LITERAL_TYPES = {ast.List: list, ast.Tuple: tuple, ast.Dict: dict,
                   ast.Set: set, ast.JoinedStr: str, ast.ListComp: list,
                   ast.SetComp: set, ast.DictComp: dict}
-
-
-def _shared(value) -> bool:
-    """Intent:
-        Whether Python may hand out `value`'s very object to code that
-        never saw it: None, a bool, a small int, an empty tuple, and a
-        str or bytes that may be interned.
-    """
-    if value is None or isinstance(value, bool):
-        return True
-    if isinstance(value, int):
-        return -5 <= value <= 256
-    if isinstance(value, (str, bytes)):
-        return len(value) <= 1 or (isinstance(value, str) and value.isidentifier())
-    return isinstance(value, tuple) and not value
-
-
-def raised_on_drawn(fn, exc: BaseException, params) -> "tuple[str, int] | None":
-    """Intent:
-        `(param, line)` when `exc`, a TypeError or AttributeError, was
-        raised at an operation whose operand is the very object `fn`'s
-        own frame holds for one of `params`, in whatever frame the
-        operation ran (`fn`'s own, a function nested in it, or one it
-        called), the message naming that object's type; None otherwise.
-    """
-    if not isinstance(exc, (TypeError, AttributeError)):
-        return None
-    code = getattr(_underlying(fn), "__code__", None)
-    frames = []
-    tb = exc.__traceback__
-    while tb is not None:
-        frames.append(tb)
-        tb = tb.tb_next
-    outer = next((t for t in frames if t.tb_frame.f_code is code), None)
-    if code is None or outer is None:
-        return None
-    held = dict(outer.tb_frame.f_locals)
-    drawn = {p: held[p] for p in params if p in held}
-    last = frames[-1]
-    positions = _raising_positions(last)
-    if positions is None:
-        return None
-    runtime = {**last.tb_frame.f_globals, **dict(last.tb_frame.f_locals)}
-    message = str(exc)
-    for node in _nodes_at(last.tb_frame.f_code, positions):
-        for operand in _operand_nodes(node):
-            if not (isinstance(operand, ast.Name) and operand.id in runtime):
-                continue
-            for p, value in drawn.items():
-                if runtime[operand.id] is value and not _shared(value) \
-                        and _names_type(message, type(value).__name__):
-                    return p, int(positions[0])
-    return None
-
-
-def _nodes_at(code, positions) -> list:
-    """Intent:
-        The syntax nodes of `code`'s file that span exactly the source
-        range `positions` names, or, with no columns, every operation
-        on its line; empty when the file cannot be read.
-    """
-    import linecache
-    line, end_line, col, end_col = positions
-    path = code.co_filename
-    text = "".join(linecache.getlines(path))
-    if not text:
-        return []
-    tree = _PARSED.get(path)
-    if tree is None or tree[0] != text:
-        try:
-            tree = (text, ast.parse(text))
-        except SyntaxError:
-            return []
-        _PARSED[path] = tree
-    if col is None:
-        return [n for n in ast.walk(tree[1]) if isinstance(n, _OPERATIONS)
-                and getattr(n, "lineno", None) == line]
-    return [n for n in ast.walk(tree[1])
-            if getattr(n, "lineno", None) == line
-            and getattr(n, "end_lineno", None) == end_line
-            and n.col_offset == col and n.end_col_offset == end_col]
-
-
-#: each source file's text and parsed tree, by path
-_PARSED: dict = {}
 
 
 def _drawn_operand(operand, values: dict, drawn: set, runtime: dict) -> "str | None":

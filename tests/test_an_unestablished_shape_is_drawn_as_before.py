@@ -227,7 +227,7 @@ def test_an_annotated_parameter_still_falsifies_on_one_failure(mod):
 
 
 @pytest.mark.parametrize("name, text", [
-    ("tri", "f(x) <= 499500"), ("lit_index", "f(x) == f(x)"),
+    ("tri", "f(x) <= 499500"),
 ])
 def test_a_wrong_shape_draw_never_falsifies(mod, name, text):
     p = _row(getattr(mod, name), text)

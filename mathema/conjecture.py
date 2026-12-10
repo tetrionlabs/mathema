@@ -17771,14 +17771,7 @@ def _draw_defect(ctx: "_ClaimContext", fn, call_raised: list,
                       .arguments)
     except (TypeError, ValueError):
         return None
-    assumed = {p for p, s in ctx.drawn_shapes.items()
-               if s.evidence is not None and s.evidence.source == "assumed"}
     found = wrong_shape_use(fn, values, exc, set(values) - ctx.shape_held)
-    if found is None and assumed:
-        found = wrong_shape_use(fn, values, exc, assumed, held_explains=False)
-    if found is None and assumed:
-        from ._shape_evidence import raised_on_drawn
-        found = raised_on_drawn(fn, exc, assumed)
     if found is None or found[0] not in ctx.drawn_shapes \
             or ctx.drawn_shapes[found[0]].stated \
             or ctx.drawn_shapes[found[0]].settled \
