@@ -51,6 +51,37 @@ So claim text from an untrusted source, a reviewer or a model, deserves
 the review you would give a line of code that imports and calls the
 functions it names.
 
+### How claim text is read
+
+Claim text, policy premises, claims-file fields and numbers given as
+text are never run as Python. `claim()` refuses text that reaches a name
+beginning with two underscores, however its characters are spelled, and
+a policy claim whose premise is not an expression of the claim grammar.
+A policy premise, a branch condition read from a function's source, a
+premise checked point by point and a matrix claim are evaluated over
+their syntax tree: names come only from the claim's own values and
+functions, a call names a function by its bare name, and an attribute
+that begins with an underscore is never read. A number given as text, in
+a witness coordinate or a recorded point, is read only when it is
+arithmetic on numbers and named mathematical functions, with every
+exponent and factorial argument a number of size at most 1000; a claims
+file refuses a policy premise `claim()` refuses.
+
+A number given as text is built only when its size is bounded first: the
+exponents of a power taken of a power multiply (`((10**999)**999)**999`
+is refused as one power past 1000 would be), and a `gamma` argument is
+held to the factorial's cap of 1000. An exponent sympy itself writes as
+a constant expression (`2**pi`, `2**(sqrt(2)/2)`, `sqrt(2)**sqrt(2)`) is
+read where its value is a number of size at most 1000, and an integer
+power reaching no further than a double's own range is read
+(`2**-1074`). `Float` and `Integer` take one number, a root of a
+polynomial (`CRootOf`, `RootOf`) is read up to degree 50 once expanded,
+and a function's argument is read only where its size is at most 1e15
+(`sin(factorial(1000)**1000)` is refused) or, where it has no estimate,
+where it takes no power and calls nothing that grows without bound
+(`exp`, `sec`, `cot`, ...); a division is read only by a number whose
+size is bounded and not zero (`1/erfc(10000000)` is refused).
+
 ## What mathema itself touches
 
 - **The network.** Checking, verifying and auditing never make a network

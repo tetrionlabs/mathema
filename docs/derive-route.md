@@ -995,10 +995,22 @@ by its annotation.
 
 A call that passes nan as written (`f(nan, 0.5)`, `f(inf - inf, 0.5)`,
 `f(x=nan, y=0.5)`) is never derived with nan read as a real number.
-Where the function never reads that parameter derive reads the rest; over a finite domain every point is run with nan passed as nan;
-otherwise the call is run by the probe. This holds for a call written as
-`f(...)`; a call spelled with the function's own name (`g(nan, 0.5)` in
-a claim about `g`) is outside this reading.
+Where the function never reads that parameter derive reads the rest;
+over a finite domain every point is run with nan passed as nan;
+otherwise the call is run by the probe. A call spelled with the
+function's own name (`g(nan, 0.5)`, `g(None, 0.5)` in a claim about `g`)
+is the same call as `f(...)` and is read the same way, its witness
+showing the arguments the call passed. An argument that is or reaches an
+infinity or nan without any variable (`f(inf, 0.5)`, `f(-inf, y)`,
+`f(float('inf'), 0.5)`, `f(oo, 0.5)`, `f(abs(-inf), y)`, `f(pi*inf, y)`,
+`f(1e309, y)`, or the `inf` in `f(y*inf, y)`) is read the same way:
+never derived with it read as a real number, and decided by running the
+call. A call that fails at an argument whose value, as passed, is an
+infinity or nan is never `holds` on the strength of the exact reading of
+that argument, and its witness names that argument; an argument that
+passes a finite value (`min(inf, 1e200)`) is read as that value. A name
+the claim binds or the function takes, spelled `inf` or `oo`, is that
+variable.
 
 A claim whose call passes a literal `None` (`for x in {1}, f(None, 0.5) ==
 0`) is decided by running that call, never proven by derive, which reads

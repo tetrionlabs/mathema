@@ -2,6 +2,42 @@
 
 Notable changes to mathema are recorded here from its first public release onward.
 
+## 0.6.6.4
+
+### Highlights
+- A claim that calls the function by its own name (`g(nan, 0.5)` in a claim about `g`) is the same call as `f(...)` and is read by the same rules. An argument that is or reaches an infinity or nan without any variable (`f(inf, 0.5)`, `f(float('inf'), y)`, `f(1e309, y)`) is decided by running the call, never derived as a real number (#124).
+- An infinity a finite set lists (`{1, inf}`) is run at each listed point, and a closed infinite end (`[0, oo]`) is run on the computation line.
+- A domain end no double holds (`[0, 1/3]`, `[0, 0.30000000000000000001]`) is the number written. The mathematics line is judged exactly inside the ends as written and the `[float]` line at the doubles the function receives, and both lines are shown (#32).
+- A counterexample a claim family gives as text is run on the function before it decides a claim.
+- Claim text, policy premises, claims-file fields and numbers given as text are read under a restricted syntax and never run as Python, and a number given as text is bounded before it is built.
+- Whether a finite domain is swept whole is decided by its count of points, so the same claim takes the same path on a fast or a busy machine.
+
+### Upgrading from 0.6.6.3
+- **Records.** mathema's reasoning version (`mathema._rules.REASONING_VERSION`) is 2, as in 0.6.6.3, so no record is checked again for a change of rules. A record is checked again once only where its claim's stored text moves, as below.
+- **Ends no double holds.** A claim whose domain writes such an end (`[0, 1/3]`, an end with more digits than a double carries) prints the end as written, and its record stores it as written (`exact_lo`, `exact_hi`) beside the double the probe draws near. Its text and claim identity differ from those of the earlier record, so it is checked again once. A record without these fields reads back as it always has. See [domains](https://mathema.tetrionlabs.com/guarantees/#domain-ends-as-written).
+- **`[float]` rows.** Such a claim has a `[float]` computation row from `check_conjectures` by default, also where the probe holds the mathematics line, as `mathema.check` gives it. A claim proven on its mathematics line and falsified on its `[float]` line is falsified: `for x in [0, 0.99999999999999999999], f(x) < 1` fails at `x = 1`. Every other claim keeps its rows.
+- **Infinities and nan in a call.** A claim whose call passes an infinity or nan without any variable, and a claim over a finite set that lists an infinity, is decided by running the call. Where 0.6.6.3 proved such a claim by derive it reads `holds`, or is falsified at the call that fails, its witness naming that argument. A name the claim binds, spelled `inf` or `oo`, is that variable.
+- **Family counterexamples.** A counterexample a family gives as text, with a literal value for every parameter inside the claim's domain and premises and naming an exception, is run once. Where the call raises that exception the claim is `falsified` with `mathema.corroboration: reproduced`, where 0.6.6.3 left it `unknown`. Any other text witness stays `unknown`, and the row says why.
+- **Claim text outside the grammar.** `claim()` and a claims file refuse claim text and a policy premise that fall outside the claim grammar, and a number given as text past the stated size bounds is not read. See [security](https://mathema.tetrionlabs.com/security/#how-claim-text-is-read).
+- **Large finite domains.** A finite domain of more than 40,000 points (`_brute_force.SWEEP_POINT_BUDGET`) is not swept whole on any machine: every point at a discontinuity and a seeded sample are run, the note giving the domain's size, and with no proof the claim reads `holds` (`unknown` on `route: derive`). A smaller domain is swept whole, the clock serving only as a failsafe.
+- **Enforced domains.** `excluded_outside_domain(x)` behind an `enforce_domain` wrapper that enforces more than the claim's domain is run at a number the wrapper admits outside the claim's domain, and falsified there wherever the call returns (#129).
+- **Axis reductions.** `sum(A, axis=0)` and the other words reduced along an axis give an array of one type, float or exact, whatever order its entries come in (#33).
+
+### Evidence
+This release was checked against 0.6.6.3. The full test suite passes: 18,876 passed, 130 skipped, 52 xfailed. On mathema's verdict families, 175 claims over small functions, each also judged by calling the function at points of its domain, 15 verdicts move to `falsified`, each an `excluded_outside_domain` claim the calls show false (see Upgrading), none moves down, and no `proven` verdict is contradicted by a call. On a benchmark of 1,485 claims written for a separate project, no verdict and no route moves: 154 claims are proven, 797 hold and 180 are falsified in both releases.
+
+### Fixes
+- **Calls by the function's own name.** A call spelled with the function's own name is the same call as `f(...)`, its witness showing the arguments the call passed. A call that fails at an argument whose value, as passed, is an infinity or nan is never `holds` on the strength of the exact reading of that argument; an argument that passes a finite value (`min(inf, 1e200)`) is read as that value (#124). See [derive](https://mathema.tetrionlabs.com/derive-route/#arguments-and-wrappers-derive-reads).
+- **Listed infinities.** The claim is run at each listed infinity beside a few values of the other variables, and the probe draws each listed infinity beside random draws of the others. A nan the function returns at a closed infinite end is no value. A point where both sides have no value at a named infinity is no counterexample: the claim is `unknown` there and the note names the point. See [grammar](https://mathema.tetrionlabs.com/grammar/#where-a-raises-claim-is-run-and-proven) and [guarantees](https://mathema.tetrionlabs.com/guarantees/#mathematics-and-computation).
+- **Domain ends as written.** derive reads an end no double holds exactly, so `for x in [0, 1/3], f(x) < 1/3` is false at `x = 1/3`. A mathematics witness lies inside the written ends, and a double past a written end is judged at the end as written (#32). See [domains](https://mathema.tetrionlabs.com/guarantees/#domain-ends-as-written).
+- **Wide axis reductions.** A word reduced along an axis is float when every entry is a float and holds the exact values when one lies beyond float range, as the matrix words do. A comparison reads it entry by entry, and a counterexample shows such an entry as the number it is (#33). See [the grammar's words](https://mathema.tetrionlabs.com/grammar-words/#exact-on-the-mathematics-line).
+- **Enforced domains.** `excluded_outside_domain(x)` behind `enforce_domain` is proven when the enforced domain lies inside the claimed one, each end counted as the number it is (#129). See [grammar](https://mathema.tetrionlabs.com/grammar/#more-on-individual-predicates).
+- **Family witnesses.** A text witness must give every parameter a literal value of its declared kind, inside the claim's domain and premises, and name the exception; the literal is read, never evaluated. See [guarantees](https://mathema.tetrionlabs.com/guarantees/#counterexamples-mathema-has-run).
+- **Claim text.** Claim text, policy premises, claims-file fields and numbers given as text are evaluated over their syntax tree: names come only from the claim's own values and functions, and a call names a function by its bare name. See [security](https://mathema.tetrionlabs.com/security/#how-claim-text-is-read).
+- **Number text.** A number given as text, in a witness coordinate or a recorded point, is read only when its size can be bounded before it is built. See [security](https://mathema.tetrionlabs.com/security/#how-claim-text-is-read).
+- **`count` without numpy.** `count(xs)` over a list or nested lists counts the entries that are not a hole without numpy, so a policy premise written with it is read where numpy is not installed. See [holes](https://mathema.tetrionlabs.com/grammar-words/#holes).
+- **Finite sweeps.** A domain past the point count runs every point at a discontinuity and a seeded sample and says so with its size. The clock is only a failsafe, and a sweep it stops says how many trials ran. See [guarantees](https://mathema.tetrionlabs.com/guarantees/#finite-sweeps-in-float64).
+
 ## 0.6.6.3
 
 ### Highlights
