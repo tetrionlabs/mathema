@@ -1360,12 +1360,31 @@ CASES = [
 ]
 
 
-# Python 3.10 records no column of the operation that raised, so where
-# one line holds several operations and one of them reads as another
-# operand's raise, the raise is a finding there rather than a draw
-# defect; and a static `__call__` is not read as callable.
+# Python 3.10 records no column of the operation that raised, so no raise
+# is placed on a drawn value there: a raise is a finding, as develop reads
+# it, never a draw defect; and a static `__call__` is not read as callable.
 BEFORE_3_11 = {
+    ('first', 'str_mul', 'f(x) == f(x)'): 'falsified',
+    ('settle', 's_shape_attr', 'f(x) >= 0'): 'falsified',
+    ('settle', 's_none_upper', 'f(x) == f(x)'): 'falsified',
+    ('settle', 's_fmt_upper_mod', 'f(fmt) == f(fmt)'): 'falsified',
+    ('settle', 'c_semicolon', 'f(y0) == f(y0)'): 'falsified',
+    ('settle', 'i_range', 'f(x) >= 0'): 'falsified',
+    ('settle', 'i_listmul', 'f(x) >= 0'): 'falsified',
+    ('settle', 'i_strmul_r', 'f(x) >= 0'): 'falsified',
     ('settle', 'i_strmul_plus_float', 'f(x) == f(x)'): 'falsified',
+    ('settle', 'i_bitlen', 'f(x) >= 0'): 'falsified',
+    ('r3a', 'tri', 'f(x) <= 1000000'): 'falsified',
+    ('r3a', 'tri', 'f(x) >= 0'): 'falsified',
+    ('r3a', 'bl', 'f(x) <= 10'): 'falsified',
+    ('r3a', 'listmul', 'f(x) <= 1000'): 'falsified',
+    ('r3a', 'shape_copy', 'f(x) >= 0'): 'falsified',
+    ('r3a', 'ndim_only', 'f(x) >= 0'): 'falsified',
+    ('r3b', 'bl', 'f(x) <= 10'): 'falsified',
+    ('r3b', 'tri', 'f(x) <= 1000000'): 'falsified',
+    ('r3h', 'sum_upto', 'f(x) <= 499500'): 'falsified',
+    ('own', 'repeat', 'f(x) == f(x)'): 'falsified',
+    ('own', 'rows', 'f(x) >= 0'): 'falsified',
     ('r3a', 'static_inst', 'f(x) == f(x)'): 'skipped:misspecified',
 }
 

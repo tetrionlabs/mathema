@@ -942,7 +942,9 @@ def wrong_shape_use(fn, values: dict, exc: BaseException,
         when its message blames a single value by its type
         (`_BLAMES_ONE`), that type is the drawn value's, and no other
         operand the message can be about may hold a value of that type
-        (`_blamed_operands`); every other TypeError is a finding.
+        (`_blamed_operands`); every other TypeError is a finding. A
+        raise Python records no column for (3.10) is never placed on one
+        operation of its line, so it is always a finding.
     """
     if not isinstance(exc, (TypeError, AttributeError)):
         return None
@@ -959,7 +961,9 @@ def wrong_shape_use(fn, values: dict, exc: BaseException,
         return None
     positions = _raising_positions(last)
     fdef, offset = _function_def(fn)
-    if fdef is None or positions is None:
+    # with no column the raise cannot be placed on one operation of its
+    # line, and another operation there may have raised it
+    if fdef is None or positions is None or positions[2] is None:
         return None
     from .analysis import param_uses
     rebound = param_uses(fdef, list(values)).assigned
@@ -969,34 +973,15 @@ def wrong_shape_use(fn, values: dict, exc: BaseException,
     frame = last.tb_frame
     runtime = {**frame.f_globals, **dict(frame.f_locals)}
     read = _with_copies_read_through(fdef, list(values))
-    if positions[2] is None:
-        nodes = [n for n in ast.walk(read) if isinstance(n, _OPERATIONS)
-                 and getattr(n, "lineno", None) is not None
-                 and n.lineno + offset == line]
-    else:
-        nodes = [n for n in ast.walk(read) if _at(n, positions, offset, fn)]
+    nodes = [n for n in ast.walk(read) if _at(n, positions, offset, fn)]
     bound_here = _names_bound_in(fdef)
     found = [_named_operand(fn, n, values, drawn, runtime, rebound, message,
                             isinstance(exc, TypeError), bound_here)
              for n in nodes]
-    if len(nodes) > 1 and positions[2] is None:
-        # the line holds several operations and the raise is not placed
-        # among them: a defect only when no reading of the line says
-        # another operand explains it
-        if any(f is not None and not f[1] for f in found):
-            return None
-        named = [f[0] for f in found if f is not None]
-        return (named[0], line) if named else None
     for result in found:
         if result is not None:
             return (result[0], line) if result[1] else None
     return None
-
-
-#: the nodes an operation that raises can be, read on a line without
-#: column positions
-_OPERATIONS = (ast.Subscript, ast.Attribute, ast.BinOp, ast.UnaryOp,
-               ast.Compare, ast.Call, ast.Dict, ast.Set)
 
 
 def _raising_positions(tb) -> "tuple | None":
