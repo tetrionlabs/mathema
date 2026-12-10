@@ -127,6 +127,42 @@ def blank_strings(s: str) -> str:
     return unmask_strings(masked, ['""'] * len(literals))
 
 
+def dunder_name(s: str) -> "str | None":
+    """Intent:
+        The first name in `s` that begins with two underscores
+        (`__class__` in `().__class__`), or None. Claim text never
+        reaches such a name: it leads from any object to the
+        interpreter's internals. The text is first normalised as Python
+        normalises an identifier (NFKC), so an underscore spelled with
+        a lookalike character is an underscore. Where the text reads as
+        a Python expression, every name, attribute and keyword of its
+        tree is checked; any other text is checked outside its quoted
+        literals. The grammar's own `__at__` marker, a bare name in the
+        stored form of `d(...) @ {x = 1}`, is no such reach.
+    """
+    import unicodedata
+
+    from ._math_vocab import _D_AT_SENTINEL
+    text = unicodedata.normalize("NFKC", s or "")
+    try:
+        tree = ast.parse(text, mode="eval")
+    except (SyntaxError, ValueError):
+        tree = None
+    if tree is not None:
+        for node in ast.walk(tree):
+            name = (node.id if isinstance(node, ast.Name)
+                    else node.attr if isinstance(node, ast.Attribute)
+                    else node.arg if isinstance(node, (ast.keyword, ast.arg))
+                    else None)
+            if name and name.startswith("__") and name != _D_AT_SENTINEL:
+                return name
+    for found in re.finditer(r"(?<![A-Za-z0-9_])__[A-Za-z0-9_]*",
+                             blank_strings(text)):
+        if found.group(0) != _D_AT_SENTINEL:
+            return found.group(0)
+    return None
+
+
 def outside_strings(transform: Callable[[str], str], s: str) -> str:
     """Intent:
         `transform` applied to `s` with its quoted literals held out of

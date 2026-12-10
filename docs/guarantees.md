@@ -61,6 +61,12 @@ nothing, not even another NaN. The reading does not change with the
 kind of claim, so a witness means the same thing wherever it appears in
 the record.
 
+A point where both sides of a claim have no value at an infinity the
+claim names (`for x in {1, inf}, y in {-inf, 2}, f(x, y) == x + y` at `x
+= inf, y = -inf`) is no counterexample: the claim is unknown there and
+the note names the point. It is falsified only where one side has a
+value and the two differ.
+
 A missing input belongs to neither stratum's value claims: the
 function's behaviour there (raises, drops, propagates, converts,
 introduces) is its own claim, the policy row.
@@ -111,6 +117,31 @@ predicate reads the claim's `assuming` clause like every other claim
 drawn on its surface), and a raise from the function at such a point is
 no value, so it falsifies the predicate with that point and the
 exception as the witness.
+
+### Domain ends as written
+
+A domain end written as a rational a double does not hold (`[0, 1/3]`,
+`[0, 0.30000000000000000001]`, `(-1e-400, 1]`) is the number written:
+derive reads it exactly, so `for x in [0, 1/3], f(x) < 1/3` is false at
+`x = 1/3`, and the claim's text prints the end as written. A record
+stores such an end as written (`exact_lo`, `exact_hi`) beside the double
+the probe draws near, and a record without them reads back as it always
+has; a claim whose domain writes such an end prints it as written, so
+its text and claim identity differ from the earlier record's and it is
+checked again once. An end with more digits than a double carries is
+read the same way. Such a claim is read on two lines: the mathematics
+line exactly inside the ends as written, where no executed point outside
+them counts against it, and the computation line (`[float]`) at the
+doubles the function receives. So `for x in [0, 0.99999999999999999999],
+f(x) < 1` is proven on the mathematics line and falsified on the
+computation line at `x = 1`: its mathematics row is `proven` and its
+`[float]` row `falsified`; `for x in [0,
+0.30000000000000000001], f(x) <= 0.3` is false at that end.
+`mathema.check` and `check_conjectures` give the same rows for such a
+claim: `check_conjectures` adds its `[float]` row by default, also where
+the probe holds the mathematics line, and every other claim keeps its
+rows. A double past a written end is judged at the end as written: `for
+x in [0, 1/10], f(x) < 0` with `f(x) = x - 0.1` is false at `x = 1/10`.
 
 ### Finite sweeps in float64
 
@@ -178,6 +209,16 @@ A claim decided by a finite sweep, or checked once at its own call, is
 `proven` only where the function is shown pure, and examine reads purity
 by the rules in [What examine reads](grammar.md#what-examine-reads).
 
+Whether derive's brute force sweeps a finite domain whole is decided by
+its count of points (`_brute_force.SWEEP_POINT_BUDGET`, 40,000), never
+by timing a few calls, so the same claim takes the same path on a fast
+or a busy machine. A domain past the count runs every point at a
+discontinuity and a seeded sample, and says so with the domain's size.
+The clock is only a failsafe: a sweep still running at 60% of the
+extensive proof cap turns to the discontinuities and the sample, and one
+still running at 85% stops, its note saying how many trials ran before
+the sweep's time ran out.
+
 A declared tolerance is a finite number at least 0; any other is
 refused.
 
@@ -225,6 +266,19 @@ cannot mark its own witness as run: `mathema.witness_executed` and
 `mathema.corroboration` are read only from mathema's own code, and only
 mathema's own members disprove by examining the source. Called directly,
 outside a check, a family's routes answer with what they return.
+
+A family's counterexample given only as text is run through the call by
+mathema inside a check, as the probe runs a call: the text must give
+every parameter of the function a literal value (`x = 2.0, y = 0.5
+raised ZeroDivisionError`; numbers, strings, bools, None, and tuples,
+lists, dicts and sets of them, never evaluated), each of its parameter's
+declared kind, inside the claim's domain and premises, and the text must
+name the exception. The function the claim is about is then called once
+at that point, and where it raises an exception the text names the claim
+is `falsified` with `mathema.corroboration: reproduced`. Any other
+witness stays `unknown`, its reason "the family's counterexample was not
+run", and the row says why. Only mathema's own families that try values
+outside the domain on purpose are exempt from the domain check.
 
 A negated claim (`not is_state_safe(f)`, `not is_deterministic(f)`) is
 proven from its positive's disproof only when that disproof's witness

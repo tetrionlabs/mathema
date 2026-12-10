@@ -336,12 +336,15 @@ def _premise_holds(premise: str, point: dict) -> bool:
     them; a premise that cannot be read at this point is not met."""
     if not premise:
         return True
+    from ._restricted_eval import evaluate
+    from ._scan import dunder_name
+    if dunder_name(premise) is not None:
+        return False
     from ._linalg_eval import FUNCTIONS, as_array
     # `len` counts every slot, `count` the value slots
     env = {"len": len, **FUNCTIONS, **{p: as_array(v) for p, v in point.items()}}
     try:
-        return bool(eval(compile(premise, "<premise>", "eval"),
-                         {"__builtins__": {}}, env))
+        return bool(evaluate(premise, env))
     except Exception:
         return False
 
@@ -1122,9 +1125,12 @@ def _why_undecided(stated: Policy, params: list, current: "Batch | None") -> str
             call = reached[0]
             env = {"len": len, **FUNCTIONS,
                    **{q: as_array(v) for q, v in call.point.items()}}
+            from ._restricted_eval import evaluate
+            from ._scan import dunder_name
             try:
-                eval(compile(stated.premise, "<premise>", "eval"),
-                     {"__builtins__": {}}, env)
+                if dunder_name(stated.premise) is not None:
+                    raise ValueError(stated.premise)
+                evaluate(stated.premise, env)
             except Exception:
                 column = _hole_column(reached, p)
                 if isinstance(call.point.get(p), dict) or column:

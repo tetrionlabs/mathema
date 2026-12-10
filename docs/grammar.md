@@ -894,6 +894,15 @@ that only carries the attribute, is not proven by construction: it is
 tried at a value past each end of the claim's domain and falsified only
 where such a value is accepted.
 
+`excluded_outside_domain(x)` for a function behind `enforce_domain` is
+decided by whether the enforced domain lies inside the claimed one:
+proven when it does, and otherwise run first at a number the wrapper
+admits outside the claim's domain, each end counted as the number it is
+(`0` for a wrapper enforcing `[0, 1]` under a claim over `(0, 1)`,
+`1.000001` for one enforcing `[0, 1.000001]` under `[0, 1]`, `-1` for
+one enforcing `Z` under `[0, 1]`), and falsified there with that call as
+the witness wherever it returns.
+
 ## Partiality: claims about raising
 
 Raising is behaviour, so it is claimable:
@@ -948,6 +957,17 @@ exception other than the one claimed (`for x in {-inf, -1}, raises(f(x,
 1), KeyError)` where a guard refuses `-inf` with `ValueError`),
 falsifies it with that point as the witness. An open end (`[0, oo)`)
 names no point.
+
+An infinity a finite set lists (`for x in {1, inf}`, `{inf}`, `{-inf,
+1}`) is never derived as a real number: the claim is run at each listed
+infinity beside a few values of the other variables, a failure there
+falsifies it with that point as the witness, and derive leaves the rest
+of the claim to the probe, which draws each listed infinity beside
+random draws of the other variables. Where the sweep does not run a
+function (an impure one), each listed point is run by the probe's own
+evaluator. Where derive proves a claim over a closed infinite end
+(`[0, oo]`), `mathema.check`'s `[float]` row runs the end itself, and a
+nan the function returns there is no value.
 
 A `raises(f(x), E)` claim is proven only when nothing Python runs on the
 way to the `raise` can raise something else first: every statement,
