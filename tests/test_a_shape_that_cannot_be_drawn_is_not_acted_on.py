@@ -12,6 +12,7 @@ import textwrap
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
+from tests._columns import NO_COLUMNS, assert_a_finding
 
 FNS = '''
     def tname(v):
@@ -97,6 +98,9 @@ def test_a_string_use_raising_on_every_draw_is_a_draw_defect(mod):
     # develop's witness, x = 2 raising AttributeError at `x.upper()`, is a
     # wrong-shape draw
     p = _row(mod.upper_vac, "f(x) == f(x)")
+    if NO_COLUMNS:
+        assert_a_finding(p, "AttributeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.meta["mathema.draw_defect"]["param"] == "x"
 

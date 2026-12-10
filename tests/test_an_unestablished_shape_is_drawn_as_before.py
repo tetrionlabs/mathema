@@ -12,6 +12,7 @@ import textwrap
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
+from tests._columns import NO_COLUMNS, assert_a_finding
 
 FNS = '''
     import functools
@@ -231,5 +232,8 @@ def test_an_annotated_parameter_still_falsifies_on_one_failure(mod):
 ])
 def test_a_wrong_shape_draw_never_falsifies(mod, name, text):
     p = _row(getattr(mod, name), text)
+    if NO_COLUMNS:
+        assert_a_finding(p, "TypeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.meta["mathema.draw_defect"]["param"] == "x"

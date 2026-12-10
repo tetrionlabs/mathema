@@ -12,6 +12,7 @@ import textwrap
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
+from tests._columns import NO_COLUMNS, assert_a_finding
 
 FNS = '''
     CALLS = []
@@ -130,12 +131,18 @@ def test_a_raise_on_every_draw_of_a_float_is_a_draw_defect(mod):
     # f never returned on a float: a misspelt method cannot be told from
     # an attribute of a type the probe did not draw (`x.shape`)
     p = _row(mod.typo_attr_str, "f(x) == f(x)")
+    if NO_COLUMNS:
+        assert_a_finding(p, "AttributeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.meta["mathema.draw_defect"]["param"] == "x"
 
 
 def test_a_draw_defect_names_the_parameter_whose_value_raised(mod):
     p = _row(mod.big_pair, "f(a, b) == f(a, b)")
+    if NO_COLUMNS:
+        assert_a_finding(p, "TypeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.meta["mathema.draw_defect"]["param"] == "b"
     assert "the draw for b had the wrong shape" in p.note

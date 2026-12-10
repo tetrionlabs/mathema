@@ -20,6 +20,7 @@ import textwrap
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
+from tests._columns import NO_COLUMNS, assert_a_finding
 
 FNS = '''
     import dataclasses
@@ -500,6 +501,9 @@ def test_a_stated_shape_is_not_restated_on_the_record(mod):
 @pytest.mark.parametrize("name, var", [("shout", "s")])
 def test_a_body_that_uses_text_raises_on_a_float_as_a_draw_defect(mod, name, var):
     p = _row(getattr(mod, name), f"f({var}) == f({var})")
+    if NO_COLUMNS:
+        assert_a_finding(p, "AttributeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.meta["mathema.draw_defect"]["param"] == var
     assert f"a string use of {var} was seen" in p.note
@@ -520,6 +524,9 @@ def test_a_default_establishes_its_own_shape(mod):
 
 def test_a_wrong_shape_raise_on_a_guessed_number_is_a_draw_defect(mod):
     p = _row(mod.scale, "f(v) >= 0")
+    if NO_COLUMNS:
+        assert_a_finding(p, "AttributeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.counterexample is None
     defect = p.meta["mathema.draw_defect"]
@@ -580,6 +587,9 @@ def test_a_generated_dataclass_ordering_draws_an_instance(mod):
                                        ("Bare", "__le__")])
 def test_an_ordering_method_not_generated_leaves_other_unknown(mod, cls, name):
     p = _row(getattr(getattr(mod, cls), name), "f(self, other) == f(self, other)")
+    if NO_COLUMNS:
+        assert_a_finding(p, "AttributeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.meta["mathema.draw_defect"]["param"] == "other"
 
@@ -642,6 +652,9 @@ def test_a_partial_without_source_is_named_by_its_function():
 
 def test_a_count_of_text_repeats_drawn_as_a_float_is_a_draw_defect(mod):
     p = _row(mod.repeat, "f(x) == f(x)")
+    if NO_COLUMNS:
+        assert_a_finding(p, "TypeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.meta["mathema.draw_defect"]["param"] == "x"
 
@@ -726,6 +739,9 @@ def test_a_sum_with_a_literal_container_draws_that_container(mod, name, text):
 
 def test_an_attribute_read_then_indexed_says_nothing_of_a_sequence(mod):
     p = _row(mod.rows, "f(x) >= 0")
+    if NO_COLUMNS:
+        assert_a_finding(p, "AttributeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.meta["mathema.draw_defect"]["param"] == "x"
 
@@ -739,6 +755,10 @@ def test_an_attribute_read_then_indexed_says_nothing_of_a_sequence(mod):
 def test_a_use_only_an_integer_supports_is_decided_on_its_float_draw(
         mod, name, text, verdict):
     p = _row(getattr(mod, name), text)
+    raised = {"triangle": "TypeError", "width": "AttributeError"}
+    if NO_COLUMNS and name in raised:
+        assert_a_finding(p, raised[name])
+        return
     assert p.verdict == verdict, (p.verdict, p.note, p.counterexample)
 
 
@@ -788,5 +808,8 @@ def test_a_walrus_copy_is_read_through(mod):
 
 def test_an_attribute_read_then_indexed_off_a_copy_says_nothing_of_a_sequence(mod):
     p = _row(mod.copied_rows, "f(x) >= 0")
+    if NO_COLUMNS:
+        assert_a_finding(p, "AttributeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.meta["mathema.draw_defect"]["param"] == "x"

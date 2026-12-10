@@ -13,6 +13,7 @@ import pytest
 from mathema._shape_evidence import (callee_shape, not_established_text,
                                      shape_of, wrong_shape_use)
 from mathema.analysis import _param_kinds, param_uses
+from tests._columns import NO_COLUMNS
 
 SRC = '''
     import math
@@ -158,6 +159,9 @@ def test_a_raise_at_an_operation_on_the_value_names_it(mod, name, values, expect
     fn = getattr(mod, name)
     with pytest.raises((TypeError, AttributeError)) as info:
         fn(*values.values())
+    if NO_COLUMNS:
+        assert wrong_shape_use(fn, values, info.value) is None
+        return
     assert wrong_shape_use(fn, values, info.value) == expected
 
 
@@ -196,6 +200,9 @@ def test_a_key_a_subscript_and_any_quoting_of_the_type_name_count(
     with pytest.raises(TypeError) as info:
         fn(*values.values())
     line = info.value.__traceback__.tb_next.tb_lineno
+    if NO_COLUMNS:
+        assert wrong_shape_use(fn, values, info.value) is None
+        return
     assert wrong_shape_use(fn, values, info.value) == ("k" if "k" in values
                                                        else "x", line)
 
@@ -204,6 +211,9 @@ def test_a_raise_on_a_local_copy_names_the_parameter(mod):
     with pytest.raises(TypeError) as info:
         mod.copied(1.0)
     line = info.value.__traceback__.tb_next.tb_lineno
+    if NO_COLUMNS:
+        assert wrong_shape_use(mod.copied, {"x": 1.0}, info.value) is None
+        return
     assert wrong_shape_use(mod.copied, {"x": 1.0}, info.value) == ("x", line)
 
 

@@ -12,6 +12,7 @@ import textwrap
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
+from tests._columns import NO_COLUMNS, assert_a_finding
 
 FNS = '''
     def annotated(x: float):
@@ -96,6 +97,9 @@ def test_a_float_overflow_falsifies_as_it_does_unannotated(mod, name, text):
 
 def test_a_wrong_shape_float_draw_is_a_draw_defect(mod):
     p = _row(mod.tri, "f(x) <= 499500")
+    if NO_COLUMNS:
+        assert_a_finding(p, "TypeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.meta["mathema.draw_defect"]["param"] == "x"
 
@@ -103,6 +107,9 @@ def test_a_wrong_shape_float_draw_is_a_draw_defect(mod):
 @pytest.mark.parametrize("spelling", ["f", "tri"])
 def test_a_call_by_the_functions_own_name_is_read_as_f(mod, spelling):
     p = _row(mod.tri, f"{spelling}(x) <= 499500")
+    if NO_COLUMNS:
+        assert_a_finding(p, "TypeError")
+        return
     assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
     assert p.meta["mathema.draw_defect"]["param"] == "x"
     assert p.meta["mathema.assumed_shape"] == {"x": "float"}
