@@ -462,9 +462,10 @@ def test_changing_the_scope_weight_changes_the_figure_and_names_the_change():
     assert other.figure != pytest.approx(base.figure)
     assert other.settings == "changed"
     assert other.changes == {"scope weight": 0.5}
-    data = other.functions[0].as_dict(halved)
+    data = other.functions[0].as_dict()
     assert data["settings"] == "changed"
     assert data["changes"] == {"scope weight": 0.5}
+    assert [s["weight"] for s in data["scopes"]] == [0.5, 0.25, 0.125]
 
 
 def test_changing_a_budget_changes_the_figure_and_names_exactly_that_value():

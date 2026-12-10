@@ -648,8 +648,8 @@ class FunctionProfile:
         statement `status` (`"declared"`, `"inferred"` or None), its
         `acceptance` status (`"documented"`, `"lapsed"` or None, as
         given), `settings` (`"defaults"` or `"changed"`) and, when
-        changed, the `changes` from the defaults. Neither status moves
-        a figure.
+        changed, the `changes` from the defaults, and the scope
+        `weights` used. Neither status moves a figure.
     """
     module: str
     qualname: str
@@ -660,14 +660,15 @@ class FunctionProfile:
     acceptance: str | None
     settings: str
     changes: dict[str, float] | None = None
+    weights: dict[str, float] = field(default_factory=DEFAULTS.weights)
     scopes: tuple[Scope, ...] = ()
     figure: float | None = None
 
-    def as_dict(self, settings: Settings = DEFAULTS) -> dict:
+    def as_dict(self) -> dict:
         """Intent:
             The profile as plain data, each scope with its weight.
         """
-        weights = settings.weights()
+        weights = self.weights
         out = {
             "function": f"{self.module}.{self.qualname}",
             "module": self.module, "qualname": self.qualname,
@@ -702,7 +703,8 @@ def score_function(node: ast.FunctionDef | ast.AsyncFunctionDef, *,
     return FunctionProfile(module, qualname, node.lineno, items,
                            _mean_applying(items),
                            st.status if st else None, acceptance,
-                           settings.flag(), settings.changes())
+                           settings.flag(), settings.changes(),
+                           settings.weights())
 
 
 def combine(own_items: Iterable[Item], scopes: Iterable[Scope],
