@@ -88,9 +88,12 @@ NOT_REPRODUCED_KEY = "mathema.not_reproduced"  # :draft
 #: this declines rather than being truncated: the budget bounds the work
 #: mathema will do, never the region a verdict covers.
 BRUTE_FORCE_POINT_BUDGET = 100_000
-#: the wall-clock seconds the sweep may spend, judged from a timed
-#: estimate of one point; past it the sweep runs the discontinuities and
-#: a seeded sample instead, and says so
+#: the most points of a finite domain the sweep runs every one of; a
+#: larger domain runs its discontinuities and a seeded sample instead,
+#: and says so. A count, so whether a domain is swept whole does not
+#: depend on how busy the machine is
+SWEEP_POINT_BUDGET = 40_000
+#: the wall-clock seconds a listed value's sweep may spend
 _SWEEP_SECONDS = 8.0
 #: the points a partial sweep executes beyond the discontinuities
 _PARTIAL_SAMPLE = 2000
@@ -1688,7 +1691,24 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
     counted = {"mathema.path_no_value": no_value} if no_value else {}
     evaluate, admits = deps["evaluate"], deps["admits"]
 
+    started = _sweep_clock()
     plan = _sweep_plan(cj, fn, facts, names, grid, deps)
+
+    def points_to_run():
+        # every point of the grid, unless the sweep runs past its first
+        # failsafe, when it turns to the discontinuities and a sample
+        nonlocal plan
+        if plan is None:
+            for combo in itertools.product(*(grid[n] for n in names)):
+                if _sweep_clock() - started > _failsafe_seconds(0.6):
+                    plan = _partial_plan(cj, fn, facts, [
+                        pt for pt in (dict(zip(names, c)) for c in
+                                      itertools.product(*(grid[n] for n in names)))
+                        if admits(pt)])
+                    break
+                yield dict(zip(names, combo))
+        if plan is not None:
+            yield from plan.points
     # a literal the claim fills a parameter with names the point too
     literal_args = _literal_arguments(cj, facts.params, names)
 
@@ -1715,9 +1735,12 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
     # the first point the claim holds at read exactly while its float64
     # computation fails it, reproduced in a child process
     computation_failure: dict = {}
-    for point in (plan.points if plan is not None else
-                  (dict(zip(names, combo))
-                   for combo in itertools.product(*(grid[n] for n in names)))):
+    for point in points_to_run():
+        if plan is not None and checked and \
+                _sweep_clock() - started > _failsafe_seconds(0.85):
+            # the second failsafe: the record says what ran before it
+            plan.coverage.stopped = True
+            break
         if not admits(point):
             # outside the region the claim covers (an exclusion, or a
             # premise this point fails), so it is not ours to decide
@@ -2345,34 +2368,29 @@ def _point_cost(trial: list, run) -> float:
 
 def _sweep_plan(cj, fn, facts, names, grid, deps):
     """Intent:
-        None when every point of the grid fits `_SWEEP_SECONDS` by a
-        timed estimate of one point once the sweep is under way
-        (`_point_cost`); otherwise the partial plan
-        (`gates._FinitePlan`): every point at a discontinuity
-        (`_discontinuities`), then a seeded sample of `_PARTIAL_SAMPLE`
-        admitted points.
+        None when the grid's admitted points number at most
+        `SWEEP_POINT_BUDGET`: every point is run. Otherwise the partial
+        plan (`_partial_plan`).
+    """
+    from . import _discontinuities as D
+    admits = deps["admits"]
+    points = [pt for pt in D.grid_points(names, grid) if admits(pt)]
+    if not points or len(points) <= SWEEP_POINT_BUDGET:
+        return None
+    return _partial_plan(cj, fn, facts, points)
+
+
+def _partial_plan(cj, fn, facts, points: list):
+    """Intent:
+        The partial plan over `points` (`gates._FinitePlan`): every point
+        at a discontinuity (`_discontinuities`), then a seeded sample of
+        `_PARTIAL_SAMPLE` points.
     """
     import random
 
     from . import _discontinuities as D
     from ._sampling import _RNG_SEED
     from .gates import _FinitePlan
-    admits = deps["admits"]
-    points = [pt for pt in D.grid_points(names, grid) if admits(pt)]
-    if not points:
-        return None
-    trial = points[::max(1, len(points) // 5)][:5]
-
-    def run(pt):
-        # a point's cost is its float evaluation and its exact one
-        try:
-            deps["evaluate"](pt)
-        except Exception:
-            pass
-        _exactly_at(cj, deps["evaluate"], pt)
-    per_point = _point_cost(trial, run)
-    if per_point * len(points) <= _SWEEP_SECONDS:
-        return None
     found = D.discontinuities(cj, fn, facts)
     hits = D.on_grid(found, points)
     rng = random.Random(_RNG_SEED)
@@ -2380,6 +2398,19 @@ def _sweep_plan(cj, fn, facts, names, grid, deps):
     return _FinitePlan(hits + sample, len(sample), D.Coverage(
         total=len(points), at_discontinuities=len(hits),
         discontinuity_words=D.words_of(found), random=len(sample)))
+
+
+def _sweep_clock() -> float:
+    """The seconds clock a sweep's failsafe reads (`time.perf_counter`)."""
+    import time
+    return time.perf_counter()
+
+
+def _failsafe_seconds(share: float) -> float:
+    """`share` of the extensive proof cap (`_timeout`), read when asked:
+    a sweep that runs past it is cut short before that cap ends it."""
+    from . import _timeout
+    return share * _timeout.EXTENSIVE_TIMEOUT_SECONDS
 
 
 def _examined_clean(fn) -> bool:

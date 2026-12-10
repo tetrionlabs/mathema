@@ -2170,6 +2170,54 @@ def _enforced_inside(enforced, stated) -> bool:
         return False
 
 
+def _enforced_outside_point(fn, param: str, stated):
+    """Intent:
+        A number the `enforce_domain` wrapper around `fn` admits for
+        `param` that the claim's domain `stated` leaves out, or None
+        where the wrapper admits none (`_enforced_inside`), there is no
+        such wrapper, or none is found. Each end of either domain is
+        tried first as the number it is, then the numbers next to each
+        end, so a closed end the claim leaves out is the point found;
+        an integer is given as an int. The wrapper's domain only names
+        the point to run; the call there decides.
+    """
+    from .domain import _as_domain, number_member
+    enforced = getattr(fn, "__mathema_enforced_domain__", None)
+    if not isinstance(enforced, dict) or param not in enforced:
+        return None
+    inner = enforced[param]
+    if _enforced_inside(inner, stated):
+        return None
+    try:
+        inner_dom = _as_domain(inner) if isinstance(inner, str) else inner
+        outer_dom = _as_domain(stated) if isinstance(stated, str) else stated
+        ends: list = []
+        for bound in (outer_dom, inner_dom):
+            for piece in getattr(_as_domain(bound), "pieces", ()) or ():
+                if isinstance(piece, tuple) and len(piece) == 2:
+                    ends += [float(piece[0]), float(piece[1])]
+                elif isinstance(piece, frozenset):
+                    ends += [float(v) for v in piece
+                             if type(v) in (int, float)]
+        finite = [e for e in ends if math.isfinite(e)] or [0.0]
+        tried = list(dict.fromkeys(
+            [*finite, *(e + d for e in finite for d in (-1.0, 1.0, -0.5, 0.5)),
+             *(math.nextafter(e, t) for e in finite for t in (-math.inf, math.inf)),
+             max(finite) + 1.0, min(finite) - 1.0, 0.5, math.inf, -math.inf]))
+        # a number that is not whole first, so a point outside the
+        # integers is not a float that equals one
+        tried.sort(key=lambda v: math.isfinite(v) and v == int(v))
+        for value in tried:
+            for shown in ((int(value), value) if math.isfinite(value)
+                          and value == int(value) else (value,)):
+                if number_member(shown, inner_dom) is True \
+                        and number_member(shown, outer_dom) is False:
+                    return shown
+    except Exception:
+        return None
+    return None
+
+
 def _number_set(bound):
     """Intent:
         A domain bound as the sympy set of the numbers it holds: a
@@ -2229,6 +2277,12 @@ def _excluded_probe(fn, facts, cj, domain: dict, rng: random.Random,
         candidates = [c for c in _out_of_domain_candidates(bounds)
                       if not is_missing(c)]   # missing spellings are
         # is_missing_safe's own hazard, not this member's
+        admitted = _enforced_outside_point(fn, target, bounds)
+        if admitted is not None:
+            # a point the wrapper admits outside the claim's domain is
+            # run first: the claim is false wherever the call returns
+            candidates = [admitted] + [c for c in candidates
+                                       if c != admitted]
     from . import _shapes
     # a space domain (`R^(30,15)`, `[0, 1]^30`) has an outside of its
     # own: a value of another shape, its elements inside the domain

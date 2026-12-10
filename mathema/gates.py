@@ -305,6 +305,12 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # the first callee that returned a nan or an infinity for finite,
     # non-missing arguments, as the witness text ("f returned inf")
     calls_nonfinite: list = [None]
+    # the first callee that returned a nan for arguments holding an
+    # infinity and no nan or missing value: the infinity is a point the
+    # claim names, and a nan there is no value
+    calls_nan_at_infinity: list = [None]
+    # the points where both sides had no value at an infinity
+    undefined_at: list = []
     # every call of the function under test at the last point evaluated,
     # and the claim's sides there (None when either raised)
     point_calls: list = []
@@ -347,6 +353,9 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             if complex_raises and is_complex_value(out):
                 calls_raised[0] = "a complex result"
                 raise ComplexResult(label, out)
+            if calls_nan_at_infinity[0] is None and holds_nan(out) \
+                    and _infinite_arguments(a, kw):
+                calls_nan_at_infinity[0] = f"{label} returned nan"
             if calls_nonfinite[0] is None and isinstance(out, float) \
                     and (out != out or abs(out) == float("inf")) \
                     and _finite_arguments(a, kw):
@@ -374,6 +383,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     def _reset():
         calls_raised[0] = None
         calls_nonfinite[0] = None
+        calls_nan_at_infinity[0] = None
         f_calls.reset()
         executed.last_classified = False
 
@@ -614,6 +624,12 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                 else None
         if _classify(point, False, (lv, rv)):
             return None
+        if _both_undefined(lv, rv) and _infinite_arguments(
+                tuple(point.values()), {}):
+            # both sides have no value at an infinity the claim names:
+            # the point is undecided, never a counterexample
+            undefined_at.append(dict(point))
+            return None
         if watch.unread(lv, rv):
             # a Decimal from a run not read: every later point is read
             touched_decimal(fn, *(bound_funcs or {}).values())
@@ -731,6 +747,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # the executed missing inputs both evaluators record, read by
     # the routes that build a record from this kit
     evaluate.executed = executed  # type: ignore[attr-defined]
+    evaluate.undefined_at = undefined_at  # type: ignore[attr-defined]
     evaluate.drawn = tally  # type: ignore[attr-defined]
 
     def _finite_exactly(point) -> bool:
@@ -884,6 +901,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             return (f"the relation fails on the executed values ({lv!r} "
                     f"{cj.relation} {rv!r}), past the allowance")
         if any(isinstance(v, float) and v != v for v in (lv, rv)):
+            if calls_nan_at_infinity[0] and not calls_nonfinite[0]:
+                return (f"the computation returns NaN here "
+                        f"({calls_nan_at_infinity[0]} at an infinity the "  # :draft
+                        f"claim names)")
             return ("the computation returns NaN here"
                     if calls_nonfinite[0] else None)
         if not (_real(lv) and _real(rv)):
@@ -2113,6 +2134,30 @@ def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
         falsified, proof, cj, fn, facts, cj_domain, bound_funcs, assum)
 
 
+def _failing_at_the_written_end(cj, fn, facts, assum, points: list):
+    """Intent:
+        The first of `points`, each a double past a written end of the
+        claim's domain, whose decimal reading (`repr`, the number the
+        mathematics reads it as) lies inside the domain as written and
+        where the claim is false read exactly (`_exact_claim_at`): the
+        claim fails at the end as written. None when none is.
+    """
+    from fractions import Fraction
+
+    from ._exact_witness import Undecided, in_bound
+    for point in points:
+        try:
+            inside = all(
+                not isinstance(v, float) or v != v or abs(v) == float("inf")
+                or in_bound(Fraction(repr(v)), (cj.domain or {}).get(name))
+                for name, v in point.items() if name in (cj.domain or {}))
+        except (Undecided, Exception):
+            inside = False
+        if inside and _exact_claim_at(cj, fn, facts, point, assum) is False:
+            return point
+    return None
+
+
 def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
                               bound_funcs, assum=()):
     """Intent:
@@ -2152,10 +2197,29 @@ def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
         return falsified
     seq_names = [n for n in deps["names"]
                  if facts.param_kinds.get(n) in SEQUENCE_KINDS]
+    from .conjecture import _inside_as_written
+
+    past_the_end: list = []
+
+    def admits(point) -> bool:
+        # a witness of the mathematics lies inside the ends as written;
+        # a double past a written end is judged at that end below
+        if not deps["admits"](point):
+            return False
+        if _inside_as_written(cj, point):
+            return True
+        if len(past_the_end) < 16 and point not in past_the_end:
+            past_the_end.append(dict(point))
+        return False
     result = C.corroborate_disproof(deps["evaluate"], deps["names"],
-                                    sample=deps["sample"], admits=deps["admits"],
+                                    sample=deps["sample"], admits=admits,
                                     witness=_sequence_witness(proof.witness,
                                                               seq_names))
+    if result.point is None:
+        at_end = _failing_at_the_written_end(cj, fn, facts, assum,
+                                             past_the_end)
+        if at_end is not None:
+            result.point = at_end
     if result.point is not None:
         falsified.meta = {**(falsified.meta or {}),
                           "mathema.corroboration": "reproduced"}
@@ -2204,6 +2268,9 @@ def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
     exact_point, compared = _exact_witness_violation(
         cj, fn, facts, cj_domain, bound_funcs, assum, proof, seq_names,
         found=found)
+    if isinstance(exact_point, dict) and not _inside_as_written(cj, exact_point):
+        # a double past a written end is no witness of the mathematics
+        exact_point = None
     if exact_point is not None:
         _exact_witness_found(falsified, deps, fn, facts, exact_point, found[0],
                              named=not cj.domain)
@@ -2395,6 +2462,22 @@ def _same_no_value(lv, rv) -> bool:
     """
     from .probing import same_infinity
     return same_infinity(lv, rv)
+
+
+def _both_undefined(lv, rv) -> bool:
+    """Whether both compared sides are a scalar nan: no value on either
+    side."""
+    return all(isinstance(v, (float, complex)) and v != v for v in (lv, rv))
+
+
+def _infinite_arguments(args, kwargs) -> bool:
+    """Whether a call's arguments hold an infinity and no nan or missing
+    value."""
+    from .domain import is_missing
+    from .probing import holds_inf, holds_nan
+    values = (*args, *kwargs.values())
+    return (any(holds_inf(v) for v in values)
+            and not any(is_missing(v) or holds_nan(v) for v in values))
 
 
 def _finite_arguments(args, kwargs) -> bool:
@@ -2756,7 +2839,12 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
         # states one and the failing point lies outside it
         from .compendium import computation_diagnosis
         covered = computation_diagnosis(fn, facts, sweep.fragile_point)
+        from .conjecture import _inside_as_written
+        # a point outside the domain as written (a double past a written
+        # end) is the computation's, never the mathematics'
         exact = _exact_claim_at(cj, fn, facts, sweep.fragile_point, assum)
+        if exact is False and not _inside_as_written(cj, sweep.fragile_point):
+            exact = None
         if exact is False:
             # the claim is false at the executed point in exact
             # arithmetic too: the proof, not the computation, failed
