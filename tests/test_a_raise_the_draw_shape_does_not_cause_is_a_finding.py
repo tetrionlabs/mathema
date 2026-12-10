@@ -4,7 +4,8 @@
 a call, read off an attribute, held in a module name or left as a
 default) is a finding about the code, not a defect of the draw: the claim
 is falsified at the drawn point, as an unannotated parameter's claim is.
-An index, or a function a call reaches, that the raise blames is such an
+An index, or a function a call reaches by any name other than the
+builtin's own, that the raise blames is such an
 operand too. A bool a callee's default names is no evidence of the caller's parameter:
 it is drawn as a number, and a number result past the claim falsifies."""
 import importlib.util
@@ -104,6 +105,35 @@ FNS = '''
         return xs[len(xs) / 2] if xs else 0
 
 
+    OP = len
+
+
+    def m7(x):
+        if x > 1:
+            fn = get_fn()
+            return fn(x)
+        return x
+
+
+    def m8(x):
+        if x > 1:
+            return OP(x)
+        return x
+
+
+    def local_alias(x):
+        fn = len
+        if x > 1:
+            return fn(x)
+        return x
+
+
+    def param_fn(x, fn=len):
+        if x > 1:
+            return fn(x)
+        return x
+
+
     def g(v=False):
         return 2 * v
 
@@ -184,6 +214,14 @@ def test_a_callees_bool_default_does_not_narrow_the_draw(mod, name, text):
 def test_a_raise_an_index_or_a_reached_function_explains_falsifies(
         mod, name, text):
     p = _row(getattr(mod, name), text)
+    assert p.verdict == "falsified", (p.verdict, p.note, p.counterexample)
+    assert "raised TypeError" in str(p.counterexample), p.counterexample
+    assert "mathema.draw_defect" not in (p.meta or {}), p.meta
+
+
+@pytest.mark.parametrize("name", ["m7", "m8", "local_alias", "param_fn"])
+def test_a_call_through_a_name_bound_to_a_function_falsifies(mod, name):
+    p = _row(getattr(mod, name), "f(x) <= x")
     assert p.verdict == "falsified", (p.verdict, p.note, p.counterexample)
     assert "raised TypeError" in str(p.counterexample), p.counterexample
     assert "mathema.draw_defect" not in (p.meta or {}), p.meta
