@@ -213,6 +213,11 @@ def to_spec(ex, include_suggestions: bool = False) -> dict:
                     "CDD_spec_version": SPEC_VERSION,
                     "date": datetime.date.today().isoformat()},
     }
+    from ._scan import uses_legacy_named_filled
+    if not uses_legacy_named_filled():
+        # the stored text of each claim keeps the missing values it
+        # names, so a stored text is never one an earlier build wrote
+        spec["lineage"]["named_values"] = "kept"  # :draft
     from .runtime_types import identity_entries
     runtime = identity_entries(f)
     if runtime:
@@ -276,7 +281,8 @@ def to_spec(ex, include_suggestions: bool = False) -> dict:
             # freshness fact) asserts no law and carries no statement;
             # its reason rides `note`
             row["statement"] = p.statement
-        row["verdict"] = p.verdict
+        from .conjecture import grouped_verdict
+        row["verdict"] = grouped_verdict(p.verdict, p.meta)
         if p.n:
             row["n"] = p.n
         if p.counterexample is not None:
@@ -730,8 +736,10 @@ def recorded_claims(entry: "dict | None") -> list:
     """Intent:
         The authored claims a verified record holds, rebuilt from its
         live rows as the claim dicts its fingerprint was made over:
-        name, the row's statement (its canonical text), the route it
-        was authored with, and any grammar or tolerance the row states.
+        name, the row's statement (its canonical text; for a row whose
+        printed domain leaves a named missing value out, the claim as
+        written, kept beside it), the route it was authored with, and
+        any grammar or tolerance the row states.
         Rows mathema adds (suggestions, built-in and type rows, float
         companions, `dependencies_current`) are left out.
     """
@@ -740,7 +748,8 @@ def recorded_claims(entry: "dict | None") -> list:
         if not isinstance(row, dict) or not row.get("name"):
             continue
         meta: dict = row["meta"] if isinstance(row.get("meta"), dict) else {}
-        statement = row.get("statement") or row.get("law")
+        statement = (meta.get("mathema.statement_as_written")  # :draft
+                     or row.get("statement") or row.get("law"))
         if (not statement or row.get("name") == "dependencies_current"
                 or meta.get("mathema.surface") in ("mathema", "builtin", "types")
                 or meta.get("mathema.companion_of")):
@@ -2403,6 +2412,9 @@ def validate_claims_file(data, rel_path: str) -> None:
             if not isinstance(text, str) or not text.strip():
                 fail(key, f"{label}: `statement` must be the claim's text, "
                           f"not {text!r}")
+            premise_problem = _policy_premise_problem(text)
+            if premise_problem:
+                fail(key, f"{label}: {premise_problem}")
             name = c.get("name")
             if name is not None:
                 if not isinstance(name, str) or not name.strip():
@@ -2466,6 +2478,27 @@ def validate_claims_file(data, rel_path: str) -> None:
                     problem = _domain_problem(bound)
                     if problem:
                         fail(key, f"{label}: `domain` for {param}: {problem}")
+
+
+def _policy_premise_problem(text: str) -> "str | None":
+    """Intent:
+        Why a policy claim's premise is refused, as `claim()` refuses it
+        (`conjecture._premise_in_the_grammar`), or None when the
+        statement is no policy claim or its premise is in the grammar.
+    """
+    from .conjecture import InvalidConjecture, _premise_in_the_grammar
+    from .policy import parse_policy
+    try:
+        stated = parse_policy(text)
+    except Exception:
+        return None
+    if stated is None or not stated.premise:
+        return None
+    try:
+        _premise_in_the_grammar(stated.premise, text)
+    except InvalidConjecture as e:
+        return str(e)
+    return None
 
 
 def _defines_problem(key: str, value) -> "str | None":
@@ -3576,9 +3609,23 @@ def _strip_pinned_regions(assuming: str) -> str:
     from .conjecture import _split_top_and
     text = _re.sub(r"^assuming\s+", "", assuming.strip())
     masked, literals = mask_strings(text)
-    kept = [_re.sub(r"\s*(?:-->|=>|⟹).*$", "", part, flags=_re.DOTALL).strip()
-            for part in _split_top_and(masked)]
+    kept = [_before_region_arrow(part) for part in _split_top_and(masked)]
     return "assuming " + unmask_strings(" and ".join(k for k in kept if k), literals)
+
+
+def _before_region_arrow(part: str) -> str:
+    """Intent:
+        The text of one `assuming` conjunct before the first arrow
+        (`-->`, `=>` or `⟹`) that begins an advisory region, with
+        leading and trailing whitespace removed. A conjunct with no
+        arrow comes back stripped and otherwise unchanged.
+    """
+    cut = len(part)
+    for arrow in ("-->", "=>", "⟹"):
+        at = part.find(arrow)
+        if at != -1 and at < cut:
+            cut = at
+    return part[:cut].strip()
 
 
 def fingerprint_text(cj) -> str:
@@ -4027,9 +4074,14 @@ def _render_constant(bound, unicode: bool, show_missing: bool) -> str:
     import math
 
     from .domain import MissingDefaults, _as_domain, admitted, complete, render_domain
+    from dataclasses import replace
     dom = _as_domain(bound)
     if dom.policy is None:
         dom = complete(dom, MissingDefaults(False, (), "constant", annotated=False))
+    # a constant is no parameter, so nothing is judged at a missing
+    # value written beside it: its bound states the whole of what it
+    # admits in a type clause
+    dom = replace(dom, named=())
     absent, holes = admitted(dom)
     if not absent and not holes and not dom.explicit_type and dom.base_type == "R":
         point = _single_value(dom)

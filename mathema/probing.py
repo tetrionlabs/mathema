@@ -27,8 +27,6 @@ import random
 from dataclasses import dataclass
 from fractions import Fraction
 
-import sympy
-
 from ._sampling import (
     _RNG_SEED as _RNG_SEED, _SPECIALS as _SPECIALS,
     _SpecialCycle as _SpecialCycle, _finite_bounds as _finite_bounds,
@@ -43,6 +41,7 @@ from .runtime_types import SEQUENCE_KINDS
 # historically found it.
 from .records import Probe as Probe
 from ._signatures import callable_signature
+from ._number_text import read_number
 
 
 # Adaptive trial budget. A flat n for every law spends the same effort on a
@@ -219,7 +218,7 @@ def _hints_from_points(points: list[dict],
     hints: dict[str, list[float]] = {}
     for pt in points:
         try:
-            v = float(sympy.sympify(pt["at"]).evalf())
+            v = float(read_number(pt["at"]).evalf())
         except Exception:
             continue
         if v != v or abs(v) == float("inf"):
@@ -2690,7 +2689,7 @@ def _pole_safety(bounds, poles: list[dict]) -> tuple[str, list[str]]:
                 contained.append(str(k))
             continue
         try:
-            root = sympy.sympify(h["at"])
+            root = read_number(h["at"])
         except Exception:
             undecided = True
             continue

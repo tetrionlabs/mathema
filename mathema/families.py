@@ -345,7 +345,10 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
         while the package's code ran it is marked as the function's
         (`by_function`). `run` should consume whatever the package hands back (a
         generator, say) before it returns, so a raise while it is read
-        is the package's too.
+        is the package's too. Inside a check (`_checking`), a route's
+        answer (`call` is `route`) comes back in plain form without the
+        keys that say mathema ran its witness (`_without_run_claims`); a
+        route called directly answers as it is.
 
     Raises:
         _PackageRaised: `obj` is a package's code and raised an
@@ -359,7 +362,9 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
     if _is_core(obj):
         return run(*args, **kwargs)
     try:
-        return run(*args, **kwargs)
+        result = run(*args, **kwargs)
+        if call == "route" and _IN_CHECK.get():
+            result = _without_run_claims(result)
     except Exception as error:
         if isinstance(error, _FATAL) and _ends_the_check(error, obj):
             raise
@@ -368,6 +373,54 @@ def _guarded(obj, call: str, run: Callable, /, *args, **kwargs):
             raise
         raise _PackageRaised(_package_of(obj), call, error,
                              by_function=culprit == "function") from error
+    return result
+
+
+#: the meta keys that say mathema ran a witness, which only mathema's
+#: own code may set
+_RUN_KEYS = ("mathema.witness_executed", "mathema.corroboration")
+
+
+def _without_run_claims(result):
+    """Intent:
+        A package route's answer in plain form, without the meta keys
+        that say mathema ran its witness (`_RUN_KEYS`). A derive answer
+        (a `ProofResult`, a subclass included) is rebuilt as a plain
+        `ProofResult` from its fields; a mapping (an equivalence answer)
+        becomes a plain dict; any other iterable but a string (a probe
+        answer) becomes a tuple. Every mapping read along the way, the
+        answer's `meta` and a probe answer's trailing mapping, becomes a
+        plain dict of its `items()` without those keys. A package's word
+        is not a run. Anything else comes back as it is, for its
+        contract check to read. Reading the answer runs the package's
+        code, so `_guarded` calls this inside its guard.
+    """
+    import dataclasses
+    from collections.abc import Iterable, Mapping
+
+    from .symbolic import ProofResult
+
+    def kept(value):
+        if not isinstance(value, Mapping):
+            return value
+        return {k: v for k, v in value.items() if k not in _RUN_KEYS}
+
+    if isinstance(result, ProofResult):
+        fields = {f.name: getattr(result, f.name)
+                  for f in dataclasses.fields(ProofResult) if f.init}
+        fields["meta"] = kept(fields.get("meta"))
+        return ProofResult(**fields)
+    if isinstance(result, Mapping):
+        plain = dict(result.items())
+        if "meta" in plain:
+            plain["meta"] = kept(plain["meta"])
+        return plain
+    if isinstance(result, Iterable) and not isinstance(result, (str, bytes)):
+        items = tuple(result)
+        if items and isinstance(items[-1], Mapping):
+            items = (*items[:-1], kept(items[-1]))
+        return items
+    return result
 
 
 #: the code object of the function the running check is about, which a

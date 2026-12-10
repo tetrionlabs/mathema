@@ -12,7 +12,7 @@ rather than checked.
 
 | Verdict | What it establishes | What it does not | What the record keeps |
 |---|---|---|---|
-| `proven` | The claim holds for every input in the declared domain, established by algebra in exact real arithmetic. On a finite integer domain, `derive:brute_force` has instead evaluated every point, each decided exactly; where a point has no exact value the sweep is `proven` on `derive:brute_force:within_float64`, every point run in float64, each such point's float64 result within float64's own precision of the relation there, and the largest delta stated; a larger miss is not counted (`unknown`), or `holds` under a declared tolerance. | That floating point reproduces what the reals prove. Where the function is undefined inside the domain as mathematics (a root of a negative, a division by zero), or its own source raises there, no proof is reached and the claim itself is falsified; where the computation fails on an input the mathematics admits (an overflow, a NaN, a precision collapse) the `[float]` companion claim, which runs the real function at the domain's corners and across its interior, is falsified while the proof stands, see [Mathematics and computation](#mathematics-and-computation) below and [the sigmoid case study](case-studies.md#the-sigmoid-calculus-as-a-specification). | The route (`derive`, `derive:extensive`, `derive:brute_force`, `derive:brute_force:within_float64`) and a sketch naming the mechanism behind the proof. A `proven` never rests on an unnamed step. |
+| `proven` | The claim holds for every input in the declared domain, established by algebra in exact real arithmetic. On a finite integer domain, `derive:brute_force` has instead evaluated every point, each decided exactly; where a point has no exact value the sweep is `proven` on `derive:brute_force:within_float64`, every point run in float64 and the largest delta stated: at each point with no exact value the float64 result lands on `==`, `<=` or `>=` with no tolerance exactly, or is within ε of a `~=` or of a tolerance declared on `==`, `<=`, `>=`, `<` or `>` (the computation line only: the mathematics stays exact); the record names the tolerance used. A miss of `==`, `<=` or `>=` with no tolerance within the default computation allowance leaves the claim `unknown`, naming the largest miss and its point and offering `~=` with an ε that covers it, and a gap past ε by no more than float64's precision there (8 unit roundoffs of the value compared against, plus the function's relative condition number times the magnitude of the value it returned there, where both can be read, and never less than one ulp of that value or 2^-1074: a chosen bound, roughly γ_8, not derived) is `unknown`, asking for a larger ε. `<` and `>` with no tolerance that fail by no more than that precision (`<` by `a - b`, `>` by `b - a`) are `unknown` unless the exact reading decides the point, and `!=` whose sides hold a float is never falsified by their float64 equality: only the exact reading falsifies it. A counterexample found in float64 (a gap past the tolerance and that precision, or an infinity or a NaN from finite inputs) stands where a run of the call in a fresh child process gives the same values and is `unknown` where such a run gives other values; where no child process can import the function (defined in `__main__`, a module not loaded from a file, a function its module holds under no name, such as a local function or an unbound lambda, or another object found under that name) it stands uncorroborated, the note, `mathema.not_reproduced` and the record line's `(uncorroborated)` saying so; where the exact reading holds there, the mathematics line is proven and the computation line `<name>[float]` is falsified with that witness. | That floating point reproduces what the reals prove. Where the function is undefined inside the domain as mathematics (a root of a negative, a division by zero), or its own source raises there, no proof is reached and the claim itself is falsified; where the computation fails on an input the mathematics admits (an overflow, a NaN, a precision collapse) the `[float]` companion claim, which runs the real function at the domain's corners and across its interior, is falsified while the proof stands, see [Mathematics and computation](#mathematics-and-computation) below and [the sigmoid case study](case-studies.md#the-sigmoid-calculus-as-a-specification). | The route (`derive`, `derive:extensive`, `derive:brute_force`, `derive:brute_force:within_float64`) and a sketch naming the mechanism behind the proof. A `proven` never rests on an unnamed step. |
 | `holds (n=...)` | The real function survived exactly `n` executed trials without a counterexample, on seeded inputs biased toward domain edges, corners, poles and special values. | A probability of failure. No statistical bound is computed or implied. The confidence stars beside a `holds` measure sampling density against the function's structure, and top out at four of five, since five is reserved for proof. | `n`, the sampling plan including its seed, and the confidence breakdown. |
 | `falsified` | The real function, called at an in-domain point, violates the claim. That point is the **witness**, and a `falsified` always has one. A negated claim (`not is_defined(f)`) says the positive claim fails somewhere, which no single point can refute, so its witness is the proof of the positive claim over the whole domain. A missing input is not such a point: what the function does with one is judged by its policy row ([missing values](missing-values.md)), and a policy row the code contradicts is falsified like any claim. A raise at that point, a NaN computed from inputs that are not missing, or an infinity returned for a finite input (an overflow or a pole, where `math` would raise), is no value, so it falsifies every relation, `!=` included. The one agreement is two sides that overflow toward the same infinity (both `inf`, or both `-inf`): that is one extended-real point, so the point reads as two equal values; a NaN agrees with nothing, not even another NaN. Probing runs under one pinned floating-point regime, so the witness does not depend on the caller's `numpy.seterr` settings. | Anything about why. A falsification may mean the code is wrong or the claim is, and the loop exists to tell those apart, see [the CDD loop](tutorial.md). | The counterexample, kept permanently and replayed on every later run, so a bug cannot be fixed by accident and quietly unfixed. |
 | a transition (`regressed`, `weakened`) | The claim's verdict is weaker than in the previous record: `proven` or `holds` to `falsified` is `regressed`, a smaller fall is `weakened`. The verdict itself is the fresh one. | That it may simply be re-adjudicated away. The move stays on the record until the claim is supported again at the level it fell from, or a person acknowledges it. | The verdict it fell from and to, the kind, the cause (this function changed, a callee changed, or nothing changed), the date and commit, and the last commit where the claim was supported. |
@@ -60,6 +60,12 @@ infinity are one extended-real point and agree, while a NaN agrees with
 nothing, not even another NaN. The reading does not change with the
 kind of claim, so a witness means the same thing wherever it appears in
 the record.
+
+A point where both sides of a claim have no value at an infinity the
+claim names (`for x in {1, inf}, y in {-inf, 2}, f(x, y) == x + y` at `x
+= inf, y = -inf`) is no counterexample: the claim is unknown there and
+the note names the point. It is falsified only where one side has a
+value and the two differ.
 
 A missing input belongs to neither stratum's value claims: the
 function's behaviour there (raises, drops, propagates, converts,
@@ -112,6 +118,110 @@ drawn on its surface), and a raise from the function at such a point is
 no value, so it falsifies the predicate with that point and the
 exception as the witness.
 
+### Domain ends as written
+
+A domain end written as a rational a double does not hold (`[0, 1/3]`,
+`[0, 0.30000000000000000001]`, `(-1e-400, 1]`) is the number written:
+derive reads it exactly, so `for x in [0, 1/3], f(x) < 1/3` is false at
+`x = 1/3`, and the claim's text prints the end as written. A record
+stores such an end as written (`exact_lo`, `exact_hi`) beside the double
+the probe draws near, and a record without them reads back as it always
+has; a claim whose domain writes such an end prints it as written, so
+its text and claim identity differ from the earlier record's and it is
+checked again once. An end with more digits than a double carries is
+read the same way. Such a claim is read on two lines: the mathematics
+line exactly inside the ends as written, where no executed point outside
+them counts against it, and the computation line (`[float]`) at the
+doubles the function receives. So `for x in [0, 0.99999999999999999999],
+f(x) < 1` is proven on the mathematics line and falsified on the
+computation line at `x = 1`: its mathematics row is `proven` and its
+`[float]` row `falsified`; `for x in [0,
+0.30000000000000000001], f(x) <= 0.3` is false at that end.
+`mathema.check` and `check_conjectures` give the same rows for such a
+claim: `check_conjectures` adds its `[float]` row by default, also where
+the probe holds the mathematics line, and every other claim keeps its
+rows. A double past a written end is judged at the end as written: `for
+x in [0, 1/10], f(x) < 0` with `f(x) = x - 0.1` is false at `x = 1/10`.
+
+### Finite sweeps in float64
+
+A claim decided by a finite sweep is `proven` on the exact route
+`derive:brute_force` where the exact evaluation reads every point, or
+the outcome is a raise of the named exception. At a point with an exact
+reading, that reading decides the point before a float64 failure the
+float run's rounding explains. A point with no exact reading is decided
+by its float64 computation, and the claim is labelled
+`derive:brute_force:within_float64`, whatever the result's type, with
+the tolerance used named in the record.
+
+`==`, `<=` and `>=` with no tolerance are proven there only where the
+float64 result lands on the relation exactly: a miss within the default
+computation allowance leaves the claim `unknown`, naming the largest
+miss and its point and offering `~=` with an ε that covers it. `~=`, and
+a tolerance declared on `==`, `<=`, `>=`, `<` or `>` (the computation
+line only; the mathematics stays exact), are proven where the gap is
+within ε; a gap past ε by no more than float64's precision at the point
+is `unknown`, asking for a larger ε. `<` and `>` with no tolerance that
+fail by no more than float64's precision (`<` by `a - b`, `>` by `b -
+a`) are `unknown` unless the exact reading decides the point, and `!=`
+whose sides hold a float (a float, a complex, or a container holding
+one) is never falsified by their float64 equality: only the exact
+reading falsifies it. `!=` on sides that hold no float (text, None, a
+tuple of them, a Decimal, an object's own equality) is decided by that
+equality. A tolerance declared on `<` or `>` is read as ε on
+every route that runs the code.
+
+float64's precision at a point is 8 unit roundoffs of the value compared
+against, plus the condition number times the value returned where both
+can be read, and never less than one ulp of that value or 2^-1074: a
+chosen bound, roughly γ_8, not derived.
+
+A counterexample a sweep or a ground claim's own call finds in float64
+(a gap past the tolerance and that precision, or an infinity or a NaN
+from finite inputs) stands where a run of the call in a fresh child
+process gives the same values and is `unknown` where such a run gives
+other values; where no child process can import the function (it is
+defined in `__main__`; its module was not loaded from a file; it is
+defined inside another function or is a lambda, and its module holds it
+under no name; its module and name lead to another object; or the child
+finds another object under that name, read by its code and its closure)
+it stands uncorroborated, the note, the record field
+`mathema.not_reproduced` and the record line's `(uncorroborated)` saying
+so; a raise, a value that is not a number and a point false in exact
+arithmetic are judged by the rules above. Where the exact reading holds at such a
+counterexample, the claim's mathematics line is `proven` and its
+computation line `<name>[float]` is `falsified` with that witness. On
+the probe route a ground claim's own call is its result, and a float64
+failure there falsifies it.
+
+A division by zero on the claim's own side that only the float
+evaluation makes (`exp(f(x)) / exp(f(x))` at x = -1e6, where exp
+underflows to 0.0) is no counterexample: read exactly the side has a
+value there, so the point is left undecided; a division by zero the
+claim states exactly still falsifies.
+
+A domain error on the claim's own side that only the float evaluation
+makes (`log(exp(f(x)))` where the exponential rounds to zero) is no
+counterexample: the point is left undecided. Read exactly, each step
+stays in the reals, so `sqrt` of a negative number is no value.
+
+A claim decided by a finite sweep, or checked once at its own call, is
+`proven` only where the function is shown pure, and examine reads purity
+by the rules in [What examine reads](grammar.md#what-examine-reads).
+
+Whether derive's brute force sweeps a finite domain whole is decided by
+its count of points (`_brute_force.SWEEP_POINT_BUDGET`, 40,000), never
+by timing a few calls, so the same claim takes the same path on a fast
+or a busy machine. A domain past the count runs every point at a
+discontinuity and a seeded sample, and says so with the domain's size.
+The clock is only a failsafe: a sweep still running at 60% of the
+extensive proof cap turns to the discontinuities and the sample, and one
+still running at 85% stops, its note saying how many trials ran before
+the sweep's time ran out.
+
+A declared tolerance is a finite number at least 0; any other is
+refused.
+
 ## Corroboration: why every falsification has a witness
 
 The derive route can report that a claim is false by algebra alone. Such
@@ -142,6 +252,44 @@ comes from a float outside the body), the record adds
 says so instead of naming an engine bug. A falsification is
 therefore equally strong whichever route found it, because it always
 rests on the same thing, the real function failing at a real input.
+
+### Counterexamples mathema has run
+
+A family's counterexample counts once mathema has run it. Inside a
+check, a falsification a family gives only as text, from a package or
+from mathema's own families, is `unknown` with `mathema.corroboration:
+uncorroborated` and the reason "the family's counterexample was not
+run", and it decides neither the claim nor its negation. A falsification
+mathema's own code executed, by its probes, brute force or the family
+routes that call the function, stays falsified. A package's answer
+cannot mark its own witness as run: `mathema.witness_executed` and
+`mathema.corroboration` are read only from mathema's own code, and only
+mathema's own members disprove by examining the source. Called directly,
+outside a check, a family's routes answer with what they return.
+
+A family's counterexample given only as text is run through the call by
+mathema inside a check, as the probe runs a call: the text must give
+every parameter of the function a literal value (`x = 2.0, y = 0.5
+raised ZeroDivisionError`; numbers, strings, bools, None, and tuples,
+lists, dicts and sets of them, never evaluated), each of its parameter's
+declared kind, inside the claim's domain and premises, and the text must
+name the exception. The function the claim is about is then called once
+at that point, and where it raises an exception the text names the claim
+is `falsified` with `mathema.corroboration: reproduced`. Any other
+witness stays `unknown`, its reason "the family's counterexample was not
+run", and the row says why. Only mathema's own families that try values
+outside the domain on purpose are exempt from the domain check.
+
+A negated claim (`not is_state_safe(f)`, `not is_deterministic(f)`) is
+proven from its positive's disproof only when that disproof's witness
+was executed; a disproof read from the source alone leaves the negation
+unknown, with the reason, except that, where no call is run, `not
+is_state_safe(f)` is proven by reading when the source shows a statement
+that changes state on every call that reaches it (see [State and
+determinism shown by a run](grammar.md#state-and-determinism-shown-by-a-run)).
+
+A negation whose positive only the source falsifies, at a line no run
+reached, is unknown, and the note names that line and the claim.
 
 ## How the routes combine
 
@@ -188,6 +336,16 @@ implementation and its language rather than to the mathematics.
 Recording transferred claims in the other implementation's own record,
 with the equivalence named as provenance, is designed and not yet
 built. See [Claims transfer](claims-transfer.md).
+
+A claim that rests on a premise proven within float64 is capped there,
+listing the premise, and one that rests on a row that holds holds. A
+claim that rests on a premise whose mathematics line is not falsified
+but whose computation line `<name>[float]` is splits the same way: its
+mathematics line rests on the premise's, and its own computation line is
+at best `unknown`, naming the root cause, so the claim reads `unknown`.
+The split carries through every chain, a premise's own computation line
+counting where it is falsified or unknown, and a claim decided on the
+probe route reads `unknown` on its own row.
 
 ## Boundaries worth knowing
 

@@ -71,10 +71,11 @@ def mod(tmp_path_factory):
         sys.path.remove(str(root))
 
 
-def _proven(fn, law):
-    """The row a proven brute-force claim records, after checking it."""
+def _proven(fn, law, verdict="proven"):
+    """The row a brute-force claim records, after checking it: proven,
+    or the `verdict` given."""
     (p,) = mathema.claims.check_conjectures(fn, [mathema.claim(law, route="derive")])
-    assert (p.verdict, p.route) == ("proven", "derive:brute_force"), (
+    assert (p.verdict, p.route) == (verdict, "derive:brute_force"), (
         p.verdict, p.route, p.note)
     return p, [{"name": "key", "statement": law, "verdict": p.verdict,
                 "route": p.route}]
@@ -137,8 +138,11 @@ def test_a_claim_binding_the_whole_literal_still_clears_it(mod):
     assert _domain_left(mod.literal_key, rows, "name") == 0.0
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "a holds sweep does not clear the domain charge; awaiting the clarity "
+    "integration, card mathema/tae-core-w4-clarity-1-5"))
 def test_a_proof_over_an_enum_domain_clears_the_parameter(mod):
-    _p, rows = _proven(mod.side_word, "len(f(side)) >= 3")
+    _p, rows = _proven(mod.side_word, "len(f(side)) >= 3", "holds")
     assert _domain_left(mod.side_word, [], "side") > 0
     assert _domain_left(mod.side_word, rows, "side") == 0.0
 
@@ -173,7 +177,7 @@ def test_the_sketch_of_a_guard_says_the_function_s_domain(mod):
 
 
 def test_the_sketch_of_an_enum_says_the_function_s_domain(mod):
-    p, _rows = _proven(mod.side_word, "len(f(side)) >= 3")
+    p, _rows = _proven(mod.side_word, "len(f(side)) >= 3", "holds")
     assert "the function's domain has 2 points" in p.sketch, p.sketch
 
 

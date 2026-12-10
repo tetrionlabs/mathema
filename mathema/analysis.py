@@ -16,6 +16,7 @@ import inspect
 import re
 import textwrap
 from dataclasses import dataclass, field
+from . import _effect_table
 from . import identity
 from . import types as _types
 from .intent import parse_doc
@@ -24,15 +25,15 @@ from ._signatures import callable_signature
 if TYPE_CHECKING:
     from .koine.document import Document
 
-_IO_FUNCS = {"print", "input", "open", "exec", "eval", "__import__"}
-_IO_MODULES = {"os", "sys", "subprocess", "socket", "requests", "urllib",
-               "shutil", "http", "sqlite3", "pickle", "json"}
-_CLOCK_MODULES = {"time", "datetime"}
-_RANDOM_MODULES = {"random", "secrets"}
+_IO_FUNCS = set(_effect_table.names(reader="analysis.io"))
+_IO_MODULES = set(_effect_table.names(space="module", reader="analysis.io"))
+_CLOCK_MODULES = set(_effect_table.names(space="module",
+                                         reader="analysis.clock"))
+_RANDOM_MODULES = set(_effect_table.names(space="module",
+                                          reader="analysis.random"))
 _MATH_MODULES = {"math", "cmath", "statistics", "np", "numpy"}
-_MUTATORS = {"append", "extend", "insert", "pop", "remove", "clear", "update",
-             "add", "discard", "sort", "reverse", "setdefault", "write",
-             "writelines", "popitem"}
+_MUTATORS = set(_effect_table.names(space="method",
+                                    reader="analysis.mutator"))
 _SEQ_HINTS = ("list", "sequence", "iterable", "tuple", "ndarray", "array", "set")
 #: container type names beyond the plain hints: the compound spellings of
 #: `typing`, `collections.abc` and `numpy.typing`

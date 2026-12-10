@@ -109,7 +109,7 @@ _register_dot_family()
 _register_fold_family()
 _register_sum_family()
 
-__version__ = "0.6.6.2"
+__version__ = "0.6.6.4"
 __all__ = ["claim", "check", "write_spec", "retrieve", "analyze",
            "status", "track_claims",
            "tagged", "Record", "claims", "registry", "SPEC_VERSION",
@@ -336,6 +336,15 @@ class Record:
                     # the pseudo-infinity that bounded the computation
                     shown = f"{p.condition.split(', ', 1)[0]}, {shown}"
                 line = f"  {mark} {p.name}: {shown}"
+                if p.verdict == "falsified" and (p.meta or {}).get(
+                        "mathema.not_reproduced"):
+                    # a float64 witness no child process could re-run
+                    line += "  (uncorroborated)"  # :draft
+                if p.verdict == "holds" and (p.route or "").endswith(":within_float64"):
+                    from .records import within_float64_words
+                    said = within_float64_words(p.meta)
+                    if said:
+                        line += f"  ({said})"
                 if p.verdict == "holds" and p.n:
                     from ._missing_words import count_words
                     line += f" ({count_words(p.n, (p.meta or {}).get('mathema.drawn'))})"
@@ -986,6 +995,8 @@ def check(fn, claims: list | None = None, domain: dict | None = None,
             probes = probes + _policy.default_rows(
                 fn, facts, parent_domain or {}, covered, _policy.row_name,
                 optional_only=not written)
+        from .conjecture import link_claim_groups
+        link_claim_groups(probes)
     if all_claims:
         # the split offer's own runs are not the record's claims: they
         # stay out of the calls the policy rows read
