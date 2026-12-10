@@ -127,14 +127,15 @@ derive reads it exactly, so `for x in [0, 1/3], f(x) < 1/3` is false at
 stores such an end as written (`exact_lo`, `exact_hi`) beside the double
 the probe draws near, and a record without them reads back as it always
 has; a claim whose domain writes such an end prints it as written, so
-its text and fingerprint differ from the earlier record's and it is
+its text and claim identity differ from the earlier record's and it is
 checked again once. An end with more digits than a double carries is
 read the same way. Such a claim is read on two lines: the mathematics
 line exactly inside the ends as written, where no executed point outside
 them counts against it, and the computation line (`[float]`) at the
 doubles the function receives. So `for x in [0, 0.99999999999999999999],
 f(x) < 1` is proven on the mathematics line and falsified on the
-computation line at `x = 1`, and the claim is falsified; `for x in [0,
+computation line at `x = 1`: its mathematics row is `proven` and its
+`[float]` row `falsified`; `for x in [0,
 0.30000000000000000001], f(x) <= 0.3` is false at that end.
 `mathema.check` and `check_conjectures` give the same rows for such a
 claim: `check_conjectures` adds its `[float]` row by default, also where

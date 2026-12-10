@@ -1002,7 +1002,7 @@ function's own name (`g(nan, 0.5)`, `g(None, 0.5)` in a claim about `g`)
 is the same call as `f(...)` and is read the same way, its witness
 showing the arguments the call passed. An argument that is or reaches an
 infinity or nan without any variable (`f(inf, 0.5)`, `f(-inf, y)`,
-`f(float('inf'), 0.5)`, `f(oo, 0.5)`, `f(abs(-inf), y)`, `f(pi*inf, y)`,
+`f(oo, 0.5)`, `f(abs(-inf), y)`, `f(pi*inf, y)`,
 `f(1e309, y)`, or the `inf` in `f(y*inf, y)`) is read the same way:
 never derived with it read as a real number, and decided by running the
 call. A call that fails at an argument whose value, as passed, is an

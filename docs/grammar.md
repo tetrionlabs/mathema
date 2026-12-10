@@ -965,10 +965,9 @@ falsifies it with that point as the witness, and derive leaves the rest
 of the claim to the probe, which draws each listed infinity beside
 random draws of the other variables. Where the sweep does not run a
 function (an impure one), each listed point is run by the probe's own
-evaluator. A closed infinite end (`[0, oo]`) is read over the reals on
-the mathematics row, and its computation row runs the end itself, where
-a nan the function returns for that infinity is no value and fails the
-relation.
+evaluator. Where derive proves a claim over a closed infinite end
+(`[0, oo]`), `mathema.check`'s `[float]` row runs the end itself, and a
+nan the function returns there is no value.
 
 A `raises(f(x), E)` claim is proven only when nothing Python runs on the
 way to the `raise` can raise something else first: every statement,
