@@ -4,7 +4,7 @@ Parameters
 
 Licensor:             Tetrion Ltd
 
-Licensed Work:        mathema 0.6.6.3
+Licensed Work:        mathema 0.6.6.4
                       The Licensed Work is (c) 2026 Tetrion Ltd.
 
 Additional Use Grant:
@@ -61,9 +61,9 @@ Additional Use Grant:
    Additional Use Grant requires a commercial licence from the Licensor.
    Enquiries: licensing@tetrion.co.
 
-Change Date:          2030-12-08
-                      (four years from the 2026-12-08
-                      release of version 0.6.6.3)
+Change Date:          2030-12-10
+                      (four years from the 2026-12-10
+                      release of version 0.6.6.4)
 
 Change License:       GNU Affero General Public License v3.0 or
                       later (AGPL-3.0-or-later)
