@@ -687,15 +687,14 @@ def _library_roots(directories) -> tuple:
 
 
 def _library_file(path: str, roots: tuple) -> bool:
-    """Whether the file `path` lies under one of the library directories
-    `roots` (`_library_roots`), its path read as written (made absolute)
-    and with its symbolic links resolved: an interpreter may name its
-    standard library through a link while its modules' files carry the
-    resolved path."""
-    return any(candidate.startswith(root + os.sep)
-               for candidate in {os.path.abspath(path),
-                                 os.path.realpath(path)}
-               for root in roots)
+    """Whether the file `path`, read as written (made absolute), lies
+    under one of the library directories `roots` (`_library_roots`,
+    each as written and resolved): an interpreter may name its standard
+    library through a link while its modules' files carry the resolved
+    path. The file's own path is not resolved, so a project file reached
+    through a link into a library directory stays project source."""
+    path = os.path.abspath(path)
+    return any(path.startswith(root + os.sep) for root in roots)
 
 
 def _installed_paths() -> tuple:
