@@ -53,6 +53,8 @@ class Coverage:
     edge_cases: int = 0
     random: int = 0
     skipped: int = 0
+    #: the run stopped at its time failsafe before its plan ended
+    stopped: bool = False
 
     def words(self, trials: int) -> str:
         """The coverage of a run in one place:
@@ -66,7 +68,10 @@ class Coverage:
                     f"up to the first failure; the domain has {self.total:,} "
                     f"points)")
         planned = self.at_discontinuities + self.edge_cases + self.random
-        if trials < planned:
+        if self.stopped:
+            head = (f"({trials:,} trials before the sweep's time ran out, "  # :draft
+                    f"of {planned:,} planned: ")
+        elif trials < planned:
             # stopped at the first failure: the counts are what was planned
             head = f"({trials:,} trials up to the first failure, of {planned:,} planned: "
         else:
@@ -77,7 +82,7 @@ class Coverage:
                          f"{self.discontinuity_words}")
         if self.edge_cases:
             parts.append(f"{self.edge_cases:,} edge cases")
-        random_count = (self.random if trials < planned else
+        random_count = (self.random if trials < planned or self.stopped else
                         max(0, trials - self.at_discontinuities - self.edge_cases))
         parts.append(f"{random_count:,} random")
         text = head + ", ".join(parts)

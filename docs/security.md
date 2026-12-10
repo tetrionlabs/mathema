@@ -51,6 +51,25 @@ So claim text from an untrusted source, a reviewer or a model, deserves
 the review you would give a line of code that imports and calls the
 functions it names.
 
+### How claim text is read
+
+Claim text and policy premises are checked against the claim grammar
+before any of it is evaluated, with no builtin in reach and no name
+beginning with two underscores; policy premises are evaluated over their
+syntax tree, and a number given as text is checked to be bounded
+arithmetic before it is built. A branch condition read from a function's
+source, a premise checked point by point and a matrix claim are
+evaluated over their syntax tree as well: names come only from the
+claim's own values and functions, a call names a function by its bare
+name, and an attribute that begins with an underscore is never read. A
+number given as text, in a witness coordinate or a recorded point, is
+read only when it is arithmetic on numbers and named mathematical
+functions, with every exponent and factorial argument a number of size
+at most 1000; a claims file refuses a policy premise `claim()` refuses.
+
+A number given as text is built only when its size can be bounded first;
+text whose size cannot be bounded is refused.
+
 ## What mathema itself touches
 
 - **The network.** Checking, verifying and auditing never make a network

@@ -1093,6 +1093,18 @@ def _guard_points(fn, facts, kinds: dict, domain: dict,
     return out
 
 
+def _lists_value(bound, value) -> bool:
+    """Whether a finite set of `bound` names `value`, and the bound does
+    not take it out."""
+    from .domain import _as_domain
+    try:
+        dom = _as_domain(tuple(bound) if isinstance(bound, list) else bound)
+    except Exception:
+        return False
+    return value not in dom.excluded and any(
+        isinstance(piece, frozenset) and value in piece for piece in dom.pieces)
+
+
 def _sample_in_domain(value, bound) -> bool:
     """Intent:
         Whether one sampled value lies inside its parameter's declared
@@ -1118,6 +1130,9 @@ def _sample_in_domain(value, bound) -> bool:
             or not isinstance(value, (int, float)) or value != value:
         return True
     try:
+        if math.isinf(value) and _lists_value(bound, value):
+            # an infinity a finite set names is a point of the domain
+            return True
         if math.isinf(value):
             far = math.copysign(sys.float_info.max, value)
             return bool(domain_contains(far, bound)
@@ -7846,7 +7861,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             ctx.premise_structures = premise_structures
             ctx.companion_mode = (
                 "math_only" if math_only else
-                "spawn" if float_companions and cj.route in ("derive", "best")
+                "spawn" if (float_companions or _writes_an_end_no_double_holds(
+                    ctx.cj_domain)) and cj.route in ("derive", "best")
                 else None)
             ctx.companion_budget = cj.trials if cj.trials is not None else trials
             _corrections.forget_miss()
@@ -8151,8 +8167,10 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                     # conditioning gives is offered, never one found by search
                     _settle_infinity_offer(ctx.companion, probed_with, params,
                                            ctx.cj_domain)
+                written_end = (ctx.companion_mode == "spawn"
+                               and _writes_an_end_no_double_holds(ctx.cj_domain))
                 if ctx.companion is None and probed.verdict == "holds" \
-                        and _stands_in_for_derive(ctx):
+                        and (_stands_in_for_derive(ctx) or written_end):
                     # the probe stood in for derive on the mathematics: the
                     # computation line runs the corners a proof's companion
                     # would, and is kept where it falsifies (the stand-in's
@@ -8160,8 +8178,11 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                     _spawn_float_companion(
                         ctx, probed, fn, facts, _bound_funcs_of(cj),
                         [(a.lhs, a.relation, a.rhs) for a in ctx.assumption or ()])
-                    if ctx.companion is None \
-                            or ctx.companion.verdict != "falsified":
+                    if (ctx.companion is None
+                            or ctx.companion.verdict != "falsified") \
+                            and not written_end:
+                        # a written end no double holds reports its
+                        # computation line whatever it finds
                         ctx.companion = None
                         probed.meta.pop("mathema.float_companion", None)
                 if ctx.guard_refused:
@@ -12552,6 +12573,134 @@ def _missing_point_sweeps(ctx: "_ClaimContext", fn, facts, statement: str,
     return None
 
 
+def _listed_infinite_members(cj) -> dict:
+    """Intent:
+        `{parameter: (infinity, ...)}` for every infinite member of a
+        finite set the claim binds (`{1, inf}`, `{-inf}`). A closed
+        infinite end of an interval (`[0, oo]`) is read over the reals
+        on the mathematics row and run on the computation row, so it is
+        not listed here.
+    """
+    from .domain import _as_domain
+    listed: dict = {}
+    for p, bound in (cj.domain or {}).items():
+        try:
+            dom = _as_domain(tuple(bound) if isinstance(bound, list) else bound)
+        except Exception:
+            continue
+        if dom.dims or dom.base_type == "L":
+            continue
+        found = sorted({v for piece in dom.pieces if isinstance(piece, frozenset)
+                        for v in piece if isinstance(v, float) and math.isinf(v)
+                        and v not in dom.excluded})
+        if found:
+            listed[p] = tuple(found)
+    return listed
+
+
+def _listed_infinity_run(ctx: "_ClaimContext", fn, facts, statement: str,
+                         listing: dict, assumption) -> "tuple":
+    """Intent:
+        `(falsified, ran)`: the claim run at each infinity its finite
+        sets list (`listing`, from `_listed_infinite_members`), each
+        listed value passed as itself beside a few present values of
+        every other variable (`_ordinary_values`), and judged as a
+        finite sweep judges a point (`_brute_force.brute_force_proof`).
+        `falsified` is the falsified row at the first point that fails,
+        else None; `ran` names the listed values a sweep visited
+        without a failure.
+    """
+    from ._brute_force import brute_force_proof
+    from ._timeout import EXTENSIVE_TIMEOUT_SECONDS, _with_timeout
+    from .gates import _fmt_point
+    from .runtime_types import calling
+    cj = ctx.cj
+    domain = dict(ctx.cj_domain or {})
+    ran: list = []
+    for p, values in listing.items():
+        restricted: dict = {p: frozenset(values)}
+        for q, bound in domain.items():
+            if q == p:
+                continue
+            present = _ordinary_values(bound)
+            if present is None:
+                restricted = {}
+                break
+            restricted[q] = present
+        if not restricted:
+            continue
+        try:
+            swept = _with_timeout(
+                lambda: brute_force_proof(cj, calling(fn, facts), facts,
+                                          restricted, _bound_funcs_of(cj),
+                                          assumption=assumption or [],
+                                          resolution=ctx.missing),
+                EXTENSIVE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            continue
+        if swept is None:
+            # the sweep declined (an impure function, among others): the
+            # points are run one by one, as a sweep judges each
+            failed = _listed_points_evaluated(ctx, fn, facts, statement,
+                                              restricted, assumption)
+            if failed is not None:
+                return failed, ran
+            continue
+        if swept.status == "disproven":
+            return Probe(
+                cj.name, statement, "falsified", route="probe",
+                counterexample=swept.counterexample,
+                sketch=(f"{swept.sketch}; the point is an infinity the "  # :draft
+                        f"claim's domain lists").lstrip("; "),
+                note=ctx.note,
+                meta={"mathema.corroboration": "reproduced",
+                      "mathema.witness_executed": True}), ran
+        if swept.status == "proven":
+            ran += [_fmt_point({p: v}, [p]) for v in values]
+    return None, ran
+
+
+def _listed_points_evaluated(ctx: "_ClaimContext", fn, facts, statement: str,
+                             restricted: dict, assumption) -> "Probe | None":
+    """Intent:
+        The falsified row at the first point of `restricted` (each
+        variable's few values) where the claim fails, judged by the
+        point evaluator the probe uses, or None. The points are run
+        until the sweep's time budget is spent.
+    """
+    from . import _brute_force
+    import itertools
+
+    from .gates import _fmt_point, _point_evaluator
+    from .runtime_types import calling
+    try:
+        deps = _point_evaluator(
+            ctx.cj, calling(fn, facts, _declared_elements(ctx.cj_domain)),
+            facts, ctx.cj_domain, _bound_funcs_of(ctx.cj), assumption or [])
+    except Exception:
+        return None
+    if deps is None:
+        return None
+    names = list(deps["names"])
+    if any(n not in restricted for n in names):
+        return None
+    axes = [sorted(restricted[n], key=repr) for n in names]
+    started = _listed_value_clock()
+    for values in itertools.product(*axes):
+        if _listed_value_clock() - started > _brute_force._SWEEP_SECONDS:
+            return None
+        point = dict(zip(names, values))
+        if deps["evaluate"](point) is False:
+            return Probe(
+                ctx.cj.name, statement, "falsified", route="probe",
+                counterexample=_fmt_point(point, names),
+                sketch="the point is an infinity the claim's domain lists",  # :draft
+                note=ctx.note,
+                meta={"mathema.corroboration": "reproduced",
+                      "mathema.witness_executed": True})
+    return None
+
+
 def _named_point_raise_missed(ctx: "_ClaimContext", fn, facts,
                               statement: str) -> "Probe | None":
     """Intent:
@@ -15686,6 +15835,65 @@ def _through_a_wrapper_that_only_catches(ctx: "_ClaimContext", fn) -> "Probe | N
         meta={"mathema.derive_route": "derive"})
 
 
+def _literal_fraction(literal: str):
+    """The rational a number literal writes, or None."""
+    from decimal import Decimal, InvalidOperation
+    from fractions import Fraction
+    try:
+        return Fraction(Decimal(literal))
+    except (InvalidOperation, ValueError, OverflowError):
+        return None
+
+
+def _writes_an_end_no_double_holds(cj_domain: dict) -> bool:
+    """Whether an interval end of the claim's domain is a number written
+    that no double holds (`domain.written_end`): its computation line
+    runs at the doubles the function receives, beside the mathematics."""
+    from .domain import Interval, written_end
+    for bound in (cj_domain or {}).values():
+        for piece in getattr(bound, "pieces", None) or (bound,):
+            if isinstance(piece, Interval) and len(piece) == 2 and (
+                    written_end(piece, 0) is not None
+                    or written_end(piece, 1) is not None):
+                return True
+    return False
+
+
+def _with_written_ends(cj_domain: dict) -> dict:
+    """Intent:
+        `cj_domain` with each interval end a double does not hold
+        (`domain.written_end`) as the rational written, for derive to
+        read exactly.
+    """
+    import dataclasses
+
+    import sympy
+
+    from .domain import Domain, Interval, written_end
+
+    def exact(piece):
+        if not (isinstance(piece, Interval) and len(piece) == 2):
+            return piece
+        written = (written_end(piece, 0), written_end(piece, 1))
+        if written == (None, None):
+            return piece
+        out = Interval(*(sympy.Rational(w.numerator, w.denominator)
+                         if w is not None else v
+                         for w, v in zip(written, piece)),
+                       closed_lo=piece.closed_lo, closed_hi=piece.closed_hi)
+        out.exact_lo, out.exact_hi = written
+        return out
+
+    out: dict = {}
+    for p, bound in (cj_domain or {}).items():
+        if isinstance(bound, Domain):
+            out[p] = dataclasses.replace(
+                bound, pieces=tuple(exact(q) for q in bound.pieces))
+        else:
+            out[p] = exact(bound)
+    return out
+
+
 def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                        extensive: bool) -> "Probe | None":
     """Intent:
@@ -15703,6 +15911,10 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     cj, statement, note = ctx.cj, ctx.statement, ctx.note
     exact_law = False
     cj_domain, family = ctx.cj_domain, ctx.family
+    # derive reads each domain end as the number written; an end with
+    # more digits than a double carries keeps derive from deciding the
+    # claim (below), and is read as before
+    written_domain = _with_written_ends(cj_domain)
     from .symbolic._base import call_keywords
     from .symbolic._prove import suspended_call_refusal
     with call_keywords(cj.lhs if cj.relation == "raises" else None):
@@ -15795,6 +16007,29 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             note=(f"{note}; the claim calls f with {', '.join(non_real)}, "  # :draft
                   f"which derive does not read as a real number, so the "
                   f"call is run{unread}").lstrip("; "),
+            meta={"mathema.derive_status": "undecided"})
+        return None
+    listed_infinities = (_listed_infinite_members(as_f.cj)
+                         if cj.relation != "raises"
+                         and cj.relation not in routes.examine_predicates()
+                         else {})
+    if listed_infinities:
+        # derive reads each variable as a real number, so an infinity a
+        # set lists is a point it does not model: the point is run, and
+        # the rest of the claim is left to the probe
+        failed, ran = _listed_infinity_run(as_f, fn, facts, statement,
+                                           listed_infinities, as_f_premises)
+        if failed is not None:
+            return failed
+        shown = ", ".join(_fmt_point({p: v}, [p])
+                          for p, vs in listed_infinities.items() for v in vs)
+        held = (f"; the listed {'value' if len(ran) == 1 else 'values'} "  # :draft
+                f"{', '.join(ran)} held where run" if ran else "")
+        ctx.derive_undecided = Probe(
+            cj.name, statement, "unknown", route="derive",
+            note=(f"{note}; the claim's domain lists {shown}, which derive "  # :draft
+                  f"does not read as a real number, so it is run{held}"
+                  ).lstrip("; "),
             meta={"mathema.derive_status": "undecided"})
         return None
     family_derive = (families._routes_of(family).get("derive")
@@ -16222,7 +16457,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         with _lengths_scope(cj, family, facts):
             proof = try_prove(fn, facts, exact_literal_text(cj.lhs),
                               exact_literal_text(cj.rhs), cj.relation,
-                              domain=cj_domain, tolerance=cj.tolerance,
+                              domain=written_domain, tolerance=cj.tolerance,
                               extensive=extensive, funcs=bound_funcs or None,
                               assumption=assumption,
                               assume_defined=ctx.assume_defined,
@@ -16298,9 +16533,17 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     from collections import Counter
     overlong = Counter(overlong_literals(cj.raw or ""))
     if exact_law:
-        # the law's own literals reached the proof exactly
+        # the law's own literals reached the proof exactly, and so did
+        # each domain end written as a rational
         overlong -= Counter(overlong_literals(cj.lhs or "")
                             + overlong_literals(cj.rhs or ""))
+        carried = {abs(e) for bound in cj_domain.values()
+                   for piece in getattr(bound, "pieces", (bound,))
+                   for e in (getattr(piece, "exact_lo", None),
+                             getattr(piece, "exact_hi", None))
+                   if e is not None}
+        overlong -= Counter(lit for lit in list(overlong.elements())
+                            if _literal_fraction(lit) in carried)
     overlong = list(overlong)
     if overlong and proof.status in ("proven", "disproven"):
         # the parse read these literals as the nearest double, a
@@ -17993,6 +18236,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     pinned += [c for c in _guard_points(fn, facts, kinds, cj_domain,
                                         literal_args)
                if c not in pinned]
+    #: the points where both sides had no value at an infinity
+    undefined_points: list = []
     call_raised = [None]   # the LABEL of the callee that raised, or None
     # the callee that last raised, with the arguments it was called with
     call_raised_at: list = [None]
@@ -18909,6 +19154,15 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 break
             continue
         missing_in = at_missing(args)
+        from .gates import _both_undefined, _infinite_arguments
+        if not missing_in and _both_undefined(lv, rv) \
+                and _infinite_arguments(tuple(args), {}):
+            # both sides have no value at an infinity the claim names:
+            # the point is undecided, never a counterexample
+            if _point_text(args) not in undefined_points:
+                undefined_points.append(_point_text(args))
+            call_raised[0] = call_nan[0] = call_inf[0] = call_hole[0] = None
+            continue
         if missing_in and (admitted_hole(args)
                            or classified(args, f_call.outputs() or [lv, rv])):
             # an admitted hole, or a missing output at a listed one:
@@ -19531,6 +19785,13 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         return Probe(cj.name, statement, "unknown", route="probe",
                      note=f"{note}; {said}".lstrip("; "),
                      meta={**missing_meta, "mathema.missing_unknown": True})
+    if undefined_points:
+        # a point where both sides have no value decides nothing, and the
+        # claim is not shown to hold there
+        return Probe(cj.name, statement, "unknown", n=checked, route="probe",
+                     note=(f"{note}; at {'; '.join(undefined_points[:3])} "  # :draft
+                           f"both sides have no value, so the claim is "
+                           f"undecided there").lstrip("; "))
     if checked == 0:
         why = ("; no sampled point satisfied the assuming clause"
                if assum_eval is not None else "; no evaluable inputs")

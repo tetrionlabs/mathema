@@ -15230,20 +15230,20 @@
   "unicode": "∀ at ∈ {\"u\", \"v\"}, f(\"a\", at=\"t\") = \"a@\" + at"
  },
  "for b in [0, 2/3], f(b) >= 0": {
-  "ascii": "for b in [0.0, 0.6666666666666666] : float|absent|missing, f(b) >= 0",
+  "ascii": "for b in [0.0, 2/3] : float|absent|missing, f(b) >= 0",
   "domains": {
    "b": [
-    "[0.0, 0.6666666666666666] : float|absent|missing",
-    "[0.0, 0.6666666666666666] ⊂ ℝ ∪ {absent, ∅}"
+    "[0.0, 2/3] : float|absent|missing",
+    "[0.0, 2/3] ⊂ ℝ ∪ {absent, ∅}"
    ]
   },
-  "fingerprint": "7cf37ebf1e7a",
-  "identity": "for b in [0.0, 0.6666666666666666] : float|absent|missing, f(b) >= 0",
+  "fingerprint": "96cb50de814c",
+  "identity": "for b in [0.0, 2/3] : float|absent|missing, f(b) >= 0",
   "parses": true,
   "sources": [
    "tests:tests/test_every_draw_lies_inside_the_interval_as_written.py"
   ],
-  "unicode": "∀ b ∈ [0.0, 0.6666666666666666] ⊂ ℝ ∪ {absent, ∅}, f(b) ≥ 0"
+  "unicode": "∀ b ∈ [0.0, 2/3] ⊂ ℝ ∪ {absent, ∅}, f(b) ≥ 0"
  },
  "for b in [0.1, 0.7], f(b) >= 0": {
   "ascii": "for b in [0.1, 0.7] : float|absent|missing, f(b) >= 0",
@@ -15311,20 +15311,20 @@
   "unicode": "∀ b ∈ [0.29, 0.31] ⊂ ℝ ∪ {absent, ∅}, f(b) ≥ 0"
  },
  "for b in [1/3, 1], f(b) >= 0": {
-  "ascii": "for b in [0.3333333333333333, 1.0] : float|absent|missing, f(b) >= 0",
+  "ascii": "for b in [1/3, 1.0] : float|absent|missing, f(b) >= 0",
   "domains": {
    "b": [
-    "[0.3333333333333333, 1.0] : float|absent|missing",
-    "[0.3333333333333333, 1.0] ⊂ ℝ ∪ {absent, ∅}"
+    "[1/3, 1.0] : float|absent|missing",
+    "[1/3, 1.0] ⊂ ℝ ∪ {absent, ∅}"
    ]
   },
-  "fingerprint": "ee44a84ba687",
-  "identity": "for b in [0.3333333333333333, 1.0] : float|absent|missing, f(b) >= 0",
+  "fingerprint": "350b4c82dd85",
+  "identity": "for b in [1/3, 1.0] : float|absent|missing, f(b) >= 0",
   "parses": true,
   "sources": [
    "tests:tests/test_every_draw_lies_inside_the_interval_as_written.py"
   ],
-  "unicode": "∀ b ∈ [0.3333333333333333, 1.0] ⊂ ℝ ∪ {absent, ∅}, f(b) ≥ 0"
+  "unicode": "∀ b ∈ [1/3, 1.0] ⊂ ℝ ∪ {absent, ∅}, f(b) ≥ 0"
  },
  "for b in {True, missing}, f(b) == f(b)": {
   "ascii": "for b in {True, missing}, f(b) = f(b)",
@@ -33139,20 +33139,20 @@
   "unicode": "∀ x ∈ [-1000.0, 0.0] ⊂ ℝ ∪ {absent, ∅}, f(x) ≥ 0"
  },
  "for x in [-1e-400, 1], f(x) >= 0": {
-  "ascii": "for x in [-0.0, 1.0] : float|absent|missing, f(x) >= 0",
+  "ascii": "for x in [-1e-400, 1.0] : float|absent|missing, f(x) >= 0",
   "domains": {
    "x": [
-    "[-0.0, 1.0] : float|absent|missing",
-    "[-0.0, 1.0] ⊂ ℝ ∪ {absent, ∅}"
+    "[-1e-400, 1.0] : float|absent|missing",
+    "[-1e-400, 1.0] ⊂ ℝ ∪ {absent, ∅}"
    ]
   },
-  "fingerprint": "a9c19f24118f",
-  "identity": "for x in [-0.0, 1.0] : float|absent|missing, f(x) >= 0",
+  "fingerprint": "d8564e45c14c",
+  "identity": "for x in [-1e-400, 1.0] : float|absent|missing, f(x) >= 0",
   "parses": true,
   "sources": [
    "tests:tests/test_a_literal_longer_than_a_double_is_never_proven_from_its_rounding.py"
   ],
-  "unicode": "∀ x ∈ [-0.0, 1.0] ⊂ ℝ ∪ {absent, ∅}, f(x) ≥ 0"
+  "unicode": "∀ x ∈ [-1e-400, 1.0] ⊂ ℝ ∪ {absent, ∅}, f(x) ≥ 0"
  },
  "for x in [-1e100, 1e100], f(-x) == -f(x)": {
   "ascii": "for x in [-1e+100, 1e+100] : float|absent|missing, f(-x) = -f(x)",
@@ -35302,20 +35302,20 @@
   "unicode": "∀ x ∈ [0.0, 0.25] ⊂ ℝ ∪ {absent, ∅}, f(x) ≥ 0"
  },
  "for x in [0, 0.30000000000000000001], f(x) <= 0.3": {
-  "ascii": "for x in [0.0, 0.3] : float|absent|missing, f(x) <= 0.300000000000000",
+  "ascii": "for x in [0.0, 0.30000000000000000001] : float|absent|missing, f(x) <= 0.300000000000000",
   "domains": {
    "x": [
-    "[0.0, 0.3] : float|absent|missing",
-    "[0.0, 0.3] ⊂ ℝ ∪ {absent, ∅}"
+    "[0.0, 0.30000000000000000001] : float|absent|missing",
+    "[0.0, 0.30000000000000000001] ⊂ ℝ ∪ {absent, ∅}"
    ]
   },
-  "fingerprint": "cac89b33cd66",
-  "identity": "for x in [0.0, 0.3] : float|absent|missing, f(x) <= 0.300000000000000",
+  "fingerprint": "38e22f610c46",
+  "identity": "for x in [0.0, 0.30000000000000000001] : float|absent|missing, f(x) <= 0.300000000000000",
   "parses": true,
   "sources": [
    "tests:tests/test_a_literal_longer_than_a_double_is_never_proven_from_its_rounding.py"
   ],
-  "unicode": "∀ x ∈ [0.0, 0.3] ⊂ ℝ ∪ {absent, ∅}, f(x) ≤ 0.300000000000000"
+  "unicode": "∀ x ∈ [0.0, 0.30000000000000000001] ⊂ ℝ ∪ {absent, ∅}, f(x) ≤ 0.300000000000000"
  },
  "for x in [0, 0.30], f(x) <= 0.300": {
   "ascii": "for x in [0.0, 0.3] : float|absent|missing, f(x) <= 0.300000000000000",
@@ -35505,20 +35505,20 @@
   "unicode": "∀ x ∈ [0.0, 0.5] ⊂ ℝ ∪ {absent, ∅}, y ∈ [0.0, 0.5] ⊂ ℝ ∪ {absent, ∅}, f(x + y, y) ≤ 0.100000000000000"
  },
  "for x in [0, 0.99999999999999999999], f(x) < 1": {
-  "ascii": "for x in [0.0, 1.0] : float|absent|missing, f(x) < 1",
+  "ascii": "for x in [0.0, 0.99999999999999999999] : float|absent|missing, f(x) < 1",
   "domains": {
    "x": [
-    "[0.0, 1.0] : float|absent|missing",
-    "[0.0, 1.0] ⊂ ℝ ∪ {absent, ∅}"
+    "[0.0, 0.99999999999999999999] : float|absent|missing",
+    "[0.0, 0.99999999999999999999] ⊂ ℝ ∪ {absent, ∅}"
    ]
   },
-  "fingerprint": "f125534544c5",
-  "identity": "for x in [0.0, 1.0] : float|absent|missing, f(x) < 1",
+  "fingerprint": "3755a9571de7",
+  "identity": "for x in [0.0, 0.99999999999999999999] : float|absent|missing, f(x) < 1",
   "parses": true,
   "sources": [
    "tests:tests/test_a_literal_longer_than_a_double_is_never_proven_from_its_rounding.py"
   ],
-  "unicode": "∀ x ∈ [0.0, 1.0] ⊂ ℝ ∪ {absent, ∅}, f(x) < 1"
+  "unicode": "∀ x ∈ [0.0, 0.99999999999999999999] ⊂ ℝ ∪ {absent, ∅}, f(x) < 1"
  },
  "for x in [0, 0], f(x) == 0.0": {
   "ascii": "for x in [0.0, 0.0] : float|absent|missing, f(x) = 0.0",
@@ -35537,20 +35537,20 @@
   "unicode": "∀ x ∈ [0.0, 0.0] ⊂ ℝ ∪ {absent, ∅}, f(x) = 0.0"
  },
  "for x in [0, 1.00000000000000000001], f(x) <= 1": {
-  "ascii": "for x in [0.0, 1.0] : float|absent|missing, f(x) <= 1",
+  "ascii": "for x in [0.0, 1.00000000000000000001] : float|absent|missing, f(x) <= 1",
   "domains": {
    "x": [
-    "[0.0, 1.0] : float|absent|missing",
-    "[0.0, 1.0] ⊂ ℝ ∪ {absent, ∅}"
+    "[0.0, 1.00000000000000000001] : float|absent|missing",
+    "[0.0, 1.00000000000000000001] ⊂ ℝ ∪ {absent, ∅}"
    ]
   },
-  "fingerprint": "8a87db3b3a68",
-  "identity": "for x in [0.0, 1.0] : float|absent|missing, f(x) <= 1",
+  "fingerprint": "0b546f2e3740",
+  "identity": "for x in [0.0, 1.00000000000000000001] : float|absent|missing, f(x) <= 1",
   "parses": true,
   "sources": [
    "tests:tests/test_a_literal_longer_than_a_double_is_never_proven_from_its_rounding.py"
   ],
-  "unicode": "∀ x ∈ [0.0, 1.0] ⊂ ℝ ∪ {absent, ∅}, f(x) ≤ 1"
+  "unicode": "∀ x ∈ [0.0, 1.00000000000000000001] ⊂ ℝ ∪ {absent, ∅}, f(x) ≤ 1"
  },
  "for x in [0, 1.4142135623730951), f(x) == 1": {
   "ascii": "for x in [0.0, 1.4142135623730951) : float|absent|missing, f(x) = 1",

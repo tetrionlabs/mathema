@@ -984,6 +984,51 @@ The certificate text in the sketch is the reader's audit trail: a
 certificate cannot close falls through to the empirical route rather
 than being asserted.
 
+## Arguments and wrappers derive reads
+
+A parameter the claim binds to a real interval, a set of numbers, or
+`R`, `Z` or `N` is a number whatever marker its annotation carries, for
+the draws and for derive: `x: Annotated[float, Finite]` with `for x in
+[0, 5], f(x) == x + 1` is drawn as a number and proven as it is for the
+function without the marker. A parameter the claim does not bind is read
+by its annotation.
+
+A call that passes nan as written (`f(nan, 0.5)`, `f(inf - inf, 0.5)`,
+`f(x=nan, y=0.5)`) is never derived with nan read as a real number.
+Where the function never reads that parameter derive reads the rest;
+over a finite domain every point is run with nan passed as nan;
+otherwise the call is run by the probe. A call spelled with the
+function's own name (`g(nan, 0.5)`, `g(None, 0.5)` in a claim about `g`)
+is the same call as `f(...)` and is read the same way, its witness
+showing the arguments the call passed. An argument that is or reaches an
+infinity or nan without any variable (`f(inf, 0.5)`, `f(-inf, y)`,
+`f(oo, 0.5)`, `f(abs(-inf), y)`, `f(pi*inf, y)`,
+`f(1e309, y)`, or the `inf` in `f(y*inf, y)`) is read the same way:
+never derived with it read as a real number, and decided by running the
+call. A call that fails at an argument whose value, as passed, is an
+infinity or nan is never `holds` on the strength of the exact reading of
+that argument, and its witness names that argument; an argument that
+passes a finite value (`min(inf, 1e200)`) is read as that value. A name
+the claim binds or the function takes, spelled `inf` or `oo`, is that
+variable.
+
+A claim whose call passes a literal `None` (`for x in {1}, f(None, 0.5) ==
+0`) is decided by running that call, never proven by derive, which reads
+every argument as a real number.
+
+A claim whose own call passes a number next to the largest float
+(`f(1e308, 1e308)`) is decided; the value filled in for a missing input
+is the middle of the parameter's interval, computed from halves only
+where the sum of its ends overflows.
+
+Derive reads nothing of a generator, coroutine or async generator
+function, and reads a decorated function only when the name is bound to
+the function itself or to a wrapper whose call is read
+(`functools.lru_cache`, `functools.cache`, `staticmethod`, mathema's own
+guards, an instance whose `__call__` hands its arguments to the wrapped
+function with the default attribute lookup). Any other wrapper is named
+in the reason.
+
 ## What's not built at all
 
 **Lifting a function body over a matrix or vector parameter** in

@@ -42,6 +42,25 @@ mathema check path/to/file.py:fn [--claim "..."]
 - **`github`**: GitHub Actions annotation format.
 - **`md`**: for a CI step summary.
 
+`mathema check --format json` and `--format compact` write a value JSON
+has no spelling for in a claim record (a dataclass instance from
+`L[Model]` in a witness, a complex number in a domain) as its repr, the
+text the plain report shows.
+
+## A row for every claim
+
+A falsified claim's witness shows every argument the call passed as a
+literal, keyword arguments included.
+
+`"{²}".format(x)` in a raise message does not stop `check_conjectures`.
+
+A claim whose call takes a remainder by zero (`f(x, 1 % 0)`) gets a row
+that names the argument; it does not stop `check_conjectures`.
+
+A claim whose call holds an integer of more digits than Python writes
+out (`f(x, 2 ** 100000)`) gets a row, with its statement as written; it
+does not stop `check_conjectures`.
+
 ## The trial budget
 
 The probe route's `n` isn't a flat constant. It's decided once per
