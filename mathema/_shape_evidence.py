@@ -975,8 +975,10 @@ def wrong_shape_use(fn, values: dict, exc: BaseException,
                  and n.lineno + offset == line]
     else:
         nodes = [n for n in ast.walk(read) if _at(n, positions, offset, fn)]
+    bound_here = _names_bound_in(fdef)
     found = [_named_operand(fn, n, values, drawn, runtime, rebound, message,
-                            isinstance(exc, TypeError)) for n in nodes]
+                            isinstance(exc, TypeError), bound_here)
+             for n in nodes]
     if len(nodes) > 1 and positions[2] is None:
         # the line holds several operations and the raise is not placed
         # among them: a defect only when no reading of the line says
@@ -1017,7 +1019,8 @@ def _raising_positions(tb) -> "tuple | None":
 
 
 def _named_operand(fn, node, values: dict, drawn: set, runtime: dict,
-                   rebound, message: str, type_error: bool):
+                   rebound, message: str, type_error: bool,
+                   bound_here: "set | frozenset" = frozenset()):
     """Intent:
         For one operation node that may have raised: `(param, True)`
         when the raise is a drawn parameter's own, `(param, False)` when
@@ -1028,7 +1031,8 @@ def _named_operand(fn, node, values: dict, drawn: set, runtime: dict,
         explains it as well. For a TypeError the message must blame one
         value by the drawn parameter's type (`_BLAMES_ONE`), and no other
         operand the message can be about (`_blamed_operands`) may be a
-        value of that type or of a type that cannot be read.
+        value of that type or of a type that cannot be read; a call's
+        function the message can be about is never read as a type.
     """
     operands = _operand_nodes(node)
     names = [n for o in operands
@@ -1052,11 +1056,12 @@ def _named_operand(fn, node, values: dict, drawn: set, runtime: dict,
             return name, True
         if blamed != type_name:
             return name, False
-        about = _blamed_operands(node, message, name)
+        about = _blamed_operands(node, message, name, runtime, bound_here)
         for o, t in others:
             if not any(o is a for a in about):
                 continue
-            if t is None or t.__name__ == type_name:
+            if t is None or t.__name__ == type_name \
+                    or (isinstance(node, ast.Call) and o is node.func):
                 return name, False
         return name, True
     return None
@@ -1091,15 +1096,22 @@ def _blamed_type(message: str) -> "str | None":
     return None
 
 
-def _blamed_operands(node, message: str, name: str) -> list:
+def _blamed_operands(node, message: str, name: str,
+                     runtime: "dict | None" = None,
+                     bound_here: "set | frozenset" = frozenset()) -> list:
     """Intent:
         The operands of `node` a `_BLAMES_ONE` message can be about,
         besides the drawn parameter `name`: for an index that is not
         supported, the value indexed only (an index makes no value
         unindexable); for a value that is not callable, the function
-        called only; for a `%` format, the value formatted only; otherwise every operand, except the function of a
-        call when it is a name (`len`, `range`) or an attribute read off
-        `name` itself (`x.upper()`), which the message never blames.
+        called only; for a `%` format, the value formatted only;
+        otherwise every operand, except the function of a call when it
+        is a builtin called by its own name (`len`, `range`: a name the
+        function never binds, `bound_here`, whose value in the raising
+        frame, `runtime`, is that builtin) or an attribute read off
+        `name` itself (`x.upper()`). Any other function a call reaches
+        (`fn = get_fn(); fn(x)`, `OP = len; OP(x)`) may be what the
+        message blames.
     """
     if isinstance(node, ast.Subscript) and (
             "subscriptable" in message or "item " in message):
@@ -1113,12 +1125,48 @@ def _blamed_operands(node, message: str, name: str) -> list:
     found = _operand_nodes(node)
     if isinstance(node, ast.Call):
         func = node.func
-        if isinstance(func, ast.Name) or (
+        if _is_builtin_by_name(func, runtime or {}, bound_here) or (
                 isinstance(func, ast.Attribute)
                 and isinstance(func.value, ast.Name)
                 and func.value.id == name):
             found = [o for o in found if o is not func]
     return found
+
+
+def _is_builtin_by_name(func, runtime: dict, bound_here) -> bool:
+    """Intent:
+        Whether a call's function `func` is a builtin written by its own
+        name: a name the function never binds (`bound_here`) whose value
+        in the raising frame (`runtime`, the frame's globals and locals,
+        else the builtins) is the builtin of that name.
+    """
+    import builtins
+    if not isinstance(func, ast.Name) or func.id in bound_here:
+        return False
+    builtin = getattr(builtins, func.id, None)
+    return builtin is not None and runtime.get(func.id, builtin) is builtin
+
+
+def _names_bound_in(fdef) -> frozenset:
+    """Intent:
+        Every name `fdef` binds: its parameters, a name it assigns,
+        deletes, imports, declares global or nonlocal, and a function or
+        class it defines, in its body or a scope nested in it.
+    """
+    out: set = set()
+    for n in ast.walk(fdef):
+        if isinstance(n, ast.arg):
+            out.add(n.arg)
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            out.add(n.id)
+        elif isinstance(n, ast.alias):
+            out.add(n.asname or n.name.split(".")[0])
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef,
+                            ast.ClassDef)) and n is not fdef:
+            out.add(n.name)
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            out.update(n.names)
+    return frozenset(out)
 
 
 #: the built-in types of each shape's values
