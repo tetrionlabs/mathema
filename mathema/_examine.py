@@ -680,7 +680,7 @@ def _project_module(module) -> bool:
 def _library_roots(directories) -> tuple:
     """The library directories `directories`, each both as written
     (made absolute) and with its symbolic links resolved."""
-    roots = set()
+    roots: set[str] = set()
     for found in directories:
         roots.update((os.path.abspath(found), os.path.realpath(found)))
     return tuple(sorted(roots))
