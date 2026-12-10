@@ -4,7 +4,8 @@
 a call, read off an attribute, held in a module name or left as a
 default) is a finding about the code, not a defect of the draw: the claim
 is falsified at the drawn point, as an unannotated parameter's claim is.
-A bool a callee's default names is no evidence of the caller's parameter:
+An index, or a function a call reaches, that the raise blames is such an
+operand too. A bool a callee's default names is no evidence of the caller's parameter:
 it is drawn as a number, and a number result past the claim falsifies."""
 import importlib.util
 import sys
@@ -20,6 +21,8 @@ FNS = '''
 
     class _Cfg:
         limit = None
+        i = None
+        key = "first"
 
 
     CFG = _Cfg()
@@ -55,6 +58,50 @@ FNS = '''
         if oo > 1:
             return min(oo, get_limit())
         return oo
+
+
+    def get_i():
+        return None
+
+
+    def get_fn():
+        return len
+
+
+    def s1(xs):
+        n = len(xs)
+        return xs[CFG.i] if n else 0
+
+
+    def s2(xs):
+        if len(xs) > 0:
+            return xs[get_i()]
+        return 0
+
+
+    def s3(xs):
+        if len(xs) > 0:
+            return xs[CFG.key]
+        return 0
+
+
+    def s4(x):
+        if x > 1:
+            return get_fn()(x)
+        return x
+
+
+    def s7(xs):
+        return xs[len(xs) // 2.0] if xs else 0
+
+
+    def n1(xs):
+        i = len(xs) / 2
+        return xs[i] if xs else 0
+
+
+    def n2(xs):
+        return xs[len(xs) / 2] if xs else 0
 
 
     def g(v=False):
@@ -123,3 +170,20 @@ def test_a_callees_bool_default_does_not_narrow_the_draw(mod, name, text):
     p = _row(getattr(mod, name), text)
     assert p.verdict == "falsified", (p.verdict, p.note, p.counterexample)
     assert " vs " in str(p.counterexample), p.counterexample
+
+
+@pytest.mark.parametrize("name, text", [
+    ("s1", "f(xs) >= 0"),
+    ("s2", "f(xs) >= 0"),
+    ("s3", "f(xs) >= 0"),
+    ("s4", "f(x) <= x"),
+    ("s7", "f(xs) >= 0"),
+    ("n1", "f(xs) >= 0"),
+    ("n2", "f(xs) >= 0"),
+])
+def test_a_raise_an_index_or_a_reached_function_explains_falsifies(
+        mod, name, text):
+    p = _row(getattr(mod, name), text)
+    assert p.verdict == "falsified", (p.verdict, p.note, p.counterexample)
+    assert "raised TypeError" in str(p.counterexample), p.counterexample
+    assert "mathema.draw_defect" not in (p.meta or {}), p.meta
