@@ -17664,13 +17664,19 @@ def _shape_gate(ctx: "_ClaimContext", fn, facts, kinds: dict,
                                   parameter_shapes)
     cj = ctx.cj
     params = list(facts.params)
-    sides = [t for t in (cj.lhs, cj.rhs,
-                         *[part for link in (cj.links or ())
-                           for part in (link[0], link[2])]) if t]
+    # a call by the function's own name is the same call as `f(...)`
+    own = _own_names(cj, fn) & frozenset(ctx.extra or ())
+    sides = [_spelled_as_f(t, own)
+             for t in (cj.lhs, cj.rhs,
+                       *[part for link in (cj.links or ())
+                         for part in (link[0], link[2])]) if t]
     varied: set = set()
-    held = set(_literal_call_args(cj.lhs, params, varied))
+    variables = _claim_variables(cj, facts)
+    held = set(_literal_call_args(_spelled_as_f(cj.lhs, own), params, varied,
+                                  variables))
     if cj.rhs:
-        held |= set(_literal_call_args(cj.rhs, params, varied))
+        held |= set(_literal_call_args(_spelled_as_f(cj.rhs, own), params,
+                                       varied, variables))
     held -= varied
     try:
         kept, pins, _problem = call_defaults(fn, cj)
@@ -17749,8 +17755,12 @@ def _draw_defect(ctx: "_ClaimContext", fn, call_raised: list,
         (`attribute_no_shape_has`), or the shape settles a
         disagreement (`ParameterShape.settled`).
     """
-    if not ctx.drawn_shapes or call_raised[0] != "f" \
-            or call_raised_at[0] is None or ctx.f_returned:  # :draft
+    if not ctx.drawn_shapes or call_raised_at[0] is None \
+            or ctx.f_returned:  # :draft
+        return None
+    # f, or the function under test called by its own name
+    if call_raised[0] != "f" and call_raised[0] not in (
+            _own_names(ctx.cj, fn) & frozenset(ctx.extra or ())):
         return None
     from ._shape_evidence import (attribute_no_shape_has, definition_line_text,
                                   wrong_shape_use)

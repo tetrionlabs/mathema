@@ -100,6 +100,21 @@ def test_a_wrong_shape_float_draw_is_a_draw_defect(mod):
     assert p.meta["mathema.draw_defect"]["param"] == "x"
 
 
+@pytest.mark.parametrize("spelling", ["f", "tri"])
+def test_a_call_by_the_functions_own_name_is_read_as_f(mod, spelling):
+    p = _row(mod.tri, f"{spelling}(x) <= 499500")
+    assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
+    assert p.meta["mathema.draw_defect"]["param"] == "x"
+    assert p.meta["mathema.assumed_shape"] == {"x": "float"}
+
+
+@pytest.mark.parametrize("spelling", ["f", "same"])
+def test_an_own_name_pass_through_records_its_assumed_float(mod, spelling):
+    p = _row(mod.same, f"{spelling}(v) == v")
+    assert p.verdict == "holds", (p.verdict, p.note)
+    assert p.meta["mathema.assumed_shape"] == {"v": "float"}
+
+
 def test_a_truth_test_holds_on_floats(mod):
     p = _row(mod.is_empty, "f(xs) == (xs == 0)")
     assert p.verdict == "holds", (p.verdict, p.note)
