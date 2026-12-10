@@ -98,6 +98,14 @@ for name, fn in vars(pure_decimal_bodies).items():
             str(value), watch.rounded, watch.reason, watch.precision,
             watch.called, watch.unbound]
 
+# mathema's own exact reading computes in a local context of its own
+from fractions import Fraction
+from mathema import _linalg_eval
+with rounding.watched(True) as watch:
+    _linalg_eval._exact_sqrt(Fraction(2))
+out["readings"]["mathema's own context"] = [
+    watch.rounded, watch.reason, watch.precision, watch.called, watch.unbound]
+
 calls = []
 
 

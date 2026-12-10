@@ -105,8 +105,13 @@ _INSTALLED: list = []
 def _from_mathema() -> bool:
     """Whether the call two frames up is mathema's own (its exact
     reading installs contexts of its own), the lexicon's examples
-    aside."""
-    name = sys._getframe(2).f_globals.get("__name__", "")
+    aside, or the pure-Python decimal module's own (its `localcontext`
+    manager installs the context it enters through `setcontext`, as the
+    C module's does unseen)."""
+    caller = sys._getframe(2)
+    if _in_implementation(caller):
+        return True
+    name = caller.f_globals.get("__name__", "")
     return name.startswith("mathema.") and not name.startswith(
         "mathema.lexicon")
 
