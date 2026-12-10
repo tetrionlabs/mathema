@@ -663,6 +663,15 @@ LEXICON: dict[str, str] = {
     "is_absent_safe_field": "is_absent_safe(f)",
     "absent_key_left_out": ('for order.side in {"buy", "sell"} | {None} \\ {null}, '
                             'len(f(order)) >= 1'),
+    # a missing value written in the union is the claim's own point and
+    # the claim judges it; one only the type clause admits is the
+    # parameter's policy, which its policy row reports. `missing` and
+    # `nan` are kept as written, never one for the other
+    "union_missing_judged": "for rate in [0, 1] | {missing} : float|missing, f(rate) >= 0",
+    "clause_missing_policy_row": "for rate in [0, 1] : float|missing, f(rate) >= 0",
+    "union_nan_judged": "for rate in [0, 1] | {nan} : float|nan, f(rate) >= 0",
+    "union_absent_judged": "for spread in [0, 1] | {None} : float|absent, f(spread) >= 0",
+    "clause_absent_policy_row": "for spread in [0, 1] : float|absent, f(spread) >= 0",
     # a series of returns: a transform bound by `let`, a statistic as a
     # premise, and a length premise on a call -------------------------
     # `mathema.f.scale_seq` scales every entry by `c`; a Sharpe ratio
@@ -841,7 +850,8 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "is_missing_safe_gate_falsified", "is_absent_safe_gate",
         "is_absent_safe_gate_falsified", "is_empty_safe_hole",
         "is_empty_safe_identity", "absent_field_raises", "is_absent_safe_field",
-        "absent_key_left_out"),
+        "absent_key_left_out", "union_missing_judged", "clause_missing_policy_row",
+        "union_nan_judged", "union_absent_judged", "clause_absent_policy_row"),
     "languages": (
         "language_alphabet", "language_contraction",
         "language_excluding_empty", "language_membership_symbol",
@@ -1093,6 +1103,12 @@ TAGS: dict[str, tuple[str, ...]] = {
                              "unstated raise", "dataclass"),
     "absent_key_left_out": ("absent", "unset", "null", "key", "path", "dict",
                             "PATCH", "left out"),
+    "union_missing_judged": ("missing", "union", "judged", "named value", "hole"),
+    "clause_missing_policy_row": ("missing", "type clause", "policy row", "hole"),
+    "union_nan_judged": ("missing", "nan", "union", "judged", "named value"),
+    "union_absent_judged": ("absent", "None", "union", "judged", "named value"),
+    "clause_absent_policy_row": ("absent", "None", "type clause", "policy row",
+                                 "optional"),
 }
 
 
@@ -1979,6 +1995,22 @@ def memo_length(trade: Trade) -> int:
     return len(trade.memo)  # type: ignore[arg-type]
 
 
+def squared_rate(rate: float) -> float:
+    """A rate squared, and -1.0 for a missing rate: never negative over
+    the rates themselves, negative at the hole."""
+    if rate != rate:
+        return -1.0
+    return rate * rate
+
+
+def squared_spread(spread: "Optional[float]") -> float:
+    """A spread squared, and -1.0 for no spread: never negative over the
+    spreads themselves, negative at None."""
+    if spread is None:
+        return -1.0
+    return spread * spread
+
+
 def side_label(order: dict) -> str:
     """An order's side in capitals; an order with no side key raises."""
     return order["side"].upper()
@@ -2077,6 +2109,9 @@ _EXAMPLE_ENTRIES: dict[str, tuple[object, list[str]]] = {
     "memo_length": (memo_length, ["absent_field_raises"]),
     "memo_length_gate": (memo_length, ["is_absent_safe_field"]),
     "side_label": (side_label, ["absent_key_left_out"]),
+    "squared_rate": (squared_rate, ["union_missing_judged", "clause_missing_policy_row",
+                                    "union_nan_judged"]),
+    "squared_spread": (squared_spread, ["union_absent_judged", "clause_absent_policy_row"]),
     "max_drawdown": (max_drawdown, ["vector_drawdown_bounds"]),
     "weighted_return": (weighted_return, ["table_columns_dot"]),
     "nearly_identity": (nearly_identity, [

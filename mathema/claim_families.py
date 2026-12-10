@@ -30,6 +30,7 @@ from typing import Any, Callable, TYPE_CHECKING
 if TYPE_CHECKING:
     from .analysis import Facts
 
+import functools
 import math
 import numbers
 import inspect
@@ -860,6 +861,208 @@ def _executed_family_witness(fn, facts, target: str, value, domain: dict,
     return None, executed
 
 
+def _leading_literal(text: str) -> tuple:
+    """Intent:
+        `(True, value, length)` for the longest prefix of `text` that
+        reads as a Python literal (`ast.literal_eval`, never `eval`;
+        `nan`, `inf` and `-inf` as floats), ends at a space, comma,
+        colon, semicolon or the end of the text, and does not end with a
+        comma; `(False, None, 0)` when none does.
+    """
+    import ast
+    found = (False, None, 0)
+    for end in range(1, min(len(text), 4096) + 1):
+        if end < len(text) and text[end] not in " ,:;":
+            continue
+        chunk = text[:end].strip()
+        if chunk.endswith(","):
+            # a comma separates coordinates; a tuple is written in brackets
+            continue
+        if chunk in ("nan", "inf", "-inf"):
+            found = (True, float(chunk), end)
+            continue
+        try:
+            found = (True, ast.literal_eval(chunk), end)
+        except Exception:
+            continue
+    return found
+
+
+def _text_witness_value(cx: str, target: str):
+    """Intent:
+        The value a family's text witness gives `target`: the literal
+        (`_leading_literal`) after a leading `<target> = ` (`s = 'é'
+        (LATIN SMALL LETTER E WITH ACUTE, Ll) raised ...`). `(False,
+        None)` when the text does not start so or no literal follows;
+        `(True, value)` otherwise.
+    """
+    import re
+    m = re.match(rf"\s*{re.escape(target)}\s*=\s*", cx or "")
+    if m is None:
+        return False, None
+    read, value, _length = _leading_literal(cx[m.end():])
+    return (True, value) if read else (False, None)
+
+
+def _text_witness_point(cx: str, params) -> "dict | None":
+    """Intent:
+        The point a family's text witness names, `{parameter: value}`,
+        each value a literal (`_leading_literal`): the leading
+        `p = v, q = w` pairs, or a leading call written with keyword
+        arguments (`f(a=1, name='é') raises E`). Only names in `params`
+        are read; None when the text starts with neither form.
+    """
+    import ast
+    import re
+    text = (cx or "").strip()
+    call = re.match(r"[A-Za-z_][\w.]*\(", text)
+    if call is not None:
+        for close in [i for i, ch in enumerate(text) if ch == ")"]:
+            try:
+                node = ast.parse(text[:close + 1], mode="eval").body
+            except SyntaxError:
+                continue
+            if not isinstance(node, ast.Call) or node.args \
+                    or any(k.arg is None for k in node.keywords):
+                return None
+            named: dict = {}
+            for k in node.keywords:
+                try:
+                    named[k.arg] = ast.literal_eval(k.value)
+                except Exception:
+                    return None
+            return {k: v for k, v in named.items() if k in params} or None
+        return None
+    point: dict = {}
+    pos = 0
+    while True:
+        m = re.compile(r"\s*([A-Za-z_]\w*)\s*=\s*").match(text, pos)
+        if m is None or m.group(1) not in params or m.group(1) in point:
+            break
+        read, value, length = _leading_literal(text[m.end():])
+        if not read:
+            return None
+        point[m.group(1)] = value
+        pos = m.end() + length
+        sep = re.compile(r"\s*,\s*").match(text, pos)
+        if sep is None:
+            break
+        pos = sep.end()
+    return point or None
+
+
+def _declared_type_admits(fn, facts, param: str, value) -> bool:
+    """Intent:
+        Whether `value` is of the kind `param` is declared to take: a
+        number for a numeric parameter (a bool only for a bool one), a
+        string for a string one, a list or tuple for a sequence, an
+        instance of the annotation's class for any other parameter
+        annotated with a plain class; any value for a parameter with no
+        reading of its kind.
+    """
+    kind = (facts.param_kinds or {}).get(param, "unknown")
+    if kind in ("scalar", "int", "complex"):
+        return isinstance(value, numbers.Number) and not isinstance(value, bool) \
+            and (kind != "int" or float(value).is_integer())
+    if kind == "bool":
+        return isinstance(value, bool)
+    if kind == "string":
+        return isinstance(value, str)
+    if kind in SEQUENCE_KINDS:
+        return isinstance(value, (list, tuple))
+    try:
+        annotation = inspect.signature(fn).parameters[param].annotation
+    except (TypeError, ValueError, KeyError):
+        return True
+    if isinstance(annotation, type) and annotation is not inspect.Parameter.empty:
+        return isinstance(value, annotation)
+    return True
+
+
+def _named_exceptions(cx: str) -> frozenset:
+    """The exception names a witness says the call raised (`raised E`,
+    `raises E`)."""
+    import re
+    return frozenset(re.findall(r"\brais(?:ed|es)\s+([A-Za-z_][\w.]*)", cx or ""))
+
+
+def _witness_run_refusal(fn) -> "str | None":
+    """Intent:
+        Why a family's text witness is not run against `fn`, or None
+        when it may be: the one place that decides whether a witness
+        run goes ahead. Every witness that reaches it is run today.
+    """
+    return None
+
+
+def _ran_text_witness(fn, facts, target: str, cx: str, domain: "dict | None",
+                      outside_domain: bool = False) -> tuple:
+    """Intent:
+        Run a family's text witness through the call, as `(meta, why)`:
+        the record meta of the executed run and None when it reproduces
+        the witness, else None and why it did not, each reason starting
+        "not run" or saying what the run found.
+
+        The point is read from the text as literals only
+        (`_text_witness_point`, never evaluated) and must give every
+        parameter of the function a value. Each value must be of its
+        parameter's declared kind (`_declared_type_admits`) and inside
+        the claim's bound, unless the family tries values outside it
+        (`outside_domain`), and the point must lie inside the claim's
+        premises (`_admitted`). The text must name the exception the
+        call raised (`_named_exceptions`). Where `_witness_run_refusal`
+        allows it, `fn`, the function the family was handed, is called
+        once at the point in the checking process, as the probe calls
+        it; the run reproduces the witness when the call raises an
+        exception the text names.
+    """
+    named = _named_exceptions(cx)
+    params = list(facts.params or ())
+    point = _text_witness_point(cx, params)
+    if point is None:
+        return None, ("not run: the witness's value is not a literal "  # :draft
+                      "for a parameter of f")
+    missing = [p for p in params if p not in point]
+    if missing:
+        return None, (f"not run: the witness gives no value for "  # :draft
+                      f"{', '.join(missing)}")
+    if not named:
+        return None, "not run: the witness names no exception the call raised"  # :draft
+    from .domain import domain_contains
+    for p in params:
+        if not _declared_type_admits(fn, facts, p, point[p]):
+            return None, (f"not run: the witness's value for {p} is not of "  # :draft
+                          f"the kind {p} is declared to take")
+        bound = (domain or {}).get(p)
+        if bound is None or (outside_domain and p == target):
+            continue
+        try:
+            inside = bool(domain_contains(point[p], bound))
+        except Exception:
+            inside = False
+        if not inside:
+            return None, (f"not run: the witness's value for {p} is not "  # :draft
+                          f"inside the claim's domain")
+    if not _admitted(dict(point)):
+        return None, "not run: the witness is outside the claim's premises"  # :draft
+    refused = _witness_run_refusal(fn)
+    if refused is not None:
+        return None, f"not run: {refused}"  # :draft
+    call_args, call_kwargs = call_arguments(fn, params, dict(point))
+    raised = None
+    try:
+        with _pinned_float_env():
+            _exits.call(fn, *call_args, **call_kwargs)
+    except Exception as exc:
+        raised = exception_name(exc)
+    if raised is None:
+        return None, "run, and the call returned"  # :draft
+    if raised not in named and raised.rsplit(".", 1)[-1] not in named:
+        return None, f"run, and the call raised {raised}"  # :draft
+    return {"mathema.witness_executed": True,
+            "mathema.corroboration": "reproduced"}, None
+
+
 def _uncorroborated_family_disproof(sketch: str, why: str,
                                     reason: "str | None" = None):
     """Intent:
@@ -1638,20 +1841,25 @@ def _examined_verdict(found: list, unread: list, clean: str,
                       effects=None, domain: dict | None = None):
     """Intent:
         The ProofResult of an examination: disproven at the first site
-        found (its sentence is the witness), undecided naming what could
-        not be read, proven otherwise, saying what the examination
-        established (`clean`). A site whose enclosing branch cannot run
-        anywhere in `domain` still disproves, and its witness says so.
+        found that is not in unreachable code (its sentence is the
+        witness), undecided naming what could not be read, proven
+        otherwise, saying what the examination established (`clean`)
+        and naming each site found in a branch proven unreachable over
+        `domain` (`_branch_unreachable_over`), with how it was shown.
     """
     from .symbolic import ProofResult
-    if found:
-        witness = found[0].text
-        guard = (effects.guards.get(found[0], ()) if effects is not None
+    reachable: list = []
+    unreachable: list = []
+    for site in found:
+        guard = (effects.guards.get(site, ()) if effects is not None
                  else ())
-        dead = _branch_dead_over(guard, domain)
-        if dead:
-            witness += (f"; the branch it sits in cannot run over the "
-                        f"domain ({dead} never holds there)")
+        why = _branch_unreachable_over(guard, domain, effects)
+        if why is None:
+            reachable.append(site)
+        else:
+            unreachable.append((site, why))
+    if reachable:
+        witness = reachable[0].text
         return ProofResult("disproven", sketch=witness,
                            counterexample=witness)
     if unread:
@@ -1660,56 +1868,190 @@ def _examined_verdict(found: list, unread: list, clean: str,
     assumes = sorted(getattr(effects, "assumes", ()) or ())
     return ProofResult("proven", sketch=f"examined from its source: the "
                                         f"function {clean}" + "".join(
-                                            f"; it assumes {a}"
-                                            for a in assumes))
+                                            f"; the line where {site.text} "  # :draft
+                                            f"is unreachable code over the "
+                                            f"domain ({why})"
+                                            for site, why in unreachable)
+                       + "".join(f"; it assumes {a}" for a in assumes))
 
 
-def _branch_dead_over(guard: tuple, domain: dict | None) -> "str | None":
+def _branch_unreachable_over(guard: tuple, domain: dict | None,
+                             effects=None) -> "str | None":
     """Intent:
-        The branch condition, of those in `guard` (pairs of a condition's
-        source and whether the branch is its body or its else), that no
-        point of `domain` satisfies, or None when none is shown to fail
-        everywhere. A condition counts only when it reads a single
-        parameter the domain bounds by an interval; any other is taken
-        as possibly true.
-    Raises:
-        Nothing: a condition sympy cannot read, or one whose solving
-        runs past the fast cap, is taken as possibly true.
+        How the branch around a site is shown unreachable over `domain`,
+        or None when it is not. `guard` holds pairs of a condition's
+        source and whether the site is in its body (True) or its else
+        (False). The branch is unreachable when one condition is the
+        constant that never takes it, or when one condition compares a
+        single parameter with numeric literals (`_literal_test_region`),
+        the reals where it takes the branch miss the interval the domain
+        gives that parameter, and it does not take the branch at a
+        missing value the bound admits either.
+
+    Notes:
+        The comparison is read from the condition's text, so it is
+        about the argument only where the name holds the argument when
+        the test runs: the parameter is one nothing in the function
+        binds again (`Effects.fixed_params`), and the test stands in
+        the function's own body, not in a function defined there
+        (`Effects.own_tests`, `Effects.nested_tests`). A comparison of
+        a float or an integer with a literal is exact in Python, so the
+        reals decide it; a condition with arithmetic, another operator,
+        a call or a second name is not read.
     """
-    if not guard or not domain:
-        return None
+    import ast as _ast
+
     import sympy
-    from ._timeout import FAST_TIMEOUT_SECONDS, _with_timeout
-    for source, taken in guard:
+    for source, taken in guard or ():
         shown = source if taken else f"not ({source})"
         try:
-            condition = sympy.sympify(
-                source, locals={name: sympy.Symbol(name, real=True)
-                                for name in domain})
-        except Exception:
+            constant = _ast.literal_eval(source)
+        except (ValueError, SyntaxError, TypeError):
+            pass
+        else:
+            if bool(constant) != taken:
+                return (f"its test `{source}` is the constant "  # :draft
+                        f"{constant!r}, so the branch never runs")
             continue
-        if not taken:
-            condition = sympy.Not(condition)
-        names = {str(sym) for sym in getattr(condition, "free_symbols", ())}
-        if len(names) != 1:
+        if not domain or effects is None:
             continue
-        (name,) = names
+        # :draft the rule: one parameter against numeric literals only
+        if (source not in effects.own_tests
+                or source in effects.nested_tests):
+            continue
+        read = _literal_test_region(source)
+        if read is None:
+            continue
+        name, region = read
+        if name not in effects.fixed_params:
+            continue
         bounds = domain.get(name)
         if not (isinstance(bounds, (list, tuple)) and len(bounds) == 2
-                and all(isinstance(b, (int, float)) for b in bounds)):
+                and all(isinstance(b, (int, float))
+                        and not isinstance(b, bool) and b == b
+                        for b in bounds)):
             continue
         lo, hi = (sympy.oo if b == math.inf else -sympy.oo if b == -math.inf
-                  else sympy.nsimplify(b) for b in bounds)
-        symbol = next(iter(condition.free_symbols))
+                  else sympy.Rational(b) for b in bounds)
+        if not taken:
+            region = sympy.Complement(sympy.S.Reals, region)
+        if sympy.Intersection(region, sympy.Interval(lo, hi)) \
+                is not sympy.S.EmptySet:
+            continue
+        if _taken_at_a_missing_value(source, taken, name, bounds):
+            continue
+        return (f"`{shown}` holds nowhere in [{bounds[0]:g}, {bounds[1]:g}], "  # :draft
+                f"solved exactly, nor at a missing value the domain admits")
+    return None
+
+
+def _literal_test_region(source: str) -> "tuple | None":
+    """Intent:
+        `(name, region)` for a condition built only from comparisons
+        (`<`, `<=`, `>`, `>=`, `==`, `!=`) between the one bare name
+        `name` and a numeric literal on either side, joined by `and`,
+        `or` and `not`: `region` is the set of reals at which the
+        condition is true, each literal taken at its exact value. None
+        for any other condition.
+
+    Notes:
+        A literal is an integer or a finite float, with an optional
+        sign; a chained comparison is not read.
+    """
+    import ast as _ast
+
+    import sympy
+    try:
+        tree = _ast.parse(source, mode="eval").body
+    except SyntaxError:
+        return None
+    names: set = set()
+
+    def literal(node):
+        sign = 1
+        if isinstance(node, _ast.UnaryOp) and isinstance(
+                node.op, (_ast.USub, _ast.UAdd)):
+            sign = -1 if isinstance(node.op, _ast.USub) else 1
+            node = node.operand
+        if not (isinstance(node, _ast.Constant)
+                and type(node.value) in (int, float)
+                and math.isfinite(node.value)):
+            return None
+        return sign * sympy.Rational(node.value)
+
+    def region(node):
+        if isinstance(node, _ast.BoolOp):
+            parts = [region(v) for v in node.values]
+            if any(p is None for p in parts):
+                return None
+            return (sympy.Intersection if isinstance(node.op, _ast.And)
+                    else sympy.Union)(*parts)
+        if isinstance(node, _ast.UnaryOp) and isinstance(node.op, _ast.Not):
+            inner = region(node.operand)
+            return None if inner is None else sympy.Complement(
+                sympy.S.Reals, inner)
+        if not (isinstance(node, _ast.Compare) and len(node.ops) == 1):
+            return None
+        left, op, right = node.left, node.ops[0], node.comparators[0]
+        flipped = not isinstance(left, _ast.Name)
+        if flipped:
+            left, right = right, left
+        value = literal(right)
+        if not isinstance(left, _ast.Name) or value is None:
+            return None
+        names.add(left.id)
+        kind = type(op)
+        if flipped:
+            kind = {_ast.Lt: _ast.Gt, _ast.LtE: _ast.GtE, _ast.Gt: _ast.Lt,
+                    _ast.GtE: _ast.LtE}.get(kind, kind)
+        if kind is _ast.Lt:
+            return sympy.Interval.open(-sympy.oo, value)
+        if kind is _ast.LtE:
+            return sympy.Interval(-sympy.oo, value)
+        if kind is _ast.Gt:
+            return sympy.Interval.open(value, sympy.oo)
+        if kind is _ast.GtE:
+            return sympy.Interval(value, sympy.oo)
+        if kind is _ast.Eq:
+            return sympy.FiniteSet(value)
+        if kind is _ast.NotEq:
+            return sympy.Complement(sympy.S.Reals, sympy.FiniteSet(value))
+        return None
+
+    found = region(tree)
+    if found is None or len(names) != 1:
+        return None
+    return names.pop(), found
+
+
+def _taken_at_a_missing_value(source: str, taken: bool, name: str,
+                              bounds) -> bool:
+    """Intent:
+        Whether the branch condition `source` takes the branch (its
+        truth equal to `taken`) when `name` is one of the missing values
+        `bounds` admits (`domain.admitted`, each realised): `nan < 10`
+        is False, so the else of `x < 10` runs at nan. A condition that
+        raises at a value does not take the branch there; one whose
+        source cannot be compiled is taken.
+    """
+    from .domain import ABSENT, admitted, realise_sentinel
+    absent, holes = admitted(bounds)
+    values = [v for s in ([ABSENT] if absent else []) + list(holes)
+              for v in realise_sentinel(s)]
+    import ast
+    from ._restricted_eval import evaluate
+    try:
+        tree = ast.parse(source, mode="eval")
+    except SyntaxError:
+        return True
+    for value in values:
         try:
-            found = _with_timeout(
-                lambda c=condition, x=symbol, a=lo, b=hi: sympy.solveset(
-                    c, x, sympy.Interval(a, b)), FAST_TIMEOUT_SECONDS)
+            outcome = bool(evaluate(tree, {name: value}))
         except Exception:
             continue
-        if found is sympy.S.EmptySet:
-            return shown
-    return None
+        if outcome == taken:
+            return True
+    return False
 
 
 def _is_state_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
@@ -1742,7 +2084,9 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
         domain. Proven when the function is wrapped by
         @enforce_domain (values) or @enforce_dimensions (shape) covering
         this parameter, rejection by construction, the wrapper checks
-        every call before the body runs. Undecided (None) otherwise:
+        every call before the body runs, the wrapper being one those
+        decorators built (`authoring._built_by_enforcement`), not any
+        function carrying their attributes. Undecided (None) otherwise:
         the trials at concrete out-of-domain values decide empirically.
 
     Notes:
@@ -1756,8 +2100,17 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
     param = lhs_src
     if _declared((domain or {}).get(param), "refusal"):
         return None
+    from .authoring import _built_by_enforcement
+    if not _built_by_enforcement(fn):
+        # a function mathema's enforcement did not build checks nothing,
+        # whatever attributes it carries
+        return None
     enforced = getattr(fn, "__mathema_enforced_domain__", None)
     if enforced is not None and param in enforced:
+        if not _enforced_inside(enforced[param], (domain or {}).get(param)):
+            # the wrapper admits values outside the claim's domain, or
+            # the two cannot be compared: the trials decide
+            return None
         return ProofResult(
             "proven",
             sketch=f"rejection by construction: the enforce_domain "
@@ -1772,6 +2125,117 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
                    f"wrapper checks {param}'s shape ({expected(shaped[param])}) "
                    f"before the body ever runs")
     return None
+
+
+def _enforced_inside(enforced, stated) -> bool:
+    """Intent:
+        Whether every number the enforced domain admits is in the
+        claim's stated domain for the parameter, so that the wrapper
+        refuses every number outside the claim's: the claim states none
+        (the enforced domain is then the declared one), or both read as
+        sets of reals (`_number_set`), the enforced one is a subset, an
+        end that one includes and the other leaves out counted as the
+        number it is, and neither infinity is admitted by the enforced
+        domain and left out by the claim's, each read as the wrapper
+        reads a number (`domain.number_member`). A
+        named set bound as a string (`"R"`, `"Z"`, `"N"`) is read as
+        the claims read it (`domain._as_domain`). Two domains that do
+        not read as sets of reals are inside one another only when
+        they are the same domain, of the same type. False when they
+        cannot be compared.
+    """
+    if stated is None:
+        return True
+    from ._timeout import FAST_TIMEOUT_SECONDS, _with_timeout
+    from .domain import _as_domain, number_member
+    try:
+        if isinstance(enforced, str):
+            enforced = _as_domain(enforced)
+        if isinstance(stated, str):
+            stated = _as_domain(stated)
+        for end in (math.inf, -math.inf):
+            if number_member(end, enforced) is not False \
+                    and number_member(end, stated) is not True:
+                return False
+        inner, outer = _number_set(enforced), _number_set(stated)
+        if inner is None and outer is None:
+            return type(stated) is type(enforced) \
+                and not isinstance(stated, tuple) \
+                and bool(stated == enforced)
+        if inner is None or outer is None:
+            return False
+        return _with_timeout(lambda: inner.is_subset(outer),
+                             FAST_TIMEOUT_SECONDS) is True
+    except Exception:
+        return False
+
+
+def _enforced_outside_point(fn, param: str, stated):
+    """Intent:
+        A number the `enforce_domain` wrapper around `fn` admits for
+        `param` that the claim's domain `stated` leaves out, or None
+        where the wrapper admits none (`_enforced_inside`), there is no
+        such wrapper, or none is found. Each end of either domain is
+        tried first as the number it is, then the numbers next to each
+        end, so a closed end the claim leaves out is the point found;
+        an integer is given as an int. The wrapper's domain only names
+        the point to run; the call there decides.
+    """
+    from .domain import _as_domain, number_member
+    enforced = getattr(fn, "__mathema_enforced_domain__", None)
+    if not isinstance(enforced, dict) or param not in enforced:
+        return None
+    inner = enforced[param]
+    if _enforced_inside(inner, stated):
+        return None
+    try:
+        inner_dom = _as_domain(inner) if isinstance(inner, str) else inner
+        outer_dom = _as_domain(stated) if isinstance(stated, str) else stated
+        ends: list = []
+        for bound in (outer_dom, inner_dom):
+            for piece in getattr(_as_domain(bound), "pieces", ()) or ():
+                if isinstance(piece, tuple) and len(piece) == 2:
+                    ends += [float(piece[0]), float(piece[1])]
+                elif isinstance(piece, frozenset):
+                    ends += [float(v) for v in piece
+                             if type(v) in (int, float)]
+        finite = [e for e in ends if math.isfinite(e)] or [0.0]
+        tried = list(dict.fromkeys(
+            [*finite, *(e + d for e in finite for d in (-1.0, 1.0, -0.5, 0.5)),
+             *(math.nextafter(e, t) for e in finite for t in (-math.inf, math.inf)),
+             max(finite) + 1.0, min(finite) - 1.0, 0.5, math.inf, -math.inf]))
+        # a number that is not whole first, so a point outside the
+        # integers is not a float that equals one
+        tried.sort(key=lambda v: math.isfinite(v) and v == int(v))
+        for value in tried:
+            for shown in ((int(value), value) if math.isfinite(value)
+                          and value == int(value) else (value,)):
+                if number_member(shown, inner_dom) is True \
+                        and number_member(shown, outer_dom) is False:
+                    return shown
+    except Exception:
+        return None
+    return None
+
+
+def _number_set(bound):
+    """Intent:
+        A domain bound as the sympy set of the numbers it holds: a
+        finite set of numbers written as a set (a missing value it
+        lists is no number and is left out), else what
+        `conjecture._real_set` reads, open ends kept open. None for
+        anything else.
+    """
+    from .conjecture import _real_set
+    if isinstance(bound, (set, frozenset)):
+        import sympy
+        from .domain import exact_number, is_sentinel
+        numbers = [v for v in bound if v is not None and not is_sentinel(v)]
+        if not all(type(v) in (int, float) and math.isfinite(v)
+                   for v in numbers):
+            return None
+        return sympy.FiniteSet(*[exact_number(v) for v in numbers])
+    return _real_set(bound)
 
 
 def _excluded_probe(fn, facts, cj, domain: dict, rng: random.Random,
@@ -1813,6 +2277,12 @@ def _excluded_probe(fn, facts, cj, domain: dict, rng: random.Random,
         candidates = [c for c in _out_of_domain_candidates(bounds)
                       if not is_missing(c)]   # missing spellings are
         # is_missing_safe's own hazard, not this member's
+        admitted = _enforced_outside_point(fn, target, bounds)
+        if admitted is not None:
+            # a point the wrapper admits outside the claim's domain is
+            # run first: the claim is false wherever the call returns
+            candidates = [admitted] + [c for c in candidates
+                                       if c != admitted]
     from . import _shapes
     # a space domain (`R^(30,15)`, `[0, 1]^30`) has an outside of its
     # own: a value of another shape, its elements inside the domain
@@ -2308,6 +2778,89 @@ def _empty_value(fn, facts, target: str, cj=None) -> tuple:
     return [], f"{target} = [] (an empty list)"
 
 
+def _empty_values(fn, facts, target: str, cj=None) -> list:
+    """Intent:
+        Every `(value, shown)` empty input `target` admits: the empty
+        container `_empty_value` builds, and, where that is the empty
+        list, the empty value of every other type the annotation
+        admits. A parameter that takes a plain sequence of any kind (no
+        annotation, a tuple, an abstract `Sequence`, `Collection`,
+        `Iterable`, `Any`) admits the empty tuple; a member of a union
+        or an optional's inner type that is `str`, `bytes`,
+        `bytearray`, `dict`, `set`, `frozenset` or `range` admits that
+        type's empty value.
+    """
+    import collections.abc as _abc
+    import re
+    import types
+    import typing
+    first = _empty_value(fn, facts, target, cj)
+    if not isinstance(first[0], list) or first[0] != [] \
+            or not first[1].endswith("(an empty list)"):
+        return [first]
+    try:
+        annotation = typing.get_type_hints(fn).get(
+            target, inspect.signature(fn).parameters[target].annotation)
+    except Exception:
+        try:
+            annotation = inspect.signature(fn).parameters[target].annotation
+        except (KeyError, TypeError, ValueError):
+            return [first]
+    # :draft the words each empty value is shown by
+    others = {tuple: ((), "() (an empty tuple)"),
+              str: ("", "'' (an empty str)"),
+              bytes: (b"", "b'' (an empty bytes)"),
+              bytearray: (bytearray(), "bytearray() (an empty bytearray)"),
+              dict: ({}, "{} (an empty dict)"),
+              set: (set(), "set() (an empty set)"),
+              frozenset: (frozenset(), "frozenset() (an empty frozenset)"),
+              range: (range(0), "range(0, 0) (an empty range)")}
+    by_word = {"tuple": tuple, "Tuple": tuple, "str": str, "bytes": bytes,
+               "bytearray": bytearray, "dict": dict, "Dict": dict,
+               "set": set, "Set": set, "frozenset": frozenset,
+               "FrozenSet": frozenset, "range": range}
+    admitted: list = []
+
+    def admit(kind) -> None:
+        if kind not in admitted:
+            admitted.append(kind)
+
+    def read(note, member: bool) -> None:
+        """Note the types `note` admits; `member` when it is a member
+        of a union or optional."""
+        if isinstance(note, str):
+            # an annotation left as text: read by the words it names
+            if re.search(r"\b(Sequence|Collection|Iterable|Reversible|"
+                         r"Container|Sized|Any|object)\b", note):
+                admit(tuple)
+            joined = bool(re.search(r"\||\b(Union|Optional)\b", note))
+            for word, kind in by_word.items():
+                if re.search(rf"\b{word}\b", note) \
+                        and (kind is tuple or joined):
+                    admit(kind)
+            return
+        origin = typing.get_origin(note) or note
+        if origin is typing.Union or isinstance(note, types.UnionType):
+            for inner in typing.get_args(note):
+                read(inner, True)
+            return
+        if origin is typing.Annotated:
+            read(typing.get_args(note)[0], member)
+            return
+        if (note is inspect.Parameter.empty or origin is tuple
+                or origin in (typing.Any, object)
+                or origin in (_abc.Sequence, _abc.Collection,
+                              _abc.Iterable, _abc.Reversible,
+                              _abc.Container, _abc.Sized)):
+            admit(tuple)
+        elif member and origin in others:
+            admit(origin)
+
+    read(annotation, False)
+    return [first, *((others[kind][0], f"{target} = {others[kind][1]}")
+                     for kind in others if kind in admitted)]
+
+
 def _realised(fn, facts, target: str, cells: list, cj=None):
     """A container of `cells` for `target`, through its runtime type: a
     float numpy array, a float pandas or polars Series (an int one when
@@ -2379,14 +2932,16 @@ def _empty_outcome(out, declared: "str | None") -> "str | None":
 
 def _empty_probe(fn, facts, cj, domain: dict, rng: random.Random,
                  trials: int):
-    """Empirical half of is_empty_safe[xs]: call fn with the empty
-    container, realised through the parameter's runtime type, then a
-    single-element and a longer one (every other parameter freshly
-    sampled). At the empty input a raise behind a recognized emptiness
-    guard passes, an unguarded raise fails, a finite value passes, a
-    hole fails, and a None fails unless the return type declares it. A
-    raise or non-finite result on the non-empty inputs fails outright.
-    The row says what f did at the empty input."""
+    """Empirical half of is_empty_safe[xs]: call fn with every empty
+    input the parameter admits (`_empty_values`: the empty container
+    realised through its runtime type, and the empty tuple beside the
+    empty list for a plain sequence), then a single-element and a
+    longer one (every other parameter freshly sampled). At an empty
+    input a raise behind a recognized emptiness guard passes, an
+    unguarded raise fails, a finite value passes, a hole fails, and a
+    None fails unless the return type declares it. What f does on a
+    non-empty input says nothing about the empty one and never fails
+    the claim. The row says what f did at the empty input."""
     from ._missing_words import declared_optional_return, value_shown
     from .hazards import _emptiness_guard_params
     target = cj.lhs
@@ -2394,9 +2949,10 @@ def _empty_probe(fn, facts, cj, domain: dict, rng: random.Random,
         return None
     guarded = target in _emptiness_guard_params(facts)
     declared = declared_optional_return(fn)
-    shapes = ("empty", "single", "longer")
+    empties = _empty_values(fn, facts, target, cj)
+    shapes = ("empty", "single", "longer") + tuple(
+        f"empty:{i}" for i in range(1, len(empties)))
     state: dict = {"idx": 0, "said": None}
-    empty, shown = _empty_value(fn, facts, target, cj)
 
     element = (_typed_element_draw(fn, target, None, rng)
                or (lambda: rng.uniform(-10, 10)))
@@ -2404,24 +2960,30 @@ def _empty_probe(fn, facts, cj, domain: dict, rng: random.Random,
     def trial(args):
         shape = shapes[state["idx"] % len(shapes)]
         state["idx"] += 1
-        cells = ([] if shape == "empty"
+        empty_at = (0 if shape == "empty" else int(shape.split(":")[1])
+                    if shape.startswith("empty:") else None)
+        cells = ([] if empty_at is not None
                  else [element()] if shape == "single"
                  else [element() for _ in range(5)])
-        value = empty if shape == "empty" else _realised(fn, facts, target, cells, cj)
+        if empty_at is not None:
+            value, shown = empties[empty_at]
+        else:
+            value = _realised(fn, facts, target, cells, cj)
         try:
             with _pinned_float_env():
                 out = _call_with_target(fn, facts, target, args, value)
         except Exception as exc:
             name = type(exc).__name__
-            if shape == "empty":
+            if empty_at is not None:
                 if guarded:
                     state["said"] = state["said"] or f"{shown}: f raised {name} behind a guard"
                     return True   # deliberate rejection
                 return (f"{shown}: f raised {name} with no guard for the empty input; "
                         f"guard it (`if not {target}: raise ValueError(...)`) so the "
                         f"raise is deliberate, or return a value")
-            return (f"{target} = {cells!r} raised {name}")
-        if shape == "empty":
+            # a non-empty input is no case of the empty one
+            return True
+        if empty_at is not None:
             why = _empty_outcome(out, declared)
             if why is not None:
                 return f"{shown}: {why}"
@@ -2429,12 +2991,6 @@ def _empty_probe(fn, facts, cj, domain: dict, rng: random.Random,
                 f"{shown}: f returned None, as its return type {declared} declares"
                 if out is None else f"{shown}: f returned {value_shown(out)}")
             return True
-        try:
-            as_float = float(out)
-        except (TypeError, ValueError):
-            return True
-        if as_float != as_float or math.isinf(as_float):
-            return (f"{target} = {cells!r} returned {out!r}")
         return True
 
     result = _probe_trials(fn, facts, target, domain, rng,
@@ -2511,6 +3067,16 @@ def _str_or_none(annotation) -> bool:
 _REFUSALS_SHOWN = 6
 
 
+def _rerun(minimal, run, value, outcome):
+    """Intent:
+        A shrunk witness and what it did: `minimal` with what `run`
+        reports for it when run again, or, when that run shows no
+        failure, the unshrunk `value` with its own `outcome`.
+    """
+    again = run(minimal)
+    return (minimal, again) if again is not None else (value, outcome)
+
+
 def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
                            trials: int):
     """Empirical half of is_language_defined[s]: feed the target
@@ -2535,7 +3101,12 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
     (TypeError/IndexError/UnicodeError/RecursionError/AttributeError/
     KeyError/OverflowError) raised with NO validating guard is a crash:
     the minimal triggering string is found by shrinking and returned as
-    the witness."""
+    the witness.
+
+    Whether or not a check is running, a shrunk witness fails the way
+    the string it came from did (the same exception), and its text
+    names what the shrunk string's own call did, run again; when that
+    run does not fail, the unshrunk string is the witness (`_rerun`)."""
     from ._sampling import _STRING_SPECIALS, _synth_string
     from ._shrink import shrink
     from .analysis import _guards
@@ -2664,7 +3235,8 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
                 value, lambda s: (failed_in_language(args, s, side) is not None
                                   and bool(domain_contains(s, bound)) == inside_now),
                 bound)
-            did = failed_in_language(args, minimal, side) or did
+            minimal, did = _rerun(minimal, lambda s: failed_in_language(args, s, side),
+                                  value, did)
             if inside_now:
                 return (f"{target} = {_witness_value(minimal)} (inside {names}) "
                         f"{did}, where a member of the language its domain "
@@ -2675,13 +3247,15 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
             return (f"{target} = {_witness_value(minimal)} (outside {names}) "
                     f"{did}, where a non-member is refused ({expected})")
         if answers and side == "inside":
-            if unanswered(args, value) is None:
+            did = unanswered(args, value)
+            if did is None:
                 return True
             minimal = _shrink_in_language(
                 value, lambda s: (unanswered(args, s) is not None
                                   and bool(domain_contains(s, bound))), bound)
+            minimal, did = _rerun(minimal, lambda s: unanswered(args, s), value, did)
             return (f"{target} = {_witness_value(minimal)} (inside {names}) "
-                    f"{unanswered(args, minimal)}, not the defined answer the "
+                    f"{did}, not the defined answer the "
                     f"language declares ({_declared_text(answers)})")
         exc = crash_on(args, value)
         if exc is None:
@@ -2696,13 +3270,16 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
                 return None
             if side is not None:
                 inside_now = side == "inside"
-                value = _shrink_in_language(
-                    value, lambda s: (crash_on(args, s) is not None
+                minimal = _shrink_in_language(
+                    value, lambda s: (crash_on(args, s) == exc
                                       and bool(domain_contains(s, bound)) == inside_now),
                     bound)
+                value, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
                 shown = f"{_witness_value(value)} ({side} {names})"
             elif members is None:
-                shown = repr(shrink(value, lambda s: crash_on(args, s) is not None))
+                minimal = shrink(value, lambda s: crash_on(args, s) == exc)
+                value, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
+                shown = repr(value)
             else:
                 shown = repr(value)
             unreadable["said"] = (
@@ -2714,16 +3291,18 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
             return (f"{target} = {value!r}, a member of its set, raised {exc}, "
                     f"an unguarded crash, not a declared rejection")
         if side is None:
-            minimal = shrink(value, lambda s: crash_on(args, s) is not None)
+            minimal = shrink(value, lambda s: crash_on(args, s) == exc)
+            minimal, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
             return (f"{target} = {minimal!r} raised {exc} on arbitrary input, "
                     f"an unguarded crash, not a declared rejection")
         inside = side == "inside"
 
         def still_fails(s):
-            return (crash_on(args, s) is not None
+            return (crash_on(args, s) == exc
                     and bool(domain_contains(s, bound)) == inside)
 
         minimal = _shrink_in_language(value, still_fails, bound)
+        minimal, exc = _rerun(minimal, lambda s: crash_on(args, s), value, exc)
         return (f"{target} = {_witness_value(minimal)} ({side} {names}) raised {exc} on "
                 f"arbitrary input, an unguarded crash, not a declared "
                 f"rejection")
@@ -2749,6 +3328,51 @@ def _arbitrary_input_probe(fn, facts, cj, domain: dict, rng: random.Random,
     return verdict, checked, cx
 
 
+def _type_guard_raise_lines(fn, facts, param: str) -> frozenset:
+    """Intent:
+        The file lines of the `raise` statements a type guard on
+        `param` makes: those standing directly in a branch, the body or
+        the `else`, of an `if` whose test reads `param`'s type
+        (`isinstance(param, ...)` or `type(param)`). A raise nested
+        under a further test (a value check) is not the guard's. Empty
+        when `fn` has no code object or no source tree.
+    """
+    import ast as _ast
+
+    from ._math_vocab import _call_name
+    code = getattr(_families._owner(fn), "__code__", None)
+    if code is None or facts.tree is None:
+        return frozenset()
+
+    def reads_type(test) -> bool:
+        return any(isinstance(n, _ast.Call)
+                   and _call_name(n) in ("isinstance", "type")
+                   and bool(n.args) and isinstance(n.args[0], _ast.Name)
+                   and n.args[0].id == param
+                   for n in _ast.walk(test))
+    lines = set()
+    for node in _ast.walk(facts.tree):
+        if isinstance(node, _ast.If) and reads_type(node.test):
+            for stmt in (*node.body, *node.orelse):
+                if isinstance(stmt, _ast.Raise):
+                    lines.add(code.co_firstlineno + stmt.lineno - 1)
+    return frozenset(lines)
+
+
+def _raised_at(exc: BaseException, fn) -> "int | None":
+    """Intent:
+        The file line of `fn`'s own frame that `exc` was raised from,
+        when the innermost frame of its traceback is `fn`'s; else None.
+    """
+    code = getattr(_families._owner(fn), "__code__", None)
+    tb = exc.__traceback__
+    if tb is None or code is None:
+        return None
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return tb.tb_lineno if tb.tb_frame.f_code is code else None
+
+
 def _is_representation_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
                                    relation: str, domain: dict | None = None,
                                    tolerance: float | None = None):
@@ -2761,7 +3385,10 @@ def _is_representation_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
         rejecting bool; isinstance(x, int) alone lets True through,
         so the bool rejection must be explicit). Disproven, with a
         corroborating real call as witness, when a recognized guard
-        raises on a spelling the policy admits. Everything else is
+        raises on a spelling the policy admits: a call's raise counts
+        only when it comes from a `raise` of that guard, whose line the
+        witness names, whether or not a check is running. Everything
+        else is
         undecided (None): the cross-spelling probe settles it.
 
     Notes:
@@ -2809,20 +3436,25 @@ def _is_representation_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
             values = _spelling_values(bounds) or [1]
             caster = int if spelling == "int" else float
             corroborating_rng = random.Random(0)
+            guard_lines = _type_guard_raise_lines(fn, facts, param)
             for v in values:
                 args = _synth_other_params(fn, facts, param, domain,
                                            corroborating_rng)
                 try:
                     _call_with_target(fn, facts, param, args, caster(v))
                 except Exception as exc:
+                    line = _raised_at(exc, fn)
+                    if line not in guard_lines:
+                        continue
                     return ProofResult(
                         "disproven",
                         sketch=f"the declared domain admits the {spelling} "
                                f"spelling of {param} but a raising type "
                                f"guard rejects it",
                         counterexample=f"{param} = {caster(v)!r} raised "
-                                       f"{type(exc).__name__} by explicit "
-                                       f"type guard")
+                                       f"{type(exc).__name__} at the type "
+                                       f"guard on line {line}",
+                        meta={"mathema.witness_executed": True})
             return None   # structure says rejected, runtime disagrees
     return None
 
@@ -3276,7 +3908,8 @@ class _NamedClaimFamily:
         return self._routes
 
 
-def _guarded_safety_derive(derive, outside_domain: bool = False):
+def _guarded_safety_derive(derive, outside_domain: bool = False,
+                           examined: bool = False):
     """Wrap a safety member's derive half in the family verdict
     contract: a disproof must carry a concrete counterexample (a
     safety falsification without a witness is not evidence), and the
@@ -3292,7 +3925,10 @@ def _guarded_safety_derive(derive, outside_domain: bool = False):
     disproof's witness may lie outside it, so the disproof becomes
     undecided and the probe route decides over admitted points. A
     member whose trials set its own parameter outside the domain
-    (`outside_domain`) keeps that parameter's declared bound."""
+    (`outside_domain`) keeps that parameter's declared bound. A member
+    decided by examining the source (`examined`) disproves with a site
+    in the source, not a point to run the code at; only mathema's own
+    members are read so."""
     def run(fn, facts, lhs_src, rhs_src, relation, domain=None,
             tolerance=None, assumption=None):
         complete = True
@@ -3306,11 +3942,17 @@ def _guarded_safety_derive(derive, outside_domain: bool = False):
                                    rhs_src, relation, domain=domain,
                                    tolerance=tolerance)
         return _families._contract(
-            derive, lambda p: _safety_proof(p, complete), proof)
+            derive, lambda p: _safety_proof(
+                p, complete, by_core=_families._is_core(derive),
+                examined=examined,
+                rerun=lambda cx: _ran_text_witness(
+                    fn, facts, lhs_src.strip(), cx, domain,
+                    outside_domain and _families._is_core(derive))), proof)
     return run
 
 
-def _safety_proof(proof, complete: bool):
+def _safety_proof(proof, complete: bool, by_core: bool = True,
+                  examined: bool = False, rerun=None):
     """Intent:
         A safety member's derive answer held to the family verdict
         contract: None, or a `ProofResult` with a status of the closed
@@ -3318,7 +3960,16 @@ def _safety_proof(proof, complete: bool):
         domain the premises did not fully narrow (`complete` false) is
         undecided. Inside a check (`families._checking`), a disproof
         with no witness is the uncorroborated undecided
-        (`_unwitnessed_family_disproof`).
+        (`_unwitnessed_family_disproof`), and so is one whose witness
+        mathema did not execute (`corroboration.witness_was_run`; the
+        route is mathema's own when `by_core`), its reason
+        `corroboration.WITNESS_NOT_RUN`. A certified exact witness
+        from mathema's own route stands: the check runs it
+        (`gates._certified_exact_run`). So does the disproof of a member
+        decided by examining the source (`examined`), whose witness is
+        a site in the source rather than a point. A witness given as
+        text that `rerun(counterexample)` runs through the call and
+        reproduces stands, with the meta of that run.
 
     Raises:
         TypeError: the answer is neither None nor a `ProofResult`.
@@ -3347,6 +3998,25 @@ def _safety_proof(proof, complete: bool):
         raise _families._BrokenValue("safety derive disproved without a concrete "
                                      "counterexample, a safety falsification "
                                      "must carry its witness")
+    if proof.status == "disproven" and _families._IN_CHECK.get() \
+            and not examined:
+        from .corroboration import WITNESS_NOT_RUN, witness_was_run
+        meta = proof.meta or {}
+        certified = by_core and bool(meta.get("mathema.witness_certified"))
+        if not certified and not witness_was_run(meta, by_core):
+            ran, why = (rerun(proof.counterexample) if rerun is not None
+                        else (None, None))
+            if ran is not None:
+                import dataclasses
+                kept = {k: v for k, v in meta.items()
+                        if k not in ("mathema.witness_executed",
+                                     "mathema.corroboration")}
+                return dataclasses.replace(proof, meta={**kept, **ran})
+            return _uncorroborated_family_disproof(
+                proof.sketch or "the family disproved the claim",
+                f"its counterexample ({proof.counterexample}) was not run"
+                + (f" ({why})" if why else ""),
+                reason=WITNESS_NOT_RUN)
     return proof
 
 
@@ -3384,7 +4054,28 @@ def split_probe_result(result) -> tuple:
     return verdict, checked, cx, established, meta
 
 
-def _guarded_safety_probe(probe):
+def _runs_the_function(probe):
+    """Intent:
+        `probe`, a built-in probe whose every falsification is a call of
+        the function under check at its counterexample, or a child row
+        of the nested check a roll-up runs, which holds its children to
+        the same rule. Its falsified result carries
+        `mathema.witness_executed` inside a check (`families._checking`);
+        outside a check it answers as `probe` does.
+    """
+    @functools.wraps(probe)
+    def run(*args, **kwargs):
+        result = probe(*args, **kwargs)
+        if result is None or not _families._IN_CHECK.get() \
+                or tuple(result)[:1] != ("falsified",):
+            return result
+        verdict, checked, cx, established, meta = split_probe_result(result)
+        return (verdict, checked, cx, established,
+                {**(meta or {}), "mathema.witness_executed": True})
+    return run
+
+
+def _guarded_safety_probe(probe, outside_domain: bool = False):
     """Wrap a safety member's empirical half in the family verdict
     contract. Trials may falsify (with a witness), hold, decline, or
     report `unknown` (the member examined the function and could not
@@ -3400,11 +4091,15 @@ def _guarded_safety_probe(probe):
     def run(fn, facts, cj, domain, rng, trials):
         result = _families._guarded(probe, "route", probe, fn, facts, cj, domain,
                                     rng, trials)
-        return _families._contract(probe, _safety_probe_result, result)
+        return _families._contract(probe, functools.partial(
+            _safety_probe_result, by_core=_families._is_core(probe),
+            rerun=lambda cx: _ran_text_witness(
+                fn, facts, str(getattr(cj, "lhs", "") or "").strip(), cx,
+                domain, outside_domain and _families._is_core(probe))), result)
     return run
 
 
-def _safety_probe_result(result):
+def _safety_probe_result(result, by_core: bool = True, rerun=None):
     """Intent:
         A safety member's probe answer held to the family verdict
         contract (`_guarded_safety_probe`): None, or the result with a
@@ -3413,7 +4108,13 @@ def _safety_probe_result(result):
         witness. Inside a check (`families._checking`), a falsification
         with no witness is `unknown`, marked uncorroborated with the
         reason `corroboration.NO_WITNESS`, as a derive disproof with
-        none is (`_unwitnessed_family_disproof`).
+        none is (`_unwitnessed_family_disproof`); one whose witness
+        mathema did not execute (`corroboration.witness_was_run`; the
+        probe is mathema's own when `by_core`) is the same `unknown`,
+        its reason `corroboration.WITNESS_NOT_RUN`, unless
+        `rerun(counterexample)` runs the text witness through the call
+        and reproduces it, when the falsification stands with the meta
+        of that run.
 
     Raises:
         ValueError: the answer breaks the contract, a falsification with
@@ -3440,6 +4141,20 @@ def _safety_probe_result(result):
         raise _families._BrokenValue("safety probe falsified without a concrete "
                                      "counterexample, a safety falsification "
                                      "must carry its witness")
+    if verdict == "falsified" and _families._IN_CHECK.get():
+        from .corroboration import unrun_witness_meta, witness_was_run
+        if not witness_was_run(meta, by_core):
+            ran, why = rerun(cx) if rerun is not None else (None, None)
+            if ran is not None:
+                kept = {k: v for k, v in (meta or {}).items()
+                        if k not in ("mathema.witness_executed",
+                                     "mathema.corroboration")}
+                return (verdict, checked, cx, established, {**kept, **ran})
+            said = (f"the family's counterexample ({cx}) was not run"  # :draft
+                    + (f" ({why})" if why else "")
+                    + ", and a falsification needs a run of the code that "
+                      "shows it")
+            return ("unknown", checked, said, None, unrun_witness_meta(meta))
     if meta is None:
         return (verdict, checked, cx, established)
     return (verdict, checked, cx, established, meta)
@@ -3474,9 +4189,11 @@ class SafetyFamily(_NamedClaimFamily):
                  reserved: "str | None" = None,
                  examined_only: bool = False):
         family_routes = {"derive": _guarded_safety_derive(
-            derive, outside_domain=base_name in _OUTSIDE_DOMAIN_FAMILIES)}
+            derive, outside_domain=base_name in _OUTSIDE_DOMAIN_FAMILIES,
+            examined=examined_only and _families._is_core(derive))}
         if probe is not None:
-            family_routes["probe:algorithmic"] = _guarded_safety_probe(probe)
+            family_routes["probe:algorithmic"] = _guarded_safety_probe(
+                probe, outside_domain=base_name in _OUTSIDE_DOMAIN_FAMILIES)
         super().__init__(base_name, family_routes)
         self._suggest_targets = suggest_targets
         # the subroute a positive/negative empirical verdict is stamped
@@ -4974,11 +5691,12 @@ def _region_probe(fn, facts, cj, domain: dict, rng: random.Random,
                "<": lambda a, b: a < b, "<=": lambda a, b: a <= b,
                ">": lambda a, b: a > b, ">=": lambda a, b: a >= b}
 
+    from ._restricted_eval import evaluate
+
     def satisfies(relations: list, point: dict) -> "bool | None":
         env = {**_SAFE_FUNCS, **MATH_CONSTANTS, **point}
         try:
-            return all(bool(compare[rel](eval(cl, {"__builtins__": {}}, env),
-                                         eval(cr, {"__builtins__": {}}, env)))
+            return all(bool(compare[rel](evaluate(cl, env), evaluate(cr, env)))
                        for cl, rel, cr in relations)
         except Exception:
             return None
@@ -5675,6 +6393,17 @@ def _structured_draws(fn, facts, cj, domain: dict):
 _OWN_KIND_DRAWS = frozenset({"int", "bool", "string", "complex", "dict"})
 
 
+def _executed_meta(executed: bool) -> tuple:
+    """Intent:
+        The trailing meta a probe's falsification carries: a mapping
+        holding `mathema.witness_executed` inside a check
+        (`families._checking`) when the run at its witness executed
+        what the claim names, else nothing.
+    """
+    return (({"mathema.witness_executed": True},)
+            if executed and _families._IN_CHECK.get() else ())
+
+
 def _matrix_output_probe(prop):
     """The output/expression check: per trial synthesize every
     parameter (with its shape, structure markers and structure
@@ -5684,7 +6413,10 @@ def _matrix_output_probe(prop):
     the claim namespace every probe shares, and test the resulting
     value for the property. A raise from `f` at such a point is no
     value and falsifies, the exception named; a raise from the
-    expression around it is a broken sample. Holds when every
+    expression around it is a broken sample. A falsification carries
+    `mathema.witness_executed` (`_executed_meta`) when its witness came
+    from a call of `f`, or from the expression evaluated whole when it
+    names no `f`. Holds when every
     evaluable value has the property, falsifies with the witnessing
     arguments when one does not, skips when the property could not be
     decided on any value (a spectral check with no numpy, or no point
@@ -5701,8 +6433,8 @@ def _matrix_output_probe(prop):
         from ._premises import PremiseRejected
         from ._exact_side import alias_f_calls
         try:
-            code = compile(alias_f_calls(_ast.parse(cj.lhs, mode="eval"),
-                                         facts.params), "<claim>", "eval")
+            code = alias_f_calls(_ast.parse(cj.lhs, mode="eval"), facts.params)
+            compile(code, "<claim>", "eval")
         except SyntaxError:
             return None
         from .matrices import NOT_A_NUMBER, holds_complex, is_numeric
@@ -5713,6 +6445,9 @@ def _matrix_output_probe(prop):
         read = {n.id for n in _ast.walk(_ast.parse(cj.lhs, mode="eval"))
                 if isinstance(n, _ast.Name)}
         shown = tuple(p for p in facts.params if p in read) or tuple(facts.params)
+        names_f = any(isinstance(n, _ast.Call) and isinstance(n.func, _ast.Name)
+                      and n.func.id == "f"
+                      for n in _ast.walk(_ast.parse(cj.lhs, mode="eval")))
         checked = 0
         not_a_number = None
         complex_matrix = None
@@ -5722,8 +6457,10 @@ def _matrix_output_probe(prop):
                 continue
             witness = _fmt(tuple(point[p] for p in shown), shown)
             raised: list = []
+            calls: list = []
             try:
-                value = _eval_matrix_expr(code, point, fn, raised=raised)
+                value = _eval_matrix_expr(code, point, fn, raised=raised,
+                                          calls=calls)
             except PremiseRejected:
                 continue
             except Exception:
@@ -5733,7 +6470,8 @@ def _matrix_output_probe(prop):
                     checked += 1
                     return ("falsified", checked,
                             f"{witness}: f raised "
-                            f"{exception_name(raised[0])}, no value", None)
+                            f"{exception_name(raised[0])}, no value",
+                            None) + _executed_meta(True)
                 continue
             if prop.level != "finite" and holds_complex(value):
                 # the structural families read real matrices only
@@ -5752,7 +6490,8 @@ def _matrix_output_probe(prop):
             if got is not True:
                 return ("falsified", checked,
                         f"{witness}: result is not "
-                        f"{prop.name[3:]}", None)
+                        f"{prop.name[3:]}",
+                        None) + _executed_meta(bool(calls) or not names_f)
         if not_a_number is not None:
             return ("unknown", checked, not_a_number, None)
         if complex_matrix is not None:
@@ -5799,32 +6538,37 @@ def _matrix_guard_probe(prop):
     return probe
 
 
-def _eval_matrix_expr(code, env: dict, fn, raised: "list | None" = None):
-    """Evaluate a claim expression (compiled) over drawn values in the
+def _eval_matrix_expr(code, env: dict, fn, raised: "list | None" = None,
+                      calls: "list | None" = None):
+    """Evaluate a claim expression (its tree) over drawn values in the
     one namespace every probe of a claim shares
     (`_linalg_eval.FUNCTIONS`): vectors and matrices are numpy arrays,
     `f(...)` calls the real function with its own runtime types, and
     the value comes back as plain lists, the form the matrix property
     checks read. Each exception `f` itself raises is appended to
-    `raised` when given."""
+    `raised` when given, and each call of `f` to `calls`."""
     from . import _linalg_eval as lae
     call = lae.law_callable(fn)
-    if raised is not None:
+    if raised is not None or calls is not None:
         inner = call
 
         def call(*args, **kwargs):
+            if calls is not None:
+                calls.append(args)
             try:
                 return inner(*args, **kwargs)
             except Exception as exc:
-                raised.append(exc)
+                if raised is not None:
+                    raised.append(exc)
                 raise
     from ._exact_side import F_CALL
     # a parameter named f in `env` takes the name f; the call reaches
     # the function as F_CALL then
     names = {"f": call, F_CALL: call, **lae.FUNCTIONS,
              **{k: lae.as_array(v) for k, v in env.items()}}
+    from ._restricted_eval import evaluate
     with _pinned_float_env():
-        value = eval(code, {"__builtins__": {}}, names)
+        value = evaluate(code, names)
     return lae.to_plain(value)
 
 
@@ -5848,7 +6592,7 @@ class MatrixPropertyFamily:
         if prop is None:
             return None
         bare = cj.lhs.strip() in facts.params
-        inner = (_matrix_guard_probe(prop) if bare
+        inner = (_runs_the_function(_matrix_guard_probe(prop)) if bare
                  else _matrix_output_probe(prop))
         return inner(fn, facts, cj, domain, rng, trials)
 
@@ -5932,7 +6676,7 @@ class OutputPredicateFamily:
         return claim_name.split("[", 1)[0] == self._name
 
     def routes(self) -> dict:
-        return {"probe:algorithmic": self._probe}
+        return {"probe:algorithmic": _runs_the_function(self._probe)}
 
 
 def _is_library_safe_derive(fn, facts, lhs_src: str, rhs_src: str,
@@ -6507,16 +7251,19 @@ def _register_builtin_claim_families() -> None:
         _families.register(_oname, OutputPredicateFamily(_oname, _ocheck))
     _families.register("monotonic_increasing", _NamedClaimFamily(
         "monotonic_increasing",
-        {"probe:algorithmic": _functools.partial(_monotone_probe, increasing=True)}))
+        {"probe:algorithmic": _runs_the_function(
+            _functools.partial(_monotone_probe, increasing=True))}))
     _families.register("monotonic_decreasing", _NamedClaimFamily(
         "monotonic_decreasing",
-        {"probe:algorithmic": _functools.partial(_monotone_probe, increasing=False)}))
+        {"probe:algorithmic": _runs_the_function(
+            _functools.partial(_monotone_probe, increasing=False))}))
     for _kind in ("affine", "convex", "concave"):
         _families.register(_kind, _NamedClaimFamily(
-            _kind, {"probe:algorithmic": _functools.partial(_second_difference_probe, kind=_kind)}))
+            _kind, {"probe:algorithmic": _runs_the_function(
+                _functools.partial(_second_difference_probe, kind=_kind))}))
     _defined = _NamedClaimFamily(
         "is_defined", {"derive": _is_defined_derive,
-                       "probe:algorithmic": _is_defined_probe})
+                       "probe:algorithmic": _runs_the_function(_is_defined_probe)})
     # the bare `is_defined(f)` is one question about the whole function
     # (the derive half reads the body's raise regions, the probe half
     # samples every parameter jointly), so it is not expanded into a
@@ -6532,18 +7279,18 @@ def _register_builtin_claim_families() -> None:
     # under a probe route, never relabeled as derive.
     _families.register("is_numerically_stable", SafetyFamily(
         "is_numerically_stable", derive=_is_numerically_stable_derive,
-        probe=_accuracy_probe))
+        probe=_runs_the_function(_accuracy_probe)))
     _families.register("is_number_set_safe", SafetyFamily(
         "is_number_set_safe", derive=_is_number_set_safe_derive,
-        probe=_builtin_probe,
+        probe=_runs_the_function(_builtin_probe),
         suggest_targets=_restricted_domain_targets))
     _families.register("is_pole_safe", SafetyFamily(
         "is_pole_safe", derive=_is_pole_safe_derive,
-        probe=_pole_probe,
+        probe=_runs_the_function(_pole_probe),
         suggest_targets=_pole_bearing_params))
     _families.register("is_missing_safe", SafetyFamily(
         "is_missing_safe", derive=_is_missing_safe_derive,
-        probe=_missing_probe,
+        probe=_runs_the_function(_missing_probe),
         suggest_targets=lambda fn, facts: _missing_guard_params(facts)))
     from .hazards import _type_discipline_params
     # is_overflow_safe: no infinity and no OverflowError from finite
@@ -6554,16 +7301,16 @@ def _register_builtin_claim_families() -> None:
     from .hazards import _overflow_targets
     _families.register("is_overflow_safe", SafetyFamily(
         "is_overflow_safe", derive=_is_overflow_safe_derive,
-        probe=_overflow_probe,
+        probe=_runs_the_function(_overflow_probe),
         suggest_targets=_overflow_targets))
     _families.register("is_representation_safe", SafetyFamily(
         "is_representation_safe", derive=_is_representation_safe_derive,
-        probe=_representation_probe,
+        probe=_runs_the_function(_representation_probe),
         suggest_targets=_type_discipline_params))
     from .hazards import _emptiness_guard_params
     _families.register("is_empty_safe", SafetyFamily(
         "is_empty_safe", derive=_is_empty_safe_derive,
-        probe=_empty_probe,
+        probe=_runs_the_function(_empty_probe),
         suggest_targets=lambda fn, facts: _emptiness_guard_params(facts)))
     # is_language_defined fuzzes a string parameter and shrinks any
     # crash to a minimal witness, so its empirical verdict is stamped
@@ -6571,7 +7318,7 @@ def _register_builtin_claim_families() -> None:
     from .hazards import _string_input_params
     _families.register("is_language_defined", SafetyFamily(
         "is_language_defined", derive=_is_language_defined_derive,
-        probe=_arbitrary_input_probe,
+        probe=_runs_the_function(_arbitrary_input_probe),
         suggest_targets=lambda fn, facts: _string_input_params(facts),
         probe_route="probe:minimal_example"))
     # is_recursion_safe: no RecursionError over the domain, suggested
@@ -6580,7 +7327,7 @@ def _register_builtin_claim_families() -> None:
     from .hazards import _recursion_targets
     _families.register("is_recursion_safe", SafetyFamily(
         "is_recursion_safe", derive=_is_recursion_safe_derive,
-        probe=_recursion_probe,
+        probe=_runs_the_function(_recursion_probe),
         suggest_targets=_recursion_targets, whole_function=True))
     # is_library_safe(<library>): the function never silently produces
     # a non-finite output (nan/inf) through an unguarded call into a
@@ -6589,14 +7336,14 @@ def _register_builtin_claim_families() -> None:
     from .compendium import libraries_called as _libs_called
     _families.register("is_library_safe", SafetyFamily(
         "is_library_safe", derive=_is_library_safe_derive,
-        probe=_compendium_probe,
+        probe=_runs_the_function(_compendium_probe),
         suggest_targets=lambda fn, facts: sorted(_libs_called(fn, facts))))
     # excluded_outside_domain is never battery-suggested (no
     # suggest_targets): it is declared, by the author, the
     # `excluding` keyword, or @enforce_domain's auto-declaration
     _families.register("excluded_outside_domain", SafetyFamily(
         "excluded_outside_domain", derive=_excluded_outside_domain_derive,
-        probe=_excluded_probe))
+        probe=_runs_the_function(_excluded_probe)))
     # the stateless cluster's name-keyed members (claim NAMES, not
     # predicate relations), decided by examining the source only:
     # is_deterministic (what flows in), is_reproducible (the same up to
@@ -6617,18 +7364,19 @@ def _register_builtin_claim_families() -> None:
             reserved=_reserved_note(_rname)))
     _families.register("is_computation_safe", SafetyFamily(
         "is_computation_safe", derive=_is_computation_safe_derive,
-        probe=_computation_probe, whole_function=True))
+        probe=_runs_the_function(_computation_probe),
+        whole_function=True))
     # the definedness tree: is_dimension_safe (operands and result
     # agree in shape), the roll-ups is_numerically_defined and
     # is_input_safe, and the view is_finite_over_floats
     _families.register("is_dimension_safe", SafetyFamily(
-        "is_dimension_safe", derive=_tree_derive, probe=_dimension_probe,
+        "is_dimension_safe", derive=_tree_derive, probe=_runs_the_function(_dimension_probe),
         suggest_targets=_dimension_targets, whole_function=True))
     for _tname, _tchildren in _TREE_CHILDREN.items():
         if _tname == "is_computation_safe":
             continue
         _families.register(_tname, SafetyFamily(
-            _tname, derive=_tree_derive, probe=_tree_probe(_tchildren),
+            _tname, derive=_tree_derive, probe=_runs_the_function(_tree_probe(_tchildren)),
             whole_function=True))
     # is_repeatable is the roll-up for "is it repeatable": the seed
     # decides whether its first child is is_reproducible or

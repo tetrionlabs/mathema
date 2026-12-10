@@ -162,8 +162,10 @@ class _Reader:
             owner = self.value(node.value)
             if type(owner) is not types.ModuleType:
                 raise _Declined(f"{ast.unparse(node)} is not a name in a plain module")
+            # a plain module's `__getattr__` runs only for a name its
+            # namespace does not hold
             namespace = vars(owner)
-            if "__getattr__" in namespace or node.attr not in namespace:
+            if node.attr not in namespace:
                 raise _Declined(f"{ast.unparse(node)} is not a name the module holds "
                                 f"itself (it may be computed when read)")
             return namespace[node.attr]

@@ -127,6 +127,42 @@ def blank_strings(s: str) -> str:
     return unmask_strings(masked, ['""'] * len(literals))
 
 
+def dunder_name(s: str) -> "str | None":
+    """Intent:
+        The first name in `s` that begins with two underscores
+        (`__class__` in `().__class__`), or None. Claim text never
+        reaches such a name: it leads from any object to the
+        interpreter's internals. The text is first normalised as Python
+        normalises an identifier (NFKC), so an underscore spelled with
+        a lookalike character is an underscore. Where the text reads as
+        a Python expression, every name, attribute and keyword of its
+        tree is checked; any other text is checked outside its quoted
+        literals. The grammar's own `__at__` marker, a bare name in the
+        stored form of `d(...) @ {x = 1}`, is no such reach.
+    """
+    import unicodedata
+
+    from ._math_vocab import _D_AT_SENTINEL
+    text = unicodedata.normalize("NFKC", s or "")
+    try:
+        tree = ast.parse(text, mode="eval")
+    except (SyntaxError, ValueError):
+        tree = None
+    if tree is not None:
+        for node in ast.walk(tree):
+            name = (node.id if isinstance(node, ast.Name)
+                    else node.attr if isinstance(node, ast.Attribute)
+                    else node.arg if isinstance(node, (ast.keyword, ast.arg))
+                    else None)
+            if name and name.startswith("__") and name != _D_AT_SENTINEL:
+                return name
+    for found in re.finditer(r"(?<![A-Za-z0-9_])__[A-Za-z0-9_]*",
+                             blank_strings(text)):
+        if found.group(0) != _D_AT_SENTINEL:
+            return found.group(0)
+    return None
+
+
 def outside_strings(transform: Callable[[str], str], s: str) -> str:
     """Intent:
         `transform` applied to `s` with its quoted literals held out of
@@ -201,11 +237,43 @@ def uses_legacy_not_parentheses() -> bool:
     return _LEGACY_NOT_PARENTHESES.get()
 
 
+#: whether stored claim text fills in the default missing values where
+#: the claim names one beside an interval or a named type, as releases up
+#: to 0.6.6.2 did, for reading a record those releases wrote
+_LEGACY_NAMED_FILLED: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "legacy_named_filled", default=False)
+
+
+@contextlib.contextmanager
+def legacy_named_filled():
+    """Intent:
+        Within the block, a domain that names a missing value beside an
+        interval or a named type is rendered as releases up to 0.6.6.2
+        wrote it, with the type clause and the default missing values
+        filled in (`[0, 1] | {None}` as `[0.0, 1.0] : float|absent|missing`,
+        the text of the plain interval), so a record those releases
+        wrote can be compared with the claim it records.
+    """
+    token = _LEGACY_NAMED_FILLED.set(True)
+    try:
+        yield
+    finally:
+        _LEGACY_NAMED_FILLED.reset(token)
+
+
+def uses_legacy_named_filled() -> bool:
+    """Intent:
+        Whether `legacy_named_filled` is in force.
+    """
+    return _LEGACY_NAMED_FILLED.get()
+
+
 def uses_legacy_rendering() -> bool:
     """Intent:
         Whether any rendering of an earlier release is in force.
     """
-    return _LEGACY_QUOTING.get() or _LEGACY_NOT_PARENTHESES.get()
+    return (_LEGACY_QUOTING.get() or _LEGACY_NOT_PARENTHESES.get()
+            or _LEGACY_NAMED_FILLED.get())
 
 
 def string_literal(value: str) -> str:
