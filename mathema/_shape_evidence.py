@@ -938,9 +938,11 @@ def wrong_shape_use(fn, values: dict, exc: BaseException,
         None); only a drawn parameter is named. None otherwise, and
         when the message also names the type of another operand whose
         value was not drawn (a literal, a held value, a default), whose
-        type then explains the raise as well, and, for a TypeError, when
-        another operand is neither a literal nor a name (a call, an
-        attribute read), whose value may explain it.
+        type then explains the raise as well. A TypeError is one only
+        when its message blames a single value by its type
+        (`_BLAMES_ONE`), that type is the drawn value's, and no other
+        operand the message can be about may hold a value of that type
+        (`_blamed_operands`); every other TypeError is a finding.
     """
     if not isinstance(exc, (TypeError, AttributeError)):
         return None
@@ -976,6 +978,11 @@ def wrong_shape_use(fn, values: dict, exc: BaseException,
     found = [_named_operand(fn, n, values, drawn, runtime, rebound, message,
                             isinstance(exc, TypeError)) for n in nodes]
     if len(nodes) > 1 and positions[2] is None:
+        # the line holds several operations and the raise is not placed
+        # among them: a defect only when no reading of the line says
+        # another operand explains it
+        if any(f is not None and not f[1] for f in found):
+            return None
         named = [f[0] for f in found if f is not None]
         return (named[0], line) if named else None
     for result in found:
@@ -1010,15 +1017,18 @@ def _raising_positions(tb) -> "tuple | None":
 
 
 def _named_operand(fn, node, values: dict, drawn: set, runtime: dict,
-                   rebound, message: str, unread_explains: bool):
+                   rebound, message: str, type_error: bool):
     """Intent:
         For one operation node that may have raised: `(param, True)`
-        when a drawn parameter it applies to is named by the message,
-        `(param, False)` when another operand's type (a literal, a held
-        value, a local) named in the message explains it as well, or,
-        with `unread_explains`, when another operand is neither a
-        literal nor a name (a call, an attribute read) and so may hold
-        any value, None when no drawn parameter it applies to is named.
+        when the raise is a drawn parameter's own, `(param, False)` when
+        a drawn parameter it applies to is named by the message but the
+        raise may be another operand's, None when no drawn parameter it
+        applies to is named. For an AttributeError, another operand's
+        type (a literal, a held value, a local) named in the message
+        explains it as well. For a TypeError the message must blame one
+        value by the drawn parameter's type (`_BLAMES_ONE`), and no other
+        operand the message can be about (`_blamed_operands`) may be a
+        value of that type or of a type that cannot be read.
     """
     operands = _operand_nodes(node)
     names = [n for o in operands
@@ -1026,29 +1036,89 @@ def _named_operand(fn, node, values: dict, drawn: set, runtime: dict,
     others = [(o, _held_type(fn, o, values, runtime)) for o in operands
               if _drawn_operand(o, values, drawn, runtime) is None]
     held = {t.__name__ for _o, t in others if t is not None}
-    # the function a call names and an index cannot explain a raise on
-    # the value they apply to; any other operand that is neither a
-    # literal nor a name may
-    beside = (getattr(node, "func", None), getattr(node, "slice", None))
-    unread = unread_explains and any(
-        not isinstance(o, (ast.Name, ast.Constant))
-        and type(o) not in _LITERAL_TYPES
-        and not any(o is b for b in beside)
-        for o, _t in others)
     # "cannot use 'list' as a dict key" names the container, not an operand
     import re
     plain = re.sub(r"as an? \w+ key", "", message)
+    blamed = _blamed_type(message) if type_error else None
     for name in names:
         if name in rebound:
             continue
         type_name = type(runtime[name]).__name__
         if not _names_type(message, type_name):
             continue
-        if unread or any(h != type_name and _names_type(plain, h)
-                         for h in held):
+        if not type_error:
+            if any(h != type_name and _names_type(plain, h) for h in held):
+                return name, False
+            return name, True
+        if blamed != type_name:
             return name, False
+        about = _blamed_operands(node, message, name)
+        for o, t in others:
+            if not any(o is a for a in about):
+                continue
+            if t is None or t.__name__ == type_name:
+                return name, False
         return name, True
     return None
+
+
+#: the TypeError messages that blame one value, by its type, for the
+#: operation: it is indexed, iterated, called, measured, read as an
+#: integer, hashed or put under a unary operator, which its type does not
+#: support
+_BLAMES_ONE = (
+    r"'(\w+)' object is not (?:subscriptable|iterable|callable|an iterator)",
+    r"'(\w+)' object does not support item (?:assignment|deletion)",
+    r"'(\w+)' object cannot be interpreted as an integer",
+    r"object of type '(\w+)' has no len\(\)",
+    r"bad operand type for unary [^:]+: '(\w+)'",
+    r"unhashable type: '(\w+)'",
+    r"can't multiply sequence by non-int of type '(\w+)'",
+    r"%\w format: an? [\w ]+ is required, not (\w+)",
+)
+
+
+def _blamed_type(message: str) -> "str | None":
+    """Intent:
+        The type a TypeError's message blames, when the message is one
+        of `_BLAMES_ONE` and names nothing else; None otherwise.
+    """
+    import re
+    for pattern in _BLAMES_ONE:
+        m = re.fullmatch(pattern, message.strip())
+        if m:
+            return m.group(1)
+    return None
+
+
+def _blamed_operands(node, message: str, name: str) -> list:
+    """Intent:
+        The operands of `node` a `_BLAMES_ONE` message can be about,
+        besides the drawn parameter `name`: for an index that is not
+        supported, the value indexed only (an index makes no value
+        unindexable); for a value that is not callable, the function
+        called only; for a `%` format, the value formatted only; otherwise every operand, except the function of a
+        call when it is a name (`len`, `range`) or an attribute read off
+        `name` itself (`x.upper()`), which the message never blames.
+    """
+    if isinstance(node, ast.Subscript) and (
+            "subscriptable" in message or "item " in message):
+        return [node.value]
+    if isinstance(node, ast.Call) and "not callable" in message:
+        return [node.func]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) \
+            and " format: " in message:
+        # the value formatted, never the format string
+        return [node.right]
+    found = _operand_nodes(node)
+    if isinstance(node, ast.Call):
+        func = node.func
+        if isinstance(func, ast.Name) or (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and func.value.id == name):
+            found = [o for o in found if o is not func]
+    return found
 
 
 #: the built-in types of each shape's values
