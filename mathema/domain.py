@@ -2950,7 +2950,7 @@ def domain_bound_to_json(b) -> str | dict:
            "closed_lo": getattr(b, "closed_lo", True),
            "closed_hi": getattr(b, "closed_hi", True)}
     # an end a double does not hold is stored as written, beside it
-    for key, at in (("exact_lo", 0), ("exact_hi", 1)):
+    for key, at in (("exact_lo", 0), ("exact_hi", 1)):  # :draft record keys exact_lo, exact_hi
         written = written_end(b, at)
         if written is not None:
             out[key] = written_end_text(written)
