@@ -674,17 +674,33 @@ def _project_module(module) -> bool:
     path = getattr(module, "__file__", None) if module is not None else None
     if not path:
         return False
+    return not _library_file(path, _INSTALLED)
+
+
+def _library_roots(directories) -> tuple:
+    """The library directories `directories`, each both as written
+    (made absolute) and with its symbolic links resolved."""
+    roots: set[str] = set()
+    for found in directories:
+        roots.update((os.path.abspath(found), os.path.realpath(found)))
+    return tuple(sorted(roots))
+
+
+def _library_file(path: str, roots: tuple) -> bool:
+    """Whether the file `path`, read as written (made absolute), lies
+    under one of the library directories `roots` (`_library_roots`,
+    each as written and resolved): an interpreter may name its standard
+    library through a link while its modules' files carry the resolved
+    path. The file's own path is not resolved, so a project file reached
+    through a link into a library directory stays project source."""
     path = os.path.abspath(path)
-    return not any(path.startswith(p + os.sep) for p in _INSTALLED)
+    return any(path.startswith(root + os.sep) for root in roots)
 
 
 def _installed_paths() -> tuple:
-    paths = set()
-    for key in ("stdlib", "platstdlib", "purelib", "platlib"):
-        found = sysconfig.get_paths().get(key)
-        if found:
-            paths.add(os.path.abspath(found))
-    return tuple(paths)
+    return _library_roots(
+        found for key in ("stdlib", "platstdlib", "purelib", "platlib")
+        if (found := sysconfig.get_paths().get(key)))
 
 
 _INSTALLED = _installed_paths()
@@ -702,7 +718,7 @@ def _project_source(fn) -> "ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda 
     if code is None:
         return None
     path = os.path.abspath(code.co_filename)
-    if any(path.startswith(p + os.sep) for p in _INSTALLED):
+    if _library_file(path, _INSTALLED):
         return None
     try:
         # the code object's own source: the function's would follow
@@ -808,8 +824,7 @@ def _project_class(cls) -> bool:
         else None
     if not isinstance(path, str) or not path:
         return False
-    path = os.path.abspath(path)
-    return not any(path.startswith(p + os.sep) for p in _INSTALLED)
+    return not _library_file(path, _INSTALLED)
 
 
 def _dotted(node) -> "str | None":
