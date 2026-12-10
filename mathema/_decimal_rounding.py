@@ -85,12 +85,15 @@ class RoundingWatch:
 class _Watched(decimal.Context):
     """The current context of a `watched` block: a decimal context that
     keeps the smallest precision it is given (`lowest`), so a body that
-    lowers the precision and restores it is read at the lower one."""
+    lowers the precision and restores it is read at the lower one.
+    `lowest` is stored in the instance's own dictionary: the
+    pure-Python `decimal.Context` refuses any attribute it does not
+    define."""
 
     def __setattr__(self, name, value):
         if name == "prec" and isinstance(value, int):
-            super().__setattr__("lowest",
-                                min(getattr(self, "lowest", value), value))
+            object.__setattr__(self, "lowest",
+                               min(getattr(self, "lowest", value), value))
         super().__setattr__(name, value)
 
 
