@@ -78,6 +78,42 @@ def unused_low_context(x):
     return Decimal(x) + 1 + 0 * len(str(ctx.prec))
 '''
 
+_ROUNDED = "a Decimal operation rounded; the exact reading declined"
+_UNBOUND = ("a Decimal operation may have rounded in a context the "
+            "reading could not bound; the exact reading declined")
+
+#: what each body reads as with the C decimal module (the same on
+#: Python 3.10 to 3.15): its value, whether the block rounded, why the
+#: point is not counted, the precision the rounding bound reads, the
+#: precisions of the contexts whose own methods ran, and whether the
+#: rounding is unbounded
+_C_READINGS = {
+    'entered_context(1)': ['0.333333', True, _ROUNDED, 6, [], False],
+    'entered_context(2)': ['0.666667', True, _ROUNDED, 6, [], False],
+    'exact_quantize(1)': ['1.00', False, None, 28, [], False],
+    'exact_quantize(2)': ['2.00', False, None, 28, [], False],
+    'lowered_then_restored(1)': ['0.33333333', True, _ROUNDED, 8, [], False],
+    'lowered_then_restored(2)': ['0.66666667', True, _ROUNDED, 8, [], False],
+    "mathema's own context": [False, None, 28, [], False],
+    'method_given_a_context(1)': ['1', True, _UNBOUND, 1, [], True],
+    'method_given_a_context(2)': ['1.4142', True, _UNBOUND, 1, [], True],
+    'method_in_the_current_context(1)': ['1', False, None, 28, [], False],
+    'method_in_the_current_context(2)': ['1.414213562373095048801688724', True, _ROUNDED, 28, [], False],
+    'own_context_method(1)': ['0.333', True, _UNBOUND, 1, [3], True],
+    'own_context_method(2)': ['0.667', True, _UNBOUND, 1, [3], True],
+    'rounded_operators(1)': ['0.4333333333333333333333333333', True, _ROUNDED, 28, [], False],
+    'rounded_operators(2)': ['0.7666666666666666666666666667', True, _ROUNDED, 28, [], False],
+    'rounded_round(1)': ['0.14', True, _ROUNDED, 28, [], False],
+    'rounded_round(2)': ['0.29', True, _ROUNDED, 28, [], False],
+    'subclassed_context_method(1)': ['0.3333', True, _UNBOUND, 1, [4], True],
+    'subclassed_context_method(2)': ['0.6667', True, _UNBOUND, 1, [4], True],
+    'unbound_method_of_the_class(1)': ['0.3333333', False, None, 7, [7], False],
+    'unbound_method_of_the_class(2)': ['0.6666667', False, None, 7, [7], False],
+    'unused_low_context(1)': ['2', False, None, 28, [], False],
+    'unused_low_context(2)': ['3', False, None, 28, [], False],
+}
+
+
 _READ = '''
 import decimal
 import json
@@ -156,8 +192,12 @@ def read(tmp_path_factory):
 
 
 def test_the_pure_python_decimal_is_read_as_the_c_one_is(read):
-    assert (read["c"]["pure"], read["pure"]["pure"]) == (False, True)
-    assert read["pure"]["readings"] == read["c"]["readings"]
+    assert read["pure"]["pure"] is True
+    assert read["pure"]["readings"] == _C_READINGS
+
+
+def test_the_interpreters_own_decimal_reads_as_the_c_one_does(read):
+    assert read["c"]["readings"] == _C_READINGS
 
 
 def test_a_pure_python_decimal_subclass_calls_none_of_its_slot_properties(
