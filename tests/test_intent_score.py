@@ -194,6 +194,24 @@ def test_self_is_not_a_slot_and_init_has_no_return_slot():
     assert not item.applies
 
 
+@pytest.mark.parametrize("annotation", [
+    "dict[str, Any]", "list[object]", "Optional[Any]", "Callable[..., Any]"])
+def test_any_or_object_inside_an_annotation_earns_half(annotation):
+    item = score.signature_item(_fn(f"def f(x: {annotation}) -> int: ..."))
+    assert item.credit == pytest.approx((0.5 + 1) / 2)
+
+
+@pytest.mark.parametrize("annotation", ["Any", "object", "typing.Any"])
+def test_a_bare_any_or_object_earns_nothing(annotation):
+    item = score.signature_item(_fn(f"def f(x: {annotation}) -> int: ..."))
+    assert item.credit == pytest.approx((0 + 1) / 2)
+
+
+def test_the_return_slot_counts_even_when_nothing_is_returned():
+    item = score.signature_item(_fn("def f(x: int):\n    print(x)\n"))
+    assert item.credit == pytest.approx(0.5)
+
+
 def test_a_string_annotation_is_read_as_the_type_it_names():
     item = score.signature_item(_fn("def f(x: 'list[int]') -> 'Any': ..."))
     assert item.credit == 0.5
@@ -232,6 +250,27 @@ def test_a_numpydoc_raises_section_counts_as_a_raises_block():
            "    ValueError\n        If x < 0.\n    ")
     item = score.raises_item(_fn(_RAISER.format(doc=doc)))
     assert item.credit == 1.0
+
+
+@pytest.mark.parametrize("field", [":raises ValueError:", ":raise ValueError:"])
+def test_a_sphinx_raises_field_counts_as_a_raises_block(field):
+    doc = f"Checks x is fine.\n\n    {field} if x < 0.\n    "
+    item = score.raises_item(_fn(_RAISER.format(doc=doc)))
+    assert item.credit == 1.0
+
+
+def test_a_sphinx_raises_field_can_name_several():
+    src = '''
+def f(x):
+    """Checks x.
+
+    :raises ValueError, TooBig: if out of range.
+    """
+    if x < 0:
+        raise ValueError("negative")
+    raise errors.TooBig(x)
+'''
+    assert score.raises_item(_fn(src)).credit == 1.0
 
 
 def test_raises_credit_is_the_share_of_raised_names_in_the_block():
@@ -335,6 +374,16 @@ def test_the_scope_weights_are_a_quarter_per_level_up():
                                         "project": 1 / 64}
 
 
+def test_own_items_count_once_as_their_mean():
+    # own items average 0.8, module statement 0.4, no package, no README:
+    # (0.8 + 0.4/4) / (1 + 1/4) = 0.72
+    own = [score.Item("statement", True, 1.0, ""),
+           score.Item("signature", True, 0.6, ""),
+           score.Item("raises", False, 0.0, "")]
+    module = score.Scope("module", "m", (), 0.4, None)
+    assert score.combine(own, [module]) == pytest.approx(0.72)
+
+
 def test_combination_leaves_out_levels_that_do_not_exist():
     own = [score.Item("statement", True, 1.0, "")]
     module = score.Scope("module", "m", (), 0.0, None)
@@ -352,12 +401,12 @@ _README = f"# pkg\n\nIntent:\n    {_words(25)}\n"
 
 
 def test_two_module_package_worked_by_hand():
-    # f: statement 1, signature 1; module a 7 words = 0.5, package 1,
-    #    project 1:  (1 + 1 + 0.5/4 + 1/16 + 1/64) / (2 + 1/4 + 1/16 + 1/64)
-    # g: statement 0, signature 0; module b 0, package 1, project 1:
-    #    (0 + 0 + 0 + 1/16 + 1/64) / (2 + 1/4 + 1/16 + 1/64)
-    f = Fraction(141, 64) / Fraction(149, 64)
-    g = Fraction(5, 64) / Fraction(149, 64)
+    # f: own mean (1 + 1) / 2 = 1; module a 7 words = 0.5, package 1,
+    #    project 1:  (1 + 0.5/4 + 1/16 + 1/64) / (1 + 1/4 + 1/16 + 1/64)
+    # g: own mean (0 + 0) / 2 = 0; module b 0, package 1, project 1:
+    #    (0 + 0 + 1/16 + 1/64) / (1 + 1/4 + 1/16 + 1/64)
+    f = Fraction(77, 64) / Fraction(85, 64)
+    g = Fraction(5, 64) / Fraction(85, 64)
     result = score.score_codebase(_PACKAGE, readme=_README)
     figures = {p.qualname: p.figure for p in result.functions}
     assert figures == {"f": pytest.approx(float(f)),
@@ -501,3 +550,34 @@ def test_a_link_fragment_is_not_a_tag():
            "<https://docs.python.org/3/library/stdtypes.html\n"
            "#printf-style-string-formatting>.")
     assert score.read_tags(doc) == ()
+
+
+def test_a_hash_inside_inline_code_is_not_a_tag():
+    assert score.read_tags("Appends ``#anchor`` to the URL, or `#frag`.") == ()
+
+
+def test_a_doctest_directive_is_not_a_tag():
+    doc = ("Mean.\n\n>>> mean([1, 2])  #doctest: +SKIP\n"
+           ">>> f(x)  # noqa: E501\n")
+    assert score.read_tags(doc) == ()
+
+
+def test_an_ignored_tag_is_not_counted():
+    import dataclasses
+    quiet = dataclasses.replace(score.DEFAULTS, ignore_tags=("todo",))
+    src = _doc_fn("Totals the invoice under #inv-01 and #todo today.")
+    prof = score.score_function(_fn(src), module="m", qualname="f",
+                                known_tags=frozenset({"inv-01"}),
+                                settings=quiet)
+    tags = _item(prof, "tags")
+    assert tags.credit == 1.0 and "1 of 1" in tags.reason
+
+
+def test_an_ignore_list_makes_the_settings_changed_and_names_it():
+    import dataclasses
+    quiet = dataclasses.replace(score.DEFAULTS, ignore_tags=("todo",))
+    assert quiet.flag() == "changed"
+    assert quiet.changes() == {"ignore tags": ("todo",)}
+    result = score.score_codebase(_PACKAGE, readme=_README, settings=quiet)
+    assert result.settings == "changed"
+    assert result.changes == {"ignore tags": ("todo",)}

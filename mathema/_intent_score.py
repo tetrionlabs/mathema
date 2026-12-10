@@ -49,15 +49,17 @@ class Settings:
     """Intent:
         Every threshold and weight the score uses: the word budgets of a
         function's statement, of a module's or package's, and of a
-        README's Intent block, and `r`, the weight of a function's
-        module statement relative to one of its own items (its package's
-        is `r` squared, its project's `r` cubed).
+        README's Intent block; `r`, the weight of a function's module
+        statement relative to its own items taken together (its
+        package's is `r` squared, its project's `r` cubed); and
+        `ignore_tags`, words never read as tags.
     """
     function: Budget = Budget(floor=4, full_from=4, full_to=30, half_by=50)
     scope: Budget = Budget(floor=4, full_from=10, full_to=50, half_by=160)
     readme: Budget = Budget(floor=20, full_from=20, full_to=200,
                             half_by=400)
     r: float = 0.25
+    ignore_tags: tuple[str, ...] = ()
 
     def weights(self) -> dict[str, float]:
         """Intent:
@@ -67,15 +69,16 @@ class Settings:
         return {"module": self.r, "package": self.r ** 2,
                 "project": self.r ** 3}
 
-    def changes(self) -> dict[str, float] | None:
+    def changes(self) -> dict[str, object] | None:
         """Intent:
             The values that differ from the defaults, keyed by plain
             name (`"function floor"`, `"module and package half by"`,
-            `"scope weight"`), with the value used here; None when
+            `"scope weight"`, `"ignore tags"`), with the value used
+            here; None when
             every value is the default.
         """
         base = Settings()
-        out: dict[str, float] = {}
+        out: dict[str, object] = {}
         for attr, label in _BUDGET_LABELS.items():
             mine, theirs = getattr(self, attr), getattr(base, attr)
             for f in dataclasses.fields(Budget):
@@ -84,6 +87,8 @@ class Settings:
                         mine, f.name)
         if self.r != base.r:
             out["scope weight"] = self.r
+        if tuple(self.ignore_tags) != base.ignore_tags:
+            out["ignore tags"] = tuple(self.ignore_tags)
         return out or None
 
     def flag(self) -> str:
@@ -104,6 +109,8 @@ DEFAULTS = Settings()
 _TAG = re.compile(r"(?<![\w#/])#([A-Za-z][A-Za-z0-9_-]{1,40})\b")
 # a link, with a fragment wrapped onto the following line
 _LINK = re.compile(r"\S*://\S*(?:\n[ \t]*#\S*)?")
+# inline code (`x` or ``x``) and a directive comment to the end of its line
+_NOT_TAG = re.compile(r"``.*?``|`[^`\n]*`|#\s*[a-z]+:[^\n]*")
 _ADORNMENT = re.compile(r"^\s*([=\-~^*+#\"'`:._<>!$%&,;?@\\|/])\1{2,}\s*$")
 _SECTIONS = (
     "Args", "Arguments", "Parameters", "Params", "Other Parameters",
@@ -376,8 +383,9 @@ def _name_of(node: ast.AST) -> str | None:
 
 def annotation_kind(node: ast.expr | None) -> str:
     """Intent:
-        What one annotation says: `"missing"`; `"vague"` when `Any` or
-        `object` appears anywhere in it; `"bare"` when it holds a
+        What one annotation says: `"missing"`; `"vague"` when it is
+        `Any` or `object` itself; `"loose"` when `Any` or `object`
+        appears inside it (`dict[str, Any]`); `"bare"` when it holds a
         container named without its element types (`dict`, `list`,
         `Callable` and the like); else `"specific"`. A string annotation
         is read as the expression it spells.
@@ -389,8 +397,10 @@ def annotation_kind(node: ast.expr | None) -> str:
             node = ast.parse(node.value, mode="eval").body
         except SyntaxError:
             return "specific"
-    if any(_name_of(n) in _VAGUE for n in ast.walk(node)):
+    if _name_of(node) in _VAGUE:
         return "vague"
+    if any(_name_of(n) in _VAGUE for n in ast.walk(node)):
+        return "loose"
 
     def bare(n: ast.AST) -> bool:
         if isinstance(n, ast.Subscript):
@@ -403,7 +413,7 @@ def annotation_kind(node: ast.expr | None) -> str:
     return "bare" if bare(node) else "specific"
 
 
-_SLOT_CREDIT = {"specific": 1.0, "bare": 0.5}
+_SLOT_CREDIT = {"specific": 1.0, "bare": 0.5, "loose": 0.5}
 
 
 def signature_item(node: ast.FunctionDef | ast.AsyncFunctionDef, *,
@@ -412,9 +422,10 @@ def signature_item(node: ast.FunctionDef | ast.AsyncFunctionDef, *,
         The signature item: one slot per named parameter (a method's
         leading `self` or `cls` left out, `*args` and `**kwargs` left
         out) and one for the return (none for `__init__`). A specific
-        annotation earns full credit on its slot, a bare container half,
-        and a missing, `Any` or `object` one nothing; the credit is the
-        mean over slots. It applies when there is a slot.
+        annotation earns full credit on its slot; a bare container, or
+        one with `Any` or `object` inside it, half; and a missing one,
+        or `Any` or `object` itself, nothing. The credit is the mean
+        over slots. It applies when there is a slot.
     """
     a = node.args
     params = a.posonlyargs + a.args + a.kwonlyargs
@@ -427,7 +438,8 @@ def signature_item(node: ast.FunctionDef | ast.AsyncFunctionDef, *,
         return Item("signature", False, 0.0, "no parameters or return")
     credit = sum(_SLOT_CREDIT.get(k, 0.0) for k in kinds) / len(kinds)
     counts = ", ".join(f"{kinds.count(k)} {k}"
-                       for k in ("specific", "bare", "vague", "missing")
+                       for k in ("specific", "bare", "loose", "vague",
+                                 "missing")
                        if kinds.count(k))
     return Item("signature", True, credit, f"{len(kinds)} slots: {counts}")
 
@@ -463,11 +475,15 @@ def raised_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
     return seen
 
 
+_SPHINX_RAISES = re.compile(r"^\s*:raises?\s+([^:]+):")
+
+
 def raises_text(doc: str | None) -> str:
     """Intent:
-        The text of a docstring's Raises block: a `Raises:` block, or a
-        numpydoc `Raises` section underlined with dashes. Empty when
-        there is neither.
+        The text of a docstring's structured raises: a `Raises:` block,
+        a numpydoc `Raises` section underlined with dashes, and the
+        names in Sphinx `:raises X:` or `:raise X, Y:` fields. Empty when
+        there is none of these.
     """
     lines = _clean(doc)
     parts = list(_block_lines(lines, "raises") or [])
@@ -477,6 +493,10 @@ def raises_text(doc: str | None) -> str:
             while j < len(lines) and not _is_numpy_header(lines, j):
                 parts.append(lines[j].strip())
                 j += 1
+    for line in lines:
+        m = _SPHINX_RAISES.match(line)
+        if m:
+            parts.append(m.group(1).strip())
     return "\n".join(parts)
 
 
@@ -484,8 +504,8 @@ def raises_item(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Item:
     """Intent:
         The raises item: it applies when the function's own body raises
         a named exception, and its credit is the share of those names
-        that appear in the docstring's Raises block. Prose elsewhere in
-        the docstring earns nothing.
+        that appear in the docstring's structured raises (`raises_text`).
+        Prose elsewhere in the docstring earns nothing.
     """
     names = raised_names(node)
     if not names:
@@ -493,18 +513,21 @@ def raises_item(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Item:
     block = raises_text(ast.get_docstring(node))
     stated = [n for n in names if re.search(rf"\b{re.escape(n)}\b", block)]
     missing = [n for n in names if n not in stated]
-    reason = f"{len(stated)} of {len(names)} raised names in a Raises block"
+    reason = f"{len(stated)} of {len(names)} raised names stated as raises"
     if missing:
         reason += ", missing " + ", ".join(missing)
     return Item("raises", True, len(stated) / len(names), reason)
 
 
-def read_tags(doc: str | None) -> tuple[str, ...]:
+def read_tags(doc: str | None,
+              ignore: Iterable[str] = ()) -> tuple[str, ...]:
     """Intent:
         The tags a docstring carries, lowercased, in first-seen order:
         the entries of a `Tags:` block or one-line `Tags: a, b`, and
-        every inline `#tag`. A `#` inside a link, or opening a link's
-        fragment wrapped onto the next line, is not a tag.
+        every inline `#tag`, leaving out any word in `ignore`. Not a
+        tag by its shape: a `#` inside inline code, in a directive
+        comment (`#doctest: +SKIP`, `# noqa: E501`), inside a link, or
+        opening a link's fragment wrapped onto the next line.
     """
     lines = _clean(doc)
     found: list[str] = []
@@ -514,10 +537,13 @@ def read_tags(doc: str | None) -> tuple[str, ...]:
         block = [m.group(1)] if m else []
     for line in block:
         found += [t.lstrip("#") for t in re.split(r"[,\s]+", line) if t]
-    found += _TAG.findall(_LINK.sub(" ", "\n".join(lines)))
+    text = _LINK.sub(" ", "\n".join(lines))
+    text = _NOT_TAG.sub(" ", text)
+    found += _TAG.findall(text)
+    skip = {t.lower().lstrip("#") for t in ignore}
     out: list[str] = []
     for tag in (t.lower() for t in found):
-        if tag and tag not in out:
+        if tag and tag not in out and tag not in skip:
             out.append(tag)
     return tuple(out)
 
@@ -544,12 +570,14 @@ def tag_ids(markdown: str) -> frozenset[str]:
     return frozenset(ids)
 
 
-def tags_item(doc: str | None, known_tags: frozenset[str]) -> Item:
+def tags_item(doc: str | None, known_tags: frozenset[str],
+              ignore: Iterable[str] = ()) -> Item:
     """Intent:
-        The tags item: it applies only when the docstring carries tags,
-        and its credit is the share of them found in `known_tags`.
+        The tags item: it applies only when the docstring carries tags
+        (words in `ignore` left out), and its credit is the share of
+        them found in `known_tags`.
     """
-    tags = read_tags(doc)
+    tags = read_tags(doc, ignore)
     if not tags:
         return Item("tags", False, 0.0, "no tags")
     unresolved = [t for t in tags if t not in known_tags]
@@ -592,9 +620,10 @@ class Scope:
 
 
 def _scope(level: str, name: str, st: Statement | None, budget: Budget,
-           doc: str | None, known_tags: frozenset[str]) -> Scope:
+           doc: str | None, known_tags: frozenset[str],
+           ignore: Iterable[str] = ()) -> Scope:
     items = (_statement_credit(st, budget, "no statement"),
-             tags_item(doc, known_tags))
+             tags_item(doc, known_tags, ignore))
     return Scope(level, name, items, _mean_applying(items),
                  st.status if st else None)
 
@@ -606,7 +635,7 @@ def module_scope(doc: str | None, name: str,
         A module scored from its docstring, under the scope budget.
     """
     return _scope("module", name, read_statement(doc), settings.scope, doc,
-                  known_tags)
+                  known_tags, settings.ignore_tags)
 
 
 def package_scope(init_doc: str | None, readme: str | None, name: str,
@@ -620,9 +649,9 @@ def package_scope(init_doc: str | None, readme: str | None, name: str,
     st = read_statement(init_doc)
     if st is not None:
         return _scope("package", name, st, settings.scope, init_doc,
-                      known_tags)
+                      known_tags, settings.ignore_tags)
     return _scope("package", name, read_readme_statement(readme),
-                  settings.readme, init_doc, known_tags)
+                  settings.readme, init_doc, known_tags, settings.ignore_tags)
 
 
 def project_scope(readme: str | None, name: str = "project",
@@ -659,7 +688,7 @@ class FunctionProfile:
     status: str | None
     acceptance: str | None
     settings: str
-    changes: dict[str, float] | None = None
+    changes: dict[str, object] | None = None
     weights: dict[str, float] = field(default_factory=DEFAULTS.weights)
     scopes: tuple[Scope, ...] = ()
     figure: float | None = None
@@ -699,7 +728,7 @@ def score_function(node: ast.FunctionDef | ast.AsyncFunctionDef, *,
     items = (_statement_credit(st, settings.function, "no statement"),
              signature_item(node, is_method=is_method),
              raises_item(node),
-             tags_item(doc, known_tags))
+             tags_item(doc, known_tags, settings.ignore_tags))
     return FunctionProfile(module, qualname, node.lineno, items,
                            _mean_applying(items),
                            st.status if st else None, acceptance,
@@ -710,15 +739,22 @@ def score_function(node: ast.FunctionDef | ast.AsyncFunctionDef, *,
 def combine(own_items: Iterable[Item], scopes: Iterable[Scope],
             settings: Settings = DEFAULTS) -> float | None:
     """Intent:
-        A function's figure: the weighted mean of its own items that
-        apply, each at weight 1, and the figures of its enclosing
-        scopes at their level's weight. None when no own item applies.
+        A function's figure. Its own part is the mean of its own items
+        that apply, counted once at weight 1. Each enclosing scope then
+        adds its figure at its level's weight: the module's at 1/4, the
+        package's at 1/16 and the project's at 1/64 by default. A level
+        that does not exist is left out of both the sum and the total
+        weight. None when no own item applies.
+
+        For example, a function whose own items average 0.8, in a
+        module whose statement earns 0.4, with no package and no
+        README: (0.8 + 0.4/4) / (1 + 1/4) = 0.72.
     """
     credits = [i.credit for i in own_items if i.applies]
     if not credits:
         return None
     weights = settings.weights()
-    num, den = float(sum(credits)), float(len(credits))
+    num, den = sum(credits) / len(credits), 1.0
     for s in scopes:
         num += weights[s.level] * (s.figure or 0.0)
         den += weights[s.level]
@@ -766,7 +802,7 @@ class Codebase:
     scopes: tuple[Scope, ...]
     figure: float | None
     settings: str
-    changes: dict[str, float] | None = None
+    changes: dict[str, object] | None = None
     unparsed: tuple[str, ...] = field(default=())
 
 
