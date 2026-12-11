@@ -245,6 +245,36 @@ The mapping is an addition to the return shape, so a probe written
 against the three- or four-element forms keeps working unchanged and
 the extension API version stays where it is.
 
+## Names a family supplies, and a package that raises
+
+A registered claim family may declare `supplied_names`, the names its
+claims call that it gives their meaning (`ops`, `Theta` in `ops(f(xs)) ==
+Theta(n)`). A claim the family takes may call those names unbound. Any
+other name the claim calls must still be bound, and a family that
+declares nothing supplies no name. A family may also declare `relations`
+outside the comparisons, such as `in`, so a claim named for it and
+written `cost(f(xs)) in Theta(n)` reaches it as written. A declaration
+that is not a set of names, or that raises when read, supplies nothing,
+with a warning, and each is read once.
+
+A package whose family raises in `can_handle`, `routes()`, a route or
+the load of its entry point does not stop `check_conjectures`: the claim
+that reached it is `skipped` (`unknown` when a route raised), with the
+package and the exception named, and the other claims keep their
+verdicts. The same holds for its declarations (`whole_function`,
+`reserved`, `probe_route`, `examined_only`), its suggestion gate when a
+roll-up reads it for its members, and the derive, probe and gate a
+package passes to `SafetyFamily`; a gate or suggested route that raises
+while claims are suggested leaves that package's suggestions out, with a
+warning naming it. An answer that breaks a route's contract (a derive
+answer that is not a proof, a probe answer of the wrong shape or
+verdict) is the package's in the same way. A fault in mathema's own
+code, including one a package's route reaches by calling into mathema,
+still stops the check, as do `MemoryError` and `RecursionError`. A
+package's raise while a correction is offered drops only that
+correction, the faulted claim's row keeps its place, and a family that
+fails to load is tried once per check.
+
 ## Registered refinements
 
 `L[json, depth <= 6]` hands the refinement `depth <= 6` to whatever is

@@ -24,8 +24,8 @@ def root_two_squared_plus(xs: list) -> float:
 
 def test_the_note_names_the_literal_the_point_is():
     (p,) = check_conjectures(root_two_squared_plus, [claim("f([1.0]) == 3")])
-    assert p.verdict == "proven", (p.verdict, p.route, p.note)
-    assert "(xs = [1.0])" in (p.note or ""), p.note
+    assert p.verdict == "unknown", (p.verdict, p.route, p.note)
+    assert "at xs = [1.0]" in (p.note or ""), p.note
     assert "root_two_squared_plus()" not in (p.note or ""), p.note
 
 

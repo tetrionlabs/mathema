@@ -138,7 +138,8 @@ def test_a_library_named_once_and_the_odd_member_said_once():
     rec = _record(mean_pd, "for xs in [0, 1]^n, 0 <= f(xs) <= 1", "is_missing_safe(f)")
     assert _lines_under(rec, "c1")[1] == (
         "           xs (pandas.Series): nan and null follow pandas.Series.mean's own "
-        "policy row (drops when values remain, propagates when every slot is missing); "
+        "policy row (drops when values remain, propagates when every slot is missing), "
+        "confirmed at the points tried; "
         "NA does not: f raises TypeError when every slot is NA")
 
 
@@ -176,8 +177,10 @@ def test_a_stated_member_row_narrows_the_library_row():
                   "assuming count(xs) == 0, missing(f, xs, NA) raises(TypeError)",
                   "f([]) in {missing}")
     row = _row(rec, "missing[xs, count == 0]")
-    assert row.verdict == "proven", (row.verdict, row.meta["mathema.policy"])
-    assert row.meta["mathema.policy"]["reason"].endswith("; NA is stated separately")
+    assert row.verdict == "holds", (row.verdict, row.meta["mathema.policy"])
+    assert row.meta["mathema.policy"]["reason"].endswith(
+        "; NA is stated separately; f does more than make that call, so a "
+        "path no call took is not covered")
 
 
 # --- a premise on len ----------------------------------------------------

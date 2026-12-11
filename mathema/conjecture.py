@@ -178,13 +178,107 @@ def _passes_nan(node) -> bool:
     return value is not None and value != value
 
 
-def _non_real_literal_args(text: str) -> list:
+def _infinity_written(node, bound: frozenset = frozenset()) -> "float | None":
+    """The infinity an argument written without any variable is (`inf`,
+    `-inf`, `oo`, `float("inf")`, `1e309`), None for anything else. A
+    name in `bound` is a variable of the claim (`for oo in [0, 1]`), not
+    an infinity."""
+    if isinstance(node, ast.Name) and node.id in bound:
+        return None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        inner = _infinity_written(node.operand, bound)
+        return None if inner is None else (
+            -inner if isinstance(node.op, ast.USub) else inner)
+    if isinstance(node, ast.Name) and node.id == "oo":
+        return math.inf
+    value = _constant_float(node)
+    return value if value is not None and math.isinf(value) else None
+
+
+def _passes_infinity(node, bound: frozenset = frozenset()) -> bool:
+    """Whether an argument written without any variable is an infinity,
+    a name in `bound` being a variable."""
+    return _infinity_written(node, bound) is not None
+
+
+def _non_finite_passed(node, bound: frozenset = frozenset()) -> "float | None":
+    """Intent:
+        The infinity or nan an argument written without any variable (a
+        name in `bound` is a variable) passes, evaluated whole over the
+        claim's own functions and constants (`_restricted_eval`): `inf`
+        for `abs(-inf)`, and for an argument whose evaluation
+        overflows. None when the argument names a variable, cannot be
+        evaluated, or passes a finite value (`min(inf, 1e200)` passes
+        1e200).
+    """
+    from ._restricted_eval import evaluate
+    if any(isinstance(n, ast.Name) and n.id in bound for n in ast.walk(node)):
+        return None
+    try:
+        value = evaluate(node, {**_SAFE_FUNCS, **MATH_CONSTANTS})
+    except OverflowError:
+        return math.inf
+    except Exception:
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return value
+    return None
+
+
+def _passes_a_non_finite(text: str, bound: frozenset = frozenset()) -> bool:
+    """Whether some `f(...)` call in `text` passes, as written, an
+    argument that is None or whose value is an infinity or nan
+    (`_non_finite_passed`)."""
+    try:
+        tree = ast.parse(text or "0", mode="eval")
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id == "f":
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                if isinstance(arg, ast.Constant) and arg.value is None \
+                        or _non_finite_passed(arg, bound) is not None:
+                    return True
+    return False
+
+
+def _reaches_a_non_finite(node, bound: frozenset = frozenset()) -> bool:
+    """Intent:
+        Whether an argument reaches a value that is not a finite real
+        number through a part of it written without any variable (a
+        name in `bound` is a variable): that part, evaluated over the
+        claim's own functions and constants (`_restricted_eval`), is an
+        infinity or nan, or overflows (`abs(-inf)`, `pi*inf`, `inf %
+        2`, the `inf` in `y*inf`).
+    """
+    from ._restricted_eval import evaluate
+    env = {**_SAFE_FUNCS, **MATH_CONSTANTS}
+    for part in ast.walk(node):
+        if not isinstance(part, ast.expr) or isinstance(part, ast.Constant) \
+                and not isinstance(part.value, float):
+            continue
+        if any(isinstance(n, ast.Name) and n.id in bound for n in ast.walk(part)):
+            continue
+        try:
+            value = evaluate(part, env)
+        except OverflowError:
+            return True
+        except Exception:
+            continue
+        if isinstance(value, (float, complex)) and not _cmath.isfinite(value):
+            return True
+    return False
+
+
+def _non_real_literal_args(text: str, bound: frozenset = frozenset()) -> list:
     """Intent:
         The source of every argument of an `f(...)` call in `text`, by
         position or keyword, that is the literal `None` or `...`, or is
-        nan as written (`nan`, `float("nan")`, `inf - inf`). Derive
-        reads each argument as a real symbol, so a call passing one of
-        these is a call derive does not model.
+        nan or an infinity as written (`nan`, `float("nan")`, `inf -
+        inf`, `inf`, `-inf`; a name in `bound` is a variable, not an
+        infinity). Derive reads each argument as a real symbol, so a
+        call passing one of these is a call derive does not model.
     """
     try:
         tree = ast.parse(text or "0", mode="eval")
@@ -199,18 +293,27 @@ def _non_real_literal_args(text: str) -> list:
             if isinstance(arg, ast.Constant) and (
                     arg.value is None or arg.value is Ellipsis):
                 found.append(ast.unparse(arg))
-            elif _passes_nan(arg):
+            elif _passes_nan(arg) or _passes_infinity(arg, bound) \
+                    or _reaches_a_non_finite(arg, bound):
                 found.append(ast.unparse(arg))
     return found
 
 
-def _passes_a_named_value(node) -> bool:
-    """Whether an argument is the literal `None`, or nan as written."""
+def _passes_a_named_value(node, bound: frozenset = frozenset()) -> bool:
+    """Whether an argument is the literal `None`, or nan or an infinity
+    as written, a name in `bound` being a variable."""
     return (isinstance(node, ast.Constant) and node.value is None
-            or _passes_nan(node))
+            or _passes_nan(node) or _passes_infinity(node, bound))
 
 
-def _named_value_arguments(text: str, params: list) -> "dict | None":
+def _claim_variables(cj, facts) -> frozenset:
+    """The names a claim reads as variables: the function's parameters
+    and the names its domain binds."""
+    return frozenset(facts.params or ()) | frozenset(cj.domain or {})
+
+
+def _named_value_arguments(text: str, params: list,
+                           bound: frozenset = frozenset()) -> "dict | None":
     """Intent:
         How the `f(...)` calls in `text` pass `None` or nan as written:
         `{param: [every argument some call passes for it]}` for each
@@ -241,7 +344,7 @@ def _named_value_arguments(text: str, params: list) -> "dict | None":
                 return None
             passed.setdefault(p, []).append(arg)
     return {p: args for p, args in passed.items()
-            if any(_passes_a_named_value(a) for a in args)}
+            if any(_passes_a_named_value(a, bound) for a in args)}
 
 
 def _never_reads(fn, facts, param: str) -> bool:
@@ -277,6 +380,67 @@ def _never_reads(fn, facts, param: str) -> bool:
     return True
 
 
+def _own_names(cj, fn) -> frozenset:
+    """Intent:
+        The names the claim calls that are the function under test
+        itself (`g` in `g(nan, 0.5)` for a claim about `g`): those
+        recorded in `cj.under_test`, and every `funcs` name bound to
+        `fn` or to the function a wrapper of it wraps.
+    """
+    return frozenset(
+        set(cj.under_test or ())
+        | {n for n, v in (cj.funcs or {}).items()
+           if v != n and _is_under_test(v, fn)})
+
+
+def _spelled_as_f(text: str, names: frozenset) -> str:
+    """`text` with every call to one of `names` written as a call to
+    `f`, the rest as written."""
+    if not text or not names:
+        return text
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        return text
+    changed = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id in names:
+            node.func.id = "f"
+            changed = True
+    return ast.unparse(tree) if changed else text
+
+
+def _with_own_name_as_f(ctx: "_ClaimContext", fn) -> "_ClaimContext":
+    """Intent:
+        `ctx` with each call of the function under test by its own name
+        written as a call to `f` (`_own_names`), in the claim's sides,
+        its links and its premises, and those names no longer counted
+        among the other functions the claim calls. A call by its own
+        name is the same call as `f(...)`, so the readings that look for
+        `f(...)` read it too. `ctx` itself when the claim calls no such
+        name.
+    """
+    cj = ctx.cj
+    own = _own_names(cj, fn) & frozenset(ctx.extra or ())
+    if not own:
+        return ctx
+    links = [(_spelled_as_f(a, own), r, _spelled_as_f(b, own))
+             for a, r, b in (cj.links or [])]
+    funcs = {n: v for n, v in (cj.funcs or {}).items() if n not in own}
+    spelled = _dc_replace(cj, lhs=_spelled_as_f(cj.lhs, own),
+                          rhs=_spelled_as_f(cj.rhs, own), links=links,
+                          funcs=funcs,
+                          under_test=frozenset(cj.under_test or ()) - own,
+                          scope_bound=frozenset(cj.scope_bound or ()) - own)
+    premises = None if ctx.assumption is None else [
+        _dc_replace(a, lhs=_spelled_as_f(a.lhs, own),
+                    rhs=_spelled_as_f(a.rhs, own))
+        for a in ctx.assumption]
+    return _dc_replace(ctx, cj=spelled, extra=frozenset(ctx.extra) - own,
+                       assumption=premises)
+
+
 def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
                       note):
     """Intent:
@@ -297,7 +461,8 @@ def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
         return None
     passed: dict = {}
     for text in (cj.lhs, cj.rhs or ""):
-        found = _named_value_arguments(text, list(facts.params))
+        found = _named_value_arguments(text, list(facts.params),
+                                       _claim_variables(cj, facts))
         if found is None:
             return None
         for p, args in found.items():
@@ -309,7 +474,8 @@ def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
         return None
     if cj.relation in routes.examine_predicates() or cj.relation == "raises":
         return None
-    if all(all(_passes_a_named_value(a) for a in args)
+    if all(all(_passes_a_named_value(a, _claim_variables(cj, facts))
+               for a in args)
            and _never_reads(fn, facts, p)
            for p, args in passed.items()):
         return "unread"
@@ -329,6 +495,7 @@ def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
         return None
     mechanism = swept.meta.get("mathema.derive_route", "brute_force")
     capped = mechanism.endswith(":within_float64")
+    _computation_line(ctx, facts, swept.meta)
     return Probe(cj.name, statement, "proven", sketch=swept.sketch,
                  note=(f"{note}; {swept.sketch}".lstrip("; ")
                        if capped else note),
@@ -367,7 +534,8 @@ def _names_in_text(text: str) -> set:
 
 
 def _literal_call_args(text: str, sig_params: list,
-                       varied: "set | None" = None) -> dict:
+                       varied: "set | None" = None,
+                       bound: frozenset = frozenset()) -> dict:
     """`{param: value}` for every `f(...)` call argument, by position or
     keyword, that is a plain literal (or nan as written) for a real
     parameter: the call passes that value
@@ -397,6 +565,11 @@ def _literal_call_args(text: str, sig_params: list,
                 fixed[p] = arg.value
             elif _passes_nan(arg):
                 fixed[p] = math.nan
+            elif _passes_infinity(arg, bound):
+                fixed[p] = _infinity_written(arg, bound)
+            elif _non_finite_passed(arg, bound) is not None:
+                # `abs(-inf)`: the call passes the infinity it evaluates to
+                fixed[p] = _non_finite_passed(arg, bound)
             elif isinstance(arg, (ast.List, ast.Tuple)):
                 # a literal container (`f([])`, `f([1.0, 2.0])`) passes
                 # that container verbatim
@@ -924,6 +1097,18 @@ def _guard_points(fn, facts, kinds: dict, domain: dict,
     return out
 
 
+def _lists_value(bound, value) -> bool:
+    """Whether a finite set of `bound` names `value`, and the bound does
+    not take it out."""
+    from .domain import _as_domain
+    try:
+        dom = _as_domain(tuple(bound) if isinstance(bound, list) else bound)
+    except Exception:
+        return False
+    return value not in dom.excluded and any(
+        isinstance(piece, frozenset) and value in piece for piece in dom.pieces)
+
+
 def _sample_in_domain(value, bound) -> bool:
     """Intent:
         Whether one sampled value lies inside its parameter's declared
@@ -949,6 +1134,9 @@ def _sample_in_domain(value, bound) -> bool:
             or not isinstance(value, (int, float)) or value != value:
         return True
     try:
+        if math.isinf(value) and _lists_value(bound, value):
+            # an infinity a finite set names is a point of the domain
+            return True
         if math.isinf(value):
             far = math.copysign(sys.float_info.max, value)
             return bool(domain_contains(far, bound)
@@ -1868,6 +2056,12 @@ def _real_or_complex(real_fn, complex_fn, exact_fn=None):
     return call
 
 
+def _type_of(value):
+    """The type of one value, as `type(value)` gives it; never the
+    three-argument form, which builds a class."""
+    return type(value)
+
+
 _SAFE_FUNCS = {
     "abs": abs, "min": min, "max": max, "len": len, "sum": sum,
     "dim": _runtime_dim, "det": _runtime_det,
@@ -1875,7 +2069,7 @@ _SAFE_FUNCS = {
     # (preserves_type, is_permutation_of_input): probe-only, harmless,
     # not sympy functions (the derive route reports them unsupported and
     # the probe evaluates them).
-    "sorted": sorted, "type": type,
+    "sorted": sorted, "type": _type_of,
     # a value's text, for a round trip through a parser that returns an
     # object: probe-only, the derive route has no reading of it
     "str": str,
@@ -2260,6 +2454,14 @@ def claim(law: str, name: str | None = None, source: str = "user",
     Inside a run scope (`_run_scope.run_scope`) a claim stated again with
     the same text and arguments is parsed once for the run; each call
     gets its own copy of the parse."""
+    _check_tolerance(tolerance)
+    from ._scan import dunder_name
+    reached = dunder_name(law) if isinstance(law, str) else None
+    if reached is not None:
+        # refused before any part of the text is read or evaluated
+        raise InvalidConjecture(
+            f"the name {reached!r} is not claim syntax: a claim never "  # :draft
+            f"reaches a name that begins with two underscores (in {law!r})")
     from . import _run_scope
     kept = _run_scope.kept("claims")
     if kept is not None:
@@ -2275,6 +2477,24 @@ def claim(law: str, name: str | None = None, source: str = "user",
             return _claim_copy(hit)
     return _claim_parse(law, name, source, route, grammar, funcs, tolerance,
                         pseudo_infinity, meta, matrix_names, trials)
+
+
+def _check_tolerance(tolerance) -> None:
+    """Refuse a bare declared tolerance that is not a finite number at
+    least 0 (an infinity, a NaN, a negative number), with the reason;
+    a tolerance kind and None pass."""
+    import math as _math
+    if tolerance is None or isinstance(tolerance, (ToleranceKind, dict)) \
+            or isinstance(tolerance, bool):
+        return
+    try:
+        value = float(tolerance)
+    except (TypeError, ValueError, OverflowError):
+        return
+    if not _math.isfinite(value) or value < 0:
+        raise InvalidConjecture(
+            f"a declared tolerance is a finite number at least 0; "  # :draft
+            f"tolerance={tolerance!r} is not")
 
 
 def _claim_copy(cj: Conjecture) -> Conjecture:
@@ -2369,6 +2589,36 @@ def _claim_parse(law: str, name: str | None, source: str, route: str,
                       meta, matrix_names)
 
 
+def _premise_in_the_grammar(premise: str, law: str) -> None:
+    """Intent:
+        Refuse, with `InvalidConjecture`, a premise that is not an
+        expression of the claim grammar: every node one of
+        `_ALLOWED_NODES` (with `in` and `not in` beside them), an
+        attribute only a non-underscore field of a plain name or `.T`,
+        and a call only of a bare name.
+    """
+    try:
+        tree = ast.parse(premise, mode="eval")
+    except SyntaxError as e:
+        raise InvalidConjecture(f"the premise {premise!r} is not an "  # :draft
+                                f"expression (in {law!r})") from e
+    allowed = _ALLOWED_NODES + (ast.In, ast.NotIn, ast.Attribute)
+    for node in ast.walk(tree):
+        if not isinstance(node, allowed):
+            raise InvalidConjecture(
+                f"{type(node).__name__} is not allowed in a premise "  # :draft
+                f"(in {law!r})")
+        if isinstance(node, ast.Attribute) and (
+                node.attr.startswith("_")
+                or not (node.attr == "T" or isinstance(node.value, ast.Name))):
+            raise InvalidConjecture(
+                f"the attribute {node.attr!r} is not read in a premise "  # :draft
+                f"(in {law!r})")
+        if isinstance(node, ast.Call) and not isinstance(node.func, ast.Name):
+            raise InvalidConjecture(
+                f"only a named function is called in a premise (in {law!r})")  # :draft
+
+
 def _claim(law: str, name: str | None, source: str, route: str,
            grammar: str, funcs: dict | None, tolerance: float | None,
            pseudo_infinity: float | None, meta: dict | None,
@@ -2401,6 +2651,8 @@ def _claim(law: str, name: str | None, source: str, route: str,
     stated_policy = parse_policy(law)
     if stated_policy is not None:
         # a policy claim: what f does with a value that is not there
+        if stated_policy.premise:
+            _premise_in_the_grammar(stated_policy.premise, law)
         text = policy_text(stated_policy)
         body = policy_text(stated_policy, premise=False)
         selector, _, word = body.partition(") ")
@@ -5144,9 +5396,12 @@ def _validate(src: str, param_names: set[str],
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
                     and node.func.id == "f":
                 node.func.id = F_CALL
-    code = compile(_exact_products(tree), "<conjecture>", "eval")
+    products = _exact_products(tree)
+    code = compile(products, "<conjecture>", "eval")
     from ._exact_side import register_source
+    from ._restricted_eval import register_tree
     register_source(code, src, tree)
+    register_tree(code, products)
     return code, aux
 
 
@@ -6716,7 +6971,7 @@ _FAMILY_PROBE_VERDICTS = frozenset({"proven", "falsified", "holds", "unknown",
 
 
 def _family_probe_result(result, closed: bool = True,
-                         by_core: bool = True) -> tuple:
+                         by_core: bool = True, rerun=None) -> tuple:
     """Intent:
         A family probe's result as `(verdict, checked, cx, established,
         meta)` (`claim_families.split_probe_result`), its meta a copy,
@@ -6727,7 +6982,10 @@ def _family_probe_result(result, closed: bool = True,
         reason `corroboration.NO_WITNESS`; one whose witness mathema did
         not execute (`corroboration.witness_was_run`; the probe is
         mathema's own when `by_core`) is the same `unknown`, its reason
-        `corroboration.WITNESS_NOT_RUN`.
+        `corroboration.WITNESS_NOT_RUN`, unless `rerun(counterexample)`
+        runs the text witness through the call and reproduces it
+        (`claim_families._ran_text_witness`), when the falsification
+        stands with the meta of that run.
 
     Raises:
         ValueError: the result has the wrong number of elements, or,
@@ -6750,10 +7008,26 @@ def _family_probe_result(result, closed: bool = True,
     if verdict == "falsified" and families._IN_CHECK.get():
         from .corroboration import unrun_witness_meta, witness_was_run
         if not witness_was_run(copied, by_core):
-            said = (f"the family's counterexample ({cx}) was not run, and a "  # :draft
-                    f"falsification needs a run of the code that shows it")
+            ran, why = rerun(cx) if rerun is not None else (None, None)
+            if ran is not None:
+                kept = {k: v for k, v in copied.items()
+                        if k not in ("mathema.witness_executed",
+                                     "mathema.corroboration")}
+                return verdict, checked, cx, established, {**kept, **ran}
+            said = (f"the family's counterexample ({cx}) was not run"  # :draft
+                    + (f" ({why})" if why else "")
+                    + ", and a falsification needs a run of the code that "
+                      "shows it")
             return ("unknown", checked, said, None, unrun_witness_meta(copied))
     return verdict, checked, cx, established, copied
+
+
+def _ran_family_text_witness(fn, facts, target: str, cx: str,
+                             domain: dict) -> tuple:
+    """A run of a family's text witness through the call, as `(meta,
+    why)` (`claim_families._ran_text_witness`)."""
+    from .claim_families import _ran_text_witness
+    return _ran_text_witness(fn, facts, target, cx, domain)
 
 
 def _copied_meta(meta: dict) -> dict:
@@ -7017,6 +7291,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
         return _sampling_cache[0]
 
     out: list[Probe] = []
+    # each claim's premises resolved in this batch, by name
+    rests_on: dict = {}
 
     def _stamped(probe, cj, canonical=True, written=None, restate=None):
         # one statement, every surface: the row, the display, and the
@@ -7499,14 +7775,23 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                 resolved = [(name, wanted,
                              next(p for p in out if p.name == name))
                             for name, wanted in refs if name in in_batch]
+                rests_on[cj.name] = [name for name, _w, _ref in resolved
+                                     if name in in_batch]
                 resolved += [
                     (name, wanted,
                      Probe(name, name, external[name]["verdict"],
                            route=external[name].get("route"),
                            note=external[name].get("provenance", "")))
                     for name, wanted in refs if name in external]
+                # a row decided on a route ending `:within_float64` holds,
+                # and still answers `is proven`: what rests on it is capped
+                # to holds below, with the reason in its note
                 unmet = [(name, wanted, ref) for name, wanted, ref in resolved
-                         if not (ref.verdict == "proven" if wanted == "proven"
+                         if not (ref.verdict == "proven"
+                                 or (ref.verdict == "holds"
+                                     and (getattr(ref, "route", None) or "")
+                                     .endswith(":within_float64"))
+                                 if wanted == "proven"
                                  else ref.verdict in ("proven", "holds"))]
                 if unmet:
                     name, wanted, ref = unmet[0]
@@ -7520,20 +7805,27 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                 # the weakest lemma bounds the conclusion; an external
                 # premise is named by its provenance so the cap says whose
                 # word it rests on
+                # a row decided within float64 caps what rests on it
+                # at float64, and at holds where that row holds
+                on_float64 = [(name, ref) for name, _, ref in resolved
+                              if (getattr(ref, "route", None) or "")
+                              .endswith(":within_float64")]
+                within = [(external[name].get("provenance", name)
+                           if name in external else name)
+                          for name, ref in on_float64]
+                within_held = any(ref.verdict == "holds" for _n, ref in on_float64)
                 empirical = [
                     (external[name].get("provenance", name)
                      if name in external else name)
-                    for name, _, ref in resolved if ref.verdict == "holds"]
-                within = [(external[name].get("provenance", name)
-                           if name in external else name)
-                          for name, _, ref in resolved
-                          if (getattr(ref, "route", None) or "")
-                          .endswith(":within_float64")]
+                    for name, _, ref in resolved if ref.verdict == "holds"
+                    and not (getattr(ref, "route", None) or "")
+                    .endswith(":within_float64")]
                 if empirical:
                     verdict_cap = ("holds", ", ".join(empirical))
                 elif within:
                     # a proof capped at float64 caps what rests on it
-                    verdict_cap = ("within_float64", ", ".join(within))
+                    verdict_cap = ("within_float64:holds" if within_held
+                                   else "within_float64", ", ".join(within))
                 discharged = lemmas
                 assumption = None
             elif assumption is not None:
@@ -7583,7 +7875,8 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             ctx.premise_structures = premise_structures
             ctx.companion_mode = (
                 "math_only" if math_only else
-                "spawn" if float_companions and cj.route in ("derive", "best")
+                "spawn" if (float_companions or _writes_an_end_no_double_holds(
+                    ctx.cj_domain)) and cj.route in ("derive", "best")
                 else None)
             ctx.companion_budget = cj.trials if cj.trials is not None else trials
             _corrections.forget_miss()
@@ -7621,7 +7914,11 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                     # whichever route reached it. Stated in the note and in
                     # meta, never applied silently.
                     capped_to, ref_name = _cap
-                    if capped_to == "within_float64":
+                    if capped_to.startswith("within_float64"):
+                        if capped_to.endswith(":holds"):
+                            # what rests on a float64 sweep met only within
+                            # the allowance holds too
+                            probe.verdict = "holds"
                         if not (probe.route or "").endswith(":within_float64"):
                             probe.route = f"{probe.route or 'derive'}:within_float64"
                             probe.note = (f"{probe.note}; rests on {ref_name}, "
@@ -7777,8 +8074,15 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                         # a ground claim that holds at its own call and no
                         # symbolic proof covers: the call decides it
                         ctx.companion = None
-                        out.append(stamp(_ground_probe(ctx, grounded, cj.route),
-                                         _cap=verdict_cap))
+                        grounded_row = _ground_probe(ctx, grounded, cj.route,
+                                                     facts)
+                        out.append(stamp(grounded_row, _cap=verdict_cap))
+                        if ctx.companion is not None:
+                            # the call holds read exactly where its
+                            # computation fails: the computation line
+                            _emit_companion(out, _stamped(
+                                ctx.companion, cj_record,
+                                written=cj.domain or {}), grounded_row.name)
                         continue
                     if derived is not None:
                         derived, lines = _with_empty_input_lines(
@@ -7877,8 +8181,10 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                     # conditioning gives is offered, never one found by search
                     _settle_infinity_offer(ctx.companion, probed_with, params,
                                            ctx.cj_domain)
+                written_end = (ctx.companion_mode == "spawn"
+                               and _writes_an_end_no_double_holds(ctx.cj_domain))
                 if ctx.companion is None and probed.verdict == "holds" \
-                        and _stands_in_for_derive(ctx):
+                        and (_stands_in_for_derive(ctx) or written_end):
                     # the probe stood in for derive on the mathematics: the
                     # computation line runs the corners a proof's companion
                     # would, and is kept where it falsifies (the stand-in's
@@ -7886,8 +8192,11 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                     _spawn_float_companion(
                         ctx, probed, fn, facts, _bound_funcs_of(cj),
                         [(a.lhs, a.relation, a.rhs) for a in ctx.assumption or ()])
-                    if ctx.companion is None \
-                            or ctx.companion.verdict != "falsified":
+                    if (ctx.companion is None
+                            or ctx.companion.verdict != "falsified") \
+                            and not written_end:
+                        # a written end no double holds reports its
+                        # computation line whatever it finds
                         ctx.companion = None
                         probed.meta.pop("mathema.float_companion", None)
                 if ctx.guard_refused:
@@ -7936,13 +8245,105 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             rewind()
             del out[kept:]
             out.append(_language_raised_row(claimed, hook, exc))
+    _split_through_premises(out, rests_on, [c.name for c in conjectures])
     out.sort(key=lambda p: _emit_position(p, conjectures, declared_order))
     return out
 
 
+def _computation_cause(out: list, name: str, inherited: dict) -> "str | None":
+    """Intent:
+        Why the claim `name`'s computation line is not a pass while its
+        own row is not falsified: its root cause, the claim it inherited
+        one from (`inherited`), else its own computation line
+        `<name>[float]` where that is falsified or unknown. None when
+        its computation line passes, or its own row fails (a premise
+        whose own row fails leaves what rests on it unmet already).
+    """
+    main = next((p for p in out if p.name == name
+                 and not (p.meta or {}).get("mathema.companion_of")), None)
+    if main is None or main.verdict in ("falsified", "unknown", "skipped") \
+            and not str(main.route or "").startswith("probe"):
+        return inherited.get(name)
+    if name in inherited:
+        return inherited[name]
+    for line in out:
+        if (line.meta or {}).get("mathema.companion_of") == name \
+                and line.verdict in ("falsified", "unknown"):
+            return line.name
+    return None
+
+
+def _split_through_premises(out: list, rests_on: dict, order: list) -> None:
+    """Intent:
+        Split each claim as the premises it rests on are split, through
+        every chain: a premise whose computation line is falsified or
+        unknown beside an own row that is not falsified, whether its own
+        or inherited from a premise of its own, leaves the claim resting
+        on it with a computation line at best `unknown`, naming the root
+        cause, so the claim reads `unknown`. The claim's mathematics row
+        rests on the premise's and keeps its verdict; a claim decided on
+        the probe route has its own row as its computation line, which
+        reads `unknown`. A computation line of its own that is falsified
+        stays falsified.
+    """
+    inherited: dict = {}
+    changed = True
+    while changed:
+        changed = False
+        for name in order:
+            if name in inherited or name not in rests_on:
+                continue
+            causes = []
+            for premise in rests_on[name]:
+                cause = _computation_cause(out, premise, inherited)
+                if cause and cause not in causes:
+                    causes.append(cause)
+            if causes:
+                inherited[name] = ", ".join(causes)
+                _split_with_premises(out, name, inherited[name])
+                changed = True
+
+
+def _split_with_premises(out: list, name: str, causes: str) -> None:
+    """Intent:
+        Give the claim `name` the computation line `_split_through_premises`
+        reads for it: `causes`, the root causes, named on a computation
+        line at best `unknown`.
+    """
+    from .gates import FLOAT_FAMILY, companion_name
+    main = next((p for p in out if p.name == name
+                 and not (p.meta or {}).get("mathema.companion_of")), None)
+    if main is None:
+        return
+    said = (f"rests on {causes}, which is not a pass: the computation "  # :draft
+            f"line this claim rests on fails or is undecided, so its own "
+            f"is not decided")
+    if str(main.route or "").startswith("probe"):
+        # on the probe route the claim's own row is its computation line
+        if main.verdict != "falsified":
+            main.verdict = "unknown"
+            main.note = f"{main.note}; {said}".lstrip("; ")
+            main.meta = {**(main.meta or {}),
+                         "mathema.rests_on_computation": causes}  # :draft
+        return
+    own = [q for q in out if (q.meta or {}).get("mathema.companion_of") == name]
+    for line in own:
+        if line.verdict != "falsified":
+            line.verdict = "unknown"
+            line.note = f"{line.note}; {said}".lstrip("; ")
+            line.meta = {**(line.meta or {}),
+                         "mathema.rests_on_computation": causes}  # :draft
+    if own:
+        return
+    out.insert(out.index(main) + 1, Probe(
+        companion_name(name), main.statement, "unknown", route="probe",
+        note=said, meta={"mathema.companion_of": name,
+                         "mathema.family": FLOAT_FAMILY,
+                         "mathema.rests_on_computation": causes}))  # :draft
+
+
 # parameter kinds whose values run along a real direction
 _DIRECTION_KINDS = frozenset({"scalar", "unknown", "int", *SEQUENCE_KINDS})
-
 
 def pseudo_infinity_stamp(cj, facts, parent_domain: "dict | None") -> "dict | None":
     """Intent:
@@ -11932,6 +12333,7 @@ def _named_point_refused(ctx: "_ClaimContext", fn, facts,
     from ._examine import _MATHEMA_DIR
     from .gates import _fmt_point
     from .runtime_types import calling
+    ctx = _with_own_name_as_f(ctx, fn)
     cj = ctx.cj
     if (ctx.family is not None or cj.negated or cj.links or ctx.extra
             or ctx.assumption or ctx.assume_defined):
@@ -12182,6 +12584,134 @@ def _missing_point_sweeps(ctx: "_ClaimContext", fn, facts, statement: str,
             note=ctx.note,
             meta={"mathema.corroboration": "reproduced",
                   "mathema.witness_executed": True})
+    return None
+
+
+def _listed_infinite_members(cj) -> dict:
+    """Intent:
+        `{parameter: (infinity, ...)}` for every infinite member of a
+        finite set the claim binds (`{1, inf}`, `{-inf}`). A closed
+        infinite end of an interval (`[0, oo]`) is read over the reals
+        on the mathematics row and run on the computation row, so it is
+        not listed here.
+    """
+    from .domain import _as_domain
+    listed: dict = {}
+    for p, bound in (cj.domain or {}).items():
+        try:
+            dom = _as_domain(tuple(bound) if isinstance(bound, list) else bound)
+        except Exception:
+            continue
+        if dom.dims or dom.base_type == "L":
+            continue
+        found = sorted({v for piece in dom.pieces if isinstance(piece, frozenset)
+                        for v in piece if isinstance(v, float) and math.isinf(v)
+                        and v not in dom.excluded})
+        if found:
+            listed[p] = tuple(found)
+    return listed
+
+
+def _listed_infinity_run(ctx: "_ClaimContext", fn, facts, statement: str,
+                         listing: dict, assumption) -> "tuple":
+    """Intent:
+        `(falsified, ran)`: the claim run at each infinity its finite
+        sets list (`listing`, from `_listed_infinite_members`), each
+        listed value passed as itself beside a few present values of
+        every other variable (`_ordinary_values`), and judged as a
+        finite sweep judges a point (`_brute_force.brute_force_proof`).
+        `falsified` is the falsified row at the first point that fails,
+        else None; `ran` names the listed values a sweep visited
+        without a failure.
+    """
+    from ._brute_force import brute_force_proof
+    from ._timeout import EXTENSIVE_TIMEOUT_SECONDS, _with_timeout
+    from .gates import _fmt_point
+    from .runtime_types import calling
+    cj = ctx.cj
+    domain = dict(ctx.cj_domain or {})
+    ran: list = []
+    for p, values in listing.items():
+        restricted: dict = {p: frozenset(values)}
+        for q, bound in domain.items():
+            if q == p:
+                continue
+            present = _ordinary_values(bound)
+            if present is None:
+                restricted = {}
+                break
+            restricted[q] = present
+        if not restricted:
+            continue
+        try:
+            swept = _with_timeout(
+                lambda: brute_force_proof(cj, calling(fn, facts), facts,
+                                          restricted, _bound_funcs_of(cj),
+                                          assumption=assumption or [],
+                                          resolution=ctx.missing),
+                EXTENSIVE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            continue
+        if swept is None:
+            # the sweep declined (an impure function, among others): the
+            # points are run one by one, as a sweep judges each
+            failed = _listed_points_evaluated(ctx, fn, facts, statement,
+                                              restricted, assumption)
+            if failed is not None:
+                return failed, ran
+            continue
+        if swept.status == "disproven":
+            return Probe(
+                cj.name, statement, "falsified", route="probe",
+                counterexample=swept.counterexample,
+                sketch=(f"{swept.sketch}; the point is an infinity the "  # :draft
+                        f"claim's domain lists").lstrip("; "),
+                note=ctx.note,
+                meta={"mathema.corroboration": "reproduced",
+                      "mathema.witness_executed": True}), ran
+        if swept.status == "proven":
+            ran += [_fmt_point({p: v}, [p]) for v in values]
+    return None, ran
+
+
+def _listed_points_evaluated(ctx: "_ClaimContext", fn, facts, statement: str,
+                             restricted: dict, assumption) -> "Probe | None":
+    """Intent:
+        The falsified row at the first point of `restricted` (each
+        variable's few values) where the claim fails, judged by the
+        point evaluator the probe uses, or None. The points are run
+        until the sweep's time budget is spent.
+    """
+    from . import _brute_force
+    import itertools
+
+    from .gates import _fmt_point, _point_evaluator
+    from .runtime_types import calling
+    try:
+        deps = _point_evaluator(
+            ctx.cj, calling(fn, facts, _declared_elements(ctx.cj_domain)),
+            facts, ctx.cj_domain, _bound_funcs_of(ctx.cj), assumption or [])
+    except Exception:
+        return None
+    if deps is None:
+        return None
+    names = list(deps["names"])
+    if any(n not in restricted for n in names):
+        return None
+    axes = [sorted(restricted[n], key=repr) for n in names]
+    started = _listed_value_clock()
+    for values in itertools.product(*axes):
+        if _listed_value_clock() - started > _brute_force._SWEEP_SECONDS:
+            return None
+        point = dict(zip(names, values))
+        if deps["evaluate"](point) is False:
+            return Probe(
+                ctx.cj.name, statement, "falsified", route="probe",
+                counterexample=_fmt_point(point, names),
+                sketch="the point is an infinity the claim's domain lists",  # :draft
+                note=ctx.note,
+                meta={"mathema.corroboration": "reproduced",
+                      "mathema.witness_executed": True})
     return None
 
 
@@ -13021,6 +13551,63 @@ def replace_proof(proof, status: str, sketch: str):
                        quantifier=proof.quantifier, meta=dict(proof.meta))
 
 
+def _computation_line(ctx: "_ClaimContext", facts, meta) -> None:
+    """Intent:
+        Set the claim's computation line, `<name>[float]`, from a
+        sweep's `_brute_force.COMPUTATION_WITNESS` (a point the claim
+        holds at read exactly, which its float64 computation fails past
+        the tolerance and float64's precision, reproduced in a child
+        process): `falsified` with that witness, beside a mathematics
+        line the exact reading decides. Nothing when the sweep has none.
+    """
+    from ._brute_force import COMPUTATION_WITNESS
+    from .gates import companion_name, companion_representation
+    from .records import delta_text
+    found = (meta or {}).get(COMPUTATION_WITNESS)
+    if not found:
+        return
+    descriptor, _rep, rep_word = companion_representation(
+        ctx.cj_domain or {}, facts)
+    unrun = found.get("not_reproduced")
+    ctx.companion = Probe(
+        companion_name(ctx.cj.name, descriptor), ctx.statement, "falsified",
+        route="probe", counterexample=found["counterexample"],
+        note=(((f"the {rep_word} computation of {ctx.cj.name} gives an "  # :draft
+                f"infinity or a NaN at {found['at']}, where the claim "
+                f"holds in exact arithmetic; ")
+               if found["gap"] == float("inf") else
+               (f"the {rep_word} computation of {ctx.cj.name} misses the "  # :draft
+                f"claim by {delta_text(found['gap'])} at {found['at']}, "
+                f"past the tolerance and {rep_word}'s precision there "
+                f"({delta_text(found['precision'])}), where the claim holds "
+                f"in exact arithmetic; "))
+              + (f"uncorroborated: {unrun}" if unrun else  # :draft
+                 "a run in a fresh child process reproduced it")),
+        meta=({"mathema.not_reproduced": unrun} if unrun else
+              {"mathema.corroboration": "reproduced",
+               "mathema.reproduced_in": "a child process"})  # :draft
+        | {"mathema.witness_executed": True})
+
+
+def _beyond_precision_row(cj, statement: str, note: str,
+                          swept) -> "Probe | None":
+    """Intent:
+        The `unknown` row of a sweep that ran every point where some
+        point with no exact value missed the relation beyond float64's
+        precision there (`_brute_force.BEYOND_PRECISION`): the sketch
+        names the largest such miss and its point and offers `~=` with
+        an ε that covers it. None for any other sweep.
+    """
+    from ._brute_force import BEYOND_PRECISION
+    if swept is None or (swept.meta or {}).get(BEYOND_PRECISION) is None:
+        return None
+    return Probe(cj.name, statement, "unknown", route="derive:brute_force",
+                 sketch=swept.sketch,
+                 note=f"{note + '; ' if note else ''}{swept.sketch}",
+                 meta={"mathema.derive_status": "undecided",
+                       **_provenance_meta(swept)})
+
+
 def _executed_disproof(proof, by_core: bool = True) -> bool:
     """Whether a disproof's witness is a call mathema ran
     (`corroboration.witness_was_run`; the route that gave it is
@@ -13673,7 +14260,9 @@ def _provenance_meta(proof) -> dict:
                 "mathema.corroboration_reason", "mathema.definitions",
                 "mathema.exact_witness", "mathema.witness_exact_run",
                 "mathema.sweep_inexact",
-                "mathema.sweep_precision", "mathema.likeness"):
+                "mathema.sweep_precision", "mathema.sweep_beyond_precision",
+                "mathema.reproduced_in", "mathema.not_reproduced",
+                "mathema.likeness"):
         if key in proof.meta:
             meta[key] = proof.meta[key]
     return meta
@@ -15262,6 +15851,65 @@ def _through_a_wrapper_that_only_catches(ctx: "_ClaimContext", fn) -> "Probe | N
         meta={"mathema.derive_route": "derive"})
 
 
+def _literal_fraction(literal: str):
+    """The rational a number literal writes, or None."""
+    from decimal import Decimal, InvalidOperation
+    from fractions import Fraction
+    try:
+        return Fraction(Decimal(literal))
+    except (InvalidOperation, ValueError, OverflowError):
+        return None
+
+
+def _writes_an_end_no_double_holds(cj_domain: dict) -> bool:
+    """Whether an interval end of the claim's domain is a number written
+    that no double holds (`domain.written_end`): its computation line
+    runs at the doubles the function receives, beside the mathematics."""
+    from .domain import Interval, written_end
+    for bound in (cj_domain or {}).values():
+        for piece in getattr(bound, "pieces", None) or (bound,):
+            if isinstance(piece, Interval) and len(piece) == 2 and (
+                    written_end(piece, 0) is not None
+                    or written_end(piece, 1) is not None):
+                return True
+    return False
+
+
+def _with_written_ends(cj_domain: dict) -> dict:
+    """Intent:
+        `cj_domain` with each interval end a double does not hold
+        (`domain.written_end`) as the rational written, for derive to
+        read exactly.
+    """
+    import dataclasses
+
+    import sympy
+
+    from .domain import Domain, Interval, written_end
+
+    def exact(piece):
+        if not (isinstance(piece, Interval) and len(piece) == 2):
+            return piece
+        written = (written_end(piece, 0), written_end(piece, 1))
+        if written == (None, None):
+            return piece
+        out = Interval(*(sympy.Rational(w.numerator, w.denominator)
+                         if w is not None else v
+                         for w, v in zip(written, piece)),
+                       closed_lo=piece.closed_lo, closed_hi=piece.closed_hi)
+        out.exact_lo, out.exact_hi = written
+        return out
+
+    out: dict = {}
+    for p, bound in (cj_domain or {}).items():
+        if isinstance(bound, Domain):
+            out[p] = dataclasses.replace(
+                bound, pieces=tuple(exact(q) for q in bound.pieces))
+        else:
+            out[p] = exact(bound)
+    return out
+
+
 def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                        extensive: bool) -> "Probe | None":
     """Intent:
@@ -15279,6 +15927,10 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     cj, statement, note = ctx.cj, ctx.statement, ctx.note
     exact_law = False
     cj_domain, family = ctx.cj_domain, ctx.family
+    # derive reads each domain end as the number written; an end with
+    # more digits than a double carries keeps derive from deciding the
+    # claim (below), and is read as before
+    written_domain = _with_written_ends(cj_domain)
     from .symbolic._base import call_keywords
     from .symbolic._prove import suspended_call_refusal
     with call_keywords(cj.lhs if cj.relation == "raises" else None):
@@ -15338,13 +15990,27 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                   f"the body reads as a sequence").lstrip("; "),
             meta={"mathema.derive_status": "undecided"})
         return None
-    non_real = sorted(set(_non_real_literal_args(cj.lhs)
-                          + _non_real_literal_args(cj.rhs or "")))
-    named = (_named_value_call(ctx, fn, facts, assumption, statement, note)
+    as_f = _with_own_name_as_f(ctx, fn)
+    # a name the claim binds or the function takes is a variable, not
+    # the constant it may also spell
+    variables = _claim_variables(as_f.cj, facts)
+    non_real = sorted(set(_non_real_literal_args(as_f.cj.lhs, variables)
+                          + _non_real_literal_args(as_f.cj.rhs or "", variables)
+                          + [arg for a, _r, b in (as_f.cj.links or [])
+                             for arg in (_non_real_literal_args(a, variables)
+                                         + _non_real_literal_args(b or "",
+                                                                  variables))]))
+    as_f_premises = assumption
+    if as_f is not ctx:
+        as_f_premises = (None if as_f.assumption is None else
+                         [(a.lhs, a.relation, a.rhs) for a in as_f.assumption])
+        if built:
+            as_f_premises = (as_f_premises or []) + built
+    named = (_named_value_call(as_f, fn, facts, as_f_premises, statement, note)
              if non_real else None)
     if isinstance(named, Probe):
         return named
-    exact = (_raise_read_at_named_values(ctx, fn, facts)
+    exact = (_raise_read_at_named_values(as_f, fn, facts)
              if non_real and named != "unread" else None)
     if non_real and named != "unread" and (exact is None
                                            or exact.status != "proven"):
@@ -15357,6 +16023,29 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             note=(f"{note}; the claim calls f with {', '.join(non_real)}, "  # :draft
                   f"which derive does not read as a real number, so the "
                   f"call is run{unread}").lstrip("; "),
+            meta={"mathema.derive_status": "undecided"})
+        return None
+    listed_infinities = (_listed_infinite_members(as_f.cj)
+                         if cj.relation != "raises"
+                         and cj.relation not in routes.examine_predicates()
+                         else {})
+    if listed_infinities:
+        # derive reads each variable as a real number, so an infinity a
+        # set lists is a point it does not model: the point is run, and
+        # the rest of the claim is left to the probe
+        failed, ran = _listed_infinity_run(as_f, fn, facts, statement,
+                                           listed_infinities, as_f_premises)
+        if failed is not None:
+            return failed
+        shown = ", ".join(_fmt_point({p: v}, [p])
+                          for p, vs in listed_infinities.items() for v in vs)
+        held = (f"; the listed {'value' if len(ran) == 1 else 'values'} "  # :draft
+                f"{', '.join(ran)} held where run" if ran else "")
+        ctx.derive_undecided = Probe(
+            cj.name, statement, "unknown", route="derive",
+            note=(f"{note}; the claim's domain lists {shown}, which derive "  # :draft
+                  f"does not read as a real number, so it is run{held}"
+                  ).lstrip("; "),
             meta={"mathema.derive_status": "undecided"})
         return None
     family_derive = (families._routes_of(family).get("derive")
@@ -15784,7 +16473,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         with _lengths_scope(cj, family, facts):
             proof = try_prove(fn, facts, exact_literal_text(cj.lhs),
                               exact_literal_text(cj.rhs), cj.relation,
-                              domain=cj_domain, tolerance=cj.tolerance,
+                              domain=written_domain, tolerance=cj.tolerance,
                               extensive=extensive, funcs=bound_funcs or None,
                               assumption=assumption,
                               assume_defined=ctx.assume_defined,
@@ -15828,12 +16517,17 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             return witnessed
     elif proof.status in ("undecided", "unliftable"):
         swept = _brute_force_fallback()
+        beyond = _beyond_precision_row(cj, statement, note, swept)
+        if beyond is not None:
+            _computation_line(ctx, facts, swept.meta)
+            return beyond
         if swept is not None and swept.meta.get("mathema.sweep_holds") \
                 and swept.meta.get("mathema.sweep_inexact") \
                 and cj.route == "derive":
             # every point executed and agreed, but some only inexactly:
             # no proof, and on the derive route no holds either; the
             # probe's falsifier still runs
+            _computation_line(ctx, facts, swept.meta)
             ctx.derive_undecided = Probe(
                 cj.name, statement, "unknown", route="derive",
                 sketch=swept.sketch,
@@ -15845,6 +16539,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         if swept is not None and swept.meta.get("mathema.sweep_holds"):
             # every point executed and agreed, over a function the strict
             # examination could not show pure: holds, never proven
+            _computation_line(ctx, facts, swept.meta)
             return Probe(cj.name, statement, "holds", route="derive:brute_force",
                          sketch=swept.sketch,
                          note=f"{note + '; ' if note else ''}{swept.sketch}",
@@ -15854,9 +16549,17 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     from collections import Counter
     overlong = Counter(overlong_literals(cj.raw or ""))
     if exact_law:
-        # the law's own literals reached the proof exactly
+        # the law's own literals reached the proof exactly, and so did
+        # each domain end written as a rational
         overlong -= Counter(overlong_literals(cj.lhs or "")
                             + overlong_literals(cj.rhs or ""))
+        carried = {abs(e) for bound in cj_domain.values()
+                   for piece in getattr(bound, "pieces", (bound,))
+                   for e in (getattr(piece, "exact_lo", None),
+                             getattr(piece, "exact_hi", None))
+                   if e is not None}
+        overlong -= Counter(lit for lit in list(overlong.elements())
+                            if _literal_fraction(lit) in carried)
     overlong = list(overlong)
     if overlong and proof.status in ("proven", "disproven"):
         # the parse read these literals as the nearest double, a
@@ -15925,10 +16628,13 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             return proven
         # a derive proof is exact arithmetic; the computation is the
         # float companion's claim. A proof by executing every point of a
-        # finite set already is the computation, and spawns none
+        # finite set already is the computation, and spawns none, unless
+        # a point read exactly holds where its computation fails
         if not route.startswith("derive:brute_force"):
             _spawn_float_companion(ctx, proven, fn, facts, bound_funcs,
                                    assumption or [])
+        else:
+            _computation_line(ctx, facts, proof.meta)
         return proven
     if proof.status == "disproven":
         # a brute-force disproof names its own mechanism for the same
@@ -15938,9 +16644,12 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         dis_route = ("derive:brute_force"
                      if proof.meta.get("mathema.derive_route") == "brute_force"
                      else "derive")
+        unrun = proof.meta.get("mathema.not_reproduced")
         falsified = Probe(cj.name, statement, "falsified", route=dis_route,
                           sketch=proof.sketch,
-                          counterexample=proof.counterexample, note=note,
+                          counterexample=proof.counterexample,
+                          note=(f"{note}; uncorroborated: {unrun}".lstrip("; ")  # :draft
+                                if unrun else note),
                           meta=_provenance_meta(proof))
         # a symbolic decider can be wrong, only trust the disproof
         # once it reproduces against the REAL function
@@ -15971,11 +16680,16 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         # it confirms the symbolic disproof was the engine bug the gate
         # suspected.
         swept = _brute_force_fallback()
+        beyond = _beyond_precision_row(cj, statement, note, swept)
+        if beyond is not None:
+            _computation_line(ctx, facts, swept.meta)
+            return beyond
         if swept is not None:
             if swept.status == "proven":
                 mechanism = swept.meta.get("mathema.derive_route",
                                            "brute_force")
                 capped = mechanism.endswith(":within_float64")
+                _computation_line(ctx, facts, swept.meta)
                 proven = Probe(cj.name, statement, "proven",
                                sketch=swept.sketch,
                                note=(f"{note}; {swept.sketch}".lstrip("; ")
@@ -16410,30 +17124,56 @@ def _ground_proof_of(ctx: "_ClaimContext", fn, facts):
         return None
 
 
-def _ground_probe(ctx: "_ClaimContext", proof, route: str) -> "Probe":
+def _ground_probe(ctx: "_ClaimContext", proof, route: str,
+                  facts=None) -> "Probe":
     """Intent:
         The record of a ground claim decided at its own call. On the
         probe route: `falsified` with the call as the witness, else
         `holds`. On a derive route the mechanism is the one-point sweep,
         `derive:brute_force`: `falsified` with the call as an executed
-        witness, `proven` when the function is shown pure, else `holds`.
+        witness, `proven` when the function is shown pure and the call
+        has an exact value or meets the relation within its tolerance
+        in float64 (the latter on `derive:brute_force:within_float64`),
+        `unknown` when the call has no exact value and misses the
+        relation beyond float64's precision there, else `holds`.
     """
+    from ._brute_force import BEYOND_PRECISION
     cj, note = ctx.cj, ctx.note
     said = "evaluated once, at the claim's own call"
     note = f"{note}; {said}".lstrip("; ")
     meta = {k: v for k, v in _provenance_meta(proof).items()
             if route != "probe" or k != "mathema.derive_route"}
+    from ._brute_force import FLOAT_FAILURE
+    failed = (proof.meta or {}).get(FLOAT_FAILURE)
+    if route == "probe" and failed:
+        # on the probe route the float run is the result: the call
+        # failed its relation in float64
+        return Probe(cj.name, ctx.statement, "falsified", route="probe",
+                     counterexample=failed, note=note, meta=meta)
     if proof.status == "disproven":
-        if route != "probe":
+        unrun = (proof.meta or {}).get("mathema.not_reproduced")
+        if route != "probe" and not unrun:
             meta["mathema.corroboration"] = "reproduced"
+        if unrun:
+            note = f"{note}; uncorroborated: {unrun}"  # :draft
         return Probe(cj.name, ctx.statement, "falsified",
                      route="probe" if route == "probe" else "derive:brute_force",
                      sketch=None if route == "probe" else proof.sketch,
                      counterexample=proof.counterexample, note=note,
                      meta=meta)
+    mechanism = proof.meta.get("mathema.derive_route", "brute_force")
+    if proof.meta.get(BEYOND_PRECISION) is not None:
+        # the call has no exact value and its float64 computation misses
+        # the relation beyond float64's precision: no evidence either way
+        return Probe(cj.name, ctx.statement, "unknown",
+                     route="probe" if route == "probe" else "derive:brute_force",
+                     sketch=None if route == "probe" else proof.sketch,
+                     note=f"{note}; {proof.sketch}", meta=meta)
     verdict = ("proven" if proof.status == "proven" and route != "probe"
                else "holds")
     note = f"{note}; {proof.sketch}"
+    if route != "probe" and facts is not None:
+        _computation_line(ctx, facts, proof.meta)
     passed = proof.meta.get("mathema.ground_pass_gap")
     if route == "probe" and passed is not None:
         # the call is the computation line: the gap its pass fell within
@@ -16450,7 +17190,6 @@ def _ground_probe(ctx: "_ClaimContext", proof, route: str) -> "Probe":
                      if k.startswith("mathema.derive_") or k == "mathema.timeout"})
         meta["mathema.derive_route"] = proof.meta.get("mathema.derive_route",
                                                       "brute_force")
-    mechanism = proof.meta.get("mathema.derive_route", "brute_force")
     return Probe(cj.name, ctx.statement, verdict,
                  route="probe" if route == "probe" else f"derive:{mechanism}",
                  sketch=None if route == "probe" else proof.sketch,
@@ -17069,7 +17808,10 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 algo_route, functools.partial(
                     _family_probe_result,
                     closed=not families._is_core(algo_route),
-                    by_core=families._is_core(algo_route)), algo_result)
+                    by_core=families._is_core(algo_route),
+                    rerun=lambda text: _ran_family_text_witness(
+                        family_fn, facts, str(family_cj.lhs or "").strip(),
+                        text, cj_domain)), algo_result)
             if by_statement is not None:
                 note = f"{note}; {_how_the_family_checks(by_statement[1])}".lstrip("; ")
             if algo_meta.get("mathema.sampled"):
@@ -17474,12 +18216,23 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # 0.35)`) fixes that parameter to the literal; the call passes it
     # verbatim, so sampling must not overwrite it with a synthesized
     # value (which would misreport the witness, e.g. `"nope"` as 0).
+    # a call by the function's own name is the same call as `f(...)`
+    own = _own_names(cj, fn) & frozenset(ctx.extra or ())
     varied: set = set()
-    literal_args = _literal_call_args(cj.lhs, facts.params, varied)
+    variables = _claim_variables(cj, facts)
+    literal_args = _literal_call_args(_spelled_as_f(cj.lhs, own),
+                                      facts.params, varied, variables)
     if cj.rhs:
-        literal_args.update(_literal_call_args(cj.rhs, facts.params, varied))
+        literal_args.update(_literal_call_args(_spelled_as_f(cj.rhs, own),
+                                               facts.params, varied, variables))
     literal_args = {p: v for p, v in literal_args.items() if p not in varied}
     written_by_the_call = frozenset(literal_args)
+    # an argument the call passes, as written, that is None or an
+    # infinity or nan: the run at it is the claim's call, never a
+    # computation finding
+    written_non_finite = (
+        _passes_a_non_finite(_spelled_as_f(cj.lhs, own), variables)
+        or _passes_a_non_finite(_spelled_as_f(cj.rhs or "", own), variables))
     # a library call's defaulted parameters the claim leaves alone stay
     # at their defaults, and a pinned one at its pin: fixed values, not
     # samples, and a pin is passed on every call of f
@@ -17499,6 +18252,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     pinned += [c for c in _guard_points(fn, facts, kinds, cj_domain,
                                         literal_args)
                if c not in pinned]
+    #: the points where both sides had no value at an infinity
+    undefined_points: list = []
     call_raised = [None]   # the LABEL of the callee that raised, or None
     # the callee that last raised, with the arguments it was called with
     call_raised_at: list = [None]
@@ -18415,6 +19170,15 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 break
             continue
         missing_in = at_missing(args)
+        from .gates import _both_undefined, _infinite_arguments
+        if not missing_in and _both_undefined(lv, rv) \
+                and _infinite_arguments(tuple(args), {}):
+            # both sides have no value at an infinity the claim names:
+            # the point is undecided, never a counterexample
+            if _point_text(args) not in undefined_points:
+                undefined_points.append(_point_text(args))
+            call_raised[0] = call_nan[0] = call_inf[0] = call_hole[0] = None
+            continue
         if missing_in and (admitted_hole(args)
                            or classified(args, f_call.outputs() or [lv, rv])):
             # an admitted hole, or a missing output at a listed one:
@@ -18461,7 +19225,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                                          None, inf_args, inf_kwargs)
         derive_overflow = inf_cause != "no value"
         if float_gave_out and (ctx.companion_mode == "spawn" or stands_in) \
-                and (exact_at is True or derive_overflow):
+                and (exact_at is True or derive_overflow) \
+                and not written_non_finite:
             # the float computation gave no value (an overflow to inf or
             # nan) where the claim holds in exact arithmetic: a failure
             # of the computation, carried by the `[float]` line; where the
@@ -19036,6 +19801,13 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         return Probe(cj.name, statement, "unknown", route="probe",
                      note=f"{note}; {said}".lstrip("; "),
                      meta={**missing_meta, "mathema.missing_unknown": True})
+    if undefined_points:
+        # a point where both sides have no value decides nothing, and the
+        # claim is not shown to hold there
+        return Probe(cj.name, statement, "unknown", n=checked, route="probe",
+                     note=(f"{note}; at {'; '.join(undefined_points[:3])} "  # :draft
+                           f"both sides have no value, so the claim is "
+                           f"undecided there").lstrip("; "))
     if checked == 0:
         why = ("; no sampled point satisfied the assuming clause"
                if assum_eval is not None else "; no evaluable inputs")

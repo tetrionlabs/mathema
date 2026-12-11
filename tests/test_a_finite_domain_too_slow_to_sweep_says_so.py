@@ -28,10 +28,10 @@ def slow_exact(active: int, periods: int) -> float:
 
 
 def _too_slow_to_sweep(monkeypatch):
-    """The domain is too slow to sweep whole on either line: the derive
-    brute force has half a second, the computation line none."""
+    """The domain is too large to sweep whole on either line: the derive
+    brute force sweeps at most 1,000 points, the computation line none."""
     from mathema import _brute_force, gates
-    monkeypatch.setattr(_brute_force, "_SWEEP_SECONDS", 0.5)
+    monkeypatch.setattr(_brute_force, "SWEEP_POINT_BUDGET", 1000)
     monkeypatch.setattr(gates, "_SWEEP_SECONDS", 0.0)
 
 
@@ -59,4 +59,19 @@ def test_a_slow_function_that_holds_says_the_sweep_was_skipped(monkeypatch):
     row = _main(slow_exact)
     assert row.verdict in ("holds", "unknown"), (row.verdict, row.note)
     assert " at discontinuities of ceil(100*active/periods)" in row.note, row.note
+    assert "; the domain has 34,190 points)" in row.note, row.note
+
+
+@pytest.mark.needs_full_proof_budget
+def test_a_sweep_its_time_failsafe_stops_still_says_what_it_ran(monkeypatch):
+    from mathema import _brute_force
+    _too_slow_to_sweep(monkeypatch)
+    # every reading of the sweep's clock is past its failsafe: the sweep
+    # stops after its first trial, and its note says what it ran
+    ticks = iter(range(0, 10 ** 9, 10 ** 6))
+    monkeypatch.setattr(_brute_force, "_sweep_clock", lambda: float(next(ticks)))
+    row = _main(slow_exact)
+    assert row.verdict in ("holds", "unknown"), (row.verdict, row.note)
+    assert " at discontinuities of ceil(100*active/periods)" in row.note, row.note
+    assert "before the sweep's time ran out" in row.note, row.note
     assert "; the domain has 34,190 points)" in row.note, row.note
