@@ -102,13 +102,15 @@ _RAISE_AT_NONE = 'f(None) raises AttributeError; f("'
 _RETURNS = '") returns "'
 
 
-def _ordinary_input(counterexample):
-    """The string input of the one ordinary call a counterexample shows
-    beside the raise at None, where that call returns a string."""
+def _ordinary_call(counterexample):
+    """`(input, output)` of the one ordinary call a counterexample shows
+    beside the raise at None, where that call takes a string and returns
+    a string."""
     assert counterexample.startswith(_RAISE_AT_NONE), counterexample
     shown = counterexample[len(_RAISE_AT_NONE):]
     assert shown.count(_RETURNS) == 1 and shown.endswith('"'), counterexample
-    return shown.partition(_RETURNS)[0]
+    given, _, returned = shown.partition(_RETURNS)
+    return given, returned[:-1]
 
 
 @needs_language
@@ -117,8 +119,9 @@ def test_g5_an_admitted_absence_is_drawn():
     assert value.verdict in PROVEN_OR_HOLDS, (value.verdict, value.note)
     assert "at s = None f raised AttributeError" in (value.note or "")
     assert row.verdict == "falsified"
-    assert resolve_language("unicode").contains(
-        _ordinary_input(row.counterexample)), row.counterexample
+    given, returned = _ordinary_call(row.counterexample)
+    assert resolve_language("unicode").contains(given), row.counterexample
+    assert returned == shout(given), row.counterexample
 
 
 @needs_language
@@ -128,8 +131,9 @@ def test_g6b_an_admitted_absence_is_drawn_for_a_document():
                              "doc")
     assert value.verdict in PROVEN_OR_HOLDS, (value.verdict, value.note)
     assert row.verdict == "falsified"
-    assert resolve_language("unicode").contains(
-        _ordinary_input(row.counterexample)), row.counterexample
+    given, returned = _ordinary_call(row.counterexample)
+    assert resolve_language("unicode").contains(given), row.counterexample
+    assert returned == first_line(given), row.counterexample
 
 
 @needs_language
