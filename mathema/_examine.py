@@ -777,14 +777,18 @@ def _exception_construction_unread(cls) -> "str | None":
     return None
 
 
-def _store_hooks(cls) -> "str | None":
+def _store_hooks(cls, builtin_setattr: bool = False) -> "str | None":
     """What storing or reading an attribute on an instance of `cls`
     runs besides the plain store, as text, or None: a `__setattr__`
     other than `object`'s, a `__getattr__` or `__getattribute__`
     (`_hooks_attributes`), or a class-level descriptor with `__set__`
     or `__delete__` other than a property with neither setter nor
-    deleter."""
-    if cls.__setattr__ is not object.__setattr__:
+    deleter. With `builtin_setattr`, a `__setattr__` a builtin class
+    defines (`BaseException`'s, on some Python versions) stores plainly."""
+    owner = next((k for k in _mro(cls) if "__setattr__" in vars(k)), object)
+    if cls.__setattr__ is not object.__setattr__ and not (
+            builtin_setattr and owner.__module__ == "builtins"
+            and isinstance(vars(owner)["__setattr__"], _C_DESCRIPTORS)):
         return "whose __setattr__ runs at each store"
     if _hooks_attributes(cls):
         return "whose attribute lookup runs its own code"
@@ -3736,7 +3740,8 @@ class _Examiner:
         it inherits from is library code, which `_library` reads."""
         if not any(_project_class(k) for k in _mro(cls)):
             return False
-        unread = _exception_construction_unread(cls) or _store_hooks(cls)
+        unread = _exception_construction_unread(cls) or _store_hooks(
+            cls, builtin_setattr=True)
         if not self._construction_read(cls, unread):
             return True
         init = inspect.getattr_static(cls, "__init__", None)
