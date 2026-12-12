@@ -19,6 +19,10 @@ question:
 - proven: a proof that the answer lies in the row's set;
 - falsified: 0 on the row's set, 1 elsewhere; a witness when the row
   carries a counterexample, a proof of the complement when it does not;
+  but on a question about the values the function returns (a row marked
+  `value`), a row whose witness is an input where the function raises
+  or gives no value (`no_value_at`) gives nothing, since it shows only
+  that no value is returned there;
 - holds: draws, n the count of generated draws the record states
   (`generated_draws`); where the record does not separate generated
   draws from forced points, the row is points, read by exclusion only,
@@ -113,6 +117,8 @@ class RowAnswer:
     `exhaustive_alone` is set, a holding row of a one-parameter function
     covers every value the question asks about. A row whose statement
     contains `not_when` states another property and answers nothing.
+    `value` marks a property of the values the function returns, which
+    a witness where the function gives no value does not refute.
     """
 
     row: str
@@ -122,6 +128,7 @@ class RowAnswer:
     refutes: bool = True
     exhaustive_alone: bool = False
     not_when: str = ""
+    value: bool = False
 
 
 ENGINE_ROWS: tuple[RowAnswer, ...] = (
@@ -136,29 +143,34 @@ ENGINE_ROWS: tuple[RowAnswer, ...] = (
               FUNCTION),
     # Mapping
     RowAnswer("affine", "mapping.form", ("constant", "straight line"),
-              PARAMETER),
-    RowAnswer("bounded_lower", "mapping.bounded_below", ("yes",), FUNCTION),
-    RowAnswer("bounded_upper", "mapping.bounded_above", ("yes",), FUNCTION),
+              PARAMETER, value=True),
+    RowAnswer("bounded_lower", "mapping.bounded_below", ("yes",), FUNCTION,
+              value=True),
+    RowAnswer("bounded_upper", "mapping.bounded_above", ("yes",), FUNCTION,
+              value=True),
     # Character
     RowAnswer("monotonic_increasing", "character.direction",
-              ("up", "both"), PARAMETER),
+              ("up", "both"), PARAMETER, value=True),
     RowAnswer("monotonic_decreasing", "character.direction",
-              ("down", "both"), PARAMETER),
+              ("down", "both"), PARAMETER, value=True),
     RowAnswer("convex", "character.curvature", ("convex", "both"),
-              PARAMETER),
+              PARAMETER, value=True),
     RowAnswer("concave", "character.curvature", ("concave", "both"),
-              PARAMETER),
-    RowAnswer("even", "character.mirrored", ("even", "both"), ONLY),
-    RowAnswer("odd", "character.mirrored", ("odd", "both"), ONLY),
-    RowAnswer("idempotent", "character.applied_twice", ("yes",), ONLY),
+              PARAMETER, value=True),
+    RowAnswer("even", "character.mirrored", ("even", "both"), ONLY,
+              value=True),
+    RowAnswer("odd", "character.mirrored", ("odd", "both"), ONLY,
+              value=True),
+    RowAnswer("idempotent", "character.applied_twice", ("yes",), ONLY,
+              value=True),
     RowAnswer("commutative", "character.order", ("does not matter",),
-              FUNCTION),
+              FUNCTION, value=True),
     RowAnswer("scale_equivariant", "character.scaling", ("equivariant",),
-              FUNCTION, not_when="scale_seq"),
+              FUNCTION, not_when="scale_seq", value=True),
     RowAnswer("permutation_invariant", "character.list_order",
-              ("invariant",), ONLY),
+              ("invariant",), ONLY, value=True),
     RowAnswer("translation_equivariant", "character.shift",
-              ("equivariant",), ONLY),
+              ("equivariant",), ONLY, value=True),
     # Effects
     RowAnswer("is_state_safe", "effects.opening",
               ("nothing outside", "reads only"), FUNCTION),
@@ -166,7 +178,7 @@ ENGINE_ROWS: tuple[RowAnswer, ...] = (
               FUNCTION),
     # Execution
     RowAnswer("is_numerically_stable", "execution.accurate", ("stable",),
-              FUNCTION),
+              FUNCTION, value=True),
     RowAnswer("is_representation_safe", "execution.representable",
               ("safe",), PARAMETER),
     RowAnswer("is_recursion_safe", "execution.recursion_ends", ("ends",),
@@ -331,6 +343,46 @@ def generated_draws(row: object) -> int | None:
         m = _SAMPLED_N.search(sampling)
         if m:
             return int(m.group(1))
+    return None
+
+
+_RAISED_CX = re.compile(r":\s+(?:f\s+)?raised\s+([A-Za-z_][\w.]*)")
+_NO_VALUE_CX = re.compile(r",\s+no value\b")
+_NO_VALUE_SKETCH = re.compile(
+    r"\b(?:raises\s+([A-Za-z_][\w.]*)|has no value)\s+inside the "
+    r"declared domain\b")
+
+
+def no_value_at(row: object) -> str | None:
+    """What a falsified row's witness shows when the function gave no
+    value there, None when the witness is a value it returned.
+
+    Read in order: the failure a certified witness names
+    (`meta["mathema.witness_raises"]`, an exception or "no value"); a
+    claim falsified by its empty-input line (`meta["mathema.empty_input"]`,
+    where the line's call raised or returned no value); the probe's
+    counterexample, worded `<point>: raised E, ...`, `<point>: f raised
+    E, no value; ...` or `<point>: f ..., no value; ...`; and the
+    derive sketch or note, worded `... raises E inside the declared
+    domain` or `... has no value inside the declared domain`.
+    """
+    meta = getattr(row, "meta", None) or {}
+    raised = meta.get("mathema.witness_raises")
+    if raised:
+        return str(raised)
+    empty = meta.get("mathema.empty_input")
+    if empty:
+        return f"its empty-input line {empty}"
+    cx = str(getattr(row, "counterexample", "") or "")
+    m = _RAISED_CX.search(cx)
+    if m:
+        return m.group(1)
+    if _NO_VALUE_CX.search(cx):
+        return "no value"
+    for text in (getattr(row, "sketch", None), getattr(row, "note", None)):
+        m = _NO_VALUE_SKETCH.search(str(text or ""))
+        if m:
+            return m.group(1) or "no value"
     return None
 
 
@@ -530,6 +582,13 @@ def read_rows(posed: Posed, rows: Iterable[object],
                 posed, qid, kind, answer.holds,
                 _row_source(row, where, "proven"))
         elif verdict == "falsified" and answer.refutes:
+            gave = no_value_at(row) if answer.value else None
+            if gave is not None:
+                notes.append(
+                    f"row {name} (falsified) gives nothing on {qid}: its "
+                    f"witness is an input where f gives no value ({gave}), "
+                    f"not a value f returned")
+                continue
             cx = getattr(row, "counterexample", None)
             kind = WITNESS if cx else PROOF
             said = "falsified, witness" if cx else "falsified, no witness"
