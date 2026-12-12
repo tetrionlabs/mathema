@@ -1860,8 +1860,29 @@ class _Examiner:
                         r"FrozenSet|AbstractSet)\b", note) and not numeric:
                 self.text_sets.add(p)
         body = tree.body if isinstance(tree.body, list) else [tree.body]
+        start = dict(self.origin)
         for stmt in body:
             self.visit(stmt)
+        held = self._held_defaults(params)
+        if held:
+            # a call that leaves a parameter out runs the body on the
+            # default the function holds: read once more with each such
+            # parameter bound to its default
+            first = (self.origin, self.narrowed)
+            self.origin = {**start, **held}
+            used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+            for p, origin in held.items():
+                if p in used:
+                    # one object every call that leaves `p` out shares,
+                    # as a module-level value is
+                    self.effects.add(Site(
+                        "unknown", f"{self.name} reads the default of {p}, "
+                        f"a {type(origin[1]).__name__} other code can "
+                        f"change"))
+            self.narrowed = {}
+            for stmt in body:
+                self.visit(stmt)
+            self.origin, self.narrowed = first
         self.effects.settle()
         returned = [self._origin_of(r.value) if r.value is not None
                     else ("fresh",) for r in _own_returns(tree)] if \
@@ -1883,6 +1904,26 @@ class _Examiner:
                     self.effects.arg_writes.append((p, site))
                     break
         return self.effects
+
+    def _held_defaults(self, params: list) -> dict:
+        """`{parameter: origin}` for each parameter whose default is an
+        object of a project class, as the value the function holds."""
+        try:
+            signature = inspect.signature(self.fn, follow_wrapped=False)
+        except (TypeError, ValueError):
+            return {}
+        held = {}
+        for p in params:
+            found = signature.parameters.get(p)
+            default = found.default if found is not None \
+                else inspect.Parameter.empty
+            if default is inspect.Parameter.empty or _immutable(default) or \
+                    isinstance(default, (type, types.ModuleType,
+                                         types.FunctionType)):
+                continue
+            if any(_project_class(k) for k in _mro(type(default))):
+                held[p] = ("value", default, f"the default of {self.name}.{p}")
+        return held
 
     # what a name or expression is
 
