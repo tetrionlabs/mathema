@@ -5,7 +5,9 @@ computation installs, however the body reaches `localcontext` and
 `setcontext`: through the decimal module (`decimal.localcontext`), by a
 name bound when the module was imported (`from decimal import
 localcontext`, under any alias), or held where no global name reaches
-it. This holds with the C decimal module and with the pure-Python one."""
+it. A body that clears or writes a context's flags may hide a rounding,
+so such a point is not counted. Both hold with the C decimal module and
+with the pure-Python one."""
 import json
 import os
 import subprocess
@@ -82,6 +84,15 @@ def writes_flag_items(x: int):
     return r
 
 
+def clears_its_flags_dict(x: int):
+    c = decimal.getcontext()
+    r = 1 if Decimal(x) / Decimal(3) * 3 < x else 0
+    flags = getattr(c, "fl" + "ags")
+    for signal in list(flags):
+        flags[signal] = 0
+    return r
+
+
 def plain(x: int):
     return 1 if Decimal(x) / Decimal(3) * 3 < x else 0
 '''
@@ -98,6 +109,7 @@ _CLAIMS = {
     "clears_flags": "for x in {1, 4}, f(x) == 1",
     "stores_flags": "for x in {1, 4}, f(x) == 1",
     "writes_flag_items": "for x in {1, 4}, f(x) == 1",
+    "clears_its_flags_dict": "for x in {1, 4}, f(x) == 1",
     "plain": "for x in {1, 4}, f(x) == 1",
 }
 
@@ -152,3 +164,10 @@ def test_a_context_installed_through_an_early_bound_name_is_watched(verdicts, na
 def test_an_early_bound_context_that_does_not_round_reads_as_the_late_bound_one(verdicts):
     assert verdicts["late_bound_exact"] in ("holds", "proven"), verdicts
     assert verdicts["early_bound_exact"] == verdicts["late_bound_exact"], verdicts
+
+
+@pytest.mark.parametrize("name", ["clears_flags", "stores_flags", "writes_flag_items",
+                                  "clears_its_flags_dict"])
+def test_a_body_that_writes_its_contexts_flags_is_not_held(verdicts, name):
+    assert verdicts["plain"] == "unknown"
+    assert verdicts[name] not in ("holds", "proven"), verdicts
