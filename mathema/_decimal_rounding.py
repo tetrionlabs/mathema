@@ -105,13 +105,26 @@ _INSTALLED: list = []
 def _from_mathema() -> bool:
     """Whether the call two frames up is mathema's own (its exact
     reading installs contexts of its own), the lexicon's examples
-    aside, or the pure-Python decimal module's own (its `localcontext`
-    manager installs the context it enters through `setcontext`, as the
-    C module's does unseen)."""
-    caller = sys._getframe(2)
-    if _in_implementation(caller):
+    aside. A call from the pure-Python decimal module's own code (its
+    `localcontext` manager installs the context it enters through
+    `setcontext`) is read by the code that called into the module."""
+    return _mathema_frame(_past_implementation(sys._getframe(2)))
+
+
+def _past_implementation(frame):
+    """The first frame from `frame` outward that does not run code of
+    the pure-Python decimal module: the code that called into it."""
+    while frame is not None and _in_implementation(frame):
+        frame = frame.f_back
+    return frame
+
+
+def _mathema_frame(frame) -> bool:
+    """Whether the frame runs mathema's own code, the lexicon's
+    examples aside; no frame at all reads as mathema's."""
+    if frame is None:
         return True
-    name = caller.f_globals.get("__name__", "")
+    name = frame.f_globals.get("__name__", "") or ""
     return name.startswith("mathema.") and not name.startswith(
         "mathema.lexicon")
 
@@ -137,6 +150,8 @@ class _Entered:
 
 
 _LOCALCONTEXT, _SETCONTEXT = decimal.localcontext, decimal.setcontext
+#: the code of the pure-Python `setcontext`, None with the C module
+_SETCONTEXT_CODE = getattr(_SETCONTEXT, "__code__", None)
 
 
 def _localcontext(ctx=None, **kwargs):
@@ -175,16 +190,31 @@ def watched(hooked: bool = True):
         (`UNSEEN`).
     """
     watch = RoundingWatch()
+    #: (globals, name, the function the name held) for each module-level
+    #: name the block's code reaches that held `localcontext` or
+    #: `setcontext`, bound to the recording one for the block
+    rebound: list = []
+    scanned: set = set()
 
     def profile(frame, event, arg):
         # the reading never raises into the computation: a failure of
         # its own leaves the point unbounded
         try:
             if event == "c_call":
+                if arg is _LOCALCONTEXT and not _mathema_frame(frame):
+                    # a manager whose entered context no name reaches
+                    watch.unbound = True
                 _called(watch, installed, frame, arg)
+            elif event == "c_return":
+                if arg is _SETCONTEXT and not _mathema_frame(frame):
+                    installed.append(decimal.getcontext())
             elif event == "call":
+                _rebind(frame, rebound, scanned)
                 _entered(watch, installed, frame)
             elif event == "return":
+                if frame.f_code is _SETCONTEXT_CODE and not _mathema_frame(
+                        _past_implementation(frame)):
+                    installed.append(decimal.getcontext())
                 _returned(watch, installed, frame)
         except Exception:
             watch.unbound = True
@@ -208,6 +238,9 @@ def watched(hooked: bool = True):
     finally:
         if hooked:
             sys.setprofile(previous)
+        for env, name, held in rebound:
+            if env.get(name) in (_localcontext, _setcontext):
+                env[name] = held
         _SETCONTEXT(outer)
         decimal.localcontext, decimal.setcontext = saved  # type: ignore[assignment]
         _INSTALLED.pop()
@@ -219,6 +252,26 @@ def watched(hooked: bool = True):
         elif any(c.flags[decimal.Inexact] or c.flags[decimal.Rounded]
                  for c in installed):
             watch.rounded, watch.reason = True, ROUNDED
+
+
+def _rebind(frame, rebound: list, scanned: set) -> None:
+    """Bind each module-level name of the frame's globals that holds the
+    decimal module's own `localcontext` or `setcontext` (a name bound by
+    `from decimal import localcontext`, under any alias) to the
+    recording one, as `watched` binds the module's own names, recording
+    each in `rebound`. Each module's globals are read once per block;
+    mathema's own are not."""
+    env = frame.f_globals
+    if id(env) in scanned:
+        return
+    scanned.add(id(env))
+    if _mathema_frame(frame) or _in_implementation(frame):
+        return
+    for name, value in list(env.items()):
+        if value is _LOCALCONTEXT or value is _SETCONTEXT:
+            rebound.append((env, name, value))
+            env[name] = _localcontext if value is _LOCALCONTEXT \
+                else _setcontext
 
 
 def _called(watch: RoundingWatch, installed: list, frame,
