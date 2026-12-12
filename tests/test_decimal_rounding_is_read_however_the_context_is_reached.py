@@ -41,6 +41,11 @@ def early_bound_in_a_list(x: int):
         return float(Decimal(x) / Decimal(3) * 3)
 
 
+def early_bound_default(x: int, manager=localcontext):
+    with manager(Context(prec=10)):
+        return float(Decimal(x) / Decimal(3) * 3)
+
+
 def early_setcontext(x: int):
     setcontext(Context(prec=10))
     return float(Decimal(x) / Decimal(3) * 3)
@@ -86,6 +91,7 @@ _CLAIMS = {
     "early_bound": "for x in {1, 4}, f(x) < x",
     "early_bound_alias": "for x in {1, 4}, f(x) < x",
     "early_bound_in_a_list": "for x in {1, 4}, f(x) < x",
+    "early_bound_default": "for x in {1, 4}, f(x) < x",
     "early_setcontext": "for x in {1, 4}, f(x) < x",
     "late_bound_exact": "for x in {1, 4}, f(x) > x",
     "early_bound_exact": "for x in {1, 4}, f(x) > x",
@@ -136,7 +142,8 @@ def verdicts(request, tmp_path_factory):
 
 
 @pytest.mark.parametrize("name", ["early_bound", "early_bound_alias",
-                                  "early_bound_in_a_list", "early_setcontext"])
+                                  "early_bound_in_a_list", "early_bound_default",
+                                  "early_setcontext"])
 def test_a_context_installed_through_an_early_bound_name_is_watched(verdicts, name):
     assert verdicts["late_bound"] == "unknown"
     assert verdicts[name] == "unknown", verdicts
