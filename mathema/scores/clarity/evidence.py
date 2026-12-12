@@ -27,6 +27,12 @@ question:
   (`generated_draws`); where the record does not separate generated
   draws from forced points, the row is points, read by exclusion only,
   and passing points contradict no answer, so they leave nothing;
+- holds, where the probe drew a parameter under an assumed shape
+  (`assumed_shapes`): nothing, since its draws are not of the function's
+  input; a falsified row drawn so stays a witness when the function
+  returned the value shown, with a note;
+- any verdict, where a draw had the wrong shape or a parameter's shape
+  is not established (`shape_defect`): nothing;
 - holds, where the run covered every value the question asks about
   (every member of a finite parameter of a one-parameter function, or
   the one empty value of the sole parameter): a guard, read as a proof;
@@ -386,6 +392,63 @@ def no_value_at(row: object) -> str | None:
     return None
 
 
+ASSUMED_SOURCES = frozenset({"assumed", "none"})
+"""The sources of a drawn shape (`meta["mathema.drawn_shapes"][p]
+["source"]`) under which nothing established the parameter's shape."""
+
+SHAPE_NOT_ESTABLISHED = "shape-not-established"
+"""The probe gap (`meta["mathema.probe_gap"]`) of a row whose parameter
+the probe did not draw because the evidence on its shape disagrees."""
+
+
+def assumed_shapes(row: object) -> tuple[str, ...] | None:
+    """The parameters a row's probe drew under an assumed shape, None
+    when every drawn shape was established.
+
+    A parameter is drawn under an assumed shape when it is named in
+    `meta["mathema.assumed_shape"]` (drawn as a float because nothing
+    says what it is) or its entry in `meta["mathema.drawn_shapes"]` has
+    a source in `ASSUMED_SOURCES`. The assumed-shape key present with
+    no parameter named still marks the row, as an empty tuple.
+    """
+    meta = getattr(row, "meta", None) or {}
+    named: list[str] = []
+    marked = False
+    assumed = meta.get("mathema.assumed_shape")
+    if isinstance(assumed, Mapping):
+        marked = True
+        named += [str(p) for p in assumed]
+    drawn = meta.get("mathema.drawn_shapes")
+    if isinstance(drawn, Mapping):
+        for p, shape in drawn.items():
+            if isinstance(shape, Mapping) \
+                    and shape.get("source") in ASSUMED_SOURCES:
+                marked = True
+                named.append(str(p))
+    return tuple(dict.fromkeys(named)) if marked else None
+
+
+def shape_defect(row: object) -> str | None:
+    """Why a row's draws are of the wrong shape, None when they are not:
+    a draw that raised at an operation its drawn shape lacks
+    (`meta["mathema.draw_defect"]`), or a parameter whose shape is not
+    established (`meta["mathema.probe_gap"]` is
+    `SHAPE_NOT_ESTABLISHED`)."""
+    meta = getattr(row, "meta", None) or {}
+    defect = meta.get("mathema.draw_defect")
+    if defect:
+        p = defect.get("param") if isinstance(defect, Mapping) else None
+        return (f"the draw for {p} had the wrong shape" if p
+                else "a draw had the wrong shape")
+    if meta.get("mathema.probe_gap") == SHAPE_NOT_ESTABLISHED:
+        return "a parameter's shape is not established"
+    return None
+
+
+def _parameters_text(params: Sequence[str]) -> str:
+    return ", ".join(params) if params else "a parameter"
+
+
 def _exhaustive(row: object, answer: RowAnswer, posed: Posed) -> bool:
     if len(posed.parameters) != 1:
         return False
@@ -576,6 +639,12 @@ def read_rows(posed: Posed, rows: Iterable[object],
                              f"question")
             continue
         q = posed.question(qid)
+        defect = shape_defect(row)
+        if defect is not None:
+            notes.append(f"row {name} ({verdict}) earns nothing on {qid}: "
+                         f"{defect}")
+            continue
+        assumed = assumed_shapes(row)
         if verdict == "proven":
             kind = GUARD if answer.row in GUARD_ROWS else PROOF
             evidence += on_question(
@@ -596,6 +665,13 @@ def read_rows(posed: Posed, rows: Iterable[object],
             if at is not None:
                 said += f", located in {at}"
             if kind == WITNESS:
+                if assumed is not None:
+                    notes.append(
+                        f"row {name} (falsified) witness on {qid} drawn "
+                        f"under an assumed shape for "
+                        f"{_parameters_text(assumed)}: f returned the value "
+                        f"shown, at an input whose shape nothing "
+                        f"established")
                 evidence += on_question(posed, qid, WITNESS, answer.holds,
                                         _row_source(row, where, said),
                                         region=at)
@@ -605,6 +681,13 @@ def read_rows(posed: Posed, rows: Iterable[object],
                                         _row_source(row, where, said),
                                         region=at)
         elif verdict == "holds":
+            if assumed is not None:
+                notes.append(
+                    f"row {name} (holds) earns nothing on {qid}: drawn "
+                    f"under an assumed shape for "
+                    f"{_parameters_text(assumed)}, so its draws are not of "
+                    f"the function's input")
+                continue
             if _exhaustive(row, answer, posed):
                 evidence += on_question(
                     posed, qid, GUARD, answer.holds,

@@ -5,7 +5,9 @@
 A verified claim row (what `mathema verify` and `mathema check` record:
 statement, verdict, route, n, and the domain the claim binds) is a
 premise when its verdict is proven, or when it holds by a stated number
-of generated draws (`evidence.generated_draws`); every other row is not.
+of generated draws (`evidence.generated_draws`) of parameters whose
+shapes were established (`evidence.assumed_shapes`); every other row is
+not.
 
 The claimed region is the claim's binding, measured against the
 function's partition under the measure the region weights use
@@ -71,7 +73,8 @@ import sympy
 
 from mathema.scores.clarity.evidence import (
     CHECK_SECONDS, ROW_ANSWERS, Location, Reading, _base, _question_for,
-    _verdict, generated_draws, location_of, on_question,
+    _verdict, assumed_shapes, generated_draws, location_of, on_question,
+    shape_defect,
 )
 from mathema.scores.clarity.questions import REGION, Posed
 from mathema.scores.clarity.types import (
@@ -176,11 +179,18 @@ Checker = Callable[[Premise, Sequence[Query]], Sequence[Outcome]]
 
 def premise_strength(row: object) -> tuple[str, int] | None:
     """(`PROVEN`, 0) for a proven row, (`SAMPLED`, n) for a holding row
-    whose record states n generated draws, None for any other row."""
+    whose record states n generated draws of established shapes, None
+    for any other row: a holding row drawn under an assumed shape
+    (`evidence.assumed_shapes`) or a row whose draws had the wrong shape
+    (`evidence.shape_defect`) is not a premise."""
     verdict = _verdict(row)
+    if shape_defect(row) is not None:
+        return None
     if verdict == "proven":
         return PROVEN, 0
     if verdict == "holds":
+        if assumed_shapes(row) is not None:
+            return None
         n = generated_draws(row)
         return None if n is None else (SAMPLED, n)
     return None
