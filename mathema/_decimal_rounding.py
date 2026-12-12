@@ -200,7 +200,13 @@ def watched(hooked: bool = True):
         # the reading never raises into the computation: a failure of
         # its own leaves the point unbounded
         try:
+            if any(c.flags[decimal.Inexact] or c.flags[decimal.Rounded]
+                   for c in installed):
+                # a flag the block clears later still saw the rounding
+                watch.rounded = True
             if event == "c_call":
+                if _writes_flags(arg, installed):
+                    watch.unbound = True
                 if arg is _LOCALCONTEXT and not _mathema_frame(frame):
                     # a manager whose entered context no name reaches
                     watch.unbound = True
@@ -209,6 +215,8 @@ def watched(hooked: bool = True):
                 if arg is _SETCONTEXT and not _mathema_frame(frame):
                     installed.append(decimal.getcontext())
             elif event == "call":
+                if _flag_writing_frame(frame, installed):
+                    watch.unbound = True
                 _rebind(frame, rebound, scanned)
                 _entered(watch, installed, frame)
             elif event == "return":
@@ -249,9 +257,66 @@ def watched(hooked: bool = True):
                               + watch.called)
         if watch.unbound:
             watch.rounded, watch.reason, watch.precision = True, UNBOUND, 1
-        elif any(c.flags[decimal.Inexact] or c.flags[decimal.Rounded]
-                 for c in installed):
+        elif watch.rounded or any(
+                c.flags[decimal.Inexact] or c.flags[decimal.Rounded]
+                for c in installed):
             watch.rounded, watch.reason = True, ROUNDED
+
+
+#: the methods that change a mapping in place
+_MAPPING_WRITES = frozenset({"clear", "update", "pop", "popitem", "setdefault",
+                             "__setitem__", "__delitem__", "__ior__"})
+
+
+def _writes_flags(function, installed: list) -> bool:
+    """Whether a C call changes the flags of a decimal context: a
+    context's `clear_flags`, or a method that changes a mapping in place
+    called on a watched context's flags."""
+    owner = getattr(function, "__self__", None)
+    name = getattr(function, "__name__", "")
+    if isinstance(owner, decimal.Context):
+        return name == "clear_flags"
+    return name in _MAPPING_WRITES and owner is not None and any(
+        owner is c.flags for c in installed)
+
+
+#: `_names_flags`'s answer per code object
+_NAMES_FLAGS: dict = {}
+
+
+def _names_flags(code) -> bool:
+    """Whether the code reads an attribute or a global named `flags` or
+    `clear_flags`, or holds a text constant naming `flags`."""
+    known = _NAMES_FLAGS.get(code)
+    if known is None:
+        known = bool({"flags", "clear_flags"} & set(code.co_names)) or any(
+            isinstance(c, str) and "flags" in c for c in code.co_consts)
+        _NAMES_FLAGS[code] = known
+    return known
+
+
+def _flag_writing_frame(frame, installed: list) -> bool:
+    """Intent:
+        Whether a Python call in a watched block may write a decimal
+        context's flags, hiding a rounding from the reading: a method of
+        the pure-Python `Context` that clears them, a method that
+        changes a mapping in place called on a watched context's flags,
+        or code outside mathema and the decimal module, in a module whose
+        globals hold the decimal module or an object of it, that names
+        `flags` (`ctx.flags[Inexact] = 0`, `ctx.__setattr__("flags",
+        ...)`). A store into a mapping runs no call the profiler sees,
+        so code that names the flags is read as writing them.
+    """
+    code = frame.f_code
+    if code.co_argcount and code.co_name in ("clear_flags", *_MAPPING_WRITES):
+        owner = frame.f_locals.get(code.co_varnames[0])
+        if isinstance(owner, decimal.Context) and code.co_name == "clear_flags":
+            return True
+        if any(owner is c.flags for c in installed):
+            return True
+    if _mathema_frame(frame) or _in_implementation(frame):
+        return False
+    return _names_flags(code) and _globals_hold_decimal(frame.f_globals)
 
 
 def _rebind(frame, rebound: list, scanned: set) -> None:
