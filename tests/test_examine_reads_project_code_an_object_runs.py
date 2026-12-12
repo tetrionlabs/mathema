@@ -45,6 +45,21 @@ class Plain(ValueError):
     pass
 
 
+class Worded(ValueError):
+    def __init__(self, *, text):
+        super().__init__(text)
+
+
+class RecordingMixin:
+    def __init__(self, *args):
+        SEEN.append(args)
+        super().__init__(*args)
+
+
+class Mixed(Worded, RecordingMixin):
+    pass
+
+
 def raises_recorded(x: int):
     try:
         raise Recorded(x)
@@ -185,6 +200,20 @@ def adds_generated(x: int):
     return Generated() + x
 
 
+def raises_worded(x: int):
+    try:
+        raise Worded(text=str(x))
+    except Worded:
+        return x
+
+
+def raises_mixed(x: int):
+    try:
+        raise Mixed(text=str(x))
+    except Mixed:
+        return x
+
+
 def _state(fn) -> str:
     e = examine(fn)
     if e.writes or e.unknown_writes:
@@ -193,7 +222,8 @@ def _state(fn) -> str:
 
 
 WRITING_EXCEPTIONS = ["raises_recorded", "raises_recorded_bare", "raises_recorded_from",
-                      "builds_recorded", "raises_on_new", "raises_inherited"]
+                      "builds_recorded", "raises_on_new", "raises_inherited",
+                      "raises_mixed"]
 
 
 @pytest.mark.parametrize("name", WRITING_EXCEPTIONS)
@@ -206,6 +236,12 @@ def test_an_exception_whose_construction_writes_state_is_not_state_safe(name):
 
 def test_raising_a_plain_project_exception_is_still_state_safe():
     assert _state(raises_plain) == "proven", examine(raises_plain).unknowns
+
+
+def test_super_init_reaching_a_builtin_exception_is_state_safe():
+    # super().__init__ follows the resolution order of the class built:
+    # Worded's reaches ValueError's own, Mixed's the mixin's first
+    assert _state(raises_worded) == "proven", examine(raises_worded).unknowns
 
 
 WRITING_DEFAULTS = ["adds_default", "indexes_default", "reads_default_property",
