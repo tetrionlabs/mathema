@@ -675,7 +675,8 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
                             f"not the shape of its declared domain "
                             f"{render_domain(bounds, show_missing=True)}")
                 element = dataclasses.replace(bounds, dims=()) \
-                    if dataclasses.is_dataclass(bounds) else bounds
+                    if dataclasses.is_dataclass(bounds) \
+                    and not isinstance(bounds, type) else bounds
                 for i, el in enumerate(leaves(value)):
                     if not _check_scalar(el, element, slot=True):
                         return (f"={value!r} has element {i} ({el!r}) outside its declared "

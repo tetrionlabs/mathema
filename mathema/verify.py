@@ -349,7 +349,7 @@ def _object_at(key: str):
 _REACHED_CAP = 500
 
 
-def _with_reached_constants(fn, deps) -> list:
+def _with_reached_constants(fn, deps: "list | None") -> "list | None":
     """Intent:
         `deps` with an entry for each module-level number constant a
         project function `fn` reaches reads (`{"name": "<module>.<NAME>",
