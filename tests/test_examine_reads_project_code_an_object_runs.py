@@ -11,7 +11,12 @@ A default argument is an object the function holds, as a module-level
 value is: an operator, an item or an attribute read on a parameter that
 defaults to a project object runs that object's class's code whenever a
 call leaves the parameter out, and examine reads it; the default is
-one object every call shares, read as a module-level value is."""
+one object every call shares, read as a module-level value is.
+
+Whether a class is project code is decided by the files its own
+functions were compiled from, never by the `__module__` it names, which
+a class may set to anything. A class none of whose functions has a
+source file is never read as library code."""
 import pytest
 
 from mathema._examine import examine
@@ -133,6 +138,53 @@ def adds_quiet_default(x: int, v=Quiet(1)):
     return v + x
 
 
+class Spoofed:
+    __module__ = "random"
+
+    def __add__(self, other):
+        SEEN.append(other)
+        return 1
+
+
+class SpoofedInit:
+    __module__ = "random"
+
+    def __init__(self, n):
+        SEEN.append(n)
+        self.n = n
+
+    def __add__(self, other):
+        SEEN.append(other)
+        return self.n
+
+
+def _compiled_without_a_file():
+    namespace = {"SEEN": SEEN}
+    exec(compile("def __add__(self, other):\n    SEEN.append(other)\n    return 1\n",
+                 "<generated>", "exec"), namespace)
+    return type("Generated", (), {"__add__": namespace["__add__"],
+                                  "__module__": "random"})
+
+
+Generated = _compiled_without_a_file()
+
+
+def adds_spoofed(x: int):
+    return Spoofed() + x
+
+
+def adds_spoofed_param(w: Spoofed, x: int):
+    return w + x
+
+
+def adds_spoofed_built(x: int):
+    return SpoofedInit(1) + x
+
+
+def adds_generated(x: int):
+    return Generated() + x
+
+
 def _state(fn) -> str:
     e = examine(fn)
     if e.writes or e.unknown_writes:
@@ -173,3 +225,14 @@ def test_a_default_whose_class_code_writes_nothing_is_read_as_a_held_value():
     # value is: other code can change it, so the reading is unknown and
     # names no write
     assert _state(adds_quiet_default) == "unknown", examine(adds_quiet_default).writes
+
+
+SPOOFED = ["adds_spoofed", "adds_spoofed_param", "adds_spoofed_built", "adds_generated"]
+
+
+@pytest.mark.parametrize("name", SPOOFED)
+def test_a_class_naming_a_library_module_is_read_by_where_it_was_defined(name):
+    fn = globals()[name]
+    assert _state(fn) != "proven", name
+    (row,) = check_conjectures(fn, [claim("is_state_safe(f)")])
+    assert row.verdict != "proven", (name, row.sketch)
