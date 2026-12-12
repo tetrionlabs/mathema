@@ -759,6 +759,24 @@ def _construction_unread(cls) -> "str | None":
     return None
 
 
+def _exception_construction_unread(cls) -> "str | None":
+    """What building the exception class `cls` runs besides its
+    `__init__`, as text, or None: a metaclass `__call__`, a `__new__`
+    written in Python (the builtin exceptions' own `__new__` stores the
+    arguments and runs nothing else), or a `__del__`."""
+    if type(cls).__call__ is not type.__call__:
+        return "whose metaclass defines __call__"
+    owner = next((k for k in _mro(cls) if "__new__" in vars(k)), None)
+    new = vars(owner)["__new__"] if owner is not None else None
+    if isinstance(new, (staticmethod, classmethod)):
+        new = new.__func__
+    if not isinstance(new, types.BuiltinFunctionType):
+        return "whose __new__ runs when it is built"
+    if any("__del__" in vars(k) for k in _mro(cls) if k is not object):
+        return "whose __del__ runs when the object is dropped"
+    return None
+
+
 def _store_hooks(cls) -> "str | None":
     """What storing or reading an attribute on an instance of `cls`
     runs besides the plain store, as text, or None: a `__setattr__`
@@ -2520,6 +2538,18 @@ class _Examiner:
             if returned is not None and isinstance(node, ast.FunctionDef):
                 self.origin[node.name] = ("local_fn", returned)
             return
+        if isinstance(node, ast.Raise):
+            # `raise E` and `raise ... from E` with a class build it
+            for part in (node.exc, node.cause):
+                if part is None:
+                    continue
+                self.expr(part)
+                origin = self._origin_of(part)
+                if not isinstance(part, ast.Call) and origin[0] == "value" \
+                        and isinstance(origin[1], type) \
+                        and issubclass(origin[1], BaseException):
+                    self._exception_built(origin[1], None)
+            return
         if isinstance(node, ast.Delete):
             for target in node.targets:
                 if isinstance(target, (ast.Subscript, ast.Attribute)):
@@ -3536,6 +3566,9 @@ class _Examiner:
             self._reach(obj, node, written=written)
             self._out_keyword(node)
             return
+        if isinstance(obj, type) and issubclass(obj, BaseException) and \
+                self._exception_built(obj, node):
+            return
         if isinstance(obj, type) and not issubclass(obj, BaseException) and \
                 _project_source(getattr(obj, "__init__", None)) is not None:
             # a project class: constructing it runs its __init__
@@ -3565,6 +3598,27 @@ class _Examiner:
             return
         self._library(obj, _qualified(obj) or shown, node, shown=shown,
                       owner=owner, written=written)
+
+    def _exception_built(self, cls, node: "ast.Call | None") -> bool:
+        """Building the exception class `cls`, by a call or by a `raise`
+        that names the class (`node` None): when a class it inherits
+        from is project code, its `__init__` is read, and a metaclass
+        `__call__`, a `__new__` written in Python, a `__del__`, or a
+        store hook (`_store_hooks`) is unknown. False when every class
+        it inherits from is library code, which `_library` reads."""
+        if not any(_project_class(k) for k in _mro(cls)):
+            return False
+        unread = _exception_construction_unread(cls) or _store_hooks(cls)
+        if not self._construction_read(cls, unread):
+            return True
+        init = inspect.getattr_static(cls, "__init__", None)
+        if isinstance(init, types.FunctionType):
+            self._reach(init, node, constructing=True)
+        elif not isinstance(init, _C_DESCRIPTORS):
+            self.effects.add(Site("unknown", f"{self.name} constructs "
+                                  f"{cls.__name__}, whose __init__ mathema "
+                                  f"cannot read"))
+        return True
 
     def _construction_read(self, cls, unread: "str | None") -> bool:
         """Whether building `cls` is read by its `__init__`; when not,
