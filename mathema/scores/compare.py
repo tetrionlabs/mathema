@@ -19,13 +19,19 @@ Notes:
     - `affected`: a key on both sides whose form is the same while a
       function or constant it depends on differs (a function's form, a
       constant's value, or one depended on by one side only);
-    - `untouched`: a key on both sides with the same form and the same
-      dependencies.
+    - `claims changed`: a key on both sides with the same form and the
+      same dependencies whose claims differ by name or statement;
+    - `untouched`: a key on both sides with the same form, dependencies
+      and claims.
 
     compare refuses (`could not run`, exit 2) when the base measurement
     is not of the tree asked for, or when a function it would grade (new,
-    edited, moved or affected) is not current or could not import on the
+    edited, moved, affected or claims changed) is not current on the
     head, naming each.
+
+    A graded function that could not import on the head is a finding:
+    the import error is its row's `error` and its claims and clarity are
+    not read.
 
     A claim fails when it blocks on the head (its meaning is falsified
     or unknown, or an open transition on it is one verify's lenient gate
@@ -33,23 +39,26 @@ Notes:
     a transition the base did not carry (`newly regressed (was proven,
     now falsified)`), else by its meaning (`newly falsified`, `new
     unknown`). Claims are graded on new, edited, moved and affected
-    functions; a moved function is read against its base key. A claim
-    blocking the same way on the base is carried debt. Claims on
-    untouched functions are counted as debt and never fail.
+    functions; a moved function is read against its base key. On a
+    function whose claims changed, a claim added or restated is graded
+    as if the base had no such claim, and a claim with the same name and
+    statement on both sides is counted as debt like a claim on an
+    untouched function. A claim blocking the same way on the base is
+    carried debt. Claims on untouched functions are counted as debt and
+    never fail.
 
-    Clarity of an edited function is graded against its base: `lower`,
+    Clarity of an edited function is reported against its base: `lower`,
     `same` or `higher` where both sides measured it under the same
-    definition and settings; `lower` fails only when the policy asks for
-    it. A new function's clarity is reported with the grade `new
-    function`.
+    definition and settings. A new function's clarity is reported with
+    the grade `new function`.
 
     Each score is compared only when both sides have the same definition
     version and settings for it and both measured it; overall is also
-    not compared when an input's definition or settings changed. Overall
-    lower on the head than on the base fails. A floor fails a score under
-    it on the head, compared with the base or not, and fails a score the
-    head did not measure. A goal is reported as reached or not and never
-    fails a change.
+    not compared when an input's definition or settings changed. A score
+    whose definition or settings differ is listed in `rescore`: the base
+    needs re-scoring under the head's definition before it can be
+    compared. Scores, floors and the goal are reported and never change
+    the result or the exit code.
 """
 from __future__ import annotations
 
@@ -72,23 +81,22 @@ from .measurement import (
     thawed,
 )
 
-KINDS = ("new", "removed", "moved", "edited", "affected", "untouched")
-GRADED = ("new", "edited", "moved", "affected")
-NOT_GRADABLE = ("not current", "could not import")
+KINDS = ("new", "removed", "moved", "edited", "affected", "claims changed", "untouched")
+GRADED = ("new", "edited", "moved", "affected", "claims changed")
 INPUTS = ("coverage", "intent", "clarity")
+RESCORE = "base needs re-scoring under the head's definition"
 
 
 @dataclass(frozen=True)
 class Policy:
     """Intent:
-        What the gate asks beyond overall not falling below the base: a
-        `floor` per score (0 to 1) the head must reach, a `goal` for
-        overall reported as reached or not, and whether lower clarity on
-        an edited function fails (`clarity_must_not_fall`).
+        What the verdict reports beyond the comparison: a `floor` per
+        score (0 to 1), reported as met or not on the head, and a `goal`
+        for overall, reported as reached or not. Neither changes the
+        result.
     """
     floors: Mapping[str, float] = field(default_factory=dict)
     goal: float | None = None
-    clarity_must_not_fall: bool = False
 
     def __post_init__(self) -> None:
         for name, value in self.floors.items():
@@ -141,19 +149,18 @@ class ClaimGrade:
 class ClarityGrade:
     """Intent:
         A function's clarity on each side (None where not measured), the
-        difference head minus base when compared, the grade in plain
-        words, and whether it fails.
+        difference head minus base when compared, and the grade in plain
+        words.
     """
     base: float | None
     head: float | None
     difference: float | None
     grade: str
-    fails: bool = False
 
     def to_dict(self) -> dict:
         """The grade as the verdict document states it."""
         return {"base": self.base, "head": self.head, "difference": self.difference,
-                "grade": self.grade, "fails": self.fails}
+                "grade": self.grade}
 
 
 @dataclass(frozen=True)
@@ -162,7 +169,8 @@ class FunctionGrade:
         A function the change touched: its key, kind and base key when
         moved, its state on the head (None when removed), why it was
         classified as it was and anything else to say about it
-        (`reasons`), the claims the change made block, and its clarity
+        (`reasons`), the import error when it could not import
+        (`error`), the claims the change made block, and its clarity
         grade (None where clarity is not graded).
     """
     key: str
@@ -172,17 +180,19 @@ class FunctionGrade:
     reasons: tuple[str, ...] = ()
     claims: tuple[ClaimGrade, ...] = ()
     clarity: ClarityGrade | None = None
+    error: str | None = None
 
     @property
     def fails(self) -> bool:
-        """Whether a claim or the clarity on this row fails."""
-        return any(c.fails for c in self.claims) or bool(self.clarity and self.clarity.fails)
+        """Whether the row is a finding: it could not import, or a claim
+        on it fails."""
+        return self.error is not None or any(c.fails for c in self.claims)
 
     def to_dict(self) -> dict:
         """The row as the verdict document states it."""
         return {"key": self.key, "kind": self.kind, "base_key": self.base_key,
                 "head_state": self.head_state, "reasons": list(self.reasons),
-                "claims": [c.to_dict() for c in self.claims],
+                "error": self.error, "claims": [c.to_dict() for c in self.claims],
                 "clarity": self.clarity.to_dict() if self.clarity else None,
                 "fails": self.fails}
 
@@ -192,7 +202,8 @@ class ScoreGrade:
     """Intent:
         One score on each side, whether it was compared and if not why,
         its grade and difference when compared, the floor the policy set
-        for it, whether it fails, and why it fails (`reasons`).
+        for it, and whether the head is under that floor (None when no
+        floor is set or the head did not measure the score).
     """
     name: str
     base: Score
@@ -202,15 +213,14 @@ class ScoreGrade:
     grade: str | None = None
     difference: float | None = None
     floor: float | None = None
-    fails: bool = False
-    reasons: tuple[str, ...] = ()
+    under_floor: bool | None = None
 
     def to_dict(self) -> dict:
         """The score's grade as the verdict document states it."""
         return {"base": self.base.to_dict(), "head": self.head.to_dict(),
                 "compared": self.compared, "why": self.why, "grade": self.grade,
                 "difference": self.difference, "floor": self.floor,
-                "fails": self.fails, "reasons": list(self.reasons)}
+                "under_floor": self.under_floor}
 
 
 @dataclass(frozen=True)
@@ -234,7 +244,8 @@ class Debt:
     """Intent:
         What does not block: falsified and unknown claims, open
         transitions, and claims that block on the head and did not block
-        that way on the base, all on untouched functions; and claims on
+        that way on the base, all on untouched functions and among the
+        unchanged claims of functions whose claims changed; and claims on
         graded functions blocking the same way on the base (`carried`).
     """
     untouched_falsified: int = 0
@@ -259,7 +270,9 @@ class Verdict:
         run`), the `exit` code (0, 1 or 2), the `reasons` it fails or
         could not run, a row per function the change touched (untouched
         functions are counted in `debt` only), each score's grade, the
-        scores not compared, and the goal when the policy set one.
+        scores not compared, the scores whose base needs re-scoring under
+        the head's definition (`rescore`), and the goal when the policy
+        set one.
     """
     result: str
     exit: int
@@ -269,6 +282,7 @@ class Verdict:
     not_compared: tuple[str, ...]
     goal: GoalGrade | None
     debt: Debt
+    rescore: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         """The verdict as its JSON document."""
@@ -276,6 +290,7 @@ class Verdict:
                 "functions": [f.to_dict() for f in self.functions],
                 "scores": {k: v.to_dict() for k, v in self.scores.items()},
                 "not_compared": list(self.not_compared),
+                "rescore": {name: RESCORE for name in self.rescore},
                 "goal": self.goal.to_dict() if self.goal else None,
                 "debt": self.debt.to_dict()}
 
@@ -330,6 +345,13 @@ def dependency_changes(base: FunctionRow, head: FunctionRow) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _stated(row: FunctionRow) -> set[tuple[str, str]]:
+    """Intent:
+        A function's claims as `(name, statement)` pairs.
+    """
+    return {(c.name, c.statement) for c in row.claims}
+
+
 def _alone_by_form(keys: set[str], rows: Mapping[str, FunctionRow]) -> dict[str, str]:
     """Intent:
         Each form exactly one of `keys` has, mapped to that key.
@@ -350,6 +372,8 @@ def classify(base: Measurement, head: Measurement) -> dict[str, Change]:
             out[key] = Change("edited")
         elif reasons := dependency_changes(was, now):
             out[key] = Change("affected", reasons=reasons)
+        elif _stated(was) != _stated(now):
+            out[key] = Change("claims changed")
         else:
             out[key] = Change("untouched")
     gone = set(base.functions) - set(head.functions)
@@ -373,17 +397,13 @@ def classify(base: Measurement, head: Measurement) -> dict[str, Change]:
 # --- refusal -------------------------------------------------------------
 
 
-def _cannot_grade(key: str, row: FunctionRow) -> str:
+def _not_current(key: str, row: FunctionRow) -> str:
     """Intent:
         Why the function `key` cannot be graded on the head, and what to
         run.
     """
-    if row.state == "not current":
-        why = f" ({', '.join(row.why)})" if row.why else ""
-        return (f"{key} is not current{why}: run mathema verify on the head, "
-                "then compare again")
-    return (f"{key} could not import: {row.reason or 'no error recorded'}; "
-            "run mathema verify on the head once it imports, then compare again")
+    why = f" ({', '.join(row.why)})" if row.why else ""
+    return f"{key} is not current{why}: run mathema verify on the head, then compare again"
 
 
 def _refused(reasons: list[str], functions: tuple[FunctionGrade, ...] = ()) -> Verdict:
@@ -423,16 +443,14 @@ def _newly(state: Claim, then: Claim | None) -> tuple[str, Transition | None] | 
     return grade, t
 
 
-def _claim_grades(head: FunctionRow, base: FunctionRow | None
+def _claim_grades(claims: tuple[Claim, ...], before: Mapping[str, Claim]
                   ) -> tuple[tuple[ClaimGrade, ...], int]:
     """Intent:
-        The claims on `head` the change made block against `base` (None
-        for a new function), and how many block the same way as on the
-        base.
+        The `claims` the change made block against the base's claims by
+        name (`before`), and how many block the same way as on the base.
     """
-    before = {c.name: c for c in base.claims} if base else {}
     grades, carried = [], 0
-    for state in sorted(head.claims, key=lambda c: c.name):
+    for state in sorted(claims, key=lambda c: c.name):
         if not state.blocks:
             continue
         then = before.get(state.name)
@@ -444,6 +462,13 @@ def _claim_grades(head: FunctionRow, base: FunctionRow | None
                                  state.meaning, new[0], transition=new[1],
                                  refutation=state.refutation))
     return tuple(grades), carried
+
+
+def _by_name(row: FunctionRow | None) -> dict[str, Claim]:
+    """Intent:
+        A function's claims by name; empty for no function.
+    """
+    return {c.name: c for c in row.claims} if row else {}
 
 
 # --- clarity -------------------------------------------------------------
@@ -458,7 +483,7 @@ def _clarity_value(row: FunctionRow | None) -> float | None:
 
 
 def _clarity_grade(kind: str, base_row: FunctionRow | None, head_row: FunctionRow,
-                   unlike: str | None, policy: Policy) -> ClarityGrade | None:
+                   unlike: str | None) -> ClarityGrade | None:
     """Intent:
         The clarity grade of an edited or new function; None for any
         other kind. `unlike` says how clarity's definition or settings
@@ -478,18 +503,10 @@ def _clarity_grade(kind: str, base_row: FunctionRow | None, head_row: FunctionRo
     if base is None:
         return ClarityGrade(None, head, None, "not measured on the base")
     grade = "lower" if head < base else "same" if head == base else "higher"
-    return ClarityGrade(base, head, head - base, grade,
-                        grade == "lower" and policy.clarity_must_not_fall)
+    return ClarityGrade(base, head, head - base, grade)
 
 
 # --- scores --------------------------------------------------------------
-
-
-def _pct(value: float) -> str:
-    """Intent:
-        A score between 0 and 1 as a percentage with one decimal.
-    """
-    return f"{value * 100:.1f}%"
 
 
 def _unlike(name: str, base: Measurement, head: Measurement) -> str | None:
@@ -528,8 +545,8 @@ def _unmeasured(score: Score, side: str) -> str:
 def _score_grade(name: str, base: Measurement, head: Measurement, policy: Policy,
                  changed_inputs: tuple[str, ...]) -> ScoreGrade:
     """Intent:
-        The grade of the score `name`: compared or not and why, the
-        ratchet on overall, and the policy's floor.
+        The grade of the score `name`: compared or not and why, and the
+        head against the policy's floor.
     """
     was = base.scores.get(name) or _absent("base")
     now = head.scores.get(name) or _absent("head")
@@ -541,24 +558,14 @@ def _score_grade(name: str, base: Measurement, head: Measurement, policy: Policy
     if why is None and not now.measured:
         why = _unmeasured(now, "head")
     grade = difference = None
-    reasons = []
-    if why is None:
-        assert was.value is not None and now.value is not None
+    if why is None and was.value is not None and now.value is not None:
         difference = now.value - was.value
         grade = ("lower" if now.value < was.value
                  else "same" if now.value == was.value else "higher")
-        if name == "overall" and grade == "lower":
-            reasons.append(f"overall fell below the base: {_pct(was.value)} on the base, "
-                           f"{_pct(now.value)} on the head")
     floor = policy.floors.get(name)
-    if floor is not None:
-        if not now.measured:
-            reasons.append(f"{name} floor not checked: {_unmeasured(now, 'head')}")
-        elif now.value is not None and now.value < floor:
-            reasons.append(f"{name} is under its floor: {_pct(now.value)} on the head, "
-                           f"floor {_pct(floor)}")
-    return ScoreGrade(name, was, now, why is None, why, grade, difference, floor,
-                      bool(reasons), tuple(reasons))
+    under = (now.value < floor
+             if floor is not None and now.measured and now.value is not None else None)
+    return ScoreGrade(name, was, now, why is None, why, grade, difference, floor, under)
 
 
 # --- the verdict ---------------------------------------------------------
@@ -573,9 +580,9 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
         return _refused([f"the base measurement is of tree {base.identity.tree}, "
                          f"not of the base asked for, tree {base_tree}"])
     changes = classify(base, head)
-    refusals = [_cannot_grade(key, head.functions[key])
+    refusals = [_not_current(key, head.functions[key])
                 for key, ch in sorted(changes.items())
-                if ch.kind in GRADED and head.functions[key].state in NOT_GRADABLE]
+                if ch.kind in GRADED and head.functions[key].state == "not current"]
     if refusals:
         rows = tuple(FunctionGrade(key, ch.kind, ch.base_key,
                                    head.functions[key].state if key in head.functions
@@ -591,46 +598,62 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
     rows_out: list[FunctionGrade] = []
     carried = 0
     falsified = unknown = transitions = newly_blocking = 0
+
+    def as_debt(claims: tuple[Claim, ...], before: Mapping[str, Claim]) -> None:
+        nonlocal falsified, unknown, transitions, newly_blocking
+        for state in claims:
+            falsified += state.meaning == "falsified"
+            unknown += state.meaning == "unknown"
+            transitions += len(state.transitions)
+        newly_blocking += len(_claim_grades(claims, before)[0])
+
     for key, ch in sorted(changes.items()):
         if ch.kind == "removed":
             rows_out.append(FunctionGrade(key, "removed", None, None))
             continue
         now = head.functions[key]
         was = None if ch.kind == "new" else base.functions[ch.base_key or key]
+        before = _by_name(was)
         if ch.kind == "untouched":
-            for state in now.claims:
-                falsified += state.meaning == "falsified"
-                unknown += state.meaning == "unknown"
-                transitions += len(state.transitions)
-            newly_blocking += len(_claim_grades(now, was)[0])
+            as_debt(now.claims, before)
             continue
-        claims, kept = _claim_grades(now, was)
-        carried += kept
         notes = ch.reasons
         if now.state in ("unrecorded", "unresolvable"):
             notes += (f"{now.state}: {now.reason}" if now.reason else now.state,)
+        if now.state == "could not import":
+            rows_out.append(FunctionGrade(key, ch.kind, ch.base_key, now.state, notes,
+                                          error=now.reason or "no error recorded"))
+            continue
+        graded = now.claims
+        if ch.kind == "claims changed" and was is not None:
+            kept = _stated(was)
+            graded = tuple(c for c in now.claims if (c.name, c.statement) not in kept)
+            as_debt(tuple(c for c in now.claims if (c.name, c.statement) in kept), before)
+            before = {}
+        claims, same = _claim_grades(graded, before)
+        carried += same
         rows_out.append(FunctionGrade(key, ch.kind, ch.base_key, now.state, notes, claims,
-                                      _clarity_grade(ch.kind, was, now, clarity_unlike,
-                                                     policy)))
+                                      _clarity_grade(ch.kind, was, now, clarity_unlike)))
 
-    changed_inputs = tuple(n for n in INPUTS if _unlike(n, base, head) is not None)
+    unlike = {n: _unlike(n, base, head) for n in SCORES}
+    changed_inputs = tuple(n for n in INPUTS if unlike[n] is not None)
     scores = {name: _score_grade(name, base, head, policy, changed_inputs)
               for name in SCORES}
     overall = scores["overall"].head
     goal = (GoalGrade(policy.goal, overall.value,
                       None if overall.value is None else overall.value >= policy.goal)
             if policy.goal is not None else None)
+    rescore = tuple(n for n in SCORES
+                    if unlike[n] is not None and unlike[n] != "no definition version recorded")
 
     reasons: list[str] = []
     for r in rows_out:
+        if r.error is not None:
+            reasons.append(f"{r.key} could not import: {r.error}")
         reasons += [f"{r.key}: claim {c.name} {c.grade}" for c in r.claims if c.fails]
-        if r.clarity and r.clarity.fails:
-            reasons.append(f"{r.key}: clarity lower, {_pct(r.clarity.base or 0)} on the "
-                           f"base, {_pct(r.clarity.head or 0)} on the head")
-    for s in scores.values():
-        reasons += s.reasons
     fails = bool(reasons)
     return Verdict("fails" if fails else "passes", 1 if fails else 0, tuple(reasons),
                    tuple(rows_out), scores,
                    tuple(n for n in SCORES if not scores[n].compared), goal,
-                   Debt(falsified, unknown, transitions, newly_blocking, carried))
+                   Debt(falsified, unknown, transitions, newly_blocking, carried),
+                   rescore)

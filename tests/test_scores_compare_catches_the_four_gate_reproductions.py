@@ -3,11 +3,14 @@
 """The four cases a gate must not pass, each as a base and a head
 measurement and the verdict compare gives:
 
-- an edited function whose module no longer imports on the head;
+- an edited function whose module no longer imports on the head, a
+  finding;
 - a module constant changed beside an unedited function, breaking a
   claim on it;
-- a head whose records verify never brought up to date;
-- a base measurement taken of other code than the base asked for.
+- a head whose records verify never brought up to date, which compare
+  refuses;
+- a base measurement taken of other code than the base asked for, which
+  compare refuses.
 
 Each is stated as the two documents, so nothing here runs git, reads a
 file or calls the engine."""
@@ -19,7 +22,7 @@ from tests._scores_measurements import claim, measurement, reads, regressed, row
 A, B = "py:aaaaaaaaaaaa", "py:bbbbbbbbbbbb"
 
 
-def test_an_edited_function_whose_module_no_longer_imports_is_not_graded_and_named():
+def test_an_edited_function_whose_module_no_longer_imports_fails_and_says_why():
     base = measurement({"calc.f": row(A, claims=[claim("doubles", "proven")])})
     head = measurement(
         {"calc.f": row(B, state="could not import",
@@ -27,12 +30,13 @@ def test_an_edited_function_whose_module_no_longer_imports_is_not_graded_and_nam
                        claims=[claim("doubles", "proven")])},
         tree="tree-head")
     v = compare(base, head, Policy(), base_tree="tree-base")
-    assert (v.result, v.exit) == ("could not run", 2)
-    (said,) = v.reasons
-    assert "calc.f" in said and "could not import" in said
-    assert "no_such_module_anywhere" in said and "mathema verify" in said
+    assert (v.result, v.exit) == ("fails", 1)
     (r,) = v.functions
-    assert (r.key, r.kind, r.head_state) == ("calc.f", "edited", "could not import")
+    assert (r.key, r.kind, r.head_state, r.fails) == ("calc.f", "edited",
+                                                      "could not import", True)
+    assert r.error == "ModuleNotFoundError: No module named 'no_such_module_anywhere'"
+    (said,) = v.reasons
+    assert said.startswith("calc.f could not import") and "no_such_module_anywhere" in said
 
 
 def test_a_changed_constant_makes_a_claim_on_an_unedited_function_block_and_fail():
@@ -78,8 +82,7 @@ def test_a_base_measurement_of_other_code_than_the_base_asked_for_is_refused():
     assert v.functions == ()
 
     honest = measurement({"calc.f": row(A)}, tree="tree-of-the-base")
-    v = compare(honest, head, Policy(clarity_must_not_fall=True),
-                base_tree="tree-of-the-base")
-    assert (v.result, v.exit) == ("fails", 1)
+    v = compare(honest, head, Policy(), base_tree="tree-of-the-base")
+    assert (v.result, v.exit) == ("passes", 0)
     (r,) = v.functions
-    assert r.clarity.grade == "lower" and r.clarity.fails
+    assert (r.clarity.base, r.clarity.head, r.clarity.grade) == (0.5, 0.2, "lower")

@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """How compare reads a change from two measurements: every function is
-new, removed, moved, edited, affected or untouched by its form and what
-it depends on; claims a change made block fail; clarity of an edited
-function is graded against the base; each score is compared only when
-both sides measured it under the same definition and settings; overall
-must not fall below the base; floors and a goal come from the policy."""
+new, removed, moved, edited, affected, claims changed or untouched by
+its form, what it depends on and its claims; claims a change made block
+fail; clarity of an edited function is reported against the base; each
+score is compared only when both sides measured it under the same
+definition and settings, and reported; floors and a goal are reported.
+No score changes the exit code."""
 from __future__ import annotations
 
 import json
@@ -105,14 +106,31 @@ def test_a_not_current_function_the_change_did_not_touch_does_not_stop_the_compa
     assert v.exit == 0
 
 
-def test_every_function_compare_would_grade_and_cannot_is_named_at_once():
+def test_every_function_compare_would_grade_and_is_not_current_is_named_at_once():
     base = measurement({"m.f": row(A), "m.g": row(B)})
     head = measurement({"m.f": row(C, state="not current", why=["code", "claims"]),
                         "m.g": row(D, state="could not import", reason="SyntaxError: x"),
                         "m.h": row(A, state="not current", why=["code"])})
     v = _compare(base, head)
-    assert v.exit == 2 and len(v.reasons) == 3
-    assert [r.split(" ")[0] for r in v.reasons] == ["m.f", "m.g", "m.h"]
+    assert (v.result, v.exit) == ("could not run", 2)
+    assert [r.split(" ")[0] for r in v.reasons] == ["m.f", "m.h"]
+
+
+def test_a_function_that_could_not_import_is_a_finding_and_its_claims_are_not_read():
+    base = measurement({"m.f": row(A, claims=[claim("c", "proven")])})
+    head = measurement({"m.f": row(A, depends=[reads("K", 2)], state="could not import",
+                                   reason="ImportError: cannot import name 'k'",
+                                   claims=[claim("c", "falsified")])})
+    v = _compare(base, head)
+    (r,) = v.functions
+    assert (r.kind, r.fails, r.claims, r.clarity) == ("affected", True, (), None)
+    assert v.reasons == ("m.f could not import: ImportError: cannot import name 'k'",)
+
+
+def test_a_function_that_could_not_import_and_the_change_did_not_touch_is_not_a_finding():
+    base = measurement({"m.f": row(A)})
+    head = measurement({"m.f": row(A, state="could not import", reason="ImportError: x")})
+    assert _compare(base, head).exit == 0
 
 
 # --- claims --------------------------------------------------------------
@@ -166,7 +184,7 @@ def test_a_blocking_claim_on_a_new_function_fails():
 
 
 def test_claims_on_untouched_functions_are_debt_that_does_not_block():
-    base = measurement({"m.f": row(A, claims=[claim("c", "proven")])})
+    base = measurement({"m.f": row(A, claims=[claim("c", "proven"), claim("u", "proven")])})
     head = measurement({"m.f": row(A, claims=[
         claim("c", "falsified", transitions=[regressed("proven", "falsified")]),
         claim("u", "unknown")])})
@@ -177,20 +195,53 @@ def test_claims_on_untouched_functions_are_debt_that_does_not_block():
             d.untouched_newly_blocking) == (1, 1, 1, 2)
 
 
+# --- claims changed --------------------------------------------------------
+
+
+def test_a_claim_added_or_restated_on_unchanged_code_is_graded_like_an_edit():
+    base = measurement({"m.f": row(A, claims=[claim("c", "proven", statement="f(x) >= 0")])})
+    head = measurement({"m.f": row(A, claims=[
+        claim("c", "falsified", statement="f(x) > 0"),
+        claim("d", "unknown", statement="f(0) == 0")])})
+    assert classify(base, head)["m.f"].kind == "claims changed"
+    v = _compare(base, head)
+    (r,) = v.functions
+    assert r.kind == "claims changed"
+    assert [(c.name, c.base, c.grade, c.fails) for c in r.claims] == [
+        ("c", None, "newly falsified", True), ("d", None, "new unknown", True)]
+    assert (v.result, v.exit) == ("fails", 1)
+
+
+def test_a_claim_removed_from_unchanged_code_is_a_claims_change_that_passes():
+    base = measurement({"m.f": row(A, claims=[claim("c", "falsified")])})
+    head = measurement({"m.f": row(A)})
+    v = _compare(base, head)
+    (r,) = v.functions
+    assert (r.kind, r.claims, v.exit) == ("claims changed", (), 0)
+
+
+def test_a_verdict_that_moved_under_an_unchanged_claim_and_unchanged_code_is_debt():
+    base = measurement({"m.f": row(A, claims=[claim("c", "proven"), claim("d", "proven")])})
+    head = measurement({"m.f": row(A, claims=[
+        claim("c", "falsified", transitions=[regressed("proven", "falsified")]),
+        claim("d", "proven"), claim("e", "proven")])})
+    v = _compare(base, head)
+    (r,) = v.functions
+    assert (r.kind, r.claims, v.exit) == ("claims changed", (), 0)
+    assert (v.debt.untouched_falsified, v.debt.untouched_newly_blocking) == (1, 1)
+
+
 # --- clarity -------------------------------------------------------------
 
 
-def test_lower_clarity_on_an_edited_function_is_reported_and_fails_only_when_asked():
+def test_lower_clarity_on_an_edited_function_is_reported_and_never_fails():
     base = measurement({"m.f": row(A, clarity=0.5)})
     head = measurement({"m.f": row(B, clarity=0.4)})
     v = _compare(base, head)
     (r,) = v.functions
-    assert (r.clarity.base, r.clarity.head, r.clarity.grade, r.clarity.fails) == (
-        0.5, 0.4, "lower", False)
+    assert (r.clarity.base, r.clarity.head, r.clarity.grade) == (0.5, 0.4, "lower")
     assert r.clarity.difference == pytest.approx(-0.1)
-    assert v.exit == 0
-    v = _compare(base, head, Policy(clarity_must_not_fall=True))
-    assert v.functions[0].clarity.fails and v.exit == 1
+    assert (r.fails, v.exit) == (False, 0)
 
 
 @pytest.mark.parametrize("base_row, head_row, grade", [
@@ -202,15 +253,14 @@ def test_lower_clarity_on_an_edited_function_is_reported_and_fails_only_when_ask
      "not measured on the base"),
 ])
 def test_clarity_is_graded_only_where_both_sides_measured_it(base_row, head_row, grade):
-    v = _compare(measurement({"m.f": base_row}), measurement({"m.f": head_row}),
-                 Policy(clarity_must_not_fall=True))
+    v = _compare(measurement({"m.f": base_row}), measurement({"m.f": head_row}))
     assert v.functions[0].clarity.grade == grade and v.exit == 0
 
 
 def test_clarity_under_a_changed_definition_is_not_compared_per_function():
     base = measurement({"m.f": row(A, clarity=0.5)})
     head = measurement({"m.f": row(B, clarity=0.1)}, definitions={"clarity": "2"})
-    v = _compare(base, head, Policy(clarity_must_not_fall=True))
+    v = _compare(base, head)
     assert v.functions[0].clarity.grade == "definition changed, not compared"
     assert v.exit == 0
 
@@ -218,7 +268,7 @@ def test_clarity_under_a_changed_definition_is_not_compared_per_function():
 def test_a_new_function_s_clarity_is_reported_without_a_grade_against_the_base():
     v = _compare(measurement({}), measurement({"m.f": row(A, clarity=0.3)}))
     c = v.functions[0].clarity
-    assert (c.base, c.head, c.grade, c.fails) == (None, 0.3, "new function", False)
+    assert (c.base, c.head, c.grade) == (None, 0.3, "new function")
 
 
 # --- scores --------------------------------------------------------------
@@ -247,17 +297,43 @@ def test_changed_settings_leave_that_score_not_compared_only():
     assert v.exit == 0
 
 
-def test_overall_falling_below_the_base_fails_and_rising_or_holding_passes():
+def test_a_score_whose_definition_or_settings_differ_asks_for_the_base_re_scored():
+    base = measurement({}, settings={"intent": Settings({"function budget": 40})})
+    head = measurement({}, definitions={"clarity": "2", "overall": "2"})
+    v = _compare(base, head)
+    assert v.rescore == ("intent", "clarity", "overall")
+    doc = v.to_dict()
+    assert doc["rescore"] == {
+        name: "base needs re-scoring under the head's definition"
+        for name in ("intent", "clarity", "overall")}
+
+
+def test_a_base_re_scored_under_the_head_s_definitions_compares_normally():
+    head = measurement({"m.f": row(B, clarity=0.4)}, definitions={"intent": "2"},
+                       scores={"intent": 0.4, "overall": 0.15})
+    before = measurement({"m.f": row(A, clarity=0.5)}, scores={"intent": 0.5})
+    assert _compare(before, head).rescore == ("intent",)
+    rescored = measurement({"m.f": row(A, clarity=0.5)}, definitions={"intent": "2"},
+                           scores={"intent": 0.45, "overall": 0.18})
+    v = _compare(rescored, head)
+    assert (v.rescore, v.not_compared, v.exit) == ((), (), 0)
+    assert v.scores["intent"].grade == "lower"
+    assert v.scores["intent"].difference == pytest.approx(-0.05)
+    assert v.scores["overall"].grade == "lower"
+
+
+def test_overall_falling_below_the_base_is_reported_and_does_not_fail():
     base = measurement({}, scores={"overall": 0.3})
     fell = _compare(base, measurement({}, scores={"overall": 0.29}))
-    assert (fell.result, fell.exit) == ("fails", 1)
-    assert fell.scores["overall"].grade == "lower" and fell.scores["overall"].fails
-    assert any("overall" in r and "below the base" in r for r in fell.reasons)
-    for value in (0.3, 0.31):
-        assert _compare(base, measurement({}, scores={"overall": value})).exit == 0
+    assert (fell.result, fell.exit, fell.reasons) == ("passes", 0, ())
+    assert fell.scores["overall"].grade == "lower"
+    assert fell.scores["overall"].difference == pytest.approx(-0.01)
+    for value, grade in ((0.3, "same"), (0.31, "higher")):
+        got = _compare(base, measurement({}, scores={"overall": value}))
+        assert got.scores["overall"].grade == grade and got.exit == 0
 
 
-def test_overall_under_its_own_changed_definition_is_not_held_to_the_base():
+def test_overall_under_its_own_changed_definition_is_not_compared():
     base = measurement({}, scores={"overall": 0.3})
     head = measurement({}, definitions={"overall": "2"}, scores={"overall": 0.1})
     v = _compare(base, head)
@@ -269,27 +345,26 @@ def test_a_score_not_measured_on_the_base_is_not_compared_and_says_why():
     v = _compare(base, measurement({}))
     assert v.scores["coverage"].why == "not measured on the base: no run evidence"
     assert set(v.not_compared) == {"coverage", "overall"}
+    assert v.rescore == ()
 
 
-def test_a_floor_fails_a_score_under_it_on_the_head_and_passes_one_at_or_over_it():
+def test_a_floor_is_reported_met_or_not_and_never_fails_a_change():
     head = measurement({}, scores={"intent": 0.5})
-    assert _compare(measurement({}), head, Policy(floors={"intent": 0.5})).exit == 0
-    v = _compare(measurement({}), head, Policy(floors={"intent": 0.6}))
-    assert v.exit == 1 and v.scores["intent"].fails
-    assert any("intent" in r and "floor" in r for r in v.reasons)
+    met = _compare(measurement({}), head, Policy(floors={"intent": 0.5}))
+    assert (met.scores["intent"].floor, met.scores["intent"].under_floor) == (0.5, False)
+    under = _compare(measurement({}), head, Policy(floors={"intent": 0.6}))
+    assert under.scores["intent"].under_floor is True
+    assert (under.exit, under.reasons) == (0, ())
+    assert under.scores["coverage"].under_floor is None
 
 
-def test_a_floor_holds_even_where_the_score_is_not_compared_with_the_base():
+def test_a_floor_is_reported_where_the_score_is_not_compared_and_unknown_where_unmeasured():
     head = measurement({}, definitions={"intent": "2"}, scores={"intent": 0.5})
     v = _compare(measurement({}), head, Policy(floors={"intent": 0.6}))
-    assert v.exit == 1 and "intent" in v.not_compared
-
-
-def test_a_floor_on_a_score_the_head_did_not_measure_fails_unchecked():
+    assert v.scores["intent"].under_floor is True and "intent" in v.not_compared
     head = measurement({}, scores={"coverage": None, "overall": None})
     v = _compare(measurement({}), head, Policy(floors={"coverage": 0.1}))
-    assert v.exit == 1
-    assert any("coverage" in r and "not measured" in r for r in v.reasons)
+    assert v.scores["coverage"].under_floor is None and v.exit == 0
 
 
 def test_a_goal_is_reported_reached_or_not_and_never_fails_a_change():
@@ -322,7 +397,7 @@ def test_the_verdict_is_a_json_document_with_result_exit_rows_scores_and_debt():
     (f,) = doc["functions"]
     assert f["kind"] == "edited" and f["claims"][0]["grade"] == "newly falsified"
     assert doc["scores"]["overall"]["grade"] == "lower"
-    assert doc["not_compared"] == []
+    assert doc["not_compared"] == [] and doc["rescore"] == {}
     assert set(doc["debt"]) == {"untouched_falsified", "untouched_unknown",
                                 "untouched_transitions", "untouched_newly_blocking",
                                 "carried"}
