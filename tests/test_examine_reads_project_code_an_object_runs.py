@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+# ruff: noqa: N818
+"""Project code runs when a function builds or raises one of its
+exceptions: the exception class's `__init__` and `__new__` run at the
+`raise`, whether the body calls the class or names it bare. Examine
+reads that code, so `is_state_safe` is never proven for a function
+whose exception writes module state."""
+import pytest
+
+from mathema._examine import examine
+from mathema.conjecture import check_conjectures, claim
+
+SEEN: list = []
+
+
+class Recorded(Exception):
+    def __init__(self, *args):
+        SEEN.append(args)
+        super().__init__(*args)
+
+
+class RecordedOnNew(Exception):
+    def __new__(cls, *args):
+        SEEN.append(args)
+        return super().__new__(cls, *args)
+
+
+class RecordedSub(Recorded):
+    pass
+
+
+class Plain(ValueError):
+    pass
+
+
+def raises_recorded(x: int):
+    try:
+        raise Recorded(x)
+    except Recorded:
+        return x
+
+
+def raises_recorded_bare(x: int):
+    try:
+        raise Recorded
+    except Recorded:
+        return x
+
+
+def raises_recorded_from(x: int):
+    try:
+        raise ValueError(x) from Recorded
+    except ValueError:
+        return x
+
+
+def builds_recorded(x: int):
+    Recorded(x)
+    return x
+
+
+def raises_on_new(x: int):
+    try:
+        raise RecordedOnNew(x)
+    except RecordedOnNew:
+        return x
+
+
+def raises_inherited(x: int):
+    try:
+        raise RecordedSub(x)
+    except RecordedSub:
+        return x
+
+
+def raises_plain(x: int):
+    try:
+        raise Plain(x)
+    except Plain:
+        return x
+
+
+def _state(fn) -> str:
+    e = examine(fn)
+    if e.writes or e.unknown_writes:
+        return "write"
+    return "unknown" if e.unknowns else "proven"
+
+
+WRITING_EXCEPTIONS = ["raises_recorded", "raises_recorded_bare", "raises_recorded_from",
+                      "builds_recorded", "raises_on_new", "raises_inherited"]
+
+
+@pytest.mark.parametrize("name", WRITING_EXCEPTIONS)
+def test_an_exception_whose_construction_writes_state_is_not_state_safe(name):
+    fn = globals()[name]
+    assert _state(fn) != "proven", name
+    (row,) = check_conjectures(fn, [claim("is_state_safe(f)")])
+    assert row.verdict != "proven", (name, row.sketch)
+
+
+def test_raising_a_plain_project_exception_is_still_state_safe():
+    assert _state(raises_plain) == "proven", examine(raises_plain).unknowns
