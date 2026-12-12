@@ -501,6 +501,39 @@ def _resolved_annotations(fn, params: list[str]) -> dict[str, str]:
     return out
 
 
+def _admits_container(hint, kind: str) -> bool:
+    """Intent:
+        Whether a value of the type `hint` names may be a list (`kind`
+        "sequence") or a dict (`kind` "dict"): some member of a union is
+        a class a list or a dict is an instance of, a generic whose
+        origin is one, or a type that cannot be tested (a protocol that
+        is not runtime-checkable, `Any`, a type variable, a hint that
+        did not resolve). A class or a runtime-checkable protocol a list
+        or a dict is not an instance of admits none.
+    """
+    import typing
+    import types as _types
+    if hint is None:
+        return True
+    if typing.get_origin(hint) is typing.Annotated:
+        hint = typing.get_args(hint)[0]
+    if typing.get_origin(hint) in (typing.Union,
+                                   getattr(_types, "UnionType", None)):
+        members = [m for m in typing.get_args(hint) if m is not type(None)]
+        return any(_admits_container(m, kind) for m in members)
+    sample = [0.0] if kind == "sequence" else {}
+    cls = typing.get_origin(hint) or hint
+    if not inspect.isclass(cls):
+        return True
+    if getattr(cls, "_is_protocol", False) and not getattr(
+            cls, "_is_runtime_protocol", False):
+        return True
+    try:
+        return isinstance(sample, cls)
+    except TypeError:
+        return True
+
+
 #: an annotation written as a bare name, or a name in an `Optional[...]`
 #: or `X | None`: the spellings an alias is written in
 _ALIAS_SPELLING = re.compile(
@@ -1388,6 +1421,12 @@ def _python_facts(fn: Callable[..., Any]) -> Facts:
         # the annotation names the class, so the body's use of it does
         # not decide its kind
         if p in param_kinds:
+            param_kinds[p] = "unknown"
+    for p, kind in list(param_kinds.items()):
+        # a container drawn for a parameter whose annotation admits no
+        # container would be a value outside the parameter's type
+        if kind in ("sequence", "dict") and p not in detected and \
+                not _admits_container(_resolved_hint(fn, p), kind):
             param_kinds[p] = "unknown"
     hints = {p: h for p, h in usage_hints(fn, fdef, params, param_kinds,
                                           detected).items()
