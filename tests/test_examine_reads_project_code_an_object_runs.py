@@ -10,7 +10,8 @@ whose exception writes module state.
 A default argument is an object the function holds, as a module-level
 value is: an operator, an item or an attribute read on a parameter that
 defaults to a project object runs that object's class's code whenever a
-call leaves the parameter out, and examine reads it."""
+call leaves the parameter out, and examine reads it; the default is
+one object every call shares, read as a module-level value is."""
 import pytest
 
 from mathema._examine import examine
@@ -167,5 +168,8 @@ def test_a_default_whose_class_code_writes_state_is_not_state_safe(name):
     assert row.verdict != "proven", (name, row.sketch)
 
 
-def test_a_default_whose_class_code_writes_nothing_is_still_state_safe():
-    assert _state(adds_quiet_default) == "proven", examine(adds_quiet_default).unknowns
+def test_a_default_whose_class_code_writes_nothing_is_read_as_a_held_value():
+    # the default is one object every call shares, as a module-level
+    # value is: other code can change it, so the reading is unknown and
+    # names no write
+    assert _state(adds_quiet_default) == "unknown", examine(adds_quiet_default).writes
