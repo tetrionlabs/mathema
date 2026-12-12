@@ -5,7 +5,12 @@
 exceptions: the exception class's `__init__` and `__new__` run at the
 `raise`, whether the body calls the class or names it bare. Examine
 reads that code, so `is_state_safe` is never proven for a function
-whose exception writes module state."""
+whose exception writes module state.
+
+A default argument is an object the function holds, as a module-level
+value is: an operator, an item or an attribute read on a parameter that
+defaults to a project object runs that object's class's code whenever a
+call leaves the parameter out, and examine reads it."""
 import pytest
 
 from mathema._examine import examine
@@ -81,6 +86,52 @@ def raises_plain(x: int):
         return x
 
 
+class Counted:
+    def __init__(self, n):
+        self.n = n
+
+    def __add__(self, other):
+        SEEN.append(other)
+        return self.n
+
+    def __getitem__(self, key):
+        SEEN.append(key)
+        return self.n
+
+    @property
+    def total(self):
+        SEEN.append(self)
+        return self.n
+
+
+class Quiet:
+    def __init__(self, n):
+        self.n = n
+
+    def __add__(self, other):
+        return self.n + other
+
+
+def adds_default(x: int, v=Counted(1)):
+    return v + x
+
+
+def indexes_default(x: int, v=Counted(1)):
+    return v[x]
+
+
+def reads_default_property(x: int, v=Counted(1)):
+    return v.total + x
+
+
+def adds_keyword_default(x: int, *, v=Counted(1)):
+    return v + x
+
+
+def adds_quiet_default(x: int, v=Quiet(1)):
+    return v + x
+
+
 def _state(fn) -> str:
     e = examine(fn)
     if e.writes or e.unknown_writes:
@@ -102,3 +153,19 @@ def test_an_exception_whose_construction_writes_state_is_not_state_safe(name):
 
 def test_raising_a_plain_project_exception_is_still_state_safe():
     assert _state(raises_plain) == "proven", examine(raises_plain).unknowns
+
+
+WRITING_DEFAULTS = ["adds_default", "indexes_default", "reads_default_property",
+                    "adds_keyword_default"]
+
+
+@pytest.mark.parametrize("name", WRITING_DEFAULTS)
+def test_a_default_whose_class_code_writes_state_is_not_state_safe(name):
+    fn = globals()[name]
+    assert _state(fn) != "proven", name
+    (row,) = check_conjectures(fn, [claim("is_state_safe(f)")])
+    assert row.verdict != "proven", (name, row.sketch)
+
+
+def test_a_default_whose_class_code_writes_nothing_is_still_state_safe():
+    assert _state(adds_quiet_default) == "proven", examine(adds_quiet_default).unknowns
