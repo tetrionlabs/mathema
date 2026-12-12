@@ -833,16 +833,64 @@ def _dataclass_unread(cls) -> "str | None":
     return None
 
 
+#: a class's own namespace, read without its metaclass's attribute lookup
+_TYPE_DICT = type.__dict__["__dict__"]
+
+
+def _own_code_files(cls) -> set:
+    """The files the class's own functions were compiled from: each
+    function, staticmethod, classmethod and property accessor in its
+    namespace, and each function those wrap (`__wrapped__`)."""
+    files: set = set()
+    for value in _TYPE_DICT.__get__(cls).values():
+        if isinstance(value, (staticmethod, classmethod)):
+            value = value.__func__
+        found = [value.fget, value.fset, value.fdel] \
+            if isinstance(value, property) else [value]
+        for fn in found:
+            for _ in range(16):
+                if not isinstance(fn, types.FunctionType):
+                    break
+                files.add(fn.__code__.co_filename)
+                fn = fn.__dict__.get("__wrapped__")
+    return files
+
+
+def _held_by_its_module(cls, module) -> bool:
+    """Whether `module` holds `cls` itself under its qualified name."""
+    held = module
+    for part in (_static_value(cls, "__qualname__") or "<>").split("."):
+        if not isinstance(held, (types.ModuleType, type)):
+            return False
+        held = _module_attribute(held, part) if isinstance(
+            held, types.ModuleType) else _TYPE_DICT.__get__(held).get(
+            part, _ABSENT)
+    return held is cls
+
+
 def _project_class(cls) -> bool:
     """Whether a class is defined in project source, outside the
-    standard library and the installed packages."""
+    standard library and the installed packages: one of its own
+    functions was compiled from a project file, or the module its
+    `__module__` names is a project file. A class whose own functions
+    were all compiled from no file, and that the library module it
+    names does not hold under its qualified name, is read as project
+    code too: nothing shows it is library code."""
+    files = _own_code_files(cls)
+    real = {f for f in files if not f.startswith("<")}
+    if any(not _library_file(f, _INSTALLED) for f in real):
+        return True
     named = _static_value(cls, "__module__")
     module = sys.modules.get(named) if isinstance(named, str) else None
     path = _module_attribute(module, "__file__") if module is not None \
         else None
-    if not isinstance(path, str) or not path:
+    if isinstance(path, str) and path and not _library_file(path, _INSTALLED):
+        return True
+    if real:
         return False
-    return not _library_file(path, _INSTALLED)
+    # no function of its own has a file: library only when the module it
+    # names holds it
+    return not (module is not None and _held_by_its_module(cls, module))
 
 
 def _dotted(node) -> "str | None":
