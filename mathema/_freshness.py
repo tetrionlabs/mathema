@@ -87,8 +87,8 @@ class RecordFreshness:
     """Intent:
         One key's freshness: its `state` (one of the module's states),
         verify's `why` for the key (None where verify reports no row for
-        it), the `triggers` verify writes into the record when it checks
-        the key, and a one-line `detail`. `signals` holds the conditions
+        it), the `triggers` verify computes for the key before it checks
+        it, and a one-line `detail`. `signals` holds the conditions
         read on the way, for the sweep that acts on them.
     """
     key: str
@@ -348,24 +348,51 @@ def read_freshness(root: str = ".",
     Notes:
         A callee's record is read as it stands, as verify reads it at
         the start of its run.
-        A key whose claims rest on a premise of a key verify checks and
-        writes in the same run (one not current or unrecorded) is not
-        current, trigger `premises`: verify reads its premises again
-        after that write, and checks the key again when the premise's
-        verdict moved. This applies again to each key it marks, until
-        none is left.
-        A `triggers` list holds what verify writes before it checks the
-        key; verify adds `newly-read` after the check, from the
-        dependencies the check itself reads.
+        A key that rests on a key verify checks and writes in the same
+        run (one not current or unrecorded) is not current: through a
+        premise its claims name (trigger `premises`, why "claims
+        changed"), or through a definition row of a library function
+        its body reaches (trigger `definition-rows`, why "definition
+        rows changed"). Verify reads both again after that write, and
+        checks the key again when the verdict moved. This applies again
+        to each key it marks, until none is left.
+        The reader has no forced or targeted run: it reads each key's
+        own state, so a key verify checks again only because `all` or
+        `only` asked for it reads current here.
+        A `triggers` list holds what verify computes before it checks
+        the key. The record it writes keeps them less `reasoning-version`,
+        which names only the cause of that run's moves; verify adds
+        `newly-read` after the check, from the dependencies the check
+        itself reads.
+        The installed compendium and `spec._CANONICAL` are as they were
+        when the reader returns.
     """
     import warnings
 
+    from . import compendium as _compendium
     from ._run_scope import run_scope
     from .analysis import StateDependenceWarning
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", StateDependenceWarning)
-        with run_scope():
-            return _read_freshness(root, keys)
+    from .spec import _CANONICAL
+    installed = _compendium._INSTALLED["root"]
+    canonical = dict(_CANONICAL)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", StateDependenceWarning)
+            with run_scope():
+                return _read_freshness(root, keys)
+    finally:
+        _CANONICAL.clear()
+        _CANONICAL.update(canonical)
+        if _compendium._INSTALLED["root"] != installed:
+            _compendium._QUIET["on"] = True
+            try:
+                if installed is None:
+                    _compendium.uninstall()
+                else:
+                    _compendium.install(None if installed == _compendium.BUNDLED
+                                        else installed)
+            finally:
+                _compendium._QUIET["on"] = False
 
 
 def _read_freshness(root: str, keys: "list | None") -> dict:
@@ -477,9 +504,13 @@ def _read_freshness(root: str, keys: "list | None") -> dict:
             key, fn, analyze(fn), verified_entry, now, conflicts,
             verified=verified, locks=locks, premises=premises, root=root,
             library=key in library)
-        rests_on[key] = _premise_keys(_referenced_names(now["claims"]),
-                                      premises)
-    return _with_premises_written_first(out, rests_on)
+        signals = out[key].signals
+        rests_on[key] = {
+            "premises": _premise_keys(_referenced_names(now["claims"]),
+                                      premises),
+            "definition-rows": set((signals.definitions_now if signals
+                                    else None) or {})}
+    return _with_prerequisites_written_first(out, rests_on)
 
 
 def _premise_keys(names, premises: dict) -> set:
@@ -502,12 +533,16 @@ def _premise_keys(names, premises: dict) -> set:
     return keys
 
 
-def _with_premises_written_first(found: dict, rests_on: dict) -> dict:
+def _with_prerequisites_written_first(found: dict, rests_on: dict) -> dict:
     """Intent:
-        `found` with each current key that rests on a premise of a key
-        verify writes (one not current or unrecorded, or one this marks)
-        read as not current, trigger `premises`, until no current key
-        rests on a written one.
+        `found` with each current key that rests on a key verify writes
+        (one not current or unrecorded, or one this marks) read as not
+        current, until no current key rests on a written one. `rests_on`
+        holds, per key, the keys its claims' premises name (`premises`)
+        and the library keys its definition rows come from
+        (`definition-rows`). A key marked carries those triggers, in
+        the order verify writes them, and the `why` verify gives: a
+        definition row moved, or else its claims changed.
     """
     out = dict(found)
     written = {k for k, r in out.items() if r.state in (NOT_CURRENT,
@@ -517,14 +552,25 @@ def _with_premises_written_first(found: dict, rests_on: dict) -> dict:
         marked = False
         for key in sorted(out):
             record = out[key]
-            moved = sorted((rests_on.get(key, set()) & written) - {key})
-            if record.state != CURRENT or not moved:
+            if record.state != CURRENT:
                 continue
+            moved = {trigger: sorted((keys & written) - {key})
+                     for trigger, keys in (rests_on.get(key) or {}).items()}
+            fired = [t for t in ("definition-rows", "premises")
+                     if moved.get(t)]
+            if not fired:
+                continue
+            what = {"definition-rows": "definition rows",
+                    "premises": "a premise"}
+            detail = "; ".join(
+                f"rests on {what[t]} of {', '.join(moved[t])}" for t in fired)
             out[key] = RecordFreshness(
-                key, NOT_CURRENT, "claims changed", ("premises",),
-                f"rests on a premise of {', '.join(moved)}, which verify "
-                f"checks and writes first; verify checks this key again "
-                f"when that premise's verdict moves",
+                key, NOT_CURRENT,
+                "definition rows changed" if "definition-rows" in fired
+                else "claims changed",
+                tuple(fired),
+                f"{detail}, which verify checks and writes first; verify "
+                f"checks this key again when that verdict moves",
                 record.signals)
             written.add(key)
             marked = True
