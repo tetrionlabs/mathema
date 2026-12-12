@@ -8,6 +8,7 @@ it text. None and the missing values follow the domain's own rule as
 before: an unstated type leaves absence alone, a stated one refuses it,
 and `\\ {∅}` refuses a hole. A parameter with no annotation and no
 domain is not checked."""
+import importlib.util
 import math
 
 import pytest
@@ -16,6 +17,11 @@ import mathema
 from mathema import claims_decorator, enforce_domain
 from mathema.authoring import DomainError
 from mathema.conjecture import claim
+
+
+needs_language = pytest.mark.skipif(
+    importlib.util.find_spec("mathema_language") is None,
+    reason="needs the mathema-language package")
 
 
 @enforce_domain({"x": (0.0, 1.0)})
@@ -91,6 +97,7 @@ def test_a_space_binding_makes_an_unannotated_parameter_a_sequence():
         cube(0.5)
 
 
+@needs_language
 def test_a_string_language_makes_an_unannotated_parameter_text():
     @enforce_domain()
     @claims_decorator("for s in L[ascii], len(f(s)) >= 0")

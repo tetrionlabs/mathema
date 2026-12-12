@@ -16,6 +16,7 @@ not a flag. Anything else is left unchecked, a missing value such as
 NaN is judged by the domain as before, and `enforce_likeness=False`
 turns the guard off. The
 `excluded_outside_likeness[p]` row is proven from the guard itself."""
+import importlib.util
 import math
 import typing
 import warnings
@@ -32,6 +33,11 @@ from mathema.analysis import LikenessWarning
 from mathema.authoring import DomainError
 from mathema.domain import ABSENT
 from mathema.runtime_types import AbstractVec
+
+
+needs_language = pytest.mark.skipif(
+    importlib.util.find_spec("mathema_language") is None,
+    reason="needs the mathema-language package")
 
 np = pytest.importorskip("numpy")
 
@@ -419,6 +425,7 @@ def test_a_domain_listing_none_admits_it():
     assert step(None) is None
 
 
+@needs_language
 def test_a_language_domain_makes_a_parameter_text():
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
