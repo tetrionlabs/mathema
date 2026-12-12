@@ -217,16 +217,19 @@ def test_a_value_reached_through_any_callee_makes_the_caller_stale(name, tmp_pat
     assert again.fresh == 0 and again.adjudicated == 1, (name, again.lines)
 
 
-def test_a_reach_past_the_walk_cap_is_never_fresh(tmp_path, monkeypatch):
-    # past the cap the walk cannot say what the caller reaches, so the
-    # record is adjudicated again on every run
-    from mathema import verify
+def test_a_walk_past_its_backstop_is_read_by_its_modules_source(tmp_path, monkeypatch):
+    # past the backstop the record stands on the source of the modules the
+    # caller can reach: current while it is unchanged, stale once it moves
+    from mathema import _reached_values, verify
     chain = "SCALE = 2.0\n\n\ndef g5(x: float) -> float:\n    return SCALE * x\n"
     for i in range(4, -1, -1):
         chain += f"\n\ndef g{i}(x: float) -> float:\n    return g{i + 1}(x)\n"
     chain += "\n\ndef caller(x: float) -> float:\n    return g0(x) + 1\n"
-    monkeypatch.setattr(verify, "_REACHED_CAP", 3)
+    monkeypatch.setattr(_reached_values, "BACKSTOP_SECONDS", -1.0)
     root = _project_of(tmp_path, monkeypatch, chain)
+    _forget()
+    assert verify.verify_project(str(root)).fresh == 1
+    (root / "scaled_pkg" / "m.py").write_text(chain.replace("SCALE = 2.0", "SCALE = -2.0"))
     _forget()
     again = verify.verify_project(str(root))
     _forget()
