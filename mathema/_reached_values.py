@@ -20,8 +20,9 @@ place, `{"kind": "reached", "name": SOURCES, "value": <digest>, "why":
 <reason>}`: the digest of the source files of every project module
 reachable from the function through module-level names. A record is
 then current while none of that source changes. Library code (the
-standard library, installed packages and mathema itself) is not walked:
-a library's values move with its version.
+standard library, installed packages, and mathema itself unless the
+function read is mathema's own) is not walked: a library's values move
+with its version.
 """
 from __future__ import annotations
 
@@ -33,9 +34,12 @@ import time
 import types
 
 #: the wall-clock backstop on one walk, in seconds; past it the walk stops
-#: and the record stands on `source_digest`. Set from the measurements in
-#: the 0.6.6.5 soundness work (see BACKSTOP_MEASURED).
-BACKSTOP_SECONDS = 10.0
+#: and the record stands on `source_digest`. Measured 2026-12-12: the
+#: slowest walk over mathema's own 284 claimed keys took 0.051 s (15
+#: project functions at most), and over the 1,485-claim benchmark's 635
+#: keys 0.012 s (310 functions at most); the backstop is about 100 times
+#: the slowest.
+BACKSTOP_SECONDS = 5.0
 #: the name of the entry that stands for the reach as its modules' source
 SOURCES = "<project sources>"
 #: a snapshot longer than this is kept as its hash
@@ -72,7 +76,11 @@ def _short(text: str) -> str:
 
 
 class _Walk:
-    def __init__(self, backstop: float, budget: "int | None") -> None:
+    def __init__(self, backstop: float, budget: "int | None",
+                 mathema_is_project: bool = False) -> None:
+        #: whether mathema's own code is project code here: the function
+        #: read is mathema's own
+        self.mathema_is_project = mathema_is_project
         self.deadline = time.monotonic() + backstop
         self.budget = budget
         self.found: dict = {}
@@ -84,7 +92,8 @@ class _Walk:
             return
         self.seen.add(id(fn))
         code = fn.__code__
-        if _mathema_module(fn.__globals__.get("__name__")) or \
+        if (_mathema_module(fn.__globals__.get("__name__"))
+                and not self.mathema_is_project) or \
                 _library_code(code.co_filename):
             return
         self.functions += 1
@@ -119,7 +128,7 @@ class _Walk:
 
     def value(self, v, label: str, names: set) -> None:
         if isinstance(v, _SCALARS):
-            self.record(label, repr(v))
+            self.record(label, self.snapshot(v))
             return
         if isinstance(v, types.FunctionType):
             self.function(v)
@@ -178,12 +187,50 @@ class _Walk:
             self.cls(cls, f"{label}.<class>", names)
         self.record(label, self.snapshot(v))
 
-    def snapshot(self, v) -> str:
-        """A text standing for the value, the same while the value is."""
+    def snapshot(self, v, depth: int = 0) -> str:
+        """A text standing for the value, the same while the value is: a
+        number or text by its exact form, a container by its items, a
+        function, class or module by its name (the walk reads its code),
+        an object whose class keeps the default `repr` by its class and
+        its attributes, any other object by its `repr`, which must not
+        show an address."""
+        if depth > 50:
+            raise _Unread("a value is nested too deeply to read")
+        if isinstance(v, int) and not isinstance(v, bool) and \
+                v.bit_length() > 4000:
+            return "int:" + hashlib.sha256(
+                v.to_bytes((v.bit_length() + 8) // 8, "big", signed=True)).hexdigest()
+        if isinstance(v, _SCALARS):
+            return repr(v)
+        if isinstance(v, (types.FunctionType, type, types.ModuleType,
+                          types.BuiltinFunctionType)):
+            module = v.__name__ if isinstance(v, types.ModuleType) else \
+                getattr(v, "__module__", "?")
+            return f"<{module}.{getattr(v, '__qualname__', '')}>"
+        if isinstance(v, (list, tuple)):
+            inner = ", ".join(self.snapshot(i, depth + 1) for i in v)
+            return f"{type(v).__name__}[{inner}]"
+        if isinstance(v, (set, frozenset)):
+            inner = ", ".join(sorted(self.snapshot(i, depth + 1) for i in v))
+            return f"{type(v).__name__}{{{inner}}}"
+        if isinstance(v, dict):
+            inner = ", ".join(f"{self.snapshot(k, depth + 1)}: "
+                              f"{self.snapshot(i, depth + 1)}"
+                              for k, i in v.items())
+            return f"{type(v).__name__}{{{inner}}}"
         if type(v).__module__.split(".", 1)[0] == "numpy" and hasattr(v, "tobytes"):
             return (f"{type(v).__name__} {getattr(v, 'dtype', '')} "
                     f"{getattr(v, 'shape', '')} "
                     f"{hashlib.sha256(v.tobytes()).hexdigest()}")
+        cls = type(v)
+        if inspect.getattr_static(cls, "__repr__", None) is object.__repr__:
+            try:
+                held = object.__getattribute__(v, "__dict__")
+            except AttributeError:
+                held = None
+            if isinstance(held, dict):
+                return (f"<{cls.__module__}.{cls.__qualname__} "
+                        f"{self.snapshot(dict(held), depth + 1)}>")
         try:
             text = repr(v)
         except Exception as e:
@@ -219,8 +266,8 @@ class _Walk:
     def module(self, module, names: set) -> None:
         name = module.__dict__.get("__name__")
         path = module.__dict__.get("__file__")
-        if _mathema_module(name) or not isinstance(path, str) or \
-                _library_code(path):
+        if (_mathema_module(name) and not self.mathema_is_project) or \
+                not isinstance(path, str) or _library_code(path):
             return
         if (id(module), frozenset(names)) in self.seen:
             return
@@ -245,10 +292,11 @@ def _module_of(v):
     return name if isinstance(name, str) and name in sys.modules else None
 
 
-def _project_module(module) -> bool:
+def _project_module(module, mathema_is_project: bool = False) -> bool:
     name = module.__dict__.get("__name__")
     path = module.__dict__.get("__file__")
-    return not _mathema_module(name) and isinstance(path, str) and \
+    return (mathema_is_project or not _mathema_module(name)) and \
+        isinstance(path, str) and \
         path.endswith(".py") and not _library_code(path)
 
 
@@ -261,6 +309,7 @@ def source_digest(fn) -> "tuple[str, int]":
     """
     import sys
     starts = [inspect.unwrap(fn), fn]
+    own = _mathema_module(getattr(starts[0], "__module__", None))
     names: set = set()
     for start in starts:
         code = getattr(start, "__code__", None)
@@ -279,7 +328,8 @@ def source_digest(fn) -> "tuple[str, int]":
     while todo:
         name = todo.pop()
         module = sys.modules.get(name)
-        if name in covered or module is None or not _project_module(module):
+        if name in covered or module is None or not _project_module(
+                module, own):
             continue
         covered[name] = module.__dict__["__file__"]
         for held in list(module.__dict__.values()):
@@ -315,7 +365,8 @@ def read_reach(fn, budget: "int | None" = None) -> "tuple[list, int]":  # :draft
     read. `budget` is where a deterministic work budget plugs in once
     core counts its work; until then None, and only the wall-clock
     backstop stops the walk."""
-    walk = _Walk(BACKSTOP_SECONDS, budget)
+    module = getattr(inspect.unwrap(fn), "__module__", None)
+    walk = _Walk(BACKSTOP_SECONDS, budget, _mathema_module(module))
     try:
         for start in (fn, inspect.unwrap(fn)):
             walk.value(start, "<function>", set())
