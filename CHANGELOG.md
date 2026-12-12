@@ -6,6 +6,19 @@ Notable changes to mathema are recorded here from its first public release onwar
 
 ### Upgrading from 0.6.6.4
 - **Enforced spaces.** An `enforce_domain` wrapper over a space (`[0, 1]^3`, `[0, 1]^n`, `[0, 1]^(2, 2)`) checks the shape of each argument as well as its entries: a call whose value has another length or shape than the space fixes, or a number where the space is a vector or a matrix, raises `DomainError`, as a call with an entry outside the element domain does.
+- **Callee constants in records.** A record stores the value of each module-level number constant read by a function its function reaches, claimed or not. A record written by 0.6.6.4 or earlier whose function reaches such a constant is adjudicated once by `mathema verify`, with the reason "constants its callees read first recorded".
+- **State safety.** `is_state_safe(f)` reads `unknown` or `falsified` for a function that raises or builds a project exception whose class runs code of its own (an `__init__` that calls `super().__init__` reads `unknown`), or that reads a parameter defaulting to an object of a project class, where 0.6.6.4 could prove it.
+- **Annotated parameters.** A parameter annotated with a type that admits no list or dict is drawn as that type, so a claim over a body that indexes it reads `falsified` where 0.6.6.4 held it on lists.
+
+### Fixes
+- **Validator names.** The validator reader reads a dotted name (`pats.PAT`) only where attribute lookup reaches the module's own entry; a name the module's type answers for (`__class__`, `__dict__`) is declined.
+- **Exceptions a function builds.** examine reads the `__init__` of a project exception class a function raises or builds, whether the body calls the class or names it (`raise E`, `raise ... from E`). A metaclass `__call__`, a `__new__` written in Python or a `__del__` on such a class is unknown.
+- **Default arguments.** A parameter whose default is an object of a project class is read as an object the function holds: examine reads the class code an operator or a property runs on it, as for a module-level object, and that object, shared by every call that leaves the parameter out, is a value other code can change.
+- **Project classes.** Whether a class is project code is decided by the files its own functions were compiled from, whatever module its `__module__` names. A class none of whose functions was compiled from a file, and which the library module it names does not hold, is read as project code.
+- **Decimal contexts.** A watched point reads every decimal context the body installs through `localcontext` or `setcontext`, whether it reaches them through the decimal module or by a name bound at import, under any alias; a manager reached where no module-level name holds it leaves the point's rounding unbounded. A body that clears or writes a context's flags leaves the point uncounted. Both hold with the C and the pure-Python decimal module.
+- **Annotated parameters.** A parameter whose annotation admits no list or dict (`SupportsFloat`, `Union[int, float]` written out or through an alias, `Fraction`, `Decimal`, `datetime.date`) is never drawn as a list or a dict, whatever the body does with it.
+- **Freshness.** A record is fresh only while every module-level number constant read by its function, and by each function that function reaches, holds the value it held when the record was adjudicated.
+- **Enforced spaces.** `excluded_outside_domain(x)` proven by construction behind `enforce_domain` over a space holds of every call: the wrapper refuses a value whose shape does not fit the space.
 
 ## 0.6.6.4
 
