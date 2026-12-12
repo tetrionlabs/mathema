@@ -591,7 +591,8 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
         import dataclasses
         import functools
 
-        from ._shapes import dims_of, fits, leaves, observed_shape
+        from ._shapes import (dimension_plan, dims_of, entry_problem, fits,
+                              leaves, observed_shape)
         from .domain import number_member
         from .grammar import is_missing, domain_contains, render_domain
         from .types import domain_from_signature
@@ -706,11 +707,28 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
 
         policies = _policies_from_declared_claims(fn, key, root)
 
+        spaces = {p: b for p, b in merged_domain.items() if dims_of(b)}
+        try:
+            from .types import shapes_from_signature
+            space_plan = dimension_plan(
+                {p: m for p, m in shapes_from_signature(fn).items() if p in spaces},
+                spaces)
+        except ValueError:
+            space_plan = dimension_plan({}, spaces)
+        # the shapes alone: each entry is judged below, in this guard's words
+        space_plan = dataclasses.replace(space_plan, elements={})
+
         def _check(args, kwargs):
             """The arguments bound to `fn`'s parameters, raising
-            `DomainError` at the first outside its domain."""
+            `DomainError` at the first outside its domain: a value whose
+            shape breaks the space its domain binds, in the words
+            `enforce_dimensions` uses, then a value or an entry outside."""
             bound = sig.bind(*args, **kwargs)
             bound.apply_defaults()
+            if spaces:
+                problem, _names = entry_problem(space_plan, bound.arguments)
+                if problem is not None:
+                    raise DomainError(f"{fn.__name__}: {problem}")
             for name, value in bound.arguments.items():
                 problem = _violation(name, value)
                 if problem is not None:
