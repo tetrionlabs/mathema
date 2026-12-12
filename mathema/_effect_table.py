@@ -179,6 +179,7 @@ TABLE: "dict[str, _D]" = {
     'builtins.FutureWarning': _D('pure'),
     'builtins.GeneratorExit': _D('pure'),
     'builtins.IOError': _D('pure'),
+    'builtins.ImportCycleError': _D('pure'),
     'builtins.ImportError': _D('pure'),
     'builtins.ImportWarning': _D('pure'),
     'builtins.IndentationError': _D('pure'),
