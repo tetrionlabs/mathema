@@ -1474,7 +1474,7 @@ def _joined(*origins: dict) -> dict:
 
 
 def _argument_for(fn, node: ast.Call, param: str, bound=None,
-                  constructing: bool = False):
+                  constructing: "bool | type" = False):
     """The expression a call passes for `param` of `fn`, `bound` for a
     method's first parameter, or None when the call's arguments cannot
     be matched (a starred argument or a `**` mapping)."""
@@ -1539,14 +1539,16 @@ def _unwrapped(fn):
 
 
 def examine(fn, generator: "str | None" = None,
-            constructing: bool = False) -> Effects:
+            constructing: "bool | type" = False) -> Effects:
     """Intent:
         The effects of calling `fn`, read from its source and the source
         of every project function it reaches, cached per function.
         `generator` names a parameter that passes in a random generator
         the caller owns, whose draws are neither writes nor hidden reads.
         `constructing` reads `fn` as a class's `__init__`, whose first
-        parameter is the object being made.
+        parameter is the object being made; a class given there is the
+        class being built, whose resolution order `super().__init__`
+        follows.
     """
     # two code objects with the same text at the same line are equal
     # whatever file each is in, so the file is part of the key
@@ -1825,7 +1827,7 @@ _LITERAL_TYPES = {ast.List: list, ast.Tuple: tuple, ast.Set: set,
 class _Examiner:
     """One function's examination (see `examine`)."""
 
-    def __init__(self, fn, generator, constructing: bool = False):
+    def __init__(self, fn, generator, constructing: "bool | type" = False):
         self.constructing = constructing
         self.fn = _unwrapped(fn)
         self.name = getattr(self.fn, "__name__", "f")
@@ -3394,7 +3396,7 @@ class _Examiner:
         self.effects.add(Site("unknown", text))
 
     def _reach(self, fn, node: "ast.Call | None" = None,
-               bound=None, constructing: bool = False,
+               bound=None, constructing: "bool | type" = False,
                written: "str | None" = None) -> None:
         """Examine a project function this body reaches, and merge it.
         At a call (`node`), a write the callee makes to one of its own
@@ -3446,6 +3448,8 @@ class _Examiner:
         for keyword in node.keywords:
             self.expr(keyword.value)
         func = node.func
+        if self._super_init(node):
+            return
         self._decimal_callable(node)
         if isinstance(func, ast.Name) and func.id in (
                 *_ORDERED_CONSUMERS, "str", "repr", "format") \
@@ -3688,6 +3692,41 @@ class _Examiner:
         self._library(obj, _qualified(obj) or shown, node, shown=shown,
                       owner=owner, written=written)
 
+    def _super_init(self, node: ast.Call) -> bool:
+        """`super().__init__(...)` in the `__init__` of an exception
+        class being built (`constructing` the class itself): the next
+        `__init__` on that class's resolution order after the class
+        the method is defined in runs. A builtin exception's own
+        `__init__`, which stores the arguments, runs nothing else; a
+        project one is read. True when the call was read here."""
+        func = node.func
+        cls = self.constructing
+        if not (isinstance(cls, type) and isinstance(func, ast.Attribute)
+                and func.attr == "__init__"
+                and isinstance(func.value, ast.Call)
+                and isinstance(func.value.func, ast.Name)
+                and func.value.func.id == "super" and not func.value.args
+                and not func.value.keywords and "super" not in self.origin
+                and self.scope.get("super", super) is super):
+            return False
+        names = self.fn.__code__.co_freevars
+        cells = self.fn.__closure__ or ()
+        defining = next((c.cell_contents for n, c in zip(names, cells)
+                         if n == "__class__"), None)
+        order = _mro(cls)
+        if defining not in order:
+            return False
+        after = order[order.index(defining) + 1:]
+        owner = next((k for k in after if "__init__" in vars(k)), None)
+        init = vars(owner)["__init__"] if owner is not None else None
+        if isinstance(init, _C_DESCRIPTORS) and owner.__module__ == "builtins":
+            return True
+        if isinstance(init, types.FunctionType) and \
+                _project_source(init) is not None:
+            self._reach(init, node, bound=func.value, constructing=cls)
+            return True
+        return False
+
     def _exception_built(self, cls, node: "ast.Call | None") -> bool:
         """Building the exception class `cls`, by a call or by a `raise`
         that names the class (`node` None): when a class it inherits
@@ -3702,7 +3741,9 @@ class _Examiner:
             return True
         init = inspect.getattr_static(cls, "__init__", None)
         if isinstance(init, types.FunctionType):
-            self._reach(init, node, constructing=True)
+            # read against the class built, whose resolution order
+            # decides what `super().__init__` runs
+            self._reach(init, node, constructing=cls)
         elif not isinstance(init, _C_DESCRIPTORS):
             self.effects.add(Site("unknown", f"{self.name} constructs "
                                   f"{cls.__name__}, whose __init__ mathema "
