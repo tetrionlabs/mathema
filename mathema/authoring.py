@@ -588,8 +588,10 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     function accepts, never widens it, so composing it with the
     function's own existing guards (if any) is always safe."""
     def decorator(fn):
+        import dataclasses
         import functools
 
+        from ._shapes import dims_of, fits, leaves, observed_shape
         from .domain import number_member
         from .grammar import is_missing, domain_contains, render_domain
         from .types import domain_from_signature
@@ -664,6 +666,21 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
                 return (f"={_witness_value(value)} outside its declared domain "
                         f"{render_domain(bounds, show_missing=True)}"
                         f"{_why_outside(value, bounds)}")
+            if dims_of(bounds):
+                # a space: the value's shape fits its dimensions, and
+                # each entry is in the element domain
+                shape = observed_shape(value)
+                if shape is None or shape == () or not fits(shape, dims_of(bounds)):
+                    return (f"={value!r} has shape {shape if shape else 'of no vector'}, "
+                            f"not the shape of its declared domain "
+                            f"{render_domain(bounds, show_missing=True)}")
+                element = dataclasses.replace(bounds, dims=()) \
+                    if dataclasses.is_dataclass(bounds) else bounds
+                for i, el in enumerate(leaves(value)):
+                    if not _check_scalar(el, element, slot=True):
+                        return (f"={value!r} has element {i} ({el!r}) outside its declared "
+                                f"domain {render_domain(bounds, show_missing=True)}")
+                return None
             # A sequence-valued argument (list/tuple/array/Series, any
             # real iterable that isn't itself a string/bytes/mapping) is
             # checked element by element against the same domain a

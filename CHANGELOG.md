@@ -2,6 +2,11 @@
 
 Notable changes to mathema are recorded here from its first public release onward.
 
+## Unreleased
+
+### Upgrading from 0.6.6.4
+- **Enforced spaces.** An `enforce_domain` wrapper over a space (`[0, 1]^3`, `[0, 1]^n`, `[0, 1]^(2, 2)`) checks the shape of each argument as well as its entries: a call whose value has another length or shape than the space fixes, or a number where the space is a vector or a matrix, raises `DomainError`, as a call with an entry outside the element domain does.
+
 ## 0.6.6.4
 
 ### Highlights
