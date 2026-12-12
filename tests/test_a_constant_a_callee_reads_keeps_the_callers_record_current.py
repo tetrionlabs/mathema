@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
-"""A record is fresh only while every module-level constant its
-function's computation reads holds the value it held when the record
-was adjudicated: the function's own constants and those of every
-function it reaches, claimed or not. Changing a constant an unclaimed
-helper reads makes `mathema verify` adjudicate the caller again."""
+"""A record is fresh only while every module-level value its function's
+computation reads holds the value it held when the record was
+adjudicated: the function's own constants and every value a function,
+method, lambda, closure or wrapped helper it reaches reads, claimed or
+not, in its own module or another. Changing such a value makes `mathema
+verify` adjudicate the caller again, and a reach the walk cannot read
+whole is never fresh."""
 import sys
 import textwrap
 
@@ -36,7 +38,7 @@ def _write(path, text):
 
 
 def _forget():
-    for name in ("scaled_pkg", "scaled_pkg.m"):
+    for name in ("scaled_pkg", "scaled_pkg.m", "scaled_pkg.c"):
         sys.modules.pop(name, None)
 
 
@@ -78,3 +80,176 @@ def test_a_constant_an_unclaimed_callee_reads_makes_the_caller_stale(project):
     again = verify_project(str(project))
     assert again.fresh == 0 and again.adjudicated == 1, again.lines
     assert _verdicts(project)["atleast"] == "falsified"
+
+
+#: (source, the edit) for each way a caller reaches a module-level value
+#: through code its own form does not hash
+_REACHES = {
+    "method": ('''
+SCALE = 2.0
+
+
+class H:
+    def run(self, x: float) -> float:
+        return SCALE * x
+
+
+def caller(x: float) -> float:
+    return H().run(x) + 1
+''', ("SCALE = 2.0", "SCALE = -2.0")),
+    "staticmethod": ('''
+SCALE = 2.0
+
+
+class H:
+    @staticmethod
+    def run(x: float) -> float:
+        return SCALE * x
+
+
+def caller(x: float) -> float:
+    return H.run(x) + 1
+''', ("SCALE = 2.0", "SCALE = -2.0")),
+    "class_attribute": ('''
+SCALE = 2.0
+
+
+class H:
+    K = SCALE
+
+
+def helper(x: float) -> float:
+    return H.K * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''', ("SCALE = 2.0", "SCALE = -2.0")),
+    "tuple": ('''
+SCALE = (2.0,)
+
+
+def helper(x: float) -> float:
+    return SCALE[0] * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''', ("SCALE = (2.0,)", "SCALE = (-2.0,)")),
+    "fraction": ('''
+from fractions import Fraction
+
+SCALE = Fraction(2)
+
+
+def helper(x: float) -> float:
+    return float(SCALE) * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''', ("SCALE = Fraction(2)", "SCALE = Fraction(-2)")),
+    "lambda": ('''
+SCALE = 2.0
+helper = lambda x: SCALE * x  # noqa: E731
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''', ("SCALE = 2.0", "SCALE = -2.0")),
+    "closure": ('''
+SCALE = 2.0
+
+
+def make():
+    def inner(x):
+        return SCALE * x
+    return inner
+
+
+helper = make()
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''', ("SCALE = 2.0", "SCALE = -2.0")),
+    "lru_cache": ('''
+import functools
+
+SCALE = 2.0
+
+
+@functools.lru_cache(maxsize=None)
+def helper(x: float) -> float:
+    return SCALE * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''', ("SCALE = 2.0", "SCALE = -2.0")),
+}
+
+
+def _project_of(tmp_path, monkeypatch, source):
+    from mathema.verify import verify_project
+    _write(tmp_path / "scaled_pkg" / "__init__.py", "")
+    _write(tmp_path / "scaled_pkg" / "m.py", source)
+    _write(tmp_path / "claims" / "m.claims.yaml", _CLAIMS)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    _forget()
+    first = verify_project(str(tmp_path))
+    assert first.adjudicated == 1, first.lines
+    return tmp_path
+
+
+@pytest.mark.parametrize("name", sorted(_REACHES))
+def test_a_value_reached_through_any_callee_makes_the_caller_stale(name, tmp_path,
+                                                                   monkeypatch):
+    from mathema.verify import verify_project
+    source, (old, new) = _REACHES[name]
+    root = _project_of(tmp_path, monkeypatch, source)
+    _forget()
+    assert verify_project(str(root)).fresh == 1
+    (root / "scaled_pkg" / "m.py").write_text(source.replace(old, new))
+    _forget()
+    again = verify_project(str(root))
+    _forget()
+    assert again.fresh == 0 and again.adjudicated == 1, (name, again.lines)
+
+
+def test_a_reach_past_the_walk_cap_is_never_fresh(tmp_path, monkeypatch):
+    # past the cap the walk cannot say what the caller reaches, so the
+    # record is adjudicated again on every run
+    from mathema import verify
+    chain = "SCALE = 2.0\n\n\ndef g5(x: float) -> float:\n    return SCALE * x\n"
+    for i in range(4, -1, -1):
+        chain += f"\n\ndef g{i}(x: float) -> float:\n    return g{i + 1}(x)\n"
+    chain += "\n\ndef caller(x: float) -> float:\n    return g0(x) + 1\n"
+    monkeypatch.setattr(verify, "_REACHED_CAP", 3)
+    root = _project_of(tmp_path, monkeypatch, chain)
+    _forget()
+    again = verify.verify_project(str(root))
+    _forget()
+    assert again.fresh == 0 and again.adjudicated == 1, again.lines
+
+
+def test_a_value_of_another_module_a_callee_reads_makes_the_caller_stale(tmp_path,
+                                                                         monkeypatch):
+    from mathema.verify import verify_project
+    _write(tmp_path / "scaled_pkg" / "c.py", "SCALE = 2.0\n")
+    root = _project_of(tmp_path, monkeypatch, '''
+from scaled_pkg import c
+
+
+def helper(x: float) -> float:
+    return c.SCALE * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''')
+    (root / "scaled_pkg" / "c.py").write_text("SCALE = -2.0\n")
+    _forget()
+    again = verify_project(str(root))
+    _forget()
+    assert again.fresh == 0 and again.adjudicated == 1, again.lines
