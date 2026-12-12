@@ -327,74 +327,14 @@ def _explains_a_chain_move(triggers: list) -> bool:
                for t in triggers)
 
 
-def _object_at(key: str):
-    """The function or class a dotted dependency key names in a loaded
-    module, or None."""
-    import sys
-    parts = key.split(".")
-    for cut in range(len(parts) - 1, 0, -1):
-        module = sys.modules.get(".".join(parts[:cut]))
-        if module is None:
-            continue
-        obj = module
-        for part in parts[cut:]:
-            obj = getattr(obj, part, None)
-            if obj is None:
-                return None
-        return obj
-    return None
-
-
-#: the most functions `_with_reached_constants` reads for one function
-_REACHED_CAP = 500
-
-
-def _with_reached_constants(fn, deps: "list | None") -> "list | None":
-    """Intent:
-        `deps` with an entry for each module-level number constant a
-        project function `fn` reaches reads (`{"name": "<module>.<NAME>",
-        "kind": "constant", "value": ..., "via": <callee key>}`),
-        followed through every function and method those callees call:
-        a constant changed under an unchanged callee changes what `fn`
-        computes, and the freshness check compares it by value.
-    """
-    import inspect
-
-    from ._examine import _INSTALLED, _library_file
-    from .inventory import _dependencies
+def _with_reach(fn, deps: "list | None") -> "list | None":
+    """`deps` with the module-level values the project code `fn` can
+    run reads (`_reached_values.reached_values`), compared by value when
+    freshness is read."""
+    from ._reached_values import reached_values
     if deps is None:
         return deps
-    own = {d.get("name") for d in deps if d.get("kind") == "constant"}
-    found: dict = {}
-    seen = {getattr(fn, "__module__", "") + "." + getattr(fn, "__qualname__", "")}
-    todo = [d.get("key") for d in deps
-            if d.get("kind") == "function" and d.get("key")]
-    while todo and len(seen) < _REACHED_CAP:
-        key = todo.pop(0)
-        if key in seen:
-            continue
-        seen.add(key)
-        obj = _object_at(key)
-        code = getattr(obj, "__code__", None)
-        if not inspect.isfunction(obj) or code is None or \
-                _library_file(code.co_filename, _INSTALLED):
-            continue
-        try:
-            reached = _dependencies(obj, None, chains=False)
-        except Exception:
-            continue
-        module = getattr(obj, "__module__", "") or ""
-        for d in reached:
-            if d.get("kind") == "constant":
-                name = f"{module}.{d.get('name')}"
-                if name not in found and not (
-                        module == getattr(fn, "__module__", None)
-                        and d.get("name") in own):
-                    found[name] = {"name": name, "kind": "constant",
-                                   "value": d.get("value"), "via": key}
-            elif d.get("kind") == "function" and d.get("key"):
-                todo.append(d["key"])
-    return [*deps, *(found[n] for n in sorted(found))]
+    return [*deps, *reached_values(fn)]
 
 
 def _only_newly_read(entry: dict, fn, facts) -> bool:
@@ -2825,7 +2765,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                         and not stale_rows.get(key)
                         and (premise_now == (recorded_premises or {})
                              if premise_now or recorded_premises else True))
-            deps_now = _with_reached_constants(
+            deps_now = _with_reach(
                 fn, function_dependencies(fn, facts_now)) if is_fresh else None
             dependency_changed = is_fresh and any(
                 _dependency_state(d, verified) == "invalidated"
@@ -2882,15 +2822,19 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                                       or any(stored_deps[n].get("value")
                                              != live_consts[n].get("value")
                                              for n in stored_deps))
-                # a record written before the constants its callees read
-                # were stored is adjudicated again, those constants first
-                # read rather than changed
-                constants_first_read = dependency_changed and not any(
-                    d.get("via") for d in stored_deps.values()) \
-                    and set(stored_deps) <= set(live_consts) and not any(
-                    n not in stored_deps
-                    or stored_deps[n].get("value") != d.get("value")
-                    for n, d in live_consts.items() if not d.get("via"))
+                # the values the code it reaches reads, each by its
+                # snapshot, or the digest of their modules' source
+                stored_reach = {d.get("name"): d.get("value") for d in
+                                verified_entry.get("dependencies") or []
+                                if d.get("kind") == "reached"}
+                live_reach = {d.get("name"): d.get("value") for d in deps_now or []
+                              if d.get("kind") == "reached"}
+                # a record written before these were stored is adjudicated
+                # again, the values first read rather than changed
+                constants_first_read = not dependency_changed \
+                    and not stored_reach and bool(live_reach)
+                dependency_changed = dependency_changed or \
+                    stored_reach != live_reach
             else:
                 constants_first_read = False
             risk = _risk_state(verified_entry)
@@ -2958,7 +2902,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                         known_premises=premises,
                         pseudo_infinity=merged_entry.get("pseudo_infinity"),
                         runtime_types=merged_entry.get("runtime_types"))
-            rec.dependencies = _with_reached_constants(fn, rec.dependencies)
+            rec.dependencies = _with_reach(fn, rec.dependencies)
             rec.probes = [p for p in rec.probes
                           if getattr(p, "name", None) not in withheld]
             rec.probes, late_notes = _strip_retired_probes(
@@ -2979,7 +2923,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
             # :draft
             why = (REVERIFY_CAUSE if recorded_form
                    and predates_form_scheme(verified_entry or {})
-                   else "constants its callees read first recorded"
+                   else "values its code reaches first recorded"
                    if constants_first_read
                    else "dependency changed" if dependency_changed
                    else (f"library version changed ({version_moved[0]} to "
