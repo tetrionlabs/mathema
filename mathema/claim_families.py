@@ -2111,10 +2111,13 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
             # the wrapper admits values outside the claim's domain, or
             # the two cannot be compared: the trials decide
             return None
+        held = _enforced_likeness(fn).get(param)
+        checked = (f"each element of {param}" if held is not None and held[1]
+                   else param)
         return ProofResult(
             "proven",
             sketch=f"rejection by construction: the enforce_domain "
-                   f"wrapper checks {param} against its declared domain "
+                   f"wrapper checks {checked} against its declared domain "
                    f"before the body ever runs")
     shaped = getattr(fn, "__mathema_enforced_dimensions__", None)
     if shaped is not None and param in shaped:

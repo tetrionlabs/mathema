@@ -710,6 +710,48 @@ def _domain_likeness(bound) -> "tuple[frozenset, bool] | None":
     return frozenset(found), lists_none
 
 
+def _dimension_guarded(fn) -> frozenset:
+    """The parameters whose shape an `enforce_dimensions` wrapper among
+    `fn` and the functions it wraps (`__wrapped__`) guards."""
+    found: set = set()
+    for _ in range(16):
+        if fn is None:
+            break
+        if _built_by_enforcement(fn):
+            found |= set(getattr(fn, "__mathema_enforced_dimensions__", None) or {})
+        try:
+            fn = getattr(fn, "__wrapped__", None)
+        except Exception:
+            break
+    return frozenset(found)
+
+
+def _space_violation(name: str, value, bound) -> "str | None":
+    """Intent:
+        Why `value` is refused by a space whose every axis is fixed
+        (`[0, 1]^3`, `[0, 1]^(2,3)`), as the text that follows the
+        parameter's name (`=[1.0] has length 1; x takes a sequence of
+        length 3`): a value of another shape (`_shapes.observed_shape`
+        read against `_shapes.fits`), or a sequence with no shape (ragged
+        rows). None when the shape fits, when the value is not a
+        sequence (the likeness guard judges that), or when the space has
+        an axis of free length (`R^n`, `R^(m,3)`).
+    """
+    from . import _shapes
+    dims = _shapes.dims_of(bound)
+    if not dims or any(_shapes.fixed_size(d) is None for d in dims):
+        return None
+    shape = _shapes.observed_shape(value)
+    if shape == () or (shape is None and not _iterated(value)):
+        return None
+    if shape is not None and _shapes.fits(shape, dims):
+        return None
+    taken = (f"a sequence of {_shapes.expected(dims)}" if len(dims) == 1
+             else f"a {_shapes.expected(dims)} matrix" if len(dims) == 2
+             else f"an array of {_shapes.expected(dims)}")
+    return f"={value!r} {_shapes.describe(shape)}; {name} takes {taken}"
+
+
 def _given_likeness(value) -> str:
     """Intent:
         The likeness of one argument, a key of `_LIKENESS_WORDS`, or
@@ -969,6 +1011,9 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
                          **domain_from_signature(fn, guards=False),
                          **declared_domain, **explicit}
         sig = callable_signature(fn)
+        # a shape an inner enforce_dimensions wrapper already guards is
+        # left to it, so the refusal reads the same in either order
+        shaped_inside = _dimension_guarded(fn)
         guarded_likeness = (_parameter_likeness(fn, sig, merged_domain, for_each)
                             if enforce_likeness else {})
 
@@ -1032,6 +1077,10 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
                 return (f"={_witness_value(value)} outside its declared domain "
                         f"{render_domain(bounds, show_missing=True)}"
                         f"{_why_outside(value, bounds)}")
+            shaped = (None if name in shaped_inside
+                      else _space_violation(name, value, bounds))
+            if shaped is not None:
+                return shaped
             # A sequence-valued argument (list/tuple/array/Series, any
             # real iterable that isn't itself a string/bytes/mapping) is
             # checked element by element against the same domain a

@@ -132,7 +132,7 @@ _EXPECTED = {
     series: [False, False, True, False, False, False, False, True, True, True, True],
     table: [False, False, False, False, False, False, False, False, True, False, False],
     maybe: [False, True, False, False, True, True, False, False, True, False, False],
-    total: [False, False, True, False, False, False, False, True, True, True, True],
+    total: [False, False, False, False, False, False, False, False, True, False, True],
 }
 _MATRIX = [(fn, value, through) for fn, row in _EXPECTED.items()
            for value, through in zip(_VALUES, row)]
