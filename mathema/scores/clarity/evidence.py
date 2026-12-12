@@ -194,6 +194,9 @@ ENGINE_ROWS: tuple[RowAnswer, ...] = (
 
 ROW_ANSWERS: Mapping[str, RowAnswer] = {r.row: r for r in ENGINE_ROWS}
 
+VALUE_STEMS = frozenset(r.stem for r in ENGINE_ROWS if r.value)
+"""The stems of the questions about the values the function returns."""
+
 GUARD_ROWS = frozenset({"excluded_outside_domain"})
 """Rows whose proof is a guard the engine proves."""
 

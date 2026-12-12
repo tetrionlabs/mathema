@@ -35,7 +35,10 @@ An outcome is read as evidence (`read_asked`):
 - follows, from a proven premise: a proof that the answer lies in the
   set; from a sampled premise: draws with the premise's n;
 - ruled out: a witness against the set (draws for its complement, from
-  a sampled premise);
+  a sampled premise); but on a question about the values the function
+  returns (`evidence.VALUE_STEMS`), a resting claim that failed where the
+  function raises or gives no value (`Outcome.no_value`) rules out
+  nothing, since it shows only that no value is returned there;
 - undecided: nothing, named in the notes.
 
 A property holding on part of the domain says nothing about the rest,
@@ -73,8 +76,8 @@ import sympy
 
 from mathema.scores.clarity.evidence import (
     CHECK_SECONDS, ROW_ANSWERS, Location, Reading, _base, _question_for,
-    _verdict, assumed_shapes, generated_draws, location_of, on_question,
-    shape_defect,
+    VALUE_STEMS, _verdict, assumed_shapes, generated_draws, location_of,
+    no_value_at, on_question, shape_defect,
 )
 from mathema.scores.clarity.questions import REGION, Posed
 from mathema.scores.clarity.types import (
@@ -153,12 +156,16 @@ class Outcome:
     """A checker's answer to one query: `verdict` is `FOLLOWS`,
     `RULED_OUT` or `UNDECIDED`, `note` what the checker said, `route`
     how it decided, and `point` where a ruled-out property failed, when
-    known."""
+    known. `no_value` says what the function gave at the point a
+    ruled-out property failed when it returned no value there (an
+    exception named, or "no value"; `evidence.no_value_at`), None when
+    it failed at a value returned or the checker does not say."""
 
     verdict: str
     note: str = ""
     route: str = ""
     point: Mapping[str, float] | None = None
+    no_value: str | None = None
 
 
 @dataclass(frozen=True)
@@ -532,7 +539,8 @@ def _outcome(row: object | None) -> Outcome:
         said = "; ".join(x for x in (note, f"counterexample {cx}"
                                      if cx else "") if x)
         return Outcome(RULED_OUT, said, route,
-                       point if isinstance(point, Mapping) else None)
+                       point if isinstance(point, Mapping) else None,
+                       no_value_at(row))
     if verdict == "holds" and meta.get("mathema.capped_by") == GIVEN:
         return Outcome(FOLLOWS, note, route)
     return Outcome(UNDECIDED, f"{getattr(row, 'verdict', '')}: {note}",
@@ -693,6 +701,12 @@ def read_asked(posed: Posed, items: Iterable[Asked],
                          if p.share > 0.0 else 0)
                 emit(holds, region=r.id, n=n)
         elif o.verdict == RULED_OUT:
+            if o.no_value is not None \
+                    and dict(posed.stem_of).get(q.question_id) in VALUE_STEMS:
+                notes.append(f"{prop} on {q.question_id} rules out nothing: "
+                             f"it failed where f gives no value "
+                             f"({o.no_value}), not at a value f returned")
+                continue
             if p.meets_refused:
                 refused.setdefault(p.name, []).append(q.property)
                 continue
