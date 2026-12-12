@@ -56,7 +56,11 @@ class RecordingMixin:
         super().__init__(*args)
 
 
-class Mixed(Worded, RecordingMixin):
+class RecordedValueError(RecordingMixin, ValueError):
+    pass
+
+
+class Mixed(Worded, RecordedValueError):
     pass
 
 
@@ -240,7 +244,8 @@ def test_raising_a_plain_project_exception_is_still_state_safe():
 
 def test_super_init_reaching_a_builtin_exception_is_state_safe():
     # super().__init__ follows the resolution order of the class built:
-    # Worded's reaches ValueError's own, Mixed's the mixin's first
+    # raising Worded reaches ValueError's own, raising Mixed reaches the
+    # mixin's first
     assert _state(raises_worded) == "proven", examine(raises_worded).unknowns
 
 
