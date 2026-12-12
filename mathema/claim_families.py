@@ -2111,10 +2111,13 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
             # the wrapper admits values outside the claim's domain, or
             # the two cannot be compared: the trials decide
             return None
+        held = _enforced_likeness(fn).get(param)
+        checked = (f"each element of {param}" if held is not None and held[1]
+                   else param)
         return ProofResult(
             "proven",
             sketch=f"rejection by construction: the enforce_domain "
-                   f"wrapper checks {param} against its declared domain "
+                   f"wrapper checks {checked} against its declared domain "
                    f"before the body ever runs")
     shaped = getattr(fn, "__mathema_enforced_dimensions__", None)
     if shaped is not None and param in shaped:
@@ -2125,6 +2128,160 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
                    f"wrapper checks {param}'s shape ({expected(shaped[param])}) "
                    f"before the body ever runs")
     return None
+
+
+def _excluded_outside_likeness_derive(fn, facts, lhs_src: str, rhs_src: str,
+                                      relation: str, domain: dict | None = None,
+                                      tolerance: float | None = None):
+    """Intent:
+        excluded_outside_likeness[param]: every call whose argument for
+        param is not of a likeness param takes (a number, a flag, text,
+        a sequence or a mapping, as its declared domain and then its
+        annotation say, with the coercions `authoring._COERCIONS` lists
+        and None only where admitted) is refused before the body runs.
+        Proven when the function is the wrapper `enforce_domain` built
+        with its likeness guard (`authoring._built_by_enforcement`) and
+        that wrapper holds param (`__mathema_enforced_likeness__`);
+        undecided (None) otherwise, which nothing runs the function to
+        settle.
+
+    Notes:
+        rhs_src/relation/domain/tolerance kept for protocol uniformity.
+    """
+    from .authoring import _built_by_enforcement, _taken_words
+    from .symbolic import ProofResult
+    param = lhs_src
+    if not _built_by_enforcement(fn):
+        return None
+    held = (getattr(fn, "__mathema_enforced_likeness__", None) or {}).get(param)
+    if held is None:
+        return None
+    likeness, for_each = held
+    return ProofResult(
+        "proven",
+        sketch=f"{param} takes {_taken_words(likeness, for_each)}; the "
+               f"enforce_domain wrapper refuses anything else before the "
+               f"body runs",
+        meta={"mathema.likeness": _likeness_record(likeness, for_each)})
+
+
+def _for_each_derive(fn, facts, lhs_src: str, rhs_src: str,
+                           relation: str, domain: dict | None = None,
+                           tolerance: float | None = None):
+    """Intent:
+        The derive half of for_each[param]: undecided (None), so
+        the probe decides. What a body does to a collection depends on
+        the container it is given (`2 * x` doubles each entry of a numpy
+        array and repeats a list), which an expression lifted over a
+        scalar symbol does not record.
+
+    Notes:
+        The parameters are kept for protocol uniformity.
+    """
+    return None
+
+
+#: the lengths of the collections `_for_each_probe` always draws
+_FOR_EACH_FORCED_LENGTHS = (0, 1)
+#: the lengths it draws after them, in turn
+_FOR_EACH_LENGTHS = (2, 3, 5, 8)
+
+
+def _for_each_probe(fn, facts, cj, domain: dict, rng: random.Random,
+                          trials: int):
+    """Intent:
+        The probe half of for_each[param]: f called once on a
+        collection gives, at each position, what f gives called on that
+        element alone, the other arguments unchanged. Collections are
+        drawn with their elements from the parameter's declared domain,
+        as a list and, where numpy is installed, as an array: the empty
+        and the one-element collection first (forced), then the lengths
+        `_FOR_EACH_LENGTHS` (generated). Each position is compared
+        with `_missing_policy._same_output` (a missing value matches the
+        same missing value). A result that is not a collection of the
+        same length (`authoring._collection_elements`, a 0-d result
+        being none), a position that
+        differs, or a raise on the collection where every element alone
+        returns, falsifies with the collection as witness; a round where
+        an element alone raises is not counted. The draws made are
+        recorded in `mathema.for_each_draws`, forced and generated
+        apart.
+    """
+    from ._missing_policy import _same_output
+    from .authoring import _collection_elements
+    from .runtime_types import calling
+    target = cj.lhs
+    if target not in facts.params:
+        return None
+    try:
+        import numpy
+        containers = [("list", list), ("array", numpy.asarray)]
+    except ImportError:
+        containers = [("list", list)]
+    bound = (domain or {}).get(target)
+    plan = [("forced", name, make, n) for n in _FOR_EACH_FORCED_LENGTHS
+            for name, make in containers]
+    plan += [("generated", name, make, n) for n in _FOR_EACH_LENGTHS
+             for name, make in containers]
+    call = calling(fn, facts)
+    counted = {"forced": 0, "generated": 0}
+    state = {"idx": 0}
+
+    def trial(args):
+        if state["idx"] >= len(plan):
+            return None
+        how, name, make, n = plan[state["idx"]]
+        state["idx"] += 1
+        elements = [_synth("float", rng, bound) for _ in range(n)]
+        value = make(elements)
+        shown = f"{target} = {value!r}"
+        alone = []
+        for element in elements:
+            try:
+                alone.append(_call_with_target(call, facts, target, args, element))
+            except Exception:
+                return None
+        counted[how] += 1
+        try:
+            out = _call_with_target(call, facts, target, args, value)
+        except Exception as exc:
+            if not elements:
+                return (f"{shown} raised {exception_name(exc)}, where for_each "
+                        f"gives an empty collection")
+            return (f"{shown} raised {exception_name(exc)}, while f returns "
+                    f"at each of its elements alone")
+        got = None if getattr(out, "ndim", None) == 0 \
+            else _collection_elements(out)
+        if got is None or len(got) != n:
+            what = ("not a collection" if got is None
+                    else f"a collection of length {len(got)}")
+            return (f"{shown} returned {out!r}, {what}, where for_each gives "
+                    f"a collection of length {n}")
+        for k, (one, each) in enumerate(zip(got, alone)):
+            if not _same_output(one, each):
+                return (f"{shown} gives {one!r} at position {k}, while "
+                        f"f({target}={elements[k]!r}) alone gives {each!r}")
+        return True
+
+    verdict, checked, cx = _probe_trials(fn, facts, target, domain, rng,
+                                         len(plan), trial)
+    return (verdict, checked, cx, None,
+            {"mathema.for_each_draws": dict(counted)})
+
+
+def _likeness_record(likeness, for_each: bool) -> dict:
+    """Intent:
+        What the likeness guard admits for one parameter, as data: the
+        likenesses it takes (`"sequence"` added for a for_each
+        number parameter, which takes a collection of numbers), sorted,
+        and each coercion of `authoring._COERCIONS` it takes, as
+        `[given, taken]` pairs, sorted.
+    """
+    from .authoring import _COERCIONS
+    admits = set(likeness) | ({"sequence"} if for_each else set())
+    return {"admits": sorted(admits),
+            "coercions": sorted([given, taken] for given, taken in _COERCIONS
+                                if taken in admits)}
 
 
 def _enforced_inside(enforced, stated) -> bool:
@@ -3522,6 +3679,26 @@ def _enum_spelling_probe(fn, facts, cj, domain: dict, rng: random.Random,
                          max(trials, len(members)), trial)
 
 
+def _enforced_likeness(fn) -> dict:
+    """Intent:
+        `{param: (likeness, for_each)}` the likeness guard of an
+        `enforce_domain` wrapper holds, found on `fn` or on a function
+        it wraps (`__wrapped__`, followed a few links); empty when no
+        such wrapper is reached.
+    """
+    from .authoring import _built_by_enforcement
+    for _ in range(16):
+        if fn is None:
+            break
+        if _built_by_enforcement(fn):
+            return dict(getattr(fn, "__mathema_enforced_likeness__", None) or {})
+        try:
+            fn = getattr(fn, "__wrapped__", None)
+        except Exception:
+            break
+    return {}
+
+
 def _representation_probe(fn, facts, cj, domain: dict, rng: random.Random,
                           trials: int):
     """Empirical half of is_representation_safe[param]: at each
@@ -3534,8 +3711,10 @@ def _representation_probe(fn, facts, cj, domain: dict, rng: random.Random,
     policy-excluded spelling (2.0 for `n: int`, or True) may raise, or
     return a value that agrees with the admitted spelling's and keeps
     the return type f declares (a float where f declares `-> int`
-    falsifies). What runs here is what
-    mypy cannot ask: whether f(2), f(2.0), and f(True) AGREE."""
+    falsifies). The bool spelling is left out where the
+    `enforce_domain` wrapper guards the parameter as a likeness other
+    than a flag, so every draw lies inside the guard. What runs here is
+    what mypy cannot ask: whether f(2), f(2.0), and f(True) AGREE."""
     from .grammar import domain_contains
     from .hazards import _spelling_values, not_a_number
     from .runtime_types import enum_parameters
@@ -3565,6 +3744,10 @@ def _representation_probe(fn, facts, cj, domain: dict, rng: random.Random,
     except Exception:
         declared = inspect.signature(fn).return_annotation
     declared_int = declared is int or declared == "int"
+    # the bool spelling is drawn unless the enforce_domain wrapper holds
+    # the parameter to likenesses none of which is a flag
+    held = _enforced_likeness(fn).get(target)
+    draws_bool = held is None or "flag" in held[0]
 
     def admitted(value) -> bool:
         try:
@@ -3578,7 +3761,7 @@ def _representation_probe(fn, facts, cj, domain: dict, rng: random.Random,
         v = values[state["idx"] % len(values)]
         state["idx"] += 1
         spellings = [("int", int(v)), ("float", float(v))]
-        if v in (0, 1):
+        if v in (0, 1) and draws_bool:
             spellings.append(("bool", bool(v)))
         outcomes = []
         for label, spelled in spellings:
@@ -7344,6 +7527,15 @@ def _register_builtin_claim_families() -> None:
     _families.register("excluded_outside_domain", SafetyFamily(
         "excluded_outside_domain", derive=_excluded_outside_domain_derive,
         probe=_runs_the_function(_excluded_probe)))
+    # excluded_outside_likeness is declared only by the enforce_domain
+    # likeness guard and decided from the wrapper alone
+    _families.register("excluded_outside_likeness", SafetyFamily(
+        "excluded_outside_likeness", derive=_excluded_outside_likeness_derive))
+    # for_each is declared only by enforce_domain for a parameter
+    # declared for_each, and decided by running the function
+    _families.register("for_each", SafetyFamily(
+        "for_each", derive=_for_each_derive,
+        probe=_runs_the_function(_for_each_probe)))
     # the stateless cluster's name-keyed members (claim NAMES, not
     # predicate relations), decided by examining the source only:
     # is_deterministic (what flows in), is_reproducible (the same up to

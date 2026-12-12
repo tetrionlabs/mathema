@@ -910,7 +910,8 @@ def _domain_corners(kinds: dict, domain: dict, literal_args: dict) -> list:
         The corners of a claim's bounded domain box as argument lists,
         in `kinds` order: every combination of each parameter's included
         endpoints, with a literal argument held at its literal, and a
-        fixed-size vector or matrix at its all-lower and all-upper
+        fixed-size vector or matrix (a sequence parameter, or a number
+        parameter bound to a space) at its all-lower and all-upper
         arrays (`_box_corner_arrays`). Empty unless every parameter is a
         real or integer scalar with a finite interval domain, such a
         vector or matrix, or fixed by a literal, and when the box has
@@ -933,7 +934,10 @@ def _domain_corners(kinds: dict, domain: dict, literal_args: dict) -> list:
             choices.append([literal_args[p]])
             continue
         bound = domain.get(p)
-        if k in SEQUENCE_KINDS:
+        if k in SEQUENCE_KINDS or (k in ("scalar", "int")
+                                   and getattr(bound, "dims", ())):
+            # a space binding makes a parameter annotated as a number a
+            # vector or a matrix
             filled = _box_corner_arrays(bound)
             if not filled:
                 return []
@@ -1540,15 +1544,25 @@ def _stated_kind(bound) -> str:
     base_type = getattr(bound, "base_type", None)
     if base_type == "L":
         from .domain import LanguageRef
-        from .languages import resolve_language
         for piece in getattr(bound, "pieces", ()):
             if isinstance(piece, LanguageRef):
-                try:
-                    return resolve_language(piece).kind
-                except Exception:
-                    return "string"
+                return language_kind(piece)
         return "string"
     return _BASE_TYPE_KIND.get(base_type, str(base_type).lower())
+
+
+def language_kind(piece) -> str:
+    """Intent:
+        The kind of the members of the language a `LanguageRef` names
+        (`"string"`, `"mapping"`, `"row"`, `"sequence"`, `"object"`,
+        `"table"`), read from the resolved language, and `"string"` when
+        it does not resolve.
+    """
+    from .languages import resolve_language
+    try:
+        return resolve_language(piece).kind
+    except Exception:
+        return "string"
 
 
 def _language_field_bounds(cj_domain: dict) -> dict:
@@ -14229,10 +14243,11 @@ def _provenance_meta(proof) -> dict:
         The proof-mechanism provenance worth carrying onto the output
         record: the deciding mechanism and, when two engines disagreed
         about the same integral, the structured account of who said
-        what and who refereed.
+        what and who refereed; and what a likeness guard admits
+        (`mathema.likeness`).
 
     Notes:
-        Both keys are optional record decoration, internal to mathema
+        The keys are optional record decoration, internal to mathema
         and its siblings; the spec-level evidence statement is the
         `route` field; nothing external should rely on these.
     """
@@ -14246,7 +14261,8 @@ def _provenance_meta(proof) -> dict:
                 "mathema.exact_witness", "mathema.witness_exact_run",
                 "mathema.sweep_inexact",
                 "mathema.sweep_precision", "mathema.sweep_beyond_precision",
-                "mathema.reproduced_in", "mathema.not_reproduced"):
+                "mathema.reproduced_in", "mathema.not_reproduced",
+                "mathema.likeness"):
         if key in proof.meta:
             meta[key] = proof.meta[key]
     return meta
