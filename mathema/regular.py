@@ -42,6 +42,7 @@ import json
 import re
 from bisect import bisect_right
 from dataclasses import dataclass
+from typing import Callable
 
 KIND = "regular_language"
 VERSION = 1
@@ -123,7 +124,7 @@ def _once_sorted(args: list) -> list:
     return [json.loads(text) for text in sorted({_serial(a) for a in args})]
 
 
-def canonical(node) -> dict:
+def canonical(node: dict) -> dict:
     """Intent:
         The canonical form of a node, its arguments made canonical
         first, by these rules and no others.
@@ -270,7 +271,7 @@ def _meaning(document) -> tuple:
                       "states 'at_least' and 'at_most'")
 
 
-def bounds(document) -> tuple:
+def bounds(document: dict) -> tuple:
     """Intent:
         `(at_most, at_least)` for a definition, as nodes that read the
         same over any alphabet holding the definition's own: a language
@@ -290,7 +291,7 @@ def bounds(document) -> tuple:
             {"op": "inter", "args": [_closed(at_least, alphabet), over]})
 
 
-def alphabet_of(document) -> list:
+def alphabet_of(document: dict) -> list:
     """Intent:
         The definition's alphabet as sorted, merged code point ranges.
 
@@ -301,7 +302,7 @@ def alphabet_of(document) -> list:
     return _read(document)[0]
 
 
-def is_definition(document) -> bool:
+def is_definition(document: object) -> bool:
     """Intent:
         Whether `document` is a regular-language definition this module
         answers questions about: well formed, and of this kind and
@@ -314,7 +315,7 @@ def is_definition(document) -> bool:
     return True
 
 
-def canonical_text(document) -> str:
+def canonical_text(document: dict) -> str:
     """Intent:
         The text a definition's hash is taken of: the serialisation
         (JSON, sorted keys, no white space, ASCII only) of its version,
@@ -339,7 +340,7 @@ def canonical_text(document) -> str:
     return _serial(meaning)
 
 
-def validate(document) -> None:
+def validate(document: object) -> None:
     """Intent:
         Nothing when `document` is a well-formed definition of any kind
         and version: an object stating a whole-number version, an
@@ -355,7 +356,7 @@ def validate(document) -> None:
     canonical_text(document)
 
 
-def term_hash(document) -> str:
+def term_hash(document: dict) -> str:
     """Intent:
         The identity of a definition's meaning: the SHA-256, in lower
         case hex, of its `canonical_text`. It is the same whatever the
@@ -622,7 +623,7 @@ def _prepared_definition(document, bound: "str | None", budget: "int | None") ->
     return kept
 
 
-def contains(document, text: str, *, bound: "str | None" = None,
+def contains(document: dict, text: str, *, bound: "str | None" = None,
            budget: "int | None" = None) -> bool:
     """Intent:
         Whether the string `text` is in the language a definition
@@ -651,7 +652,8 @@ def contains(document, text: str, *, bound: "str | None" = None,
     return _prepared_definition(document, bound, budget)(text)
 
 
-def matcher(document, *, bound: "str | None" = None, budget: "int | None" = None):
+def matcher(document: dict, *, bound: "str | None" = None,
+            budget: "int | None" = None) -> "Callable[[str], bool]":
     """Intent:
         `contains` for one definition, prepared once and remembered by the
         definition's hash: a function from a string to whether the
@@ -701,7 +703,7 @@ def _representatives(nodes, alphabet=None) -> list:
 
 # ---- atoms ------------------------------------------------------------
 
-def atoms(nodes, alphabet=None) -> list:
+def atoms(nodes: list, alphabet: "list | None" = None) -> list:
     """Intent:
         The atoms of `alphabet` (all of Unicode when None) under the
         character sets of `nodes`, as `(ranges, representative)` pairs:
@@ -732,7 +734,7 @@ def atoms(nodes, alphabet=None) -> list:
     return [(held[k], chr(members[k])) for k in range(len(members))]
 
 
-def shortest_member(document, *, bound: "str | None" = None, limit: int = 12) -> "str | None":
+def shortest_member(document: dict, *, bound: "str | None" = None, limit: int = 12) -> "str | None":
     """Intent:
         A shortest string of at most `limit` characters in the language
         a definition states (or in its `bound`), or None when it holds
@@ -832,8 +834,11 @@ class _Lowering:
     """One question's nodes as z3 regular expressions over one symbol
     per atom."""
 
-    def __init__(self, z3, alphabet: list, nodes: list) -> None:
+    def __init__(self, z3, alphabet: list, nodes: list, ctx=None) -> None:
         self.z3 = z3
+        #: the z3 context every expression is built in; None is z3's
+        #: default context
+        self.ctx = ctx
         sets: list = []
         for node in nodes:
             _char_sets(node, sets)
@@ -842,15 +847,15 @@ class _Lowering:
         #: only when each of its sets is one of these
         self.cut_by = [list(map(list, s)) for s in sets]
         self.starts, self.atom_of, self.members = _atoms(alphabet, sets)
-        self.sort = z3.ReSort(z3.StringSort())
+        self.sort = z3.ReSort(z3.StringSort(ctx))
         if self.members:
             self.sigma = z3.Range(chr(_SYMBOL_BASE),
-                                  chr(_SYMBOL_BASE + len(self.members) - 1))
+                                  chr(_SYMBOL_BASE + len(self.members) - 1), ctx=ctx)
             self.everything = z3.Star(self.sigma)
         else:
             # over no character at all the one string is the empty one
             self.sigma = z3.Empty(self.sort)
-            self.everything = z3.Re(z3.StringVal(""))
+            self.everything = z3.Re(z3.StringVal("", ctx))
         self._seen: dict = {}
 
     def _symbol(self, atom: int) -> str:
@@ -895,12 +900,12 @@ class _Lowering:
         if op == "empty":
             return z3.Empty(self.sort)
         if op == "epsilon":
-            return z3.Re(z3.StringVal(""))
+            return z3.Re(z3.StringVal("", self.ctx))
         if op == "literal":
             atoms = [self._atom_at(code) for code in node["codes"]]
             if any(a is None for a in atoms):
                 return z3.Empty(self.sort)
-            return z3.Re(z3.StringVal("".join(self._symbol(a) for a in atoms)))
+            return z3.Re(z3.StringVal("".join(self._symbol(a) for a in atoms), self.ctx))
         if op == "chars":
             atoms = self._atoms_in(node["ranges"])
             if not atoms:
@@ -911,7 +916,8 @@ class _Lowering:
                     runs[-1][1] = a
                 else:
                     runs.append([a, a])
-            parts = [z3.Range(self._symbol(lo), self._symbol(hi)) for lo, hi in runs]
+            parts = [z3.Range(self._symbol(lo), self._symbol(hi), ctx=self.ctx)
+                     for lo, hi in runs]
             return parts[0] if len(parts) == 1 else z3.Union(*parts)
         if op == "complement":
             return z3.Intersect(z3.Complement(self.regex(node["arg"])), self.everything)
@@ -968,13 +974,32 @@ def _lower_into(nodes, z3, alphabet=None):  # :draft
     return _Lowering(z3, ranges, [canonical(n) for n in nodes])
 
 
-def find_member(alphabet, inside, outside, *, timeout_ms: "int | None" = None) -> Found:
+def find_member(alphabet: list, inside: list, outside: list, *, timeout_ms: "int | None" = None,
+                budget: "int | None" = None) -> Found:
     """Intent:
         A string over `alphabet` (code point ranges) that every node in
         `inside` holds and no node in `outside` holds: `member` with
         the string, `none` when no such string exists, or `unknown`
-        with the reason. The solver works within `timeout_ms`, by
-        default the active proof tier's cap (`_timeout.lowering_cap`).
+        with the reason. A string the solver gives is returned only
+        when each of its characters is in `alphabet` and the matcher
+        (`_places`) puts it in every inside node and no outside node;
+        otherwise the answer is `unknown`, naming the string.
+
+        `budget` (:draft) is the most work the solver may do, in z3's
+        resource units (its `rlimit` count): a question that spends it
+        is `unknown`, at the same point on every machine. `timeout_ms` is the wall-clock backstop, by
+        default the active proof tier's cap (`_timeout.lowering_cap`)
+        without a budget and the extensive cap
+        (`_timeout.EXTENSIVE_TIMEOUT_SECONDS`) with one. A question the
+        backstop stops is `unknown` with a reason naming the backstop,
+        since where it stops depends on the machine; under a budget it
+        also warns (`RuntimeWarning`), naming the question by hash and
+        the budget, because a backstop that fires before the budget
+        means the budget is too large for the backstop or the solver
+        did not keep to it.
+
+        Each call builds its question in its own z3 context, released
+        when it returns.
 
     Raises:
         InvalidTerm: a node or the alphabet is not of the schema.
@@ -982,11 +1007,16 @@ def find_member(alphabet, inside, outside, *, timeout_ms: "int | None" = None) -
     Notes:
         A complement is taken over `alphabet`. `none` is a proof: the
         question over atoms has the answer of the question over the
-        whole alphabet.
+        whole alphabet. In z3's regular-expression theory a resource
+        unit is mostly one automaton state built, and a state of a
+        larger automaton costs more time: a unit takes microseconds on a
+        small question and tens of milliseconds on a large one. So the
+        budget bounds the work counted, and only the backstop bounds the
+        time.
     """
-    from ._timeout import lowering_cap
+    from ._timeout import EXTENSIVE_TIMEOUT_SECONDS, lowering_cap
     if timeout_ms is None:
-        timeout_ms = 1000 * lowering_cap()
+        timeout_ms = 1000 * (lowering_cap() if budget is None else EXTENSIVE_TIMEOUT_SECONDS)
     alphabet = _ranges(alphabet, "alphabet")
     inside = [canonical(n) for n in inside]
     outside = [canonical(n) for n in outside]
@@ -994,10 +1024,13 @@ def find_member(alphabet, inside, outside, *, timeout_ms: "int | None" = None) -
         import z3
     except ImportError:
         return Found("unknown", reason="z3 is not installed (the mathema[smt] extra)")
-    lowering = _Lowering(z3, alphabet, inside + outside)
-    x = z3.String("member")
-    solver = z3.Solver()
+    ctx = z3.Context()
+    lowering = _Lowering(z3, alphabet, inside + outside, ctx)
+    x = z3.String("member", ctx)
+    solver = z3.Solver(ctx=ctx)
     solver.set("timeout", int(timeout_ms))
+    if budget is not None:
+        solver.set("rlimit", int(budget))
     solver.add(z3.InRe(x, lowering.everything))
     for node in inside:
         solver.add(z3.InRe(x, lowering.regex(node)))
@@ -1006,7 +1039,13 @@ def find_member(alphabet, inside, outside, *, timeout_ms: "int | None" = None) -
     # the solver's own timeout is not always honoured inside one long
     # step, so the wall clock also interrupts it from outside
     import threading
-    watchdog = threading.Timer(timeout_ms / 1000.0 + 1.0, solver.ctx.interrupt)
+    interrupted = threading.Event()
+
+    def _interrupt() -> None:
+        interrupted.set()
+        ctx.interrupt()
+
+    watchdog = threading.Timer(timeout_ms / 1000.0 + 1.0, _interrupt)
     watchdog.daemon = True
     watchdog.start()
     try:
@@ -1016,10 +1055,36 @@ def find_member(alphabet, inside, outside, *, timeout_ms: "int | None" = None) -
     if outcome == z3.unsat:
         return Found("none")
     if outcome != z3.sat:
-        return Found("unknown", reason=f"z3 gave no answer within {timeout_ms} ms "
-                                       f"({solver.reason_unknown()})")
+        why = solver.reason_unknown()
+        if budget is not None and not interrupted.is_set() and why != "timeout":
+            return Found("unknown", reason=f"the solver spent its budget of {budget} resource "
+                                           f"units before it answered ({why})")
+        reason = (f"the wall-clock backstop of {timeout_ms} ms stopped the solver before it "
+                  f"answered ({why}); where it stops depends on the machine")
+        if budget is not None:
+            import warnings
+            warnings.warn(f"find_member: the wall-clock backstop of {timeout_ms} ms fired "
+                          f"before the budget of {budget} resource units was spent, for question "
+                          f"sha256:{_question_hash(alphabet, inside, outside)}; the budget is "
+                          f"too large for the backstop, or the solver did not keep to it",
+                          RuntimeWarning, stacklevel=2)
+        return Found("unknown", reason=reason)
     value = solver.model().eval(x, model_completion=True)
-    return Found("member", member=lowering.decode(value.as_string()))
+    member = lowering.decode(value.as_string())
+    if not (all(_holds(alphabet, ord(ch)) for ch in member)
+            and _places(member, inside, outside)):
+        return Found("unknown", reason=f"the solver found a string, {member!r}, that the "
+                                       f"nodes' own membership does not confirm")
+    return Found("member", member=member)
+
+
+def _question_hash(alphabet: list, inside: list, outside: list) -> str:
+    """The SHA-256 of one `find_member` question: its alphabet and its
+    canonical inside and outside nodes, serialised as `canonical_text`
+    serialises a definition."""
+    text = json.dumps({"alphabet": alphabet, "inside": inside, "outside": outside},
+                      sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
 __all__ = [
