@@ -503,13 +503,15 @@ def _resolved_annotations(fn, params: list[str]) -> dict[str, str]:
 
 def _admits_container(hint, kind: str) -> bool:
     """Intent:
-        Whether a value of the type `hint` names may be a list (`kind`
-        "sequence") or a dict (`kind` "dict"): some member of a union is
-        a class a list or a dict is an instance of, a generic whose
-        origin is one, or a type that cannot be tested (a protocol that
-        is not runtime-checkable, `Any`, a type variable, a hint that
-        did not resolve). A class or a runtime-checkable protocol a list
-        or a dict is not an instance of admits none.
+        Whether a value of the type `hint` names may be a container the
+        body's use draws (`kind` "sequence" or "dict"): some member of a
+        union is an iterable class, a generic whose origin is one, a
+        runtime-checkable protocol a list, tuple, set or dict satisfies,
+        or a type that cannot be tested (a protocol that is not
+        runtime-checkable, `Any`, a type variable, a hint that did not
+        resolve). A class that is not iterable (`Fraction`, `Decimal`,
+        `datetime.date`) or a runtime-checkable protocol no container
+        satisfies (`SupportsFloat`) admits none.
     """
     import typing
     import types as _types
@@ -521,15 +523,22 @@ def _admits_container(hint, kind: str) -> bool:
                                    getattr(_types, "UnionType", None)):
         members = [m for m in typing.get_args(hint) if m is not type(None)]
         return any(_admits_container(m, kind) for m in members)
-    sample = [0.0] if kind == "sequence" else {}
+    import collections.abc
     cls = typing.get_origin(hint) or hint
     if not inspect.isclass(cls):
         return True
-    if getattr(cls, "_is_protocol", False) and not getattr(
-            cls, "_is_runtime_protocol", False):
-        return True
+    if getattr(cls, "_is_protocol", False):
+        if not getattr(cls, "_is_runtime_protocol", False):
+            return True
+        samples = ([0.0], (0.0,), {0.0}, frozenset({0.0}), {0.0: 0.0})
+        try:
+            return any(isinstance(s, cls) for s in samples)
+        except TypeError:
+            return True
     try:
-        return isinstance(sample, cls)
+        # a container class of any kind (a set, a tuple, a subclass of
+        # a list, a mapping) holds what the body indexes or iterates
+        return issubclass(cls, collections.abc.Iterable)
     except TypeError:
         return True
 
