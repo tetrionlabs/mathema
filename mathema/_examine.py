@@ -863,13 +863,41 @@ def _own_code_files(cls) -> set:
 def _held_by_its_module(cls, module) -> bool:
     """Whether `module` holds `cls` itself under its qualified name."""
     held = module
-    for part in (_static_value(cls, "__qualname__") or "<>").split("."):
+    qualname = _TYPE_QUALNAME.__get__(cls)
+    for part in (qualname if isinstance(qualname, str) else "<>").split("."):
         if not isinstance(held, (types.ModuleType, type)):
             return False
         held = _module_attribute(held, part) if isinstance(
             held, types.ModuleType) else _TYPE_DICT.__get__(held).get(
             part, _ABSENT)
     return held is cls
+
+
+def _holds_project_object(value) -> bool:
+    """Whether `value` is an object of a project class, or a list,
+    tuple, set, frozenset or dict that holds one at any depth (keys
+    included), as a module-level holding is read. A container too large
+    to read whole counts as holding one."""
+    todo, seen = [value], 0
+    while todo:
+        item = todo.pop()
+        seen += 1
+        if seen > 10000:
+            return True
+        if isinstance(item, (list, tuple, set, frozenset)):
+            todo.extend(item)
+            continue
+        if isinstance(item, dict):
+            todo.extend(item.keys())
+            todo.extend(item.values())
+            continue
+        if isinstance(item, (type, types.ModuleType, types.FunctionType,
+                             int, float, complex, str, bytes, bool, range,
+                             type(None))):
+            continue
+        if any(_project_class(k) for k in _mro(type(item))):
+            return True
+    return False
 
 
 def _project_class(cls) -> bool:
@@ -884,7 +912,7 @@ def _project_class(cls) -> bool:
     real = {f for f in files if not f.startswith("<")}
     if any(not _library_file(f, _INSTALLED) for f in real):
         return True
-    named = _static_value(cls, "__module__")
+    named = _TYPE_MODULE.__get__(cls)
     module = sys.modules.get(named) if isinstance(named, str) else None
     path = _module_attribute(module, "__file__") if module is not None \
         else None
@@ -1961,7 +1989,8 @@ class _Examiner:
 
     def _held_defaults(self, params: list) -> dict:
         """`{parameter: origin}` for each parameter whose default is an
-        object of a project class, as the value the function holds."""
+        object of a project class or a container holding one
+        (`_holds_project_object`), as the value the function holds."""
         try:
             signature = inspect.signature(self.fn, follow_wrapped=False)
         except (TypeError, ValueError):
@@ -1971,11 +2000,9 @@ class _Examiner:
             found = signature.parameters.get(p)
             default = found.default if found is not None \
                 else inspect.Parameter.empty
-            if default is inspect.Parameter.empty or _immutable(default) or \
-                    isinstance(default, (type, types.ModuleType,
-                                         types.FunctionType)):
+            if default is inspect.Parameter.empty:
                 continue
-            if any(_project_class(k) for k in _mro(type(default))):
+            if _holds_project_object(default):
                 held[p] = ("value", default, f"the default of {self.name}.{p}")
         return held
 
