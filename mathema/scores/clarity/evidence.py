@@ -22,7 +22,11 @@ question:
   but on a question about the values the function returns (a row marked
   `value`), a row whose witness is an input where the function raises
   or gives no value (`no_value_at`) gives nothing, since it shows only
-  that no value is returned there;
+  that no value is returned there; where it raised (`raised_at`) at an
+  input (`witness_input`) whose every parameter is of a likeness the
+  parameter declares or a proven likeness guard admits, and nothing was
+  drawn under an assumed shape, it is a witness against "accepts all"
+  on `domain.refuses`, read once per function;
 - holds: draws, n the count of generated draws the record states
   (`generated_draws`); where the record does not separate generated
   draws from forced points, the row is points, read by exclusion only,
@@ -395,6 +399,123 @@ def no_value_at(row: object) -> str | None:
     return None
 
 
+_EMPTY_RAISE = re.compile(r"\braises\s+([A-Za-z_][\w.]*)\s+at\b")
+
+
+def raised_at(row: object) -> str | None:
+    """The exception a falsified row's witness raised, None when the
+    witness is not a raise (a value returned, or no value returned).
+
+    Read as `no_value_at` reads it, keeping raises only: a certified
+    witness's `meta["mathema.witness_raises"]` other than "no value";
+    for a claim falsified by its empty-input line, the line's words
+    `raises E at` in the row's note; the probe's counterexample
+    `<point>: raised E` or `<point>: f raised E`; the derive sketch or
+    note `raises E inside the declared domain`.
+    """
+    meta = getattr(row, "meta", None) or {}
+    named = meta.get("mathema.witness_raises")
+    if named:
+        return None if str(named) == "no value" else str(named)
+    if meta.get("mathema.empty_input"):
+        m = _EMPTY_RAISE.search(str(getattr(row, "note", "") or ""))
+        return m.group(1) if m else None
+    m = _RAISED_CX.search(str(getattr(row, "counterexample", "") or ""))
+    if m:
+        return m.group(1)
+    for text in (getattr(row, "sketch", None), getattr(row, "note", None)):
+        m = _NO_VALUE_SKETCH.search(str(text or ""))
+        if m and m.group(1):
+            return m.group(1)
+    return None
+
+
+def _literal(text: str) -> object:
+    import ast
+    from fractions import Fraction
+    try:
+        return ast.literal_eval(text.strip())
+    except (ValueError, SyntaxError):
+        return float(Fraction(text.strip()))
+
+
+def _point_text(text: str) -> dict[str, object] | None:
+    import ast
+    cuts = [len(text)] + [i for i, ch in enumerate(text) if ch == ":"]
+    for cut in sorted(cuts):
+        try:
+            call = ast.parse(f"dict({text[:cut]})", mode="eval").body
+        except SyntaxError:
+            continue
+        if not isinstance(call, ast.Call) or call.args:
+            continue
+        try:
+            return {str(k.arg): ast.literal_eval(k.value)
+                    for k in call.keywords}
+        except (ValueError, SyntaxError):
+            return None
+    return None
+
+
+def witness_input(row: object,
+                  parameters: Sequence[str]) -> dict[str, object] | None:
+    """The input a falsified row's witness names, parameter to value,
+    None when it cannot be read: the certified point
+    (`meta["mathema.witness_point"]`, exact values as text), else the
+    arguments the probe recorded (`meta["mathema.counterexample_args"]`,
+    in parameter order), else the counterexample's `p = value, ...`
+    before its first colon, each value a Python literal."""
+    meta = getattr(row, "meta", None) or {}
+    point = meta.get("mathema.witness_point")
+    if isinstance(point, Mapping):
+        try:
+            return {str(k): _literal(str(v)) for k, v in point.items()}
+        except (ValueError, ZeroDivisionError):
+            return None
+    args = meta.get("mathema.counterexample_args")
+    if isinstance(args, (list, tuple)) and len(args) == len(parameters):
+        return dict(zip(parameters, args))
+    cx = getattr(row, "counterexample", None)
+    return _point_text(str(cx)) if cx else None
+
+
+def _own_likenesses(rows: Sequence[object],
+                    likenesses: Mapping[str, str]) -> dict[str, set[str]]:
+    own = {p: {k} for p, k in likenesses.items()}
+    for row in rows:
+        name = str(getattr(row, "name", ""))
+        if _base(name) == LIKENESS_GUARD and _verdict(row) == "proven":
+            own.setdefault(_bracket(name) or "", set()).update(_admits(row))
+    return own
+
+
+REFUSES = "domain.refuses"
+
+
+def _refusal(posed: Posed, row: object, own: Mapping[str, set[str]],
+             where: Location) -> tuple[Evidence, ...]:
+    """A witness against "accepts all" on `domain.refuses` when the row's
+    witness raised at an input whose every parameter is of a likeness
+    the parameter declares or a proven guard admits, and no parameter
+    was drawn under an assumed shape; nothing otherwise."""
+    if REFUSES not in dict(posed.stem_of) or assumed_shapes(row) is not None:
+        return ()
+    raised = raised_at(row)
+    if raised is None:
+        return ()
+    point = witness_input(row, posed.parameters)
+    if point is None or not posed.parameters:
+        return ()
+    for p in posed.parameters:
+        if p not in point or likeness_of_annotation(type(point[p])) \
+                not in own.get(p, set()):
+            return ()
+    return on_question(posed, REFUSES, WITNESS, ("accepts all",),
+                       _row_source(row, where, f"falsified, raised {raised} "
+                                               f"at an input of the "
+                                               f"declared likeness"))
+
+
 ASSUMED_SOURCES = frozenset({"assumed", "none"})
 """The sources of a drawn shape (`meta["mathema.drawn_shapes"][p]
 ["source"]`) under which nothing established the parameter's shape."""
@@ -625,6 +746,8 @@ def read_rows(posed: Posed, rows: Iterable[object],
         notes_first = []
     evidence: list[Evidence] = []
     notes: list[str] = []
+    own = _own_likenesses(rows, likenesses or {})
+    refused = False
     for row in _strongest(rows):
         name = str(getattr(row, "name", ""))
         verdict = _verdict(row)
@@ -660,6 +783,10 @@ def read_rows(posed: Posed, rows: Iterable[object],
                     f"row {name} (falsified) gives nothing on {qid}: its "
                     f"witness is an input where f gives no value ({gave}), "
                     f"not a value f returned")
+                if not refused:
+                    found = _refusal(posed, row, own, where)
+                    refused = bool(found)
+                    evidence += found
                 continue
             cx = getattr(row, "counterexample", None)
             kind = WITNESS if cx else PROOF
