@@ -26,7 +26,10 @@ question:
   input (`witness_input`) whose every parameter is of a likeness the
   parameter declares or a proven likeness guard admits, and nothing was
   drawn under an assumed shape, it is a witness against "accepts all"
-  on `domain.refuses`, read once per function;
+  on `domain.refuses`, read once per function; where only its
+  empty-input line falsified it, the claim's own finding over non-empty
+  inputs (`non_empty_finding`) is read in its place by these rules, a
+  falsified finding only with a witness;
 - holds: draws, n the count of generated draws the record states
   (`generated_draws`); where the record does not separate generated
   draws from forced points, the row is points, read by exclusion only,
@@ -516,6 +519,43 @@ def _refusal(posed: Posed, row: object, own: Mapping[str, set[str]],
                                                f"declared likeness"))
 
 
+_OWN_FINDING_DROPS = ("mathema.empty_input", "mathema.mathematics",
+                      "mathema.witness_executed", "mathema.missing")
+
+
+def non_empty_finding(row: object) -> object | None:
+    """The claim's own finding over non-empty inputs, as a row, when only
+    its empty-input line falsified it; None otherwise.
+
+    The engine keeps that finding in `meta["mathema.mathematics"]` with
+    `verdict`, `route`, `note` and `n` (and a `counterexample` where it
+    has one) beside `meta["mathema.empty_input"]`. The row returned has
+    those fields, the route marked `non-empty inputs`, and the record's
+    other keys (its sampling among them), without the empty-input keys
+    and the executed missing inputs, which the claim's row already
+    gives.
+    """
+    from types import SimpleNamespace
+    meta = getattr(row, "meta", None) or {}
+    found = meta.get("mathema.mathematics")
+    if not meta.get("mathema.empty_input") or not isinstance(found, Mapping):
+        return None
+    verdict = str(found.get("verdict") or "")
+    if not verdict:
+        return None
+    route = str(found.get("route") or getattr(row, "route", "") or "")
+    return SimpleNamespace(
+        name=getattr(row, "name", ""),
+        statement=getattr(row, "statement", ""),
+        verdict=verdict,
+        route=f"{route}, non-empty inputs",
+        n=int(found.get("n") or 0),
+        note=str(found.get("note") or ""),
+        counterexample=found.get("counterexample"),
+        sketch="",
+        meta={k: v for k, v in meta.items() if k not in _OWN_FINDING_DROPS})
+
+
 ASSUMED_SOURCES = frozenset({"assumed", "none"})
 """The sources of a drawn shape (`meta["mathema.drawn_shapes"][p]
 ["source"]`) under which nothing established the parameter's shape."""
@@ -787,6 +827,19 @@ def read_rows(posed: Posed, rows: Iterable[object],
                     found = _refusal(posed, row, own, where)
                     refused = bool(found)
                     evidence += found
+                finding = non_empty_finding(row)
+                if finding is None:
+                    continue
+                if _verdict(finding) == "falsified" \
+                        and not getattr(finding, "counterexample", None):
+                    notes.append(f"row {name}: its finding over non-empty "
+                                 f"inputs is falsified with no witness, "
+                                 f"read as nothing")
+                    continue
+                inner = read_rows(posed, [finding], where, rules, None,
+                                  regions)
+                evidence += inner.evidence
+                notes += inner.notes
                 continue
             cx = getattr(row, "counterexample", None)
             kind = WITNESS if cx else PROOF
