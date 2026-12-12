@@ -157,6 +157,26 @@ def adds_quiet_default(x: int, v=Quiet(1)):
     return v + x
 
 
+def adds_listed_default(x: int, v=[Counted(1)]):  # noqa: B006
+    return v[0] + x
+
+
+def adds_tupled_default(x: int, v=(Counted(1),)):
+    return v[0] + x
+
+
+def adds_keyed_default(x: int, v={"a": Counted(1)}):  # noqa: B006
+    return v["a"] + x
+
+
+def adds_frozen_default(x: int, v=frozenset({Counted(1)})):
+    return next(iter(v)) + x
+
+
+def counts_generator_default(x: int, it=(i for i in range(3))):
+    return x + 1
+
+
 class Spoofed:
     __module__ = "random"
 
@@ -250,7 +270,8 @@ def test_super_init_reaching_a_builtin_exception_is_state_safe():
 
 
 WRITING_DEFAULTS = ["adds_default", "indexes_default", "reads_default_property",
-                    "adds_keyword_default"]
+                    "adds_keyword_default", "adds_listed_default", "adds_tupled_default",
+                    "adds_keyed_default", "adds_frozen_default"]
 
 
 @pytest.mark.parametrize("name", WRITING_DEFAULTS)
@@ -259,6 +280,12 @@ def test_a_default_whose_class_code_writes_state_is_not_state_safe(name):
     assert _state(fn) != "proven", name
     (row,) = check_conjectures(fn, [claim("is_state_safe(f)")])
     assert row.verdict != "proven", (name, row.sketch)
+
+
+def test_a_default_of_a_library_object_is_read_as_before():
+    # a generator held as a default runs no project code
+    assert _state(counts_generator_default) == "proven", \
+        examine(counts_generator_default).unknowns
 
 
 def test_a_default_whose_class_code_writes_nothing_is_read_as_a_held_value():
