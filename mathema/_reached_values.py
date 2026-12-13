@@ -10,7 +10,9 @@ reads either. `reached_values` walks the project code a function can run
 wrapped function it names, the classes it names and their attributes,
 and the attributes it reads from project modules) and lists each value
 it finds there as `{"kind": "reached", "name": <where it is held>,
-"value": <a snapshot>}`. A record whose stored list differs from the
+"value": <a snapshot>}`; a list, dict or set, which the running code may
+fill, stands as the digest of the source file of the module that holds
+it. A record whose stored list differs from the
 live one is adjudicated again.
 
 Where the walk cannot read the reach value by value (a value with no
@@ -73,6 +75,23 @@ def _short(text: str) -> str:
     if len(text) <= _LONG:
         return text
     return "sha256:" + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def _home_source(label: str) -> str:
+    """The digest of the source file of the loaded module a value's
+    label names first (`pkg.mod.NAME` reads `pkg.mod`)."""
+    import sys
+    parts = label.split(".")
+    for cut in range(len(parts) - 1, 0, -1):
+        module = sys.modules.get(".".join(parts[:cut]))
+        path = getattr(module, "__file__", None) if module is not None else None
+        if isinstance(path, str):
+            try:
+                with open(path, "rb") as f:
+                    return "source sha256:" + hashlib.sha256(f.read()).hexdigest()
+            except OSError:
+                break
+    raise _Unread(f"the source that defines {label} could not be read")
 
 
 class _Walk:
@@ -169,17 +188,21 @@ class _Walk:
             # function it wraps
             self.value(wrapped, f"{label}.<wrapped>", names)
             return
-        if isinstance(v, (list, tuple, set, frozenset)):
-            items = sorted(v, key=repr) if isinstance(v, (set, frozenset)) else v
+        if isinstance(v, (list, set, dict)):
+            # a mutable holding may change while the process runs (a cache
+            # the code fills), so it stands as the source that defines
+            # it; the code it holds is read
+            items = list(v.values()) if isinstance(v, dict) else list(v)
+            for item in items:
+                if callable(item) and not isinstance(item, _SCALARS):
+                    self.value(item, f"{label}.<held code>", names)
+            self.record(label, _home_source(label))
+            return
+        if isinstance(v, (tuple, frozenset)):
+            items = sorted(v, key=repr) if isinstance(v, frozenset) else v
             for i, item in enumerate(items):
                 if not isinstance(item, _SCALARS):
                     self.value(item, f"{label}[{i}]", names)
-            self.record(label, self.snapshot(v))
-            return
-        if isinstance(v, dict):
-            for key, item in v.items():
-                if not isinstance(item, _SCALARS):
-                    self.value(item, f"{label}[{key!r}]", names)
             self.record(label, self.snapshot(v))
             return
         cls = type(v)

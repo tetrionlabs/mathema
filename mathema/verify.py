@@ -2897,12 +2897,15 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                 premises = {**stub_premises,
                             **{ref: {"cycle": True}
                                for ref in premise_cycles[key]}}
+            # the values read before the claims run, as a later sweep
+            # reads them before running anything of the function's
+            reach_before = _with_reach(fn, [])
             rec = check(fn, claims=claims if claims else [],
                         trials_downscale=trials_scale,
                         known_premises=premises,
                         pseudo_infinity=merged_entry.get("pseudo_infinity"),
                         runtime_types=merged_entry.get("runtime_types"))
-            rec.dependencies = _with_reach(fn, rec.dependencies)
+            rec.dependencies = [*rec.dependencies, *(reach_before or [])]
             rec.probes = [p for p in rec.probes
                           if getattr(p, "name", None) not in withheld]
             rec.probes, late_notes = _strip_retired_probes(
