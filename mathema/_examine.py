@@ -38,6 +38,7 @@ is neither a write nor a hidden read here.
 from __future__ import annotations
 
 import ast
+import collections
 import builtins
 import importlib
 import importlib.util
@@ -875,8 +876,9 @@ def _held_by_its_module(cls, module) -> bool:
 
 def _holds_project_object(value) -> bool:
     """Whether `value` is an object of a project class, or a list,
-    tuple, set, frozenset or dict that holds one at any depth (keys
-    included), as a module-level holding is read. A container too large
+    tuple, set, frozenset, deque or dict that holds one at any depth
+    (keys included), or any other object whose attributes (`__dict__`
+    and slots) hold one, as a module-level holding is read. A container too large
     to read whole counts as holding one."""
     todo, seen = [value], 0
     while todo:
@@ -884,7 +886,7 @@ def _holds_project_object(value) -> bool:
         seen += 1
         if seen > 10000:
             return True
-        if isinstance(item, (list, tuple, set, frozenset)):
+        if isinstance(item, (list, tuple, set, frozenset, collections.deque)):
             todo.extend(item)
             continue
         if isinstance(item, dict):
@@ -897,7 +899,31 @@ def _holds_project_object(value) -> bool:
             continue
         if any(_project_class(k) for k in _mro(type(item))):
             return True
+        # any other object holds what its attributes hold
+        todo.extend(_own_attributes(item))
     return False
+
+
+def _own_attributes(item) -> list:
+    """The values an object's `__dict__` and its classes' slots hold, read
+    without running its code."""
+    found: list = []
+    try:
+        held = object.__getattribute__(item, "__dict__")
+    except (AttributeError, TypeError):
+        held = None
+    if isinstance(held, dict):
+        found.extend(held.values())
+    for k in _mro(type(item)):
+        slots = _TYPE_DICT.__get__(k).get("__slots__", ())
+        for slot in ((slots,) if isinstance(slots, str) else slots):
+            if slot in ("__dict__", "__weakref__"):
+                continue
+            try:
+                found.append(object.__getattribute__(item, slot))
+            except (AttributeError, TypeError):
+                pass
+    return found
 
 
 def _project_class(cls) -> bool:
