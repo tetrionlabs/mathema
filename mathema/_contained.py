@@ -403,6 +403,31 @@ def _fields(value, kind, names) -> tuple:
                  for name in names)
 
 
+def _decimal_text(value) -> str:
+    """The text of the Decimal `value`, read without calling anything
+    its class defines. The C Decimal's `__str__` reads the digits it
+    stores. The pure-Python Decimal (the one Python falls back to when
+    its C decimal module is not built) stores its sign, digits and
+    exponent in slots its methods read as attributes a subclass can
+    override, so the slots are read through the base type (`_fields`)
+    and the text is that of a plain Decimal built from them."""
+    import decimal
+    if "_sign" not in _TYPE_DICT.__get__(decimal.Decimal):
+        return decimal.Decimal.__str__(value)
+    try:
+        sign, digits, exponent = _fields(value, decimal.Decimal,
+                                         ("_sign", "_int", "_exp"))
+    except AttributeError:
+        raise NotCompared("a Decimal whose digits are not "  # :draft
+                          "stored cannot be read") from None
+    if type(sign) is not int or type(digits) is not str \
+            or type(exponent) not in (int, str):
+        raise NotCompared("a Decimal whose digits are stored as "  # :draft
+                          "another type cannot be read")
+    return decimal.Decimal.__str__(decimal.Decimal(
+        (sign, tuple(int(d) for d in digits), exponent)))
+
+
 def _read_as(cls, value, kind, items, left, gaps) -> "tuple | None":
     """What `value` holds as the listed type `cls` holds it, or None
     when `cls` is not one read by its contents."""
@@ -441,7 +466,7 @@ def _read_as(cls, value, kind, items, left, gaps) -> "tuple | None":
         return ("array", array.array.typecode.__get__(value),
                 array.array.tobytes(value))
     if cls is decimal.Decimal:
-        return ("Decimal", decimal.Decimal.__str__(value))
+        return ("Decimal", _decimal_text(value))
     if _is(cls, datetime.datetime, datetime.time):
         zone = _fields(value, cls, ("tzinfo",))[0]
         if zone is not None and type(zone) is not datetime.timezone:

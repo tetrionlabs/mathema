@@ -123,6 +123,86 @@ def _without_date(path: Path) -> dict:
     return entry
 
 
+def _closing(text: str, start: int) -> int:
+    """The index of the `]` that closes the `[` at `start`."""
+    depth = 0
+    for i in range(start, len(text)):
+        depth += {"[": 1, "]": -1}.get(text[i], 0)
+        if depth == 0:
+            return i
+    raise ValueError(f"unbalanced brackets in {text!r}")
+
+
+def _top_level_parts(text: str) -> list:
+    """`text` split at the commas outside any brackets."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        depth += {"[": 1, "]": -1}.get(ch, 0)
+        if ch == "," and depth == 0:
+            parts.append(text[start:i].strip())
+            start = i + 1
+    return [*parts, text[start:].strip()]
+
+
+def _union_spelling(signature: str) -> str:
+    """A signature's text with `Optional[X]` written `X | None` and
+    `Union[X, Y]` written `X | Y`, as Python 3.14 and later render
+    them: the same annotation reads the same on every Python."""
+    out, i = [], 0
+    while i < len(signature):
+        for word in ("typing.Optional[", "Optional[", "typing.Union[",
+                     "Union["):
+            if signature.startswith(word, i) and not (
+                    i and (signature[i - 1].isalnum()
+                           or signature[i - 1] in "_.")):
+                open_at = i + len(word) - 1
+                close_at = _closing(signature, open_at)
+                inner = [_union_spelling(p) for p in _top_level_parts(
+                    signature[open_at + 1:close_at])]
+                if "Optional" in word:
+                    inner.append("None")
+                out.append(" | ".join(inner))
+                i = close_at + 1
+                break
+        else:
+            out.append(signature[i])
+            i += 1
+    return "".join(out)
+
+
+def _comparable(path: Path) -> dict:
+    """A record as read by `_without_date`, with its signature text in
+    the union spelling of every Python (`_union_spelling`) and its `sig`
+    identity, once checked to be the hash of the signature text it
+    stores, the hash of that spelling."""
+    import hashlib
+
+    def sig(text: str) -> str:
+        return hashlib.sha256(text.encode()).hexdigest()[:12]
+    entry = _without_date(path)
+    for body in entry.values():
+        text = body.get("signature")
+        identity = body.get("identity") or {}
+        if isinstance(text, str) and "sig" in identity:
+            assert identity["sig"] == sig(text), (path.name, text)
+            body["signature"] = _union_spelling(text)
+            identity["sig"] = sig(body["signature"])
+    return entry
+
+
+@pytest.mark.parametrize("text, spelled", [
+    ("(x: Optional[float]) -> Optional[float]",
+     "(x: float | None) -> float | None"),
+    ("(x: float | None) -> float | None", "(x: float | None) -> float | None"),
+    ("(a: Union[int, str], b: Optional[Dict[str, List[int]]] = None)",
+     "(a: int | str, b: Dict[str, List[int]] | None = None)"),
+    ("(x: typing.Optional[MyOptional[int]])",
+     "(x: MyOptional[int] | None)"),
+])
+def test_an_optional_reads_as_a_union_with_none(text, spelled):
+    assert _union_spelling(text) == spelled
+
+
 def test_the_pinned_records_are_what_that_commit_writes(tmp_path):
     _forget()
     try:
@@ -132,8 +212,8 @@ def test_the_pinned_records_are_what_that_commit_writes(tmp_path):
     written = sorted(p.name for p in (root / ".mathema" / "verified").iterdir())
     assert written == sorted(p.name for p in PINNED.iterdir())
     for name in written:
-        assert _without_date(root / ".mathema" / "verified" / name) == \
-            _without_date(PINNED / name), name
+        assert _comparable(root / ".mathema" / "verified" / name) == \
+            _comparable(PINNED / name), name
 
 
 def _why(out):

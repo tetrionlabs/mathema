@@ -85,12 +85,15 @@ class RoundingWatch:
 class _Watched(decimal.Context):
     """The current context of a `watched` block: a decimal context that
     keeps the smallest precision it is given (`lowest`), so a body that
-    lowers the precision and restores it is read at the lower one."""
+    lowers the precision and restores it is read at the lower one.
+    `lowest` is stored in the instance's own dictionary: the
+    pure-Python `decimal.Context` refuses any attribute it does not
+    define."""
 
     def __setattr__(self, name, value):
         if name == "prec" and isinstance(value, int):
-            super().__setattr__("lowest",
-                                min(getattr(self, "lowest", value), value))
+            self.__dict__["lowest"] = min(getattr(self, "lowest", value),
+                                          value)
         super().__setattr__(name, value)
 
 
@@ -102,8 +105,13 @@ _INSTALLED: list = []
 def _from_mathema() -> bool:
     """Whether the call two frames up is mathema's own (its exact
     reading installs contexts of its own), the lexicon's examples
-    aside."""
-    name = sys._getframe(2).f_globals.get("__name__", "")
+    aside, or the pure-Python decimal module's own (its `localcontext`
+    manager installs the context it enters through `setcontext`, as the
+    C module's does unseen)."""
+    caller = sys._getframe(2)
+    if _in_implementation(caller):
+        return True
+    name = caller.f_globals.get("__name__", "")
     return name.startswith("mathema.") and not name.startswith(
         "mathema.lexicon")
 
@@ -174,6 +182,8 @@ def watched(hooked: bool = True):
         try:
             if event == "c_call":
                 _called(watch, installed, frame, arg)
+            elif event == "call":
+                _entered(watch, installed, frame)
             elif event == "return":
                 _returned(watch, installed, frame)
         except Exception:
@@ -242,6 +252,67 @@ def _called(watch: RoundingWatch, installed: list, frame,
             "mathema.lexicon"):
         return
     if _given_context(frame, getattr(function, "__name__", ""), receivers):
+        watch.unbound = True
+
+
+def _implementation_globals() -> "dict | None":
+    """The globals of the pure-Python decimal module when `Decimal` is
+    the pure-Python one (the interpreter was built without its C
+    decimal module), else None."""
+    import types
+    add = vars(decimal.Decimal).get("__add__")
+    return add.__globals__ if isinstance(add, types.FunctionType) else None
+
+
+#: the pure-Python decimal module's globals, None with the C module
+_IMPLEMENTATION = _implementation_globals()
+
+
+def _in_implementation(frame) -> bool:
+    """Whether the frame runs code of the pure-Python decimal module."""
+    return frame is not None and _IMPLEMENTATION is not None \
+        and frame.f_globals is _IMPLEMENTATION
+
+
+def _entered(watch: RoundingWatch, installed: list, frame) -> None:
+    """Intent:
+        Read one call into the pure-Python decimal module from outside
+        it, as `_called` reads a call of the C module: a method of a
+        decimal context the block does not watch adds that context's
+        precision to `watch.called`; a `Decimal` method given a context
+        (its `context` argument not None) sets `watch.unbound`. A
+        context's method is read whoever calls it, mathema's own code
+        included (a claim's function may be one); a `Decimal` method
+        called from mathema's own code is not read, nor are the
+        module's calls of its own, nor the constructors, which do not
+        round.
+    """
+    if not _in_implementation(frame):
+        return
+    caller = frame.f_back
+    if caller is None or _in_implementation(caller):
+        return
+    code = frame.f_code
+    if not code.co_argcount or code.co_name in ("__new__", "__init__"):
+        return
+    owner = frame.f_locals.get(code.co_varnames[0])
+    if not any(getattr(vars(k).get(code.co_name), "__code__", None) is code
+               for k in type(owner).__mro__):
+        # a function of the module, not a method of its first argument
+        return
+    if isinstance(owner, decimal.Context):
+        # a context's special methods (`__setattr__` when its precision
+        # is set, `__repr__`) compute nothing in it
+        if not code.co_name.startswith("__") \
+                and not any(owner is c for c in installed):
+            watch.called.append(owner.prec)
+        return
+    module = caller.f_globals.get("__name__", "") or ""
+    if module.startswith("mathema.") and not module.startswith(
+            "mathema.lexicon"):
+        return
+    if isinstance(owner, decimal.Decimal) \
+            and frame.f_locals.get("context") is not None:
         watch.unbound = True
 
 
@@ -355,7 +426,7 @@ def _returned(watch: RoundingWatch, installed: list, frame) -> None:
     """
     module = frame.f_globals.get("__name__", "") or ""
     if module.startswith("mathema.") and not module.startswith(
-            "mathema.lexicon"):
+            "mathema.lexicon") or _in_implementation(frame):
         return
     if not _hands_over(frame):
         return
