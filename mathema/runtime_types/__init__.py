@@ -33,6 +33,7 @@ import ast
 import functools
 import importlib.util
 import inspect
+import sys
 import typing
 import warnings
 from dataclasses import dataclass
@@ -668,6 +669,7 @@ class _Realising:
         self._declared = declared or {}
         self._elements = elements or {}
         self._scalars = scalars or {}
+        self._optional = optional_parameters(fn) if self._scalars else set()
 
     def __getattr__(self, name):
         return getattr(self.__dict__["_fn"], name)
@@ -695,7 +697,9 @@ class _Realising:
         for name, cls in self._scalars.items():
             if name in bound.arguments:
                 drawn = bound.arguments[name]
-                bound.arguments[name] = as_scalar_type(drawn, cls)
+                bound.arguments[name] = as_scalar_type(
+                    drawn, cls, hard=_unbound_by_the_claim(name),
+                    optional=name in self._optional)
                 file_realised(drawn, bound.arguments[name], name)
         for name, container in self._containers.items():
             if name in bound.arguments:
@@ -919,22 +923,62 @@ def scalar_type_parameters(fn) -> dict:
     return out
 
 
-def as_scalar_type(value, cls):
+def _hard_values(cls, value: float) -> list:
+    """Intent:
+        The members of `cls` a draw reaches beside the plain conversion
+        of `value`: for `Fraction`, denominators that are no power of two
+        (thirds, sevenths, a large prime), negative values, zero, and a
+        huge numerator and denominator; for `Decimal`, NaN, sNaN, both
+        infinities, -0, the exponents -2000 and +2000 and a value of 70
+        digits; for `datetime.date`, the first and the last date, a date
+        in year 9999, leap days and month ends.
+    """
+    import datetime
+    import decimal
+    import fractions
+    whole = int(abs(value)) if abs(value) < 1e15 else 10 ** 15
+    if cls is fractions.Fraction:
+        F = fractions.Fraction
+        return [F(1 + whole, 3), F(2, 7), F(-1 - whole, 3), F(0), -F(value) - F(1, 3),
+                F(10 ** 40 + 1, 10 ** 39 + 7), F(whole + 1, 1_000_000_007),
+                F(7, 2 ** 64 + 1)]
+    if cls is decimal.Decimal:
+        D = decimal.Decimal
+        return [D("NaN"), D("sNaN"), D("Infinity"), D("-Infinity"), D("-0"),
+                D("1E-2000"), D("1E+2000"), D("1." + "3" * 69), -D(whole) - D("0.1")]
+    if cls is datetime.date:
+        d = datetime.date
+        return [d.min, d.max, d(9999, 6, 15), d(2024, 2, 29), d(2000, 2, 29),
+                d(2023, 1, 31), d(2023, 4, 30), d(1, 12, 31)]
+    return []
+
+
+def as_scalar_type(value, cls, hard: bool = False, optional: bool = False):
     """Intent:
         A drawn finite number as a member of `cls`: the `Fraction` or
         the `Decimal` it equals exactly, or for `datetime.date` the
         date whose ordinal is one more than the number's whole part
-        (its magnitude, wrapped into the dates there are). A value
-        already of `cls`, a bool, a missing value or anything else is
-        passed on unchanged, and is then no member of `cls`.
+        (its magnitude, wrapped into the dates there are). With `hard`
+        (the claim in hand binds no domain for the parameter), about
+        half the draws, chosen by the drawn value itself so a witness
+        replays, are one of the type's hard values (`_hard_values`, and
+        None for an `Optional` parameter) instead. A value already of
+        `cls`, a bool, a missing value or anything else is passed on
+        unchanged, and is then no member of `cls`.
     """
     import datetime
+    import hashlib
     import math
     if isinstance(value, cls) or isinstance(value, bool) or \
             not isinstance(value, (int, float)):
         return value
     if isinstance(value, float) and not math.isfinite(value):
         return value
+    if hard:
+        pick = int(hashlib.sha256(repr(value).encode()).hexdigest()[:8], 16)
+        hard_values = [*_hard_values(cls, float(value)), *([None] if optional else [])]
+        if pick % 2 and hard_values:
+            return hard_values[(pick // 2) % len(hard_values)]
     if cls is datetime.date:
         span = datetime.date.max.toordinal()
         return datetime.date.fromordinal(1 + int(abs(value)) % span)
@@ -942,6 +986,27 @@ def as_scalar_type(value, cls):
         return cls(value)
     except (ValueError, TypeError, ArithmeticError):
         return value
+
+
+def _unbound_by_the_claim(param: str) -> bool:
+    """Whether the claim mathema is adjudicating binds no domain for
+    `param`; False when no claim is in hand."""
+    conjecture = sys.modules.get("mathema.conjecture")
+    holder = conjecture._ADJUDICATING.get() if conjecture is not None else None
+    cj = holder.get("cj") if isinstance(holder, dict) else None
+    if cj is None:
+        return False
+    return param not in (getattr(cj, "domain", None) or {})
+
+
+def optional_parameters(fn) -> set:
+    """The parameters whose annotation admits None (`Optional[...]`)."""
+    try:
+        hints = typing.get_type_hints(inspect.unwrap(fn))
+    except Exception:
+        return set()
+    return {n for n, h in hints.items() if n != "return"
+            and type(None) in typing.get_args(h)}
 
 
 def as_enum_member(value, cls):

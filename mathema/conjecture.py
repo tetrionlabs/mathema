@@ -6570,6 +6570,50 @@ def _drawn_as_a_record(cls) -> bool:
             or hasattr(cls, "__attrs_attrs__") or _adapts_to_language(cls))
 
 
+def _subclass_sensitive(fn, param: str, classes: tuple) -> "str | None":
+    """Intent:
+        Why a value of a subclass of `param`'s annotated classes could
+        answer otherwise than the draws did, or None: the project
+        defines a subclass of one of them, or the body tests the
+        parameter's exact type (`type(x) is ...`, `type(x) == ...`).
+    """
+    import ast as _ast
+    import inspect as _inspect
+    import textwrap as _textwrap
+    from ._examine import _project_class
+    for cls in classes:
+        todo, seen = list(type.__subclasses__(cls)) if isinstance(cls, type) else [], set()
+        while todo:
+            sub = todo.pop()
+            if id(sub) in seen:
+                continue
+            seen.add(id(sub))
+            try:
+                if _project_class(sub):
+                    return (f"{param} is annotated {cls.__name__}, and the "
+                            f"project defines its subclass {sub.__name__}")
+            except Exception:
+                return f"{param} is annotated {cls.__name__}, whose subclasses cannot be read"
+            todo.extend(type.__subclasses__(sub))
+    try:
+        tree = _ast.parse(_textwrap.dedent(_inspect.getsource(_inspect.unwrap(fn))))
+    except (OSError, TypeError, SyntaxError):
+        return None
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Compare) and any(
+                isinstance(op, (_ast.Is, _ast.IsNot, _ast.Eq, _ast.NotEq))
+                for op in node.ops):
+            for side in (node.left, *node.comparators):
+                if isinstance(side, _ast.Call) and isinstance(side.func, _ast.Name) \
+                        and side.func.id == "type" and side.args \
+                        and isinstance(side.args[0], _ast.Name) \
+                        and side.args[0].id == param:
+                    return (f"the body tests the exact type of {param}, and a "
+                            f"subclass of {' | '.join(c.__name__ for c in classes)} "
+                            f"could be passed")
+    return None
+
+
 def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
     """Intent:
         Each row with a falsifying witness that gives a guarded parameter
@@ -6580,11 +6624,24 @@ def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
         of another kind was built for the parameter, not drawn.
     """
     import inspect as _inspect
-    if not any(getattr(r, "verdict", None) == "falsified" for r in rows):
+    if not any(getattr(r, "verdict", None) in ("falsified", "holds", "proven")
+               for r in rows):
         return rows
     guarded = _guarded_annotations(fn)
     if not guarded:
         return rows
+    sensitive = {p: why for p, (classes, _r) in guarded.items()
+                 if (why := _subclass_sensitive(fn, p, classes)) is not None}
+    for row in rows:
+        if getattr(row, "verdict", None) in ("holds", "proven") and sensitive \
+                and not getattr(row, "name", "").startswith(("is_state_safe",
+                                                             "is_deterministic")):
+            p, why = next(iter(sensitive.items()))
+            row.verdict = "unknown"
+            # :draft
+            row.note = (f"{row.note or ''}; {why}, which mathema does not draw, "
+                        f"so the draws alone cannot show the claim holds for "
+                        f"every value of its type").lstrip("; ")
     from .runtime_types import as_scalar_type
     try:
         params = list(_inspect.signature(fn).parameters)
