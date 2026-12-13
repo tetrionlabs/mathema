@@ -256,3 +256,27 @@ def caller(x: float) -> float:
     again = verify_project(str(root))
     _forget()
     assert again.fresh == 0 and again.adjudicated == 1, again.lines
+
+
+def test_a_cache_the_code_fills_keeps_an_unchanged_record_current(tmp_path, monkeypatch):
+    # a module-level list the running code fills stands as the source
+    # that defines it, so filling it is no change
+    from mathema.verify import verify_project
+    root = _project_of(tmp_path, monkeypatch, '''
+_SEEN: list = []
+
+
+def helper(x: float) -> float:
+    if not _SEEN:
+        _SEEN.append(2.0)
+    return _SEEN[0] * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''')
+    for _ in range(2):
+        _forget()
+        again = verify_project(str(root))
+        _forget()
+        assert again.fresh == 1 and again.adjudicated == 0, again.lines
