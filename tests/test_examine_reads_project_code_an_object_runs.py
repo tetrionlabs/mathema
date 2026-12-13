@@ -17,6 +17,9 @@ Whether a class is project code is decided by the files its own
 functions were compiled from, never by the `__module__` it names, which
 a class may set to anything. A class none of whose functions has a
 source file is never read as library code."""
+import collections
+import types
+
 import pytest
 
 from mathema._examine import examine
@@ -173,6 +176,25 @@ def adds_frozen_default(x: int, v=frozenset({Counted(1)})):
     return next(iter(v)) + x
 
 
+def adds_queued_default(x: int, v=collections.deque([Counted(1)])):
+    return v[0] + x
+
+
+def adds_namespace_default(x: int, v=types.SimpleNamespace(c=Counted(1))):
+    return v.c + x
+
+
+class Slotted:
+    __slots__ = ("c",)
+
+    def __init__(self, c):
+        self.c = c
+
+
+def adds_slotted_default(x: int, v=Slotted(Counted(1))):
+    return v.c + x
+
+
 def counts_generator_default(x: int, it=(i for i in range(3))):
     return x + 1
 
@@ -271,7 +293,8 @@ def test_super_init_reaching_a_builtin_exception_is_state_safe():
 
 WRITING_DEFAULTS = ["adds_default", "indexes_default", "reads_default_property",
                     "adds_keyword_default", "adds_listed_default", "adds_tupled_default",
-                    "adds_keyed_default", "adds_frozen_default"]
+                    "adds_keyed_default", "adds_frozen_default", "adds_queued_default",
+                    "adds_namespace_default", "adds_slotted_default"]
 
 
 @pytest.mark.parametrize("name", WRITING_DEFAULTS)
