@@ -7,6 +7,7 @@ method, lambda, closure or wrapped helper it reaches reads, claimed or
 not, in its own module or another. Changing such a value makes `mathema
 verify` adjudicate the caller again, and a reach the walk cannot read
 whole is never fresh."""
+import json
 import sys
 import textwrap
 
@@ -38,7 +39,8 @@ def _write(path, text):
 
 
 def _forget():
-    for name in ("scaled_pkg", "scaled_pkg.m", "scaled_pkg.c"):
+    for name in ("scaled_pkg", "scaled_pkg.m", "scaled_pkg.c", "scaled_pkg.t",
+                 "scaled_pkg.fill"):
         sys.modules.pop(name, None)
 
 
@@ -217,9 +219,9 @@ def test_a_value_reached_through_any_callee_makes_the_caller_stale(name, tmp_pat
     assert again.fresh == 0 and again.adjudicated == 1, (name, again.lines)
 
 
-def test_a_walk_past_its_backstop_is_read_by_its_modules_source(tmp_path, monkeypatch):
-    # past the backstop the record stands on the source of the modules the
-    # caller can reach: current while it is unchanged, stale once it moves
+def test_a_walk_past_its_backstop_is_never_current(tmp_path, monkeypatch):
+    # past the backstop the walk cannot compare what the caller reaches,
+    # so the record is adjudicated again on every run
     from mathema import _reached_values, verify
     chain = "SCALE = 2.0\n\n\ndef g5(x: float) -> float:\n    return SCALE * x\n"
     for i in range(4, -1, -1):
@@ -227,13 +229,12 @@ def test_a_walk_past_its_backstop_is_read_by_its_modules_source(tmp_path, monkey
     chain += "\n\ndef caller(x: float) -> float:\n    return g0(x) + 1\n"
     monkeypatch.setattr(_reached_values, "BACKSTOP_SECONDS", -1.0)
     root = _project_of(tmp_path, monkeypatch, chain)
-    _forget()
-    assert verify.verify_project(str(root)).fresh == 1
-    (root / "scaled_pkg" / "m.py").write_text(chain.replace("SCALE = 2.0", "SCALE = -2.0"))
-    _forget()
-    again = verify.verify_project(str(root))
-    _forget()
-    assert again.fresh == 0 and again.adjudicated == 1, again.lines
+    for _ in range(2):
+        _forget()
+        again = verify.verify_project(str(root))
+        _forget()
+        assert again.fresh == 0 and again.adjudicated == 1, again.lines
+        assert any("cannot be compared" in line for line in again.lines), again.lines
 
 
 def test_a_value_of_another_module_a_callee_reads_makes_the_caller_stale(tmp_path,
@@ -280,3 +281,160 @@ def caller(x: float) -> float:
         again = verify_project(str(root))
         _forget()
         assert again.fresh == 1 and again.adjudicated == 0, again.lines
+
+
+#: (source, extra files, how the value changes) for values computed at
+#: import from the environment, a data file or another module's code,
+#: and values a plain object or a library module holds
+_BY_VALUE = {
+    "environment_list": ('''
+import os
+
+SCALES = [float(os.environ.get("SCALED_PKG_SCALE", "2"))]
+
+
+def helper(x: float) -> float:
+    return SCALES[0] * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''', {}, ("env", "-2")),
+    "data_file": ('''
+import json
+import pathlib
+
+TABLE = json.loads((pathlib.Path(__file__).parent / "data.json").read_text())
+
+
+def helper(x: float) -> float:
+    return TABLE["s"] * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''', {"data.json": json.dumps({"s": 2.0})}, ("data.json", json.dumps({"s": -2.0}))),
+    "filled_by_another_module": ('''
+from scaled_pkg import t
+import scaled_pkg.fill  # noqa: F401
+
+
+def helper(x: float) -> float:
+    return t.TABLE[0] * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''', {"t.py": "TABLE = []\n", "fill.py": "from scaled_pkg import t\nt.TABLE.append(2.0)\n"},
+        ("fill.py", "from scaled_pkg import t\nt.TABLE.append(-2.0)\n")),
+    "hidden_repr": ('''
+import os
+
+
+class Cfg:
+    def __init__(self, s):
+        self.s = s
+
+    def __repr__(self):
+        return "Cfg()"
+
+
+CFG = Cfg(float(os.environ.get("SCALED_PKG_SCALE", "2")))
+
+
+def helper(x: float) -> float:
+    return CFG.s * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''', {}, ("env", "-2")),
+    "library_module_attribute": ('''
+import math
+import os
+
+math.scaled_pkg_scale = float(os.environ.get("SCALED_PKG_SCALE", "2"))
+
+
+def helper(x: float) -> float:
+    return math.scaled_pkg_scale * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''', {}, ("env", "-2")),
+}
+
+
+def _seeded(tmp_path, monkeypatch, source, files):
+    for name, text in files.items():
+        _write(tmp_path / "scaled_pkg" / name, text)
+    monkeypatch.delenv("SCALED_PKG_SCALE", raising=False)
+    return _project_of(tmp_path, monkeypatch, source)
+
+
+@pytest.mark.parametrize("name", sorted(_BY_VALUE))
+def test_a_value_computed_or_held_anywhere_is_compared_by_value(name, tmp_path,
+                                                                monkeypatch):
+    from mathema.verify import verify_project
+    source, files, (where, changed) = _BY_VALUE[name]
+    root = _seeded(tmp_path, monkeypatch, source, files)
+    _forget()
+    unchanged = verify_project(str(root))
+    assert unchanged.fresh == 1, (name, unchanged.lines)
+    if where == "env":
+        monkeypatch.setenv("SCALED_PKG_SCALE", changed)
+    else:
+        (root / "scaled_pkg" / where).write_text(changed)
+    _forget()
+    again = verify_project(str(root))
+    _forget()
+    assert again.fresh == 0 and again.adjudicated == 1, (name, again.lines)
+
+
+#: callers whose reach holds something no snapshot compares
+_NEVER_CURRENT = {
+    "a_lock": '''
+import threading
+
+SCALE = 2.0
+_LOCK = threading.Lock()
+
+
+def other() -> None:
+    return None if _LOCK is None else None
+
+
+def helper(x: float) -> float:
+    return SCALE * x
+
+
+def caller(x: float) -> float:
+    other()
+    return helper(x) + 1
+''',
+    "a_computed_attribute": '''
+import importlib
+
+
+def helper(x: float) -> float:
+    return getattr(importlib.import_module("scaled_pkg.c"), "SCA" + "LE") * x
+
+
+def caller(x: float) -> float:
+    return helper(x) + 1
+''',
+}
+
+
+@pytest.mark.parametrize("name", sorted(_NEVER_CURRENT))
+def test_a_reach_no_snapshot_compares_is_never_current(name, tmp_path, monkeypatch):
+    from mathema.verify import verify_project
+    _write(tmp_path / "scaled_pkg" / "c.py", "SCALE = 2.0\n")
+    root = _project_of(tmp_path, monkeypatch, _NEVER_CURRENT[name])
+    for _ in range(2):
+        _forget()
+        again = verify_project(str(root))
+        _forget()
+        assert again.fresh == 0 and again.adjudicated == 1, (name, again.lines)
+        assert any("cannot be compared" in line for line in again.lines), again.lines
