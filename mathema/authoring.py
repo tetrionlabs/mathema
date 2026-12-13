@@ -18,6 +18,7 @@ decorator or docstring claim without editing code.
 from __future__ import annotations
 
 import re
+import sys
 import weakref
 
 from .analysis import _read_block
@@ -550,6 +551,21 @@ def _explicit_bound(bounds):
     return bounds
 
 
+def _entries(value, rank: int):
+    """The entries of a nested list or tuple at depth `rank`, each as it
+    is held (an array held there is one entry); an array or a series is
+    read through `_shapes.leaves`."""
+    from ._shapes import leaves
+    if isinstance(value, (list, tuple)):
+        for v in value:
+            if rank > 1:
+                yield from _entries(v, rank - 1)
+            else:
+                yield v
+        return
+    yield from leaves(value)
+
+
 def _regular(value, shape: tuple) -> bool:
     """Whether a nested list or tuple `value` has `shape` at every depth:
     each row at a depth holds as many items as `shape` says there, and
@@ -714,6 +730,10 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             dims = dims_of(bounds)
             shape = observed_shape(value)
             text = render_domain(bounds, show_missing=True)
+            if isinstance(value, (list, tuple)) and not value and dims \
+                    and fixed_size(dims[0]) is None:
+                # a free first axis of length 0 holds nothing to read
+                return None
             if shape is None or len(shape) != len(dims):
                 return (f" {describe(shape, value)}; the domain {text} expects "
                         f"{expected(dims)}")
@@ -727,7 +747,16 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             element = dataclasses.replace(bounds, dims=()) \
                 if dataclasses.is_dataclass(bounds) \
                 and not isinstance(bounds, type) else bounds
-            for i, el in enumerate(leaves(value)):
+            numeric = getattr(element, "base_type", None) != "L" and not (
+                isinstance(element, frozenset)
+                or any(isinstance(p, frozenset)
+                       for p in getattr(element, "pieces", None) or ()))
+            for i, el in enumerate(_entries(value, len(dims))):
+                if numeric and not is_missing(el) and (
+                        isinstance(el, getattr(sys.modules.get("numpy"), "ndarray", ()))
+                        or number_member(el, element) is None):
+                    return (f" has element {i} ({el!r}), which is not a number "
+                            f"of its declared domain {text}")
                 if not _check_scalar(el, element, slot=True):
                     return (f" has element {i} ({el!r}) outside its declared "
                             f"domain {text}")
@@ -754,7 +783,12 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             bound = sig.bind(*args, **kwargs)
             bound.apply_defaults()
             if spaces:
-                problem, _names = entry_problem(space_plan, bound.arguments)
+                # an empty value over a space whose first axis is free fits
+                shaped = {n: v for n, v in bound.arguments.items()
+                          if not (n in spaces and isinstance(v, (list, tuple))
+                                  and not v and dims_of(spaces[n])
+                                  and fixed_size(dims_of(spaces[n])[0]) is None)}
+                problem, _names = entry_problem(space_plan, shaped)
                 if problem is not None:
                     raise DomainError(f"{fn.__name__}: {problem}")
             for name, value in bound.arguments.items():
