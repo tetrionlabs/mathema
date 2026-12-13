@@ -1,57 +1,60 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """The module-level values a function's computation reads, through every
-project function it reaches.
+project function it reaches, compared by content.
 
 A record's form hashes the function's own code, never a value it reads
 from a module, and a callee's form never covers the values the callee
 reads either. `reached_values` walks the project code a function can run
 (its own code, each function, method, lambda, closure, default and
 wrapped function it names, the classes it names and their attributes,
-and the attributes it reads from project modules) and lists each value
-it finds there as `{"kind": "reached", "name": <where it is held>,
-"value": <a snapshot>}`; a list, dict or set, which the running code may
-fill, stands as the digest of the source file of the module that holds
-it. A record whose stored list differs from the
-live one is adjudicated again.
+the attributes it reads from project modules, and the plain data it
+reads from library modules) and lists each value it finds there as
+`{"kind": "reached", "name": <where it is held>, "value": <a snapshot>}`.
+A snapshot reads the value by its content, at any depth: a number or a
+text exactly, a container item by item, an object by its class and its
+attributes, never by its `repr`. A record whose stored list differs from
+the live one is adjudicated again.
 
-Where the walk cannot read the reach value by value (a value with no
-stable snapshot, an object whose lookup runs code, a walk past its
-wall-clock backstop `BACKSTOP_SECONDS`) it lists one coarser entry in their
-place, `{"kind": "reached", "name": SOURCES, "value": <digest>, "why":
-<reason>}`: the digest of the source files of every project module
-reachable from the function through module-level names. A record is
-then current while none of that source changes. Library code (the
-standard library, installed packages, and mathema itself unless the
-function read is mathema's own) is not walked: a library's values move
-with its version.
+Where the walk cannot compare the reach by content (an object with no
+attributes to read, such as a lock or a context variable; a name the
+code computes, through `getattr` with a computed name, `import_module`
+or `globals()`; a walk past its wall-clock backstop `BACKSTOP_SECONDS`)
+it lists one `{"kind": "reached", "name": UNCOMPARABLE, "why": <reason>}`
+entry, and a record whose live list holds one is never current.
+
+Library code (the standard library, installed packages, and mathema
+itself unless the function read is mathema's own) is not walked: a
+library's code moves with its version.
 """
 from __future__ import annotations
 
+import ast
 import functools
 import hashlib
 import inspect
-import re
+import textwrap
 import time
 import types
 
 #: the wall-clock backstop on one walk, in seconds; past it the walk stops
-#: and the record stands on `source_digest`. Measured 2026-12-12: the
-#: slowest walk over mathema's own 284 claimed keys took 0.051 s (15
-#: project functions at most), and over the 1,485-claim benchmark's 635
-#: keys 0.012 s (310 functions at most); the backstop is about 100 times
-#: the slowest.
+#: and the record is never current. Measured 2026-12-12: the slowest walk
+#: over mathema's own 284 claimed keys took 0.051 s (15 project functions
+#: at most), and over the 1,485-claim benchmark's 635 keys 0.012 s (310
+#: functions at most); the backstop is about 100 times the slowest.
 BACKSTOP_SECONDS = 5.0
-#: the name of the entry that stands for the reach as its modules' source
-SOURCES = "<project sources>"
+#: the name of the entry that says the reach cannot be compared
+UNCOMPARABLE = "<uncomparable>"
 #: a snapshot longer than this is kept as its hash
 _LONG = 200
-_ADDRESS = re.compile(r"0x[0-9a-fA-F]{4,}")
 _SCALARS = (bool, int, float, complex, str, bytes, type(None))
+#: the names through which code reaches a value by a name it computes
+_DYNAMIC_NAMES = frozenset({"import_module", "__import__", "globals", "vars"})
+_ATTRIBUTE_CALLS = frozenset({"getattr", "hasattr", "setattr", "delattr"})
 
 
-class _Unread(Exception):
-    """The walk met something it cannot read."""
+class _Uncomparable(Exception):
+    """The walk met something it cannot compare by content."""
 
 
 def _library_code(filename: str) -> bool:
@@ -77,26 +80,51 @@ def _short(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
-def _home_source(label: str, home: "str | None") -> str:
-    """The digest of the source file `home` of the module the code that
-    reads the value is in, else of the loaded module the value's label
-    names first (`pkg.mod.NAME` reads `pkg.mod`)."""
-    import sys
-    paths = [home] if isinstance(home, str) else []
-    parts = label.split(".")
-    for cut in range(len(parts) - 1, 0, -1):
-        module = sys.modules.get(".".join(parts[:cut]))
-        path = getattr(module, "__file__", None) if module is not None else None
-        if isinstance(path, str):
-            paths.append(path)
-            break
-    for path in paths:
-        try:
-            with open(path, "rb") as f:
-                return "source sha256:" + hashlib.sha256(f.read()).hexdigest()
-        except OSError:
-            continue
-    raise _Unread(f"the source that defines {label} could not be read")
+def _computes_a_name(fn, names: set) -> bool:
+    """Whether the function's code reaches a value by a name it computes:
+    it names `import_module`, `__import__`, `globals` or `vars`, or calls
+    `getattr`, `hasattr`, `setattr` or `delattr` with a name that is no
+    text literal (read from its source; where the source cannot be read,
+    any such call counts)."""
+    if names & _DYNAMIC_NAMES:
+        return True
+    if not names & _ATTRIBUTE_CALLS:
+        return False
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fn.__code__)))
+    except (OSError, TypeError, SyntaxError):
+        return True
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id in _ATTRIBUTE_CALLS:
+            named = node.args[1] if len(node.args) > 1 else None
+            if not (isinstance(named, ast.Constant) and isinstance(named.value, str)):
+                return True
+    return False
+
+
+def _library_value(cls) -> "str | None":
+    """The name of a library value type whose content is read from its
+    own fields, or None."""
+    import datetime
+    import decimal
+    import enum
+    import fractions
+    import pathlib
+    import re
+    import uuid
+    if issubclass(cls, enum.Enum):
+        return "enum"
+    for kind, types_ in (("fraction", (fractions.Fraction,)),
+                         ("decimal", (decimal.Decimal,)),
+                         ("time", (datetime.date, datetime.time,
+                                   datetime.timedelta, datetime.timezone)),
+                         ("pattern", (re.Pattern,)), ("uuid", (uuid.UUID,)),
+                         ("path", (pathlib.PurePath,)),
+                         ("range", (range, slice))):
+        if issubclass(cls, types_):
+            return kind
+    return None
 
 
 class _Walk:
@@ -110,29 +138,32 @@ class _Walk:
         self.found: dict = {}
         self.seen: set = set()
         self.functions = 0
-        #: the source file of the module whose code is being read
-        self.home: "str | None" = None
+
+    def project_code(self, module_name, filename: str) -> bool:
+        if _mathema_module(module_name) and not self.mathema_is_project:
+            return False
+        return not _library_code(filename)
 
     def function(self, fn) -> None:
         if id(fn) in self.seen:
             return
         self.seen.add(id(fn))
         code = fn.__code__
-        if (_mathema_module(fn.__globals__.get("__name__"))
-                and not self.mathema_is_project) or \
-                _library_code(code.co_filename):
+        if not self.project_code(fn.__globals__.get("__name__"), code.co_filename):
             return
         self.functions += 1
         if self.budget is not None and self.functions > self.budget:
-            raise _Unread("the walk spent its budget")
+            raise _Uncomparable("the walk spent its budget")
         if time.monotonic() > self.deadline:
-            raise _Unread("the walk ran past its wall-clock backstop")
+            raise _Uncomparable("the walk ran past its wall-clock backstop")
         names: set = set()
         for c in _codes(code):
             names.update(c.co_names)
+        if _computes_a_name(fn, names):
+            raise _Uncomparable(f"{fn.__qualname__} reaches a value by a name "
+                                f"it computes")
         env = fn.__globals__
         module = env.get("__name__", "")
-        outer, self.home = self.home, env.get("__file__")
         for name in sorted(names):
             if name in env:
                 self.value(env[name], f"{module}.{name}", names)
@@ -149,14 +180,23 @@ class _Walk:
         wrapped = fn.__dict__.get("__wrapped__")
         if wrapped is not None:
             self.value(wrapped, f"{module}.{fn.__qualname__}.<wrapped>", names)
-        self.home = outer
 
     def record(self, label: str, snapshot: str) -> None:
         self.found.setdefault(label, _short(snapshot))
 
     def value(self, v, label: str, names: set) -> None:
+        """Read the code `v` can run and record its content."""
+        self.code_in(v, label, names)
+        if not isinstance(v, (types.FunctionType, types.ModuleType, type,
+                              types.MethodType, staticmethod, classmethod,
+                              property, types.BuiltinFunctionType,
+                              types.BuiltinMethodType, types.MethodDescriptorType,
+                              types.WrapperDescriptorType)):
+            self.record(label, self.snapshot(v, label, names))
+
+    def code_in(self, v, label: str, names: set) -> None:
+        """Walk the project code an object stands for or holds."""
         if isinstance(v, _SCALARS):
-            self.record(label, self.snapshot(v))
             return
         if isinstance(v, types.FunctionType):
             self.function(v)
@@ -165,121 +205,134 @@ class _Walk:
             self.module(v, names)
             return
         if isinstance(v, types.MethodType):
-            self.value(v.__func__, label, names)
-            self.value(v.__self__, f"{label}.<self>", names)
+            self.code_in(v.__func__, label, names)
             return
         if isinstance(v, (staticmethod, classmethod)):
-            self.value(v.__func__, label, names)
+            self.code_in(v.__func__, label, names)
             return
         if isinstance(v, property):
             for part in (v.fget, v.fset, v.fdel):
                 if part is not None:
-                    self.value(part, label, names)
-            return
-        if isinstance(v, functools.partial):
-            self.value(v.func, f"{label}.<func>", names)
-            self.value(v.args, f"{label}.<args>", names)
-            self.value(v.keywords, f"{label}.<keywords>", names)
+                    self.code_in(part, label, names)
             return
         if isinstance(v, type):
             self.cls(v, label, names)
             return
-        if isinstance(v, (types.BuiltinFunctionType, types.BuiltinMethodType,
-                          types.MethodDescriptorType,
-                          types.WrapperDescriptorType)):
+        if isinstance(v, functools.partial):
+            self.code_in(v.func, label, names)
             return
-        if id(v) in self.seen:
-            return
-        self.seen.add(id(v))
         wrapped = inspect.getattr_static(v, "__wrapped__", None)
         if wrapped is not None and callable(v):
-            # a cache or another wrapper with no code of its own calls the
-            # function it wraps
-            self.value(wrapped, f"{label}.<wrapped>", names)
-            return
-        if isinstance(v, (list, set, dict)):
-            # a mutable holding may change while the process runs (a cache
-            # the code fills), so it stands as the source that defines
-            # it; the code it holds is read
-            items = list(v.values()) if isinstance(v, dict) else list(v)
-            for item in items:
-                if callable(item) and not isinstance(item, _SCALARS):
-                    self.value(item, f"{label}.<held code>", names)
-            self.record(label, _home_source(label, self.home))
-            return
-        if isinstance(v, (tuple, frozenset)):
-            items = sorted(v, key=repr) if isinstance(v, frozenset) else v
-            for i, item in enumerate(items):
-                if not isinstance(item, _SCALARS):
-                    self.value(item, f"{label}[{i}]", names)
-            self.record(label, self.snapshot(v))
-            return
+            self.code_in(wrapped, label, names)
         cls = type(v)
         if self.project_class(cls):
-            self.cls(cls, f"{label}.<class>", names)
-        self.record(label, self.snapshot(v))
+            self.cls(cls, label, names)
 
-    def snapshot(self, v, depth: int = 0) -> str:
-        """A text standing for the value, the same while the value is: a
-        number or text by its exact form, a container by its items, a
-        function, class or module by its name (the walk reads its code),
-        an object whose class keeps the default `repr` by its class and
-        its attributes, any other object by its `repr`, which must not
-        show an address."""
-        if depth > 50:
-            raise _Unread("a value is nested too deeply to read")
-        if isinstance(v, int) and not isinstance(v, bool) and \
-                v.bit_length() > 4000:
+    def snapshot(self, v, label: str, names: set, depth: int = 0,
+                 path: "tuple" = ()) -> str:
+        """A text standing for the value's content at any depth: a number
+        or a text by its exact form; a list, tuple, set, frozenset, dict
+        or deque item by item; a function, class or module by its name
+        (the walk reads its code); a library value type by its own
+        fields; any other object by its class and its attributes, never
+        its `repr`.
+
+        Raises:
+            _Uncomparable: the value holds an object with no attributes
+                to read (a lock, a context variable, a file).
+        """
+        import collections
+        if depth > 60:
+            raise _Uncomparable(f"{label} is nested too deeply to compare")
+        if id(v) in path:
+            return "<cycle>"
+        path = (*path, id(v))
+        if isinstance(v, int) and not isinstance(v, bool) and v.bit_length() > 4000:
             return "int:" + hashlib.sha256(
                 v.to_bytes((v.bit_length() + 8) // 8, "big", signed=True)).hexdigest()
         if isinstance(v, _SCALARS):
-            return repr(v)
+            return f"{type(v).__name__}:{v!r}"
         if isinstance(v, (types.FunctionType, type, types.ModuleType,
-                          types.BuiltinFunctionType)):
+                          types.BuiltinFunctionType, types.MethodType,
+                          functools.partial)):
+            if not isinstance(v, (types.ModuleType, type)):
+                self.code_in(v, label, names)
             module = v.__name__ if isinstance(v, types.ModuleType) else \
                 getattr(v, "__module__", "?")
             return f"<{module}.{getattr(v, '__qualname__', '')}>"
-        if isinstance(v, (list, tuple)):
-            inner = ", ".join(self.snapshot(i, depth + 1) for i in v)
-            return f"{type(v).__name__}[{inner}]"
-        if isinstance(v, (set, frozenset)):
-            inner = ", ".join(sorted(self.snapshot(i, depth + 1) for i in v))
-            return f"{type(v).__name__}{{{inner}}}"
-        if isinstance(v, dict):
-            inner = ", ".join(f"{self.snapshot(k, depth + 1)}: "
-                              f"{self.snapshot(i, depth + 1)}"
-                              for k, i in v.items())
-            return f"{type(v).__name__}{{{inner}}}"
-        if type(v).__module__.split(".", 1)[0] == "numpy" and hasattr(v, "tobytes"):
-            return (f"{type(v).__name__} {getattr(v, 'dtype', '')} "
-                    f"{getattr(v, 'shape', '')} "
-                    f"{hashlib.sha256(v.tobytes()).hexdigest()}")
+
+        def inner(item):
+            return self.snapshot(item, label, names, depth + 1, path)
         cls = type(v)
-        if inspect.getattr_static(cls, "__repr__", None) is object.__repr__:
-            try:
-                held = object.__getattribute__(v, "__dict__")
-            except AttributeError:
-                held = None
-            if isinstance(held, dict):
-                return (f"<{cls.__module__}.{cls.__qualname__} "
-                        f"{self.snapshot(dict(held), depth + 1)}>")
+        if isinstance(v, (list, tuple, collections.deque)):
+            return f"{cls.__name__}[{', '.join(inner(i) for i in v)}]"
+        if isinstance(v, (set, frozenset)):
+            return f"{cls.__name__}{{{', '.join(sorted(inner(i) for i in v))}}}"
+        if isinstance(v, dict):
+            items = ", ".join(f"{inner(k)}: {inner(i)}" for k, i in v.items())
+            return f"{cls.__name__}{{{items}}}"
+        root = (cls.__module__ or "").split(".", 1)[0]
+        if root == "numpy" and hasattr(v, "tobytes") and hasattr(v, "dtype"):
+            if getattr(v.dtype, "hasobject", False):
+                return f"ndarray[{', '.join(inner(i) for i in v.tolist())}]"
+            return (f"numpy {v.dtype} {getattr(v, 'shape', '')} "
+                    f"{hashlib.sha256(v.tobytes()).hexdigest()}")
+        kind = _library_value(cls)
+        if kind == "enum":
+            return f"<{cls.__module__}.{cls.__qualname__}.{v.name}>"
+        if kind == "fraction":
+            return f"Fraction({v.numerator}, {v.denominator})"
+        if kind == "decimal":
+            return f"Decimal({v.as_tuple()})"
+        if kind == "time":
+            return f"{cls.__name__}({v.isoformat() if hasattr(v, 'isoformat') else str(v)})"
+        if kind == "pattern":
+            return f"Pattern({v.pattern!r}, {v.flags})"
+        if kind == "uuid":
+            return f"UUID({v.hex})"
+        if kind == "path":
+            return f"{cls.__name__}({str(v)!r})"
+        if kind == "range":
+            return f"{cls.__name__}({v.start!r}, {v.stop!r}, {v.step!r})"
+        fields = self.attributes(v)
+        if fields is None:
+            raise _Uncomparable(f"{label} holds a {cls.__module__}.{cls.__qualname__}, "
+                                f"which has no attributes to compare")
+        shown = ", ".join(f"{k}={inner(i)}" for k, i in sorted(fields.items()))
+        return f"<{cls.__module__}.{cls.__qualname__} {shown}>"
+
+    def attributes(self, v) -> "dict | None":
+        """An object's own attributes, read without running its code: its
+        `__dict__` and the slots its classes declare; None for an object
+        that has neither."""
+        found: dict = {}
+        has = False
         try:
-            text = repr(v)
-        except Exception as e:
-            raise _Unread(f"a value of type {type(v).__name__} has no "
-                          f"readable form ({type(e).__name__})") from e
-        if _ADDRESS.search(text):
-            raise _Unread(f"a value of type {type(v).__name__} is shown by "
-                          f"its address, not its contents")
-        return text
+            held = object.__getattribute__(v, "__dict__")
+        except (AttributeError, TypeError):
+            held = None
+        if isinstance(held, dict):
+            found.update(held)
+            has = True
+        for k in type.__dict__["__mro__"].__get__(type(v)):
+            slots = type.__dict__["__dict__"].__get__(k).get("__slots__", ())
+            for slot in ((slots,) if isinstance(slots, str) else slots):
+                if slot in ("__dict__", "__weakref__"):
+                    continue
+                has = True
+                try:
+                    found[slot] = object.__getattribute__(v, slot)
+                except AttributeError:
+                    found[slot] = "<unset>"
+        return found if has else None
 
     def project_class(self, cls) -> bool:
         from ._examine import _project_class
         try:
             return _project_class(cls)
         except Exception as e:
-            raise _Unread(f"the class {getattr(cls, '__name__', '?')} could "
-                          f"not be placed") from e
+            raise _Uncomparable(f"the class {getattr(cls, '__name__', '?')} "
+                                f"could not be placed") from e
 
     def cls(self, cls, label: str, names: set) -> None:
         if id(cls) in self.seen:
@@ -298,98 +351,43 @@ class _Walk:
     def module(self, module, names: set) -> None:
         name = module.__dict__.get("__name__")
         path = module.__dict__.get("__file__")
-        if (_mathema_module(name) and not self.mathema_is_project) or \
-                not isinstance(path, str) or _library_code(path):
-            return
         if (id(module), frozenset(names)) in self.seen:
             return
         self.seen.add((id(module), frozenset(names)))
         held = module.__dict__
-        outer, self.home = self.home, path
+        project = isinstance(path, str) and self.project_code(name, path)
         for attr in sorted(names):
-            if attr in held and not (attr.startswith("__") and attr.endswith("__")):
-                self.value(held[attr], f"{name}.{attr}", names)
-        self.home = outer
-
-
-def _module_of(v):
-    """The name of the module an object was defined in, or None."""
-    import sys
-    if isinstance(v, types.ModuleType):
-        return v.__dict__.get("__name__")
-    if isinstance(v, types.FunctionType):
-        return v.__globals__.get("__name__")
-    if isinstance(v, (staticmethod, classmethod)):
-        return _module_of(v.__func__)
-    cls = v if isinstance(v, type) else type(v)
-    name = type.__dict__["__module__"].__get__(cls)
-    return name if isinstance(name, str) and name in sys.modules else None
-
-
-def _project_module(module, mathema_is_project: bool = False) -> bool:
-    name = module.__dict__.get("__name__")
-    path = module.__dict__.get("__file__")
-    return (mathema_is_project or not _mathema_module(name)) and \
-        isinstance(path, str) and \
-        path.endswith(".py") and not _library_code(path)
-
-
-def source_digest(fn) -> "tuple[str, int]":
-    """Intent:
-        The digest of the source files of every project module reachable
-        from `fn` through module-level names (its own module, the module
-        of each object its closure, defaults and globals hold, and so on
-        from each such module), with how many modules it covers.
-    """
-    import sys
-    starts = [inspect.unwrap(fn), fn]
-    own = _mathema_module(getattr(starts[0], "__module__", None))
-    names: set = set()
-    for start in starts:
-        code = getattr(start, "__code__", None)
-        if code is not None:
-            names.add(start.__globals__.get("__name__"))
-            for cell in start.__closure__ or ():
-                try:
-                    names.add(_module_of(cell.cell_contents))
-                except ValueError:
-                    pass
-            for held in (*(start.__defaults__ or ()),
-                         *(start.__kwdefaults__ or {}).values()):
-                names.add(_module_of(held))
-    todo = [n for n in names if n in sys.modules]
-    covered: dict = {}
-    while todo:
-        name = todo.pop()
-        module = sys.modules.get(name)
-        if name in covered or module is None or not _project_module(
-                module, own):
-            continue
-        covered[name] = module.__dict__["__file__"]
-        for held in list(module.__dict__.values()):
-            try:
-                found = _module_of(held)
-            except Exception:
+            if attr not in held or (attr.startswith("__") and attr.endswith("__")):
                 continue
-            if found and found not in covered:
-                todo.append(found)
-    digest = hashlib.sha256()
-    for name in sorted(covered):
-        digest.update(name.encode() + b"\0")
-        try:
-            with open(covered[name], "rb") as f:
-                digest.update(hashlib.sha256(f.read()).digest())
-        except OSError:
-            digest.update(b"<unreadable>")
-    return "sha256:" + digest.hexdigest(), len(covered)
+            if project:
+                self.value(held[attr], f"{name}.{attr}", names)
+            elif _plain_data(held[attr]):
+                # project code may set a library module's data at import
+                self.record(f"{name}.{attr}",
+                            self.snapshot(held[attr], f"{name}.{attr}", names))
+
+
+def _plain_data(v, depth: int = 0) -> bool:
+    """Whether `v` is a number, a text, or a list, tuple, set, frozenset
+    or dict of them at any depth."""
+    if depth > 20:
+        return False
+    if isinstance(v, _SCALARS):
+        return True
+    if isinstance(v, (list, tuple, set, frozenset)):
+        return all(_plain_data(i, depth + 1) for i in v)
+    if isinstance(v, dict):
+        return all(_plain_data(k, depth + 1) and _plain_data(i, depth + 1)
+                   for k, i in v.items())
+    return False
 
 
 def reached_values(fn, budget: "int | None" = None) -> list:
     """Intent:
         The `{"kind": "reached", ...}` entries for every module-level
         value the project code `fn` can run reads, sorted by where each
-        is held; or, where the walk cannot read them value by value, one
-        `SOURCES` entry holding `source_digest(fn)` and why.
+        is held; or one `UNCOMPARABLE` entry naming why the reach
+        cannot be compared by content.
     """
     return read_reach(fn, budget)[0]
 
@@ -403,15 +401,13 @@ def read_reach(fn, budget: "int | None" = None) -> "tuple[list, int]":  # :draft
     walk = _Walk(BACKSTOP_SECONDS, budget, _mathema_module(module))
     try:
         for start in (fn, inspect.unwrap(fn)):
-            walk.value(start, "<function>", set())
-    except (_Unread, RecursionError) as e:
-        why = str(e) if isinstance(e, _Unread) else \
+            walk.code_in(start, "<function>", set())
+    except (_Uncomparable, RecursionError) as e:
+        why = str(e) if isinstance(e, _Uncomparable) else \
             "the reach is nested too deeply to read"
     except Exception as e:
         why = f"the walk failed ({type(e).__name__})"
     else:
         return [{"kind": "reached", "name": n, "value": walk.found[n]}
                 for n in sorted(walk.found)], walk.functions
-    digest, _count = source_digest(fn)
-    return [{"kind": "reached", "name": SOURCES, "value": digest,
-             "why": why}], walk.functions
+    return [{"kind": "reached", "name": UNCOMPARABLE, "why": why}], walk.functions
