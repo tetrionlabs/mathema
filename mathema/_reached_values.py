@@ -77,20 +77,25 @@ def _short(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
-def _home_source(label: str) -> str:
-    """The digest of the source file of the loaded module a value's
-    label names first (`pkg.mod.NAME` reads `pkg.mod`)."""
+def _home_source(label: str, home: "str | None") -> str:
+    """The digest of the source file `home` of the module the code that
+    reads the value is in, else of the loaded module the value's label
+    names first (`pkg.mod.NAME` reads `pkg.mod`)."""
     import sys
+    paths = [home] if isinstance(home, str) else []
     parts = label.split(".")
     for cut in range(len(parts) - 1, 0, -1):
         module = sys.modules.get(".".join(parts[:cut]))
         path = getattr(module, "__file__", None) if module is not None else None
         if isinstance(path, str):
-            try:
-                with open(path, "rb") as f:
-                    return "source sha256:" + hashlib.sha256(f.read()).hexdigest()
-            except OSError:
-                break
+            paths.append(path)
+            break
+    for path in paths:
+        try:
+            with open(path, "rb") as f:
+                return "source sha256:" + hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            continue
     raise _Unread(f"the source that defines {label} could not be read")
 
 
@@ -105,6 +110,8 @@ class _Walk:
         self.found: dict = {}
         self.seen: set = set()
         self.functions = 0
+        #: the source file of the module whose code is being read
+        self.home: "str | None" = None
 
     def function(self, fn) -> None:
         if id(fn) in self.seen:
@@ -125,6 +132,7 @@ class _Walk:
             names.update(c.co_names)
         env = fn.__globals__
         module = env.get("__name__", "")
+        outer, self.home = self.home, env.get("__file__")
         for name in sorted(names):
             if name in env:
                 self.value(env[name], f"{module}.{name}", names)
@@ -141,6 +149,7 @@ class _Walk:
         wrapped = fn.__dict__.get("__wrapped__")
         if wrapped is not None:
             self.value(wrapped, f"{module}.{fn.__qualname__}.<wrapped>", names)
+        self.home = outer
 
     def record(self, label: str, snapshot: str) -> None:
         self.found.setdefault(label, _short(snapshot))
@@ -196,7 +205,7 @@ class _Walk:
             for item in items:
                 if callable(item) and not isinstance(item, _SCALARS):
                     self.value(item, f"{label}.<held code>", names)
-            self.record(label, _home_source(label))
+            self.record(label, _home_source(label, self.home))
             return
         if isinstance(v, (tuple, frozenset)):
             items = sorted(v, key=repr) if isinstance(v, frozenset) else v
@@ -296,9 +305,11 @@ class _Walk:
             return
         self.seen.add((id(module), frozenset(names)))
         held = module.__dict__
+        outer, self.home = self.home, path
         for attr in sorted(names):
             if attr in held and not (attr.startswith("__") and attr.endswith("__")):
                 self.value(held[attr], f"{name}.{attr}", names)
+        self.home = outer
 
 
 def _module_of(v):
