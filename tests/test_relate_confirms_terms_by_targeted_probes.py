@@ -313,3 +313,97 @@ def test_each_language_samples_within_its_obol_budget():
     assert sampling["unit"] == "obols"
     assert sampling["budget"] == relate.SAMPLING_BUDGET == 48
     assert 0 < sampling["spent"][f"L[{row.left.name}]"] <= relate.SAMPLING_BUDGET
+
+
+# ---- the backstop stops what would run on ---------------------------------
+
+def _word_ranges() -> list:
+    """The code points Python's `re` reads as `\\w`, as ranges, lone
+    surrogates left out."""
+    word = re.compile(r"\w")
+    ranges, start = [], None
+    for code in range(0x110000):
+        held = not 0xD800 <= code <= 0xDFFF and word.match(chr(code)) is not None
+        if held and start is None:
+            start = code
+        if not held and start is not None:
+            ranges.append([start, code - 1])
+            start = None
+    if start is not None:
+        ranges.append([start, 0x10FFFF])
+    return ranges
+
+
+def _own_membership(node):
+    from mathema import regular
+    matches = regular.matcher({"kind": "regular_language", "version": 1,
+                               "alphabet": [[0, 0x10FFFF]], "exact": True, "language": node})
+
+    def test(v) -> bool:
+        try:
+            return isinstance(v, str) and bool(matches(v))
+        except Exception:
+            return False
+    return test
+
+
+def _stopped_within(decided, elapsed: float, backstop: float) -> None:
+    assert elapsed < backstop + 3.0, elapsed
+    if decided.verdict == "unknown" and "backstop" in decided.reason:
+        assert f"backstop of {backstop} s" in decided.reason
+
+
+def test_the_backstop_stops_a_question_over_unicode_word_classes():
+    import warnings
+    pytest.importorskip("z3")
+    word = chars(*_word_ranges())
+    not_word = {"op": "inter", "args": [chars((0, 0x10FFFF)), {"op": "complement", "arg": word}]}
+    every = rep(chars((0, 0x10FFFF)), 0, None)
+    edge = {"op": "union", "args": [{"op": "epsilon"}, corpus.cat(every, not_word)]}
+    after = {"op": "union", "args": [{"op": "epsilon"}, corpus.cat(not_word, every)]}
+    bounded = corpus.cat(edge, corpus.lit("x"), rep(word, 1, None), after)
+    within = {"op": "inter", "args": [bounded, corpus.cat(every, corpus.lit("x"), every)]}
+    left = relate.Side("L[b]", _own_membership(bounded), ("xa", " xab "))
+    right = relate.Side("L[c]", _own_membership(within), ("xa",))
+    started = time.monotonic()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        decided = relate.decide(relate.Question("=", exact(text(bounded)), exact(text(within))),
+                                left, right, budget=3_000_000, backstop_seconds=1.0)
+    _stopped_within(decided, time.monotonic() - started, 1.0)
+
+
+def test_the_backstop_stops_a_language_call_that_backtracks():
+    import warnings
+    backtracks = re.compile(r"(a+)+$")
+    slow = _lang("slow", lambda v: isinstance(v, str) and backtracks.match(v) is not None,
+                 exact(TEXT), ["a" * 30 + "b"])
+    started = time.monotonic()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        decided = relate.relate("subset", slow, _lang("any", lambda v: True, exact(TEXT), ["a"]),
+                                backstop_seconds=1.0)
+    _stopped_within(decided, time.monotonic() - started, 1.0)
+    assert decided.verdict == "unknown" and "backstop" in decided.reason
+
+
+def test_the_backstop_stops_a_solver_check_far_under_its_budget():
+    import warnings
+    pytest.importorskip("z3")
+    ab = chars((97, 98))
+    k = 16
+    tail = corpus.cat(rep(ab, 0, None), corpus.lit("a"), rep(ab, k, k))
+    other = {"op": "inter", "args": [tail, corpus.cat(rep(ab, 0, None), rep(ab, k, None))]}
+    pattern = re.compile("[ab]*a[ab]{%d}" % k)
+
+    def member(v) -> bool:
+        return isinstance(v, str) and pattern.fullmatch(v) is not None
+    draws = ("a" + "b" * k,)
+    started = time.monotonic()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        decided = relate.decide(relate.Question("=", exact(text(tail)), exact(text(other))),
+                                relate.Side("L[a]", member, draws),
+                                relate.Side("L[b]", member, draws),
+                                budget=10 ** 9, backstop_seconds=2.0)
+    _stopped_within(decided, time.monotonic() - started, 2.0)
