@@ -596,3 +596,24 @@ def test_the_backstop_reason_names_the_backstop_given_not_the_time_left():
                                 backstop_seconds=0.3)
     assert decided.verdict == "unknown"
     assert "backstop of 0.3 s" in decided.reason
+
+
+def _not_ipv4(v) -> bool:
+    import ipaddress
+    if not isinstance(v, str):
+        return True
+    try:
+        ipaddress.IPv4Address(v)
+    except ValueError:
+        return True
+    return False
+
+
+def test_a_dropped_format_is_caught_at_a_member_of_the_format():
+    pytest.importorskip("z3")
+    decided = relate.relate(
+        "subset", _lang("r11a", corpus.is_text, exact(TEXT), ["a", ""], schema={"type": "string"}),
+        _lang("r11b", corpus.both(corpus.is_text, _not_ipv4), exact(TEXT), ["a", ""],
+              schema={"type": "string", "not": {"format": "ipv4"}}))
+    assert decided.verdict == "falsified", decided.reason
+    assert not _not_ipv4(decided.witness["member"])
