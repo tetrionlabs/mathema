@@ -95,6 +95,23 @@ from .._shrink import shrink as shrink
 from ..koine.facts import sibling_scope as sibling_scope
 from ..equivalence import BodyEquivalence as BodyEquivalence
 from ..equivalence import prove_bodies_equal as prove_bodies_equal
+from ..regular import Found as Found
+from ..regular import InvalidTerm as InvalidTerm
+from ..regular import KIND as KIND
+from ..regular import VERSION as VERSION
+from ..regular import alphabet_of as alphabet_of
+from ..regular import atoms as atoms
+from ..regular import bounds as bounds
+from ..regular import canonical as canonical
+from ..regular import canonical_text as canonical_text
+from ..regular import MatchBudget as MatchBudget
+from ..regular import contains as contains
+from ..regular import matcher as matcher
+from ..regular import shortest_member as shortest_member
+from ..regular import find_member as find_member
+from ..regular import is_definition as is_definition
+from ..regular import term_hash as term_hash
+from ..regular import validate as validate
 
 from .runtime import POINT_RUNTIME_PROTOCOL as POINT_RUNTIME_PROTOCOL
 from .runtime import PointRuntime as PointRuntime
@@ -178,6 +195,13 @@ SURFACE: dict[str, tuple[str, ...]] = {
     # two lifted bodies compared on a domain by the derive rungs, and
     # the rung and witness it answers with
     "body_equivalence": ("prove_bodies_equal", "BodyEquivalence"),
+    # regular-language terms, the definition a text language states:
+    # its schema, canonical form and hash, membership without a solver,
+    # and the one question core asks a solver of them (all :draft)
+    "language_terms": ("Found", "InvalidTerm", "KIND", "VERSION", "alphabet_of", "atoms",
+                       "bounds", "canonical", "canonical_text", "MatchBudget", "contains",
+                       "matcher", "shortest_member", "find_member", "is_definition",
+                       "term_hash", "validate"),
 }
 
 # What core calls on a registered capability provider: the attribute it
