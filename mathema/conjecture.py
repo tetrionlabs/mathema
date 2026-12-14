@@ -6550,24 +6550,11 @@ def _guarded_annotations(fn) -> dict:
                 continue
             if m in (int, float, complex, bool, str, bytes, object) or \
                     issubclass(m, (enum.Enum, collections.abc.Iterable)) or \
-                    root in _libraries() or _drawn_as_a_record(m):
+                    root in _libraries():
                 guarded = False
         if guarded:
             out[name] = (tuple(members), realised.get(name))
     return out
-
-
-def _drawn_as_a_record(cls) -> bool:
-    """Whether mathema draws a parameter of `cls` field by field or
-    through a language: a dataclass, a named tuple, a TypedDict, a
-    model class with declared fields, or a class a language adaptor
-    reads."""
-    import dataclasses
-    import typing
-    from .runtime_types import _adapts_to_language
-    return (dataclasses.is_dataclass(cls) or hasattr(cls, "_fields")
-            or typing.is_typeddict(cls) or hasattr(cls, "model_fields")
-            or hasattr(cls, "__attrs_attrs__") or _adapts_to_language(cls))
 
 
 def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
@@ -6575,9 +6562,9 @@ def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
         Each row with a falsifying witness that gives a guarded parameter
         (`_guarded_annotations`) a value that is not a member of its
         annotated type, as the call receives it, read as unknown: a
-        counterexample is a value of the parameter's annotated type. Only
-        a number or a text drawn for such a parameter is read; a value
-        of another kind was built for the parameter, not drawn.
+        counterexample is a value of the parameter's annotated type. A
+        falsified row with no witness arguments to read stands only
+        where every guarded parameter's draws are passed as its type.
     """
     import inspect as _inspect
     if not any(getattr(r, "verdict", None) == "falsified" for r in rows):
@@ -6597,26 +6584,28 @@ def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
         outside = None
         if isinstance(args, list) and len(args) <= len(params):
             for p, v in zip(params, args):
-                # a number or text drawn for the parameter, as the call
-                # receives it
-                if p not in guarded or not isinstance(
-                        v, (int, float, complex, str, bytes)):
+                if p not in guarded or v is None:
                     continue
                 classes, realised = guarded[p]
                 received = as_scalar_type(v, realised) if realised else v
                 if not isinstance(received, classes):
                     outside = (p, v, classes)
                     break
+        else:
+            unrealised = [p for p, (c, r) in guarded.items() if r is None]
+            if unrealised:
+                outside = (unrealised[0], None, guarded[unrealised[0]][0])
         if outside is None:
             continue
         p, v, classes = outside
         named = " | ".join(c.__name__ for c in classes)
         # :draft
+        given = f"gives {p} = {v!r}, which is" if v is not None else \
+            f"cannot be shown to give {p}"
         row.verdict = "unknown"
         row.note = (f"{row.note or ''}; the counterexample {row.counterexample} "
-                    f"gives {p} = {v!r}, which is not a value of its annotated "
-                    f"type {named}, and mathema cannot draw a {named} for "
-                    f"{p}").lstrip("; ")
+                    f"{given} not a value of its annotated type {named}, and "
+                    f"mathema cannot draw a {named} for {p}").lstrip("; ")
         row.counterexample = None
     return rows
 
