@@ -3,4 +3,4 @@
 """A `Decimal` constant, reached by another module two attributes deep."""
 from decimal import Decimal
 
-THREE = Decimal(3)
+SEVENTH = Decimal(7)

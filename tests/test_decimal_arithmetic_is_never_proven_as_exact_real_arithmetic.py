@@ -121,7 +121,7 @@ def _neither_proven_nor_held(p):
     thirds_annotated, thirds_bounded, thirds_constrained, thirds_newtype,
     thirds_through,
     forms.as_alias, forms.as_named_alias, forms.as_optional_alias,
-    forms.as_subclass, unresolved.names_decimal, unresolved.names_unknown,
+    forms.as_subclass, unresolved.names_decimal,
     checked.as_checked_alias, checked.as_checked_subclass,
 ], ids=lambda fn: fn.__name__)
 def test_a_claim_over_a_parameter_annotated_decimal_is_not_derived(fn):
@@ -172,6 +172,10 @@ def test_a_float_body_calling_a_function_named_decimal_keeps_its_proof():
     assert p.verdict == "proven", (p.verdict, p.route, p.note)
 
 
+def test_an_annotation_naming_what_does_not_resolve_may_be_decimal():
+    _neither_proven_nor_held(_derived(unresolved.names_unknown, "f(x) == 1"))
+
+
 def float_with_decimal_metadata(x: Annotated[float, Decimal]) -> float:
     return (x + 1) ** 2 - x ** 2 - 2 * x
 
@@ -220,7 +224,7 @@ def via_module_attribute(x):
 
 
 def via_a_module_two_attributes_deep(x):
-    return x / holder.consts.THREE * holder.consts.THREE - x
+    return x / holder.consts.SEVENTH * holder.consts.SEVENTH - x
 
 
 def via_local_import(x):
