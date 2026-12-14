@@ -519,6 +519,8 @@ def _admits_container(hint, kind: str) -> bool:
     if hint is None:
         return True
     hint = _underlying_type(hint)
+    if hint is typing.Any or hint is object:
+        return True
     if typing.get_origin(hint) in (typing.Union,
                                    getattr(_types, "UnionType", None)):
         members = [m for m in typing.get_args(hint) if m is not type(None)]
