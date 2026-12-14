@@ -4,19 +4,66 @@
 precision, so `x / 3 * 3 - x` is -1E-28 at `Decimal(1)` in the default
 context, and a `Decimal` NaN is a value of the type with no real
 reading. The symbolic reading of a body reads each operation as exact
-real arithmetic, which a computation in `Decimal` is not: a claim about
-one is never proven by that reading. A `Fraction` computes exactly, and
-a body that computes on floats in a module that also uses `Decimal`
-keeps its reading."""
+real arithmetic, which a computation in `Decimal` is not: derive neither
+proves nor holds a claim about one, however its annotation names the
+type, and whatever the body reaches it through. A name is judged by the
+object it stands for, so a float computation whose names merely spell a
+decimal name keeps its proof, and a `Fraction` computes exactly."""
+import functools
+import types
 from decimal import Decimal
+from decimal import Decimal as D
 from fractions import Fraction
+from typing import Annotated, NewType, Optional, TypeVar
 
+import pytest
+
+from mathema._decimal_rounding import computes_in_decimal
 from mathema.conjecture import check_conjectures, claim
 
+from tests import _decimal_annotation_forms as forms
+from tests import _decimal_helper
+from tests import _decimal_unresolved_annotations as unresolved
+
 THREE = Decimal(3)
+Bounded = TypeVar("Bounded", bound=Decimal)
+Either = TypeVar("Either", Decimal, int)
+Money = NewType("Money", Decimal)
 
 
 def thirds(x: Decimal) -> Decimal:
+    return x / 3 * 3 - x
+
+
+def thirds_text(x: "Decimal") -> "Decimal":
+    return x / 3 * 3 - x
+
+
+def thirds_text_alias(x: "D") -> "D":
+    return x / 3 * 3 - x
+
+
+def thirds_optional(x: Optional[Decimal]):
+    return x / 3 * 3 - x
+
+
+def thirds_union(x: "Decimal | None"):
+    return x / 3 * 3 - x
+
+
+def thirds_annotated(x: Annotated[Decimal, "money"]):
+    return x / 3 * 3 - x
+
+
+def thirds_bounded(x: Bounded) -> Bounded:
+    return x / 3 * 3 - x
+
+
+def thirds_constrained(x: Either) -> Either:
+    return x / 3 * 3 - x
+
+
+def thirds_newtype(x: Money) -> Money:
     return x / 3 * 3 - x
 
 
@@ -36,6 +83,10 @@ def thirds_through(x: Decimal) -> Decimal:
     return thirds(x)
 
 
+def unannotated_thirds(x):
+    return x / 3 * 3 - x
+
+
 def fraction_thirds(x: Fraction) -> Fraction:
     return x / 3 * 3 - x
 
@@ -44,61 +95,141 @@ def float_square(x: float) -> float:
     return (x + 1) ** 2 - x ** 2 - 2 * x
 
 
-def _verdict(fn, law):
-    (p,) = check_conjectures(fn, [claim(law)])
+def decimal(x: float) -> float:
+    return 2 * x
+
+
+def float_through_a_function_named_decimal(x: float) -> float:
+    return decimal(x) - 2 * x
+
+
+def _derived(fn, law, **kw):
+    (p,) = check_conjectures(fn, [claim(law, route="derive")], **kw)
     return p
 
 
-def _not_proven(p):
-    assert p.verdict != "proven", (p.verdict, p.route, p.sketch, p.note)
+def _neither_proven_nor_held(p):
+    assert p.verdict not in ("proven", "holds"), \
+        (p.verdict, p.route, p.sketch, p.note)
 
 
-def test_a_claim_over_a_decimal_parameter_is_not_proven_exactly():
-    _not_proven(_verdict(thirds, "f(x) == 0"))
+@pytest.mark.parametrize("fn", [
+    thirds, thirds_text, thirds_text_alias, thirds_optional, thirds_union,
+    thirds_annotated, thirds_bounded, thirds_constrained, thirds_newtype, thirds_through,
+    forms.as_alias, forms.as_named_alias, forms.as_optional_alias,
+    forms.as_subclass, unresolved.names_decimal,
+], ids=lambda fn: fn.__name__)
+def test_a_claim_over_a_parameter_annotated_decimal_is_not_derived(fn):
+    _neither_proven_nor_held(_derived(fn, "f(x) == 0"))
 
 
-def test_a_claim_over_a_decimal_parameter_in_a_domain_is_not_proven_exactly():
-    _not_proven(_verdict(thirds, "for x in [-10, 10], f(x) == 0"))
+def test_a_claim_over_a_decimal_parameter_in_a_domain_is_not_derived():
+    _neither_proven_nor_held(_derived(thirds, "for x in [-10, 10], f(x) == 0"))
 
 
-def test_a_body_that_builds_a_decimal_is_not_proven_exactly():
-    _not_proven(_verdict(thirds_built, "for x in [-10, 10], f(x) == 0"))
+@pytest.mark.parametrize("fn", [thirds_built, thirds_of_constant,
+                                thirds_of_default],
+                         ids=lambda fn: fn.__name__)
+def test_a_body_that_reaches_a_decimal_is_not_derived(fn):
+    _neither_proven_nor_held(_derived(fn, "for x in [1, 10], f(x) == 0"))
 
 
-def test_a_body_that_reads_a_decimal_constant_is_not_proven_exactly():
-    _not_proven(_verdict(thirds_of_constant, "for x in [1, 10], f(x) == 0"))
+def test_a_domain_of_decimal_values_is_not_derived():
+    _neither_proven_nor_held(_derived(
+        unannotated_thirds, "f(x) == 0",
+        domain={"x": [Decimal(1), Decimal(2), Decimal(7)]}))
 
 
-def test_a_body_that_reads_a_decimal_default_is_not_proven_exactly():
-    _not_proven(_verdict(thirds_of_default, "for x in [1, 10], f(x) == 0"))
-
-
-def test_a_body_that_calls_a_decimal_function_is_not_proven_exactly():
-    _not_proven(_verdict(thirds_through, "f(x) == 0"))
-
-
-def test_a_claim_over_a_decimal_parameter_on_the_derive_route_is_unknown():
-    (p,) = check_conjectures(thirds, [claim("f(x) == 0", route="derive")])
-    assert p.verdict == "unknown", (p.verdict, p.route, p.note)
-    assert "computes in Decimal" in (p.note or ""), p.note
-
-
-def test_the_record_says_why_derive_left_a_decimal_claim_to_the_probe():
-    p = _verdict(thirds, "f(x) == 0")
+def test_the_record_says_why_derive_left_a_decimal_claim_undecided():
+    p = _derived(thirds, "f(x) == 0")
     assert "computes in Decimal" in (p.note or ""), (p.verdict, p.note)
 
 
-def test_a_finite_sweep_of_a_decimal_division_is_not_proven():
+def test_a_finite_sweep_of_a_decimal_division_is_not_derived():
     # 1/3 * 3 rounds to 0.9999999999999999999999999999 in the default
     # context, so the sweep reads no exact point
-    _not_proven(_verdict(thirds_built, "for x in {1, 2, 4}, f(x) == 0"))
+    _neither_proven_nor_held(_derived(thirds_built,
+                                      "for x in {1, 2, 4}, f(x) == 0"))
 
 
 def test_a_fraction_computation_is_still_proven_exactly():
-    p = _verdict(fraction_thirds, "f(x) == 0")
+    p = _derived(fraction_thirds, "f(x) == 0")
     assert p.verdict == "proven", (p.verdict, p.route, p.note)
 
 
 def test_a_float_body_beside_decimal_code_keeps_its_proof():
-    p = _verdict(float_square, "f(x) == 1")
+    p = _derived(float_square, "f(x) == 1")
     assert p.verdict == "proven", (p.verdict, p.route, p.note)
+
+
+def test_a_float_body_calling_a_function_named_decimal_keeps_its_proof():
+    p = _derived(float_through_a_function_named_decimal, "f(x) == 0")
+    assert p.verdict == "proven", (p.verdict, p.route, p.note)
+
+
+def test_an_annotation_naming_an_unknown_type_keeps_its_proof():
+    p = _derived(unresolved.names_unknown, "f(x) == 1")
+    assert p.verdict == "proven", (p.verdict, p.route, p.note)
+
+
+# the readings below are of what the computation reaches, whether or not
+# derive's lift reads the same construct
+
+Cfg = type("Cfg", (), {"ctor": Decimal, "scale": 2.0})
+spaced = types.SimpleNamespace(ctor=Decimal)
+partial_ctor = functools.partial(Decimal)
+Context = type("Context", (), {"k": 2.0})
+getcontext = 2.0
+
+
+def via_class_attribute(x):
+    return Cfg.ctor(x) / 3 * 3 - x
+
+
+def via_object_attribute(x):
+    return spaced.ctor(x) / 3 * 3 - x
+
+
+def via_partial(x):
+    return partial_ctor(x) / 3 * 3 - x
+
+
+def via_module_attribute(x):
+    return _decimal_helper.root_squared(x) - x
+
+
+def via_local_import(x):
+    from decimal import Decimal as Local
+    return Local(x) / 3 * 3 - x
+
+
+def float_class_attribute(x: float) -> float:
+    return x * Cfg.scale - 2 * x
+
+
+def float_named_context(x: float) -> float:
+    return x * Context.k - 2 * x
+
+
+def float_named_getcontext(x: float) -> float:
+    return x * getcontext - 2 * x
+
+
+def float_named_decimal(x: float) -> float:
+    return decimal(x) - 2 * x
+
+
+@pytest.mark.parametrize("fn", [via_class_attribute, via_object_attribute,
+                                via_partial, via_module_attribute,
+                                via_local_import],
+                         ids=lambda fn: fn.__name__)
+def test_a_decimal_reached_through_an_attribute_partial_or_import_is_seen(fn):
+    assert computes_in_decimal(fn)
+
+
+@pytest.mark.parametrize("fn", [float_class_attribute, float_named_context,
+                                float_named_getcontext, float_named_decimal,
+                                float_square, fraction_thirds],
+                         ids=lambda fn: fn.__name__)
+def test_a_name_that_only_spells_a_decimal_name_is_not_a_decimal(fn):
+    assert not computes_in_decimal(fn)
