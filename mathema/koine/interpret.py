@@ -387,54 +387,77 @@ def _same(a, b) -> bool:
 
     Raises:
         InterpretError: the comparison of `a` and `b` has no single
-            truth value, as for two numpy arrays.
+            truth value, as for two numpy arrays; or the two values hold
+            themselves, or are nested deeper than the interpreter's
+            stack.
     """
+    try:
+        return _same_on(a, b, set())
+    except RecursionError:
+        raise InterpretError("the values are nested too deeply to compare") from None
+
+
+def _same_on(a, b, path: set) -> bool:
+    """`_same`, with `path` the pairs of collections being compared
+    around this one: meeting a pair again means both values contain
+    themselves."""
     if _is_truth(a) or _is_truth(b):
         return _is_truth(a) and _is_truth(b) and bool(a) == bool(b)
     kind = _collection_kind(a)
-    if kind is not None or _collection_kind(b) is not None:
-        if kind != _collection_kind(b) or len(a) != len(b):
-            return False
+    if kind is None and _collection_kind(b) is None:
+        result = a == b
+        if _is_truth(result):
+            return bool(result)
+        raise InterpretError(f"the equality of a {type(a).__name__} and a "
+                             f"{type(b).__name__} has no single truth value")
+    if kind != _collection_kind(b) or len(a) != len(b):
+        return False
+    pair = (id(a), id(b))
+    if pair in path:
+        raise InterpretError("a value that contains itself is not compared")
+    path.add(pair)
+    try:
         if kind in ("record", "set"):
-            pairs = _partners(a, b)
+            pairs = _partners(a, b, path)
             return pairs is not None and (
-                kind == "set" or all(_items_same(a[k], b[j]) for k, j in pairs))
-        return all(_items_same(x, y) for x, y in zip(a, b))
-    result = a == b
-    if _is_truth(result):
-        return bool(result)
-    raise InterpretError(f"the equality of a {type(a).__name__} and a "
-                         f"{type(b).__name__} has no single truth value")
+                kind == "set" or all(_items_same(a[k], b[j], path) for k, j in pairs))
+        return all(_items_same(x, y, path) for x, y in zip(a, b))
+    finally:
+        path.discard(pair)
 
 
-def _items_same(x, y) -> bool:
-    return x is y or _same(x, y)
+def _items_same(x, y, path: set) -> bool:
+    return x is y or _same_on(x, y, path)
 
 
-def _partners(a, b) -> list | None:
-    """Each key or member of `a` paired with its equal in `b`, or None
-    when one has no equal. Python's own lookup finds the only
-    candidate, since values equal under `_same` are equal under `==`
-    and so hash alike; keys that cannot be hashed are matched by a
-    scan."""
+def _partners(a, b, path: set) -> list | None:
+    """Each key or member of `a` paired with a different equal in `b`,
+    or None when one has no equal left. Python's own lookup finds the
+    usual partner; a key it does not pair is matched by a scan, since
+    values equal item by item need not hash alike (`range(1, 3)` and
+    `(1, 2)`)."""
     try:
         index = {k: k for k in b}
     except TypeError:
         index = None
+    paired: set = set()
     pairs = []
     for k in a:
-        try:
-            partner = _MISSING if index is None else index.get(k, _MISSING)
-            scan = index is None
-        except TypeError:
-            scan = True
-        if not scan:
-            if partner is not _MISSING and not _items_same(k, partner):
-                partner = _MISSING
-        else:
-            partner = next((j for j in b if _items_same(k, j)), _MISSING)
+        partner = _MISSING
+        if index is not None:
+            try:
+                found = index.get(k, _MISSING)
+            except TypeError:
+                found = _MISSING
+            if found is not _MISSING and id(found) not in paired \
+                    and _items_same(k, found, path):
+                partner = found
+        if partner is _MISSING:
+            partner = next((j for j in b
+                            if id(j) not in paired and _items_same(k, j, path)), _MISSING)
         if partner is _MISSING:
             return None
+        paired.add(id(partner))
         pairs.append((k, partner))
     return pairs
 
