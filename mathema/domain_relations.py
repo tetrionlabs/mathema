@@ -80,6 +80,10 @@ class Term:
     text: str
     unicode: str
     kind: "str | None"
+    #: for a finite set written as a literal, its values as written, a
+    #: truth value kept apart from the number it equals under Python's
+    #: `==`; None for any other domain
+    values: "tuple | None" = None
 
 
 @dataclass(frozen=True)
@@ -242,6 +246,47 @@ def not_as_written(statement: str) -> "str | None":
     return None
 
 
+def _written_values(text: str) -> "tuple | None":
+    """Intent:
+        The values of a set literal as written, each once by JSON
+        equality (`relate.same`), in the order written; None when `text`
+        is not a literal of null, truth values, numbers and texts.
+    """
+    import ast
+
+    from .relate import same
+    try:
+        node = ast.parse(text.strip(), mode="eval").body
+    except (SyntaxError, ValueError):
+        return None
+    if not isinstance(node, ast.Set):
+        return None
+    out: list = []
+    for element in node.elts:
+        negated = (element.operand.value if isinstance(element, ast.UnaryOp)
+                   and isinstance(element.op, ast.USub)
+                   and isinstance(element.operand, ast.Constant) else None)
+        if type(negated) in (int, float):
+            value = -negated  # type: ignore[operator]
+        elif isinstance(element, ast.Constant) and (
+                element.value is None or type(element.value) in (bool, int, float, str)):
+            value = element.value
+        else:
+            return None
+        if not any(same(value, kept) for kept in out):
+            out.append(value)
+    return tuple(out)
+
+
+def _written_text(values: tuple) -> str:
+    """A set of values as written, each text in double quotes."""
+    import json
+
+    def shown(value) -> str:
+        return json.dumps(value, ensure_ascii=False) if isinstance(value, str) else repr(value)
+    return "{" + ", ".join(shown(v) for v in values) + "}"
+
+
 def _term(text: str) -> "Term | None":
     """Intent:
         `text` as one side of a relation, or None when it is not a
@@ -279,7 +324,11 @@ def _term(text: str) -> "Term | None":
     else:
         unicode_text = render_domain(bound, show_missing=False, always_show_type=False,
                                      ascii_mode=False)
-    return Term(bound, ascii_text, unicode_text, _kind(bound))
+    values = _written_values(text) if isinstance(bound, frozenset) else None
+    if values is not None and len(values) != len(bound):  # type: ignore[arg-type]
+        # Python's set merged a truth value with the number it equals
+        ascii_text = unicode_text = _written_text(values)
+    return Term(bound, ascii_text, unicode_text, _kind(bound), values)
 
 
 _SET_NAMES = ("R", "Z", "N", "Q", "C")
@@ -1213,13 +1262,15 @@ def _relate_side(term: Term) -> "tuple | None":
     from .languages import resolve_language
     bound = term.bound
     if isinstance(bound, frozenset):
-        values = sorted(bound, key=repr)
+        values = list(term.values) if term.values is not None else sorted(bound, key=repr)
         if not all(v is None or isinstance(v, (bool, int, str)) for v in values):
             return None
         definition = {"kind": "record_language", "version": 1, "exact": True,
                       "language": {"op": "choice", "values": values}}
-        return definition, relate.Side(term.text, lambda v: domain_contains(v, bound),
-                                       tuple(values), tuple(values))
+        held = tuple(values)
+        return definition, relate.Side(term.text,
+                                       lambda v: any(relate.same(v, x) for x in held),
+                                       held, held)
     if isinstance(bound, Domain) and bound.base_type == "L" and len(bound.pieces) == 1 \
             and not bound.excluded and isinstance(bound.pieces[0], LanguageRef):
         bound = bound.pieces[0]

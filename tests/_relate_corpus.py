@@ -900,6 +900,12 @@ def _rows() -> list:
 
 
 ROWS: list = _rows()
+# a language of a JSON Schema states the schema in its persisted form
+for _row in ROWS:
+    if _row.ml:
+        for _language, _spec in zip((_row.left, _row.right), _row.ml[1:]):
+            if isinstance(_spec, dict):
+                _language.schema = _spec
 BY_ID = {row.id: row for row in ROWS}
 assert len(BY_ID) == len(ROWS), "corpus row ids are distinct"
 

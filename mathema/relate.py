@@ -13,10 +13,11 @@ definition (`mathema.record_term`), a regular-language definition
 declined term, `{"kind": "term_declined", "of": ..., "reason": ...}`,
 which names why its language states none. `decide` answers a question
 given each side's membership (`Side`): the language's `contains`, the
-values its sampler drew, and every member when the language lists them.
-`relate` asks it of two languages (`mathema.languages.Language`), each
-stating its term under the key `term` of its persisted form, or a
-declined one under `term_declined`.
+values its sampler drew, every member when the language lists them, and
+the boundary values its persisted form names. `relate` asks it of two
+languages (`mathema.languages.Language`), each stating its term under
+the key `term` of its persisted form, or a declined one under
+`term_declined`.
 
 The verdicts:
 
@@ -28,20 +29,37 @@ The verdicts:
   `falsified` (`proven` for `not subset` and `!=`).
 - A universal relation (`subset`, `disjoint`, `=`) is `proven` (`not
   subset` and `!=` `falsified`) when the solver finds no value
-  breaking it between the terms' bounds, and every check of the terms
-  against the languages agrees: each value drawn from a language lies
-  inside its term's `at_least`, and outside its `at_most` when it is no
-  member; each value the solver draws from a term's `at_most`, one for
-  each kind at each place of the question and one for each length its
-  text nodes bound, is a member, and each it draws from outside its
-  `at_least` is not; and no value drawn from either language or either
-  term breaks the relation. A language that lists every member has every
-  member checked. Any disagreement leaves the relation `unknown`, naming
-  it. The assumptions a proof rests on are listed with it.
+  breaking it between the terms' bounds, and each term agrees with its
+  language at every probe (the definition check, below), and a member
+  of each language the relation is about was drawn. A disagreement at
+  any probe leaves the relation `unknown`, naming the value; every
+  probe is also tried as a breaking value. What the probes leave
+  unchecked, that the term holds the language's members beyond them, is
+  recorded on the proof as an assumption on each language, of kind
+  `definition`.
 - Otherwise the relation is `unknown`, with the reason: a declined
   term (its own reason), a term the format refuses, a term this version
   has no membership for, bounds that leave the relation open, no
   solver, a spent budget or the backstop.
+
+The definition check compares a term with its language's `contains` on:
+every value the language's sampler draws and every member it lists, as
+many as it lists; a value the solver gives of the term's `at_most` and
+of outside its `at_least`, of each kind, at each place of the question
+(the value, and the value under each key a term names); each of those
+values with the value at one place replaced by a probe: the texts of
+`PROBE_TEXTS` (lone surrogates, and a member of each Unicode general
+category, digits and letters beyond ASCII among them), the scalars of
+`PROBE_SCALARS` (null, both truth values, and the numbers a truth value
+is confused with), one character of
+each class the terms' character sets cut the texts into, each repeated
+to every length a term bounds, each scalar a term lists, and the
+boundary values of the JSON Schema keywords the persisted form states
+(each `const`, `enum` and `not` value, `maxLength` and one past it,
+`minLength` and one short of it, each number bound and its neighbours,
+`multipleOf` and its neighbours); and, for a proof, a text of every
+length from zero, at each place that holds a text, for as long as the
+budget lasts.
 
 Texts are read by a text reading (`TEXT_READINGS`). `PYTHON`, the
 default, reads a text as Python's decoded string: a surrogate pair
@@ -54,27 +72,29 @@ such values break is `unknown`.
 The solver's work is bounded by a `budget` in z3's resource units (its
 `rlimit` count), spent across the whole decision, so a question stops
 at the same point on every machine. A wall-clock backstop, by default
-the extensive proof cap, applies on top: a decision it stops is
-`unknown` with a reason naming the backstop, and a `RuntimeWarning`
-reports it, since where it stops depends on the machine. Each decision
-builds its formulas in its own z3 context. The `z3` dependency is the
-optional `mathema[smt]` extra; with no solver, a value drawn from a
-language can still falsify a relation, and nothing is proven.
+the extensive proof cap, bounds the whole decision, the languages' own
+calls included: a decision it stops is `unknown` with a reason naming
+the backstop, and a `RuntimeWarning` reports it, since where it stops
+depends on the machine. Each decision builds its formulas in its own z3
+context. The `z3` dependency is the optional `mathema[smt]` extra; with
+no solver, a value drawn from a language can still falsify a relation,
+and nothing is proven.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
 import random
+import sys
 import threading
 import time
 from dataclasses import dataclass
 from typing import Callable
 
 from . import record_term, regular
-from .domain_relations import (GUARD_DRAWS, GUARD_ENUMERATED, Decision, _said,
-                               corroboration_record)
+from .domain_relations import Decision, _said, corroboration_record
 
 WORDS = ("subset", "not subset", "disjoint", "=", "!=")  # :draft
 _UNIVERSAL = {"subset": "subset", "not subset": "subset", "disjoint": "disjoint",
@@ -109,6 +129,25 @@ TEXT_READINGS = {  # :draft
 
 #: the resource units a decision may spend by default
 DEFAULT_BUDGET = 400_000  # :draft
+#: how many values `side_of` asks a language's sampler for, and as many
+#: non-members from its `outside`
+SAMPLER_DRAWS = 48  # :draft
+
+#: the texts the definition check puts at each place: lone surrogates,
+#: and members of the Unicode general categories, beyond ASCII among them
+PROBE_TEXTS = (  # :draft
+    "\ud800", "\udbff", "\udc00", "\udfff", "a\ud800", "\udc00a",
+    "0", "٣", "१", "１", "\U0001d7ce",
+    "a", "Z", "é", "ß", "Ω", "Я", "漢", "ǅ", "ʰ",
+    "\U00010400", "Ⅷ", "²", "_", "‿", "́", "ः", "⃝",
+    " ", " ", " ", "　", " ", " ", "​", "﻿",
+    "\x00", "\t", "\n", "\r", "\x0b", "\x0c", "\x1c", "\x85", "\x7f",
+    "\U0001f600", "$", "!", "-", ".", "@", "\\",
+)
+
+#: the scalars the definition check puts at each place: null, both truth
+#: values, and the numbers a truth value is read as or confused with
+PROBE_SCALARS = (None, True, False, 0, 1, -1, 1.0, -0.0, 0.5, "")  # :draft
 
 NO_Z3 = "z3 is not installed (the mathema[smt] extra)"  # :draft
 ONLY_PAIRS = ("every value the terms say breaks the relation holds a surrogate pair, which "
@@ -129,13 +168,16 @@ class Question:  # :draft
 class Side:  # :draft
     """One side's own membership: its `name` as a verdict states it,
     `contains`, the values its sampler drew (`draws`, members or not,
-    with the `seed` they were drawn with), and every member when the
-    language lists them (`members`, else None)."""
+    with the `seed` they were drawn with), every member when the
+    language lists them (`members`, else None), and the boundary values
+    and lengths its persisted form names (`probes`, `lengths`)."""
     name: str
     contains: Callable
     draws: tuple = ()
     members: "tuple | None" = None
     seed: "int | None" = None
+    probes: tuple = ()
+    lengths: tuple = ()
 
     def holds(self, value) -> bool:
         try:
@@ -150,6 +192,10 @@ class _Unknown(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class _Spent(_Unknown):
+    """The budget ran out before the solver answered."""
 
 
 # ---- values -----------------------------------------------------------
@@ -176,6 +222,27 @@ def is_value(value, text: str = PYTHON) -> bool:  # :draft
         return all(isinstance(k, str) and is_value(k, text) and is_value(v, text)
                    for k, v in value.items())
     return False
+
+
+def same(a, b) -> bool:  # :draft
+    """JSON equality: by kind, then by value. A truth value is never a
+    number, a number is read by its value (`1` and `1.0` are one), and
+    maps and lists are compared item by item."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    numbers = (int, float)
+    if isinstance(a, numbers) or isinstance(b, numbers):
+        return isinstance(a, numbers) and isinstance(b, numbers) and a == b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    return type(a) is type(b) and a == b
+
+
+def _scalar(value) -> bool:
+    return (value is None or isinstance(value, (bool, int, str))
+            or (isinstance(value, float) and math.isfinite(value)))
 
 
 # ---- reading a definition --------------------------------------------
@@ -231,33 +298,89 @@ def _read(definition, name: str) -> tuple:
         raise _Unknown(f"the term of {name} is refused: {e}") from None
 
 
-def _repeat_lengths(node, into: set) -> None:
-    """The lengths the bounded repeats of a node's regular languages
-    name: each repeat's least count, and its greatest and one past it
-    when it has one, collected into `into`."""
+def _term_boundaries(node, lengths: set, scalars: list, chars: list) -> None:
+    """What a term's nodes name: each bounded repeat's least count, one
+    short of it, its greatest and one past it into `lengths`; each scalar
+    a choice lists into `scalars`; each character set and literal into
+    `chars`, as the regular nodes they are."""
     if isinstance(node, dict):
-        if node.get("op") == "repeat":
-            into.add(node["min"])
-            if node["max"] is not None:
-                into.update((node["max"], node["max"] + 1))
+        op = node.get("op")
+        if op == "repeat" and isinstance(node.get("min"), int):
+            lengths.update(n for n in (node["min"] - 1, node["min"]) if n >= 0)
+            if isinstance(node.get("max"), int):
+                lengths.update((node["max"], node["max"] + 1))
+        if op == "choice" and isinstance(node.get("values"), list):
+            scalars.extend(v for v in node["values"] if _scalar(v))
+        if op in ("chars", "literal"):
+            chars.append(node)
         for value in node.values():
-            _repeat_lengths(value, into)
+            _term_boundaries(value, lengths, scalars, chars)
     elif isinstance(node, list):
         for value in node:
-            _repeat_lengths(value, into)
+            _term_boundaries(value, lengths, scalars, chars)
+
+
+def _number_neighbours(value) -> list:
+    return [value - 1, value - 0.5, value, value + 0.5, value + 1]
+
+
+def schema_probes(form) -> tuple:  # :draft
+    """Intent:
+        `(values, lengths)` the JSON Schema keywords of a persisted form
+        name, at any depth and outside its `term` and `name`: each
+        `const` and `enum` value, and those inside a `not`; `maxLength`
+        and one past it, `minLength` and one short of it; each number
+        bound and its neighbours a half and one away; `multipleOf`, twice
+        it, and their neighbours one away. Only scalar values are kept,
+        each once, in the order the form is read (its keys sorted).
+    """
+    values: list = []
+    lengths: set = set()
+
+    def walk(node) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        for key in sorted(node, key=str):
+            item = node[key]
+            if key in ("term", DECLINED, "name") and node is form:
+                continue
+            if key == "const":
+                values.append(item)
+            elif key == "enum" and isinstance(item, list):
+                values.extend(item)
+            elif key in ("maxLength", "minLength") and isinstance(item, int) \
+                    and not isinstance(item, bool):
+                lengths.update(n for n in (item - 1, item, item + 1) if n >= 0)
+            elif key in ("maximum", "minimum", "exclusiveMaximum", "exclusiveMinimum") \
+                    and isinstance(item, (int, float)) and not isinstance(item, bool):
+                values.extend(_number_neighbours(item))
+            elif key == "multipleOf" and isinstance(item, (int, float)) \
+                    and not isinstance(item, bool):
+                values.extend([item - 1, item, item + 1, 2 * item - 1, 2 * item, 2 * item + 1])
+            walk(item)
+    try:
+        walk(form)
+    except RecursionError:
+        pass
+    kept: list = []
+    for value in values:
+        if _scalar(value) and not any(same(value, k) and type(value) is type(k) for k in kept):
+            kept.append(value)
+    return tuple(kept), tuple(sorted(lengths))
 
 
 # ---- the solver -------------------------------------------------------
 
 class _Solving:
     """One decision's solver: its context, the formulas every value
-    meets, and the budget and backstop every check is bounded by."""
+    meets, and the budget and deadline every check is bounded by."""
 
-    def __init__(self, z3, ctx, reading, base: list, budget: int, backstop: float) -> None:
-        self.z3, self.ctx, self.reading = z3, ctx, reading
-        self.budget, self.backstop = budget, backstop
-        self.spent = 0
-        self.started = time.monotonic()
+    def __init__(self, z3, ctx, reading, base: list, d: "_Decision") -> None:
+        self.z3, self.ctx, self.reading, self.d = z3, ctx, reading, d
         self.solver = z3.Solver(ctx=ctx)
         self.solver.add(*base)
 
@@ -265,27 +388,28 @@ class _Solving:
         try:
             return int(self.solver.statistics().get_key_value("rlimit count"))
         except Exception:
-            return self.spent
+            return self.d.spent
 
     def check(self, *constraints) -> "object | None":
         """The model of a value meeting `constraints` beside the base
         formulas, or None when no value does.
 
         Raises:
-            _Unknown: the budget or the backstop stops the check, or the
-                solver gives no answer.
+            _Spent: the budget runs out before the solver answers.
+            _Unknown: the backstop stops the check, or the solver gives
+                no answer.
         """
-        z3 = self.z3
-        left = self.backstop - (time.monotonic() - self.started)
+        z3, d = self.z3, self.d
+        left = d.left_seconds()
         if left <= 0:
-            self._backstop_fired()
-        if self.spent >= self.budget:
-            raise _Unknown(self._spent())
+            d.backstop_fired()
+        if d.spent >= d.budget:
+            raise _Spent(d.spent_reason())
         before = self._count()
         self.solver.push()
         try:
             self.solver.add(*constraints)
-            self.solver.set("rlimit", int(self.budget - self.spent))
+            self.solver.set("rlimit", int(d.budget - d.spent))
             self.solver.set("timeout", max(1, int(left * 1000)))
             interrupted = threading.Event()
 
@@ -299,18 +423,17 @@ class _Solving:
                 outcome = self.solver.check()
             finally:
                 watchdog.cancel()
-            self.spent += max(0, self._count() - before)
+            d.spent += max(0, self._count() - before)
             if outcome == z3.sat:
                 return self.solver.model()
             if outcome == z3.unsat:
                 return None
             why = self.solver.reason_unknown()
-            elapsed = time.monotonic() - self.started
-            if interrupted.is_set() or why == "timeout" or elapsed >= self.backstop:
-                self._backstop_fired()
+            if interrupted.is_set() or why == "timeout" or d.left_seconds() <= 0:
+                d.backstop_fired()
             # z3 reports a spent resource limit as a cancellation
-            if self.spent >= self.budget or "resource limit" in why or why == "canceled":
-                raise _Unknown(self._spent())
+            if d.spent >= d.budget or "resource limit" in why or why == "canceled":
+                raise _Spent(d.spent_reason())
             raise _Unknown(f"the solver gave no answer ({why})")
         finally:
             self.solver.pop()
@@ -326,32 +449,38 @@ class _Solving:
         except regular.InvalidTerm as e:
             raise _Unknown(f"the solver's value could not be read back: {e}") from None
 
-    def _spent(self) -> str:
-        return (f"the solver spent its budget of {self.budget} resource units before it "
-                f"answered")
-
-    def _backstop_fired(self):
-        import warnings
-        warnings.warn(f"mathema.relate: the wall-clock backstop of {self.backstop} s stopped "
-                      f"the solver after {self.spent} of a budget of {self.budget} resource "
-                      f"units; the budget is too large for the backstop, or the solver did not "
-                      f"keep to it", RuntimeWarning, stacklevel=4)
-        raise _Unknown(f"the wall-clock backstop of {self.backstop} s stopped the solver before "
-                       f"it answered; where it stops depends on the machine")
-
 
 def _places(reading) -> list:
-    """Every place of the question as `(place, conditions)`: the value
-    itself, and the value under each key a term names, each with the
-    conditions under which it is a value (its map is a map and holds
-    the key)."""
+    """Every place of the question as `(place, conditions, path)`: the
+    value itself, and the value under each key a term names, each with
+    the conditions under which it is a value (its map is a map and holds
+    the key) and the keys that lead to it."""
     out: list = []
 
-    def walk(place, conditions):
-        out.append((place, conditions))
-        for _, (is_set, inner) in sorted(place.keys.items()):
-            walk(inner, [*conditions, place.is_("kind::dict"), is_set])
-    walk(reading.root, [])
+    def walk(place, conditions, path):
+        out.append((place, conditions, path))
+        for name, (is_set, inner) in sorted(place.keys.items()):
+            walk(inner, [*conditions, place.is_("kind::dict"), is_set], (*path, name))
+    walk(reading.root, [], ())
+    return out
+
+
+#: what `_put` gives for a value holding no place the keys lead to
+_NO_PLACE = object()
+
+
+def _put(value, path: tuple, probe):
+    """`value` with the value the keys `path` lead to replaced by
+    `probe`, or `_NO_PLACE` when `value` holds no such place."""
+    if not path:
+        return probe
+    if not isinstance(value, dict) or path[0] not in value:
+        return _NO_PLACE
+    inner = _put(value[path[0]], path[1:], probe)
+    if inner is _NO_PLACE:
+        return _NO_PLACE
+    out = copy.copy(value)
+    out[path[0]] = inner
     return out
 
 
@@ -405,18 +534,27 @@ class _Decision:
     """The state of one decision while it is made."""
 
     def __init__(self, question: Question, left: Side, right: Side, budget: int,
-                 backstop: float) -> None:
+                 backstop: float, deadline: float) -> None:
         self.q, self.left, self.right = question, left, right
         self.universal = _UNIVERSAL[question.word]
-        self.budget, self.backstop = budget, backstop
+        self.budget, self.backstop, self.deadline = budget, backstop, deadline
         self.reading = TEXT_READINGS[question.text]
         self.solving: "_Solving | None" = None
+        self.spent = 0
         self.hashes: dict = {}
-        self.read: dict = {}
+
+    def left_seconds(self) -> float:
+        return self.deadline - time.monotonic()
+
+    def spent_reason(self) -> str:
+        return (f"the solver spent its budget of {self.budget} resource units before it "
+                f"answered")
+
+    def backstop_fired(self):
+        raise _Unknown(_backstop_reason(self.backstop, self.spent, self.budget))
 
     def decision(self, verdict: str, reason: str, witness=None, assumptions=None) -> Decision:
-        spent = self.solving.spent if self.solving is not None else 0
-        record = {"unit": "z3 resource units", "budget": self.budget, "spent": spent,
+        record = {"unit": "z3 resource units", "budget": self.budget, "spent": self.spent,
                   "backstop seconds": self.backstop}
         return Decision(verdict, reason, witness, ROUTE, dict(self.hashes) or None,
                         assumptions, None, record)
@@ -441,87 +579,200 @@ class _Decision:
                 *(self.right.members or ())]
 
 
+def _backstop_reason(backstop: float, spent: int, budget: int) -> str:
+    import warnings
+    warnings.warn(f"mathema.relate: the wall-clock backstop of {backstop} s stopped the "
+                  f"decision after {spent} of a budget of {budget} resource units; the budget "
+                  f"is too large for the backstop, or a step did not keep to it",
+                  RuntimeWarning, stacklevel=3)
+    return (f"the wall-clock backstop of {backstop} s stopped the decision before it was "
+            f"made; where it stops depends on the machine")
+
+
 def _membership_of(document, value) -> "bool | None":
     from .koine import solver_question
     return solver_question._outcome(document, value)
 
 
-def _check_side(d: _Decision, side: Side, documents: tuple, truths: dict, places: list,
-                lengths: list, found: list) -> "tuple[str | None, dict]":
+class _SideCheck:
+    """The definition check of one side: its term held to its language at
+    every probe, each probe also kept as a candidate breaking value."""
+
+    def __init__(self, d: _Decision, side: Side, documents: tuple, found: list) -> None:
+        self.d, self.side, self.found = d, side, found
+        self.most, self.least = documents
+        self.compared = self.skipped = self.term_draws = self.probes = 0
+        self.longest = -1
+
+    def compare(self, value) -> "str | None":
+        """The disagreement of the term and the language at `value`, or
+        None."""
+        if not is_value(value, self.d.q.text):
+            self.skipped += 1
+            return None
+        member = self.side.holds(value)
+        in_most, in_least = _membership_of(self.most, value), _membership_of(self.least, value)
+        if in_most is None or in_least is None:
+            self.skipped += 1
+            return None
+        self.compared += 1
+        if member and not in_least:
+            return f"{value!r} is a member of {self.side.name} and outside its term"
+        if not member and in_most:
+            return f"{value!r} is in the term of {self.side.name} and is not a member"
+        return None
+
+    def counts(self) -> dict:
+        return {"compared": self.compared, "skipped": self.skipped,
+                "term draws": self.term_draws, "probes": self.probes,
+                "longest text probed": self.longest}
+
+
+def _check_language_values(check: _SideCheck) -> "str | None":
+    side = check.side
+    for value in [*side.draws, *(side.members or ())]:
+        why = check.compare(value)
+        if why is not None:
+            return why
+    return None
+
+
+def _check_term_values(check: _SideCheck, truths: dict, places: list, probes: list) -> "str | None":
     """Intent:
-        Hold one side's term to its language: every value drawn from the
-        language lies between the term's bounds, and the solver's values
-        of the term's `at_most` are members and of outside its
-        `at_least` are not. Returns `(disagreement or None, counts)`;
-        each value the solver gives is put in `found`.
+        Hold a term to its language at values the solver gives of its
+        `at_most` and of outside its `at_least`, one of each kind at each
+        place, and at each of those values with the value at its place
+        replaced by each probe. Returns the first disagreement, or None.
 
     Raises:
         _Unknown: the solver stops.
     """
-    z3 = d.solving.z3 if d.solving is not None else None
-    most, least = documents
-    compared = skipped = 0
-    for value in [*side.draws, *(side.members or ())]:
-        if not is_value(value, d.q.text):
-            skipped += 1
-            continue
-        member = side.holds(value)
-        in_most, in_least = _membership_of(most, value), _membership_of(least, value)
-        if in_most is None or in_least is None:
-            skipped += 1
-            continue
-        compared += 1
-        if member and not in_least:
-            return (f"{value!r} is a member of {side.name} and outside its term", {})
-        if not member and in_most:
-            return (f"{value!r} is in the term of {side.name} and is not a member", {})
-    term_draws = 0
-    if d.solving is not None and z3 is not None:
-        wanted = [(truths[id(most)], True), (truths[id(least)], False)]
-        for truth, inside in wanted:
-            said = truth.formula if inside else z3.Not(truth.formula)
-            for place, conditions in places:
-                shapes = [[place.is_(kind)] for kind in _kinds()]
-                shapes += [[place.is_("kind::string"), z3.Length(place.text) == n]
-                           for n in lengths]
-                for shape in shapes:
-                    model = d.solving.check(truth.defined, said, *conditions, *shape)
-                    if model is None:
-                        continue
-                    value = d.solving.value(model)
-                    term_draws += 1
-                    found.append(value)
-                    if not is_value(value, d.q.text):
-                        continue
-                    if _membership_of(most if inside else least, value) is not inside:
-                        continue
-                    if side.holds(value) is not inside:
-                        where = "in the term" if inside else "outside the term"
-                        held = "is not a member" if inside else "is a member"
-                        return (f"{value!r} is {where} of {side.name} and {held}", {})
-    return None, {"compared": compared, "skipped": skipped, "term draws": term_draws}
-
-
-def _kinds() -> tuple:
+    d = check.d
+    solving = d.solving
+    if solving is None:
+        return None
+    z3 = solving.z3
     from .koine import solver_question
-    return solver_question._KINDS
+    for doc, inside in ((check.most, True), (check.least, False)):
+        truth = truths[id(doc)]
+        said = truth.formula if inside else z3.Not(truth.formula)
+        for place, conditions, path in places:
+            bases = []
+            for kind in solver_question._KINDS:
+                model = solving.check(truth.defined, said, *conditions, place.is_(kind))
+                if model is None:
+                    continue
+                value = solving.value(model)
+                check.term_draws += 1
+                check.found.append(value)
+                bases.append(value)
+                why = check.compare(value)
+                if why is not None:
+                    return why
+            for base in bases[:1] + bases[-1:]:
+                for probe in probes:
+                    probed = _put(base, path, probe)
+                    if probed is _NO_PLACE:
+                        continue
+                    check.probes += 1
+                    check.found.append(probed)
+                    why = check.compare(probed)
+                    if why is not None:
+                        return why
+    return None
 
 
-def _assumption(d: _Decision, side: Side, record: dict, documents, counts: dict) -> dict:
+def _enumerate_lengths(checks: list, truths: dict, places: list) -> "str | None":
+    """Intent:
+        Hold each term to its language at a text of every length from
+        zero, at each place that holds a text, in the term's `at_most`
+        and outside its `at_least`, length by length across every side
+        and place, for as long as the budget lasts. Returns the first
+        disagreement, or None.
+
+    Raises:
+        _Unknown: the backstop stops it, or the solver gives no answer.
+    """
+    if not checks or checks[0].d.solving is None:
+        return None
+    solving = checks[0].d.solving
+    z3 = solving.z3
+    asks = []
+    for check in checks:
+        for doc, inside in ((check.most, True), (check.least, False)):
+            truth = truths[id(doc)]
+            said = truth.formula if inside else z3.Not(truth.formula)
+            for place, conditions, _ in places:
+                asks.append([check, [truth.defined, said, *conditions,
+                                     place.is_("kind::string")], place, True])
+    n = 0
+    try:
+        while any(ask[3] for ask in asks):
+            for ask in asks:
+                check, constraints, place, open_ = ask
+                if not open_:
+                    continue
+                model = solving.check(*constraints, z3.Length(place.text) == n)
+                if model is None:
+                    # a text of this length rules out every longer one only
+                    # where no text of this place is longer; the solver says
+                    # whether one is
+                    longer = solving.check(*constraints, z3.Length(place.text) > n)
+                    ask[3] = longer is not None
+                    continue
+                value = solving.value(model)
+                check.found.append(value)
+                check.longest = max(check.longest, n)
+                why = check.compare(value)
+                if why is not None:
+                    return why
+            n += 1
+    except _Spent:
+        return None
+    return None
+
+
+def _assumption(d: _Decision, check: _SideCheck, record: dict) -> dict:
+    side = check.side
     name = side.name
-    statement = f"{name} == its stated term"  # :draft
-    entry: dict = {"language": name, "statement": statement, "status": "assumed",
-             "artefact": {"term": d.hashes.get(name), "seed": side.seed,
-                          "values drawn": len(side.draws),
-                          "every member checked": side.members is not None,
-                          "term draws": counts.get("term draws", 0)}}
+    statement = f"{name} == its stated term beyond the probes"  # :draft
+    entry: dict = {"language": name, "kind": "definition", "statement": statement,
+                   "status": "assumed",
+                   "artefact": {"term": d.hashes.get(name), "seed": side.seed,
+                                "values drawn": len(side.draws),
+                                "every member checked": side.members is not None,
+                                "term draws": check.term_draws, "probes": check.probes,
+                                "longest text probed": check.longest}}
     nodes = [record_term.canonical_text(record)]
-    entry = {**entry, "axiom": {"statement": statement, "id": "ax-" + hashlib.sha256(
-        "\n".join([statement, *nodes]).encode("utf-8", "surrogatepass")).hexdigest()[:16]}}
+    entry["axiom"] = {"statement": statement, "id": "ax-" + hashlib.sha256(
+        "\n".join([statement, *nodes]).encode("utf-8", "surrogatepass")).hexdigest()[:16]}
     entry["corroboration"] = corroboration_record(  # :draft
-        counts.get("compared", 0), counts.get("skipped", 0), side.seed, draws=len(side.draws),
-        **{"draws cap": GUARD_DRAWS, "enumerated cap": GUARD_ENUMERATED})  # :draft
+        check.compared, check.skipped, side.seed, draws=len(side.draws),
+        **{"sampler draws": SAMPLER_DRAWS})  # :draft
     return entry
+
+
+def _amount_problem(budget, backstop) -> "str | None":
+    if budget is not None and (not isinstance(budget, int) or isinstance(budget, bool)
+                               or budget < 0):
+        return f"a budget is a whole number of resource units, not {budget!r}"
+    if backstop is not None and (not isinstance(backstop, (int, float))
+                                 or isinstance(backstop, bool) or not math.isfinite(backstop)
+                                 or backstop < 0):
+        return f"a backstop is a finite number of seconds, not {backstop!r}"
+    return None
+
+
+def _bounded(func, seconds: float, budget: int):
+    """`func()` under a wall-clock cap of `seconds`, a decision the cap
+    stops being `unknown` naming the backstop."""
+    from ._timeout import _with_timeout
+    if seconds <= 0:
+        return Decision("unknown", _backstop_reason(seconds, 0, budget), route=ROUTE)
+    try:
+        return _with_timeout(func, seconds)  # type: ignore[arg-type]
+    except TimeoutError:
+        return Decision("unknown", _backstop_reason(seconds, 0, budget), route=ROUTE)
 
 
 def decide(question: Question, left: Side, right: Side, *,  # :draft
@@ -529,10 +780,12 @@ def decide(question: Question, left: Side, right: Side, *,  # :draft
     """Intent:
         Decide `question` as the module states, each side's term held to
         `left` and `right`, the solver's work bounded by `budget`
-        resource units (`DEFAULT_BUDGET` when None) and the wall clock
-        by `backstop_seconds` (the extensive proof cap when None). Never
-        raises for a side's term: a declined or refused term, or one with
-        no membership in this version, is `unknown` with the reason.
+        resource units (`DEFAULT_BUDGET` when None) and the whole
+        decision by `backstop_seconds` of wall clock (the extensive proof
+        cap when None). Never raises for a side's term or an amount: a
+        declined or refused term, a term with no membership in this
+        version, a text reading not built, and a budget or backstop that
+        is no amount are each `unknown` with the reason.
 
     Raises:
         ValueError: the word is not one of `WORDS`.
@@ -541,16 +794,25 @@ def decide(question: Question, left: Side, right: Side, *,  # :draft
     if question.word not in WORDS:
         raise ValueError(f"a relation word is one of {', '.join(WORDS)}, not "
                          f"{question.word!r}")
-    budget = DEFAULT_BUDGET if budget is None else int(budget)
-    backstop = float(EXTENSIVE_TIMEOUT_SECONDS if backstop_seconds is None else backstop_seconds)
-    if question.text not in TEXT_READINGS:
+    problem = _amount_problem(budget, backstop_seconds)
+    if problem is not None:
+        return Decision("unknown", problem, route=ROUTE)
+    if not isinstance(question.text, str) or question.text not in TEXT_READINGS:
         return Decision("unknown", f"the text reading {question.text!r} is not built; the "
                                    f"readings are {', '.join(TEXT_READINGS)}", route=ROUTE)
-    d = _Decision(question, left, right, budget, backstop)
-    try:
-        return _decide(d)
-    except _Unknown as e:
-        return d.decision("unknown", e.reason)
+    spend = DEFAULT_BUDGET if budget is None else budget
+    backstop = float(EXTENSIVE_TIMEOUT_SECONDS if backstop_seconds is None else backstop_seconds)
+    d = _Decision(question, left, right, spend, backstop, time.monotonic() + backstop)
+
+    def run() -> Decision:
+        try:
+            return _decide(d)
+        except _Unknown as e:
+            return d.decision("unknown", e.reason)
+    decided = _bounded(run, backstop, spend)
+    if decided.budget is None:
+        return d.decision("unknown", decided.reason)
+    return decided
 
 
 def _decide(d: _Decision) -> Decision:
@@ -569,6 +831,19 @@ def _decide(d: _Decision) -> Decision:
     except ImportError:
         raise _Unknown(NO_Z3) from None
     from .koine import solver_question
+    lengths: set = {0}
+    scalars: list = []
+    char_nodes: list = []
+    for record, _ in read:
+        _term_boundaries(record, lengths, scalars, char_nodes)
+    for _, side in sides:
+        scalars.extend(v for v in side.probes if _scalar(v))
+        lengths.update(n for n in side.lengths if isinstance(n, int) and n >= 0)
+    representatives = regular._representatives(char_nodes) if char_nodes else []
+    texts = list(dict.fromkeys([*PROBE_TEXTS, *representatives,
+                                *(c * n for c in representatives for n in sorted(lengths)),
+                                *(v for v in scalars if isinstance(v, str))]))
+    probes = [*texts, *PROBE_SCALARS, *(v for v in scalars if not isinstance(v, str))]
     documents = [doc for _, pair in read for doc in pair]
     unique = list({id(doc): doc for doc in documents}.values())
     ctx = z3.Context()
@@ -579,7 +854,7 @@ def _decide(d: _Decision) -> Decision:
     truths = {id(doc): truth for doc, truth in zip(unique, reading.truths)}
     base = reading.shape()
     pair_free = None if d.reading.pairs else reading.no_pair()
-    d.solving = _Solving(z3, ctx, reading, base, d.budget, d.backstop)
+    d.solving = _Solving(z3, ctx, reading, base, d)
     holds, breaks = d._verdicts()
     found: list = []
     open_reason = ""
@@ -628,21 +903,20 @@ def _decide(d: _Decision) -> Decision:
             return d.broken(candidate)
         open_reason = open_reason or (f"the solver's value {value!r} breaks the relation by "
                                       f"the terms and not by the languages' own membership")
-    # every term is held to its language, and every value the solver
-    # draws from the terms is tried as a breaking value
+    # every term is held to its language, and every value the checks
+    # reach is tried as a breaking value
     places = _places(reading)
-    lengths_found: set = {0}
-    for record, _ in read:
-        _repeat_lengths(record, lengths_found)
-    lengths = sorted(lengths_found)
-    assumptions = []
+    checks = [_SideCheck(d, side, documents, found) for (_, documents), (_, side)
+              in zip(read, sides)]
     disagreement = None
-    for (record, documents), (_, side) in zip(read, sides):
-        why, counts = _check_side(d, side, documents, truths, places, lengths, found)
-        if why is not None:
-            disagreement = disagreement or why
-            continue
-        assumptions.append(_assumption(d, side, record, documents, counts))
+    for check in checks:
+        disagreement = (disagreement or _check_language_values(check)
+                        or _check_term_values(check, truths, places, probes))
+        witness = d.value_breaking(found)
+        if witness is not None:
+            return d.broken(witness)
+    if disagreement is None and proof:
+        disagreement = _enumerate_lengths(checks, truths, places)
     witness = d.value_breaking(found)
     if witness is not None:
         return d.broken(witness)
@@ -658,20 +932,37 @@ def _decide(d: _Decision) -> Decision:
                    for v in [*side.draws, *(side.members or ())]):
             return d.decision("unknown", f"no member of {side.name} was drawn to try the "
                                          f"terms' answer against, so it is not confirmed")
+    assumptions = [_assumption(d, check, record) for check, (record, _) in zip(checks, read)]
     reason = _nothing_breaks(d.q.word, d.left.name, d.right.name)
     return d.decision(holds, reason, None, assumptions)
 
 
 # ---- languages --------------------------------------------------------
 
+def _listed(language) -> "tuple | None":
+    """Every member a language lists, as many as it lists, or None when
+    it lists none or what it gives is no listing."""
+    try:
+        members = language.members(sys.maxsize)
+    except Exception:
+        return None
+    if members is None:
+        return None
+    try:
+        return tuple(members)
+    except TypeError:
+        return None
+
+
 def side_of(language, name: "str | None" = None) -> tuple:  # :draft
     """Intent:
         `(definition or None, Side)` of a language: the term its
         persisted form states under `term` (or the declined term under
         `term_declined`, as a definition of kind `term_declined`), and
-        its membership, with `GUARD_DRAWS` values its sampler draws, a
-        seed fixed by its name, and every member when it lists at most
-        `GUARD_ENUMERATED`.
+        its membership, with `SAMPLER_DRAWS` values its sampler draws and
+        as many it offers from `outside`, its hazards, a seed fixed by
+        its name, every member it lists, and the boundary values of the
+        schema its persisted form states (`schema_probes`).
     """
     from .domain_relations import _guard_seed
     shown = name or f"L[{getattr(language, 'name', language)}]"
@@ -680,20 +971,23 @@ def side_of(language, name: "str | None" = None) -> tuple:  # :draft
     except Exception:
         form = None
     definition = None
+    probes: tuple = ()
+    lengths: tuple = ()
     if isinstance(form, dict):
         if isinstance(form.get(DECLINED), dict):
             definition = {"kind": DECLINED, **form[DECLINED]}
         elif "term" in form:
             definition = form["term"]
+        probes, lengths = schema_probes(form)
     seed = _guard_seed(shown)
     rng = random.Random(seed)
     draws: list = []
-    for _ in range(GUARD_DRAWS):
+    for _ in range(SAMPLER_DRAWS):
         try:
             draws.append(language.sample(rng))
         except Exception:
             break
-    for _ in range(GUARD_DRAWS):
+    for _ in range(SAMPLER_DRAWS):
         try:
             value = language.outside(rng)
         except Exception:
@@ -705,13 +999,9 @@ def side_of(language, name: "str | None" = None) -> tuple:  # :draft
         draws.extend(h.value for h in language.hazards())
     except Exception:
         pass
-    try:
-        members = language.members(GUARD_ENUMERATED)
-    except Exception:
-        members = None
     unique = list({_key(v): v for v in draws}.values())
-    return definition, Side(shown, language.contains, tuple(unique),
-                            None if members is None else tuple(members), seed)
+    return definition, Side(shown, language.contains, tuple(unique), _listed(language), seed,
+                            probes, lengths)
 
 
 def _key(value) -> str:
@@ -726,17 +1016,33 @@ def relate(word: str, left, right, *, text: str = PYTHON,  # :draft
     """Intent:
         Decide `left <word> right` for two languages, each read by
         `side_of`: `unknown` naming the language when one states no
-        term, else as `decide` decides it.
+        term, else as `decide` decides it. The backstop bounds the
+        reading of both languages and the decision together.
 
     Raises:
         ValueError: the word is not one of `WORDS`.
     """
-    (a_term, a), (b_term, b) = side_of(left), side_of(right)
+    from ._timeout import EXTENSIVE_TIMEOUT_SECONDS
+    if word not in WORDS:
+        raise ValueError(f"a relation word is one of {', '.join(WORDS)}, not {word!r}")
+    problem = _amount_problem(budget, backstop_seconds)
+    if problem is not None:
+        return Decision("unknown", problem, route=ROUTE)
+    backstop = float(EXTENSIVE_TIMEOUT_SECONDS if backstop_seconds is None else backstop_seconds)
+    spend = DEFAULT_BUDGET if budget is None else budget
+    started = time.monotonic()
+    read = _bounded(lambda: (side_of(left), side_of(right)), backstop, spend)
+    if isinstance(read, Decision):
+        return read
+    (a_term, a), (b_term, b) = read
     for term, side in ((a_term, a), (b_term, b)):
         if term is None:
             return Decision("unknown", f"{side.name} states no term", route=ROUTE)
+    left_over = backstop - (time.monotonic() - started)
+    if left_over <= 0:
+        return Decision("unknown", _backstop_reason(backstop, 0, spend), route=ROUTE)
     return decide(Question(word, a_term, b_term, text), a, b, budget=budget,
-                  backstop_seconds=backstop_seconds)
+                  backstop_seconds=left_over)
 
 
 def standard_assumptions(text: str = PYTHON) -> dict:  # :draft
@@ -760,6 +1066,8 @@ def standard_assumptions(text: str = PYTHON) -> dict:  # :draft
                              "version": text, "status": "assumed"}}
 
 
-__all__ = ["DECLINED", "DEFAULT_BUDGET", "NO_Z3", "ONLY_PAIRS", "PYTHON", "Question", "ROUTE",
-           "Side", "TEXT_READINGS", "TextReading", "WORDS", "decide", "is_value", "relate",
-           "side_of", "standard_assumptions"]
+__all__ = ["DECLINED", "DEFAULT_BUDGET", "NO_Z3", "ONLY_PAIRS", "PROBE_SCALARS", "PROBE_TEXTS",
+           "PYTHON",
+           "Question", "ROUTE", "SAMPLER_DRAWS", "Side", "TEXT_READINGS", "TextReading", "WORDS",
+           "decide", "is_value", "relate", "same", "schema_probes", "side_of",
+           "standard_assumptions"]

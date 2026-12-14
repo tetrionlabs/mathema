@@ -60,7 +60,9 @@ def test_a_proof_names_each_term_it_assumes_and_the_budget_it_spent():
     again = relate.relate(row.word, row.left, row.right)
     assert first.verdict == "proven"
     assert [a["statement"] for a in first.assumptions] == [
-        "L[ko_a] == its stated term", "L[ko_b] == its stated term"]
+        "L[ko_a] == its stated term beyond the probes",
+        "L[ko_b] == its stated term beyond the probes"]
+    assert [a["kind"] for a in first.assumptions] == ["definition", "definition"]
     assert all(a["corroboration"]["values compared"] > 0 for a in first.assumptions)
     assert all(a["artefact"]["every member checked"] for a in first.assumptions)
     assert first.budget["spent"] == again.budget["spent"] > 0
