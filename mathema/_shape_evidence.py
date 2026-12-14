@@ -1321,6 +1321,12 @@ def parameter_shapes(fn, facts, params, cj_domain: dict,
                                          params)
         body_kinds = _param_kinds(_without_annotations(read), params)
         body = body_evidence(fn, read, params, body_kinds, 1, offset)
+        body = _within_the_annotation(fn, body)
+    from .runtime_types import scalar_type_parameters
+    for p in scalar_type_parameters(fn):
+        if p in params and kind_shape(stated.get(p)) is None:
+            # a Fraction, Decimal or date is drawn as a number
+            stated[p] = "scalar"
     for p, found in (getattr(facts, "runtime_types", None) or {}).items():
         shape = kind_shape(found[0].kind) if found else None
         if p in body and shape is not None and kind_shape(stated.get(p)) is None:
@@ -1350,6 +1356,25 @@ def parameter_shapes(fn, facts, params, cj_domain: dict,
                     "not read by the body", "any",
                     "the body copies it to a local it never reads"
                     if p in copied else "the body never reads it"))
+    return out
+
+
+def _within_the_annotation(fn, body: dict) -> dict:
+    """Intent:
+        `body` without the evidence naming a container shape (a
+        sequence, a mapping, a table) for a parameter whose annotation
+        admits no container (`analysis._admits_container`): such a use
+        raises on every value of the parameter's type, and is no
+        evidence of what it is.
+    """
+    from .analysis import _admits_container, _resolved_hint
+    out = {}
+    for p, found in body.items():
+        if any(e.shape in ("sequence", "mapping", "table") for e in found) \
+                and not _admits_container(_resolved_hint(fn, p), "sequence"):
+            found = [e for e in found
+                     if e.shape not in ("sequence", "mapping", "table")]
+        out[p] = found
     return out
 
 
