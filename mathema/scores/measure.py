@@ -15,7 +15,8 @@ Notes:
     `unresolvable`).
 
     Each row's state is what `mathema verify` would find before checking
-    anything (`_freshness.read_freshness`). Unless `ignore_current` is
+    anything (`_freshness.read_freshness`), read over every claimed key
+    of the project and then narrowed to the targets. Unless `ignore_current` is
     set, the keys that are not current or unrecorded are checked first
     (`verify.verify_project` with `only`), and the freshness is read
     again. The freshness states `locked changed`, `lock out of step`
