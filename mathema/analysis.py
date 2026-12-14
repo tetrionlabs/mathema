@@ -515,10 +515,10 @@ def _admits_container(hint, kind: str) -> bool:
     """
     import typing
     import types as _types
+    from .runtime_types import _underlying_type
     if hint is None:
         return True
-    if typing.get_origin(hint) is typing.Annotated:
-        hint = typing.get_args(hint)[0]
+    hint = _underlying_type(hint)
     if typing.get_origin(hint) in (typing.Union,
                                    getattr(_types, "UnionType", None)):
         members = [m for m in typing.get_args(hint) if m is not type(None)]
