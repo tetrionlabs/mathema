@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
-"""A `Decimal` operation rounds its result to the decimal context's
-precision, so `x / 3 * 3 - x` is -1E-28 at `Decimal(1)` in the default
-context, and a `Decimal` NaN is a value of the type with no real
-reading. The symbolic reading of a body reads each operation as exact
-real arithmetic, which a computation in `Decimal` is not: derive neither
-proves nor holds a claim about one, however its annotation names the
-type, and whatever the body reaches it through. A name is judged by the
-object it stands for, so a float computation whose names merely spell a
-decimal name keeps its proof, and a `Fraction` computes exactly."""
+"""A claim about a computation in `Decimal` reads on two lines, as a
+claim about a float computation does. The mathematics line is the claim
+in exact arithmetic, where `x / 3 * 3 - x == 0` is true and derive
+proves it. The `[decimal]` computation line runs the real code with
+`Decimal` arguments, where `x / 3 * 3 - x` is -1E-28 at `Decimal(1)` in
+the default context, and is falsified there with a `Decimal` witness: a
+`Decimal` operation that rounds counts against the computation line. A
+computation is in `Decimal` however its annotation names the type and
+whatever the body reaches it through; a name is judged by the object it
+stands for, so a float computation whose names merely spell a decimal
+name has no `[decimal]` line, and neither does a `Fraction` one, which
+computes exactly."""
 import functools
 import types
 from decimal import Decimal
@@ -106,14 +109,41 @@ def float_through_a_function_named_decimal(x: float) -> float:
     return decimal(x) - 2 * x
 
 
-def _derived(fn, law, **kw):
-    (p,) = check_conjectures(fn, [claim(law, route="derive")], **kw)
-    return p
+def _lines(fn, law, route="best", **kw):
+    """The claim's rows by name: the mathematics line under the claim's
+    own name, each computation line under `<name>[...]`."""
+    rows = check_conjectures(fn, [claim(law, route=route)],
+                             float_companions=True, **kw)
+    return {r.name: r for r in rows}
 
 
-def _neither_proven_nor_held(p):
-    assert p.verdict not in ("proven", "holds"), \
-        (p.verdict, p.route, p.sketch, p.note)
+def _main(rows):
+    return next(r for name, r in rows.items() if "[" not in name)
+
+
+def _decimal_line(rows):
+    return next((r for name, r in rows.items() if name.endswith("[decimal]")),
+                None)
+
+
+def _float_line(rows):
+    return next((r for name, r in rows.items() if name.endswith("[float]")),
+                None)
+
+
+def _proven_with_a_falsified_decimal_line(rows):
+    main, line = _main(rows), _decimal_line(rows)
+    assert main.verdict == "proven", (main.verdict, main.route, main.note)
+    assert line is not None, sorted(rows)
+    assert line.verdict == "falsified", (line.verdict, line.note)
+    assert "Decimal(" in (line.counterexample or ""), line.counterexample
+
+
+def _no_proof_without_a_failing_decimal_line(rows):
+    main, line = _main(rows), _decimal_line(rows)
+    if main.verdict == "proven":
+        assert line is not None and line.verdict == "falsified", \
+            (main.verdict, main.route, line and line.verdict)
 
 
 @pytest.mark.parametrize("fn", [
@@ -124,56 +154,93 @@ def _neither_proven_nor_held(p):
     forms.as_subclass, unresolved.names_decimal,
     checked.as_checked_alias, checked.as_checked_subclass,
 ], ids=lambda fn: fn.__name__)
-def test_a_claim_over_a_parameter_annotated_decimal_is_not_derived(fn):
-    _neither_proven_nor_held(_derived(fn, "f(x) == 0"))
+def test_a_parameter_annotated_decimal_gets_a_falsified_decimal_line(fn):
+    _proven_with_a_falsified_decimal_line(_lines(fn, "f(x) == 0"))
 
 
-def test_a_claim_over_a_decimal_parameter_in_a_domain_is_not_derived():
-    _neither_proven_nor_held(_derived(thirds, "for x in [-10, 10], f(x) == 0"))
+def test_the_headline_claim_is_proven_and_its_decimal_line_falsified_at_one():
+    rows = _lines(thirds, "f(x) == 0")
+    _proven_with_a_falsified_decimal_line(rows)
+    assert _decimal_line(rows).counterexample == "x = Decimal('1')"
+
+
+def test_an_interval_claim_is_falsified_on_its_line_at_a_decimal_inside_it():
+    rows = _lines(thirds, "for x in [0, 1], f(x) == 0")
+    _proven_with_a_falsified_decimal_line(rows)
+    text = _decimal_line(rows).counterexample
+    assert text.startswith("x = Decimal('") and text.endswith("')"), text
+    witness = Decimal(text[len("x = Decimal('"):-2])
+    assert witness.is_finite() and 0 <= witness <= 1, witness
+
+
+def test_the_derive_route_keeps_its_proof_beside_the_decimal_line():
+    _proven_with_a_falsified_decimal_line(
+        _lines(thirds, "f(x) == 0", route="derive"))
 
 
 @pytest.mark.parametrize("fn", [thirds_built, thirds_of_constant,
                                 thirds_of_default],
                          ids=lambda fn: fn.__name__)
-def test_a_body_that_reaches_a_decimal_is_not_derived(fn):
-    _neither_proven_nor_held(_derived(fn, "for x in [1, 10], f(x) == 0"))
+def test_a_body_that_reaches_a_decimal_has_no_proof_without_its_line(fn):
+    _no_proof_without_a_failing_decimal_line(
+        _lines(fn, "for x in [1, 10], f(x) == 0"))
 
 
-def test_a_domain_of_decimal_values_is_not_derived():
-    _neither_proven_nor_held(_derived(
-        unannotated_thirds, "f(x) == 0",
-        domain={"x": [Decimal(1), Decimal(2), Decimal(7)]}))
+def test_a_domain_of_decimal_values_gets_a_falsified_decimal_line():
+    rows = _lines(unannotated_thirds, "f(x) == 0",
+                  domain={"x": [Decimal(1), Decimal(2), Decimal(7)]})
+    _no_proof_without_a_failing_decimal_line(rows)
+    assert _decimal_line(rows) is not None, sorted(rows)
 
 
-def test_the_record_says_why_derive_left_a_decimal_claim_undecided():
-    p = _derived(thirds, "f(x) == 0")
-    assert "computes in Decimal" in (p.note or ""), (p.verdict, p.note)
+def test_the_proof_names_its_decimal_line():
+    rows = _lines(thirds, "f(x) == 0")
+    assert (_main(rows).meta or {}).get("mathema.decimal_companion") \
+        == "f_x_eq_0[decimal]", _main(rows).meta
 
 
-def test_a_finite_sweep_of_a_decimal_division_is_not_derived():
+def exact_in_decimal(x: Decimal) -> Decimal:
+    return x + x - 2 * x
+
+
+def test_a_decimal_computation_that_agrees_holds_on_its_decimal_line():
+    rows = _lines(exact_in_decimal, "f(x) == 0")
+    assert _main(rows).verdict == "proven"
+    line = _decimal_line(rows)
+    assert line is not None and line.verdict == "holds", \
+        (line and line.verdict, line and line.note)
+
+
+def test_a_finite_sweep_of_a_decimal_division_is_not_proven():
     # 1/3 * 3 rounds to 0.9999999999999999999999999999 in the default
     # context, so the sweep reads no exact point
-    _neither_proven_nor_held(_derived(thirds_built,
-                                      "for x in {1, 2, 4}, f(x) == 0"))
+    main = _main(_lines(thirds_built, "for x in {1, 2, 4}, f(x) == 0",
+                        route="derive"))
+    assert main.verdict not in ("proven", "holds"), (main.verdict, main.note)
 
 
-def test_a_fraction_computation_is_still_proven_exactly():
-    p = _derived(fraction_thirds, "f(x) == 0")
-    assert p.verdict == "proven", (p.verdict, p.route, p.note)
+def test_a_fraction_computation_has_no_decimal_line():
+    rows = _lines(fraction_thirds, "f(x) == 0")
+    assert _main(rows).verdict == "proven"
+    assert _decimal_line(rows) is None, sorted(rows)
 
 
-def test_a_float_body_beside_decimal_code_keeps_its_proof():
-    p = _derived(float_square, "f(x) == 1")
-    assert p.verdict == "proven", (p.verdict, p.route, p.note)
+def test_a_float_body_beside_decimal_code_keeps_its_float_line_only():
+    rows = _lines(float_square, "f(x) == 1")
+    assert _main(rows).verdict == "proven"
+    assert _float_line(rows) is not None, sorted(rows)
+    assert _decimal_line(rows) is None, sorted(rows)
 
 
-def test_a_float_body_calling_a_function_named_decimal_keeps_its_proof():
-    p = _derived(float_through_a_function_named_decimal, "f(x) == 0")
-    assert p.verdict == "proven", (p.verdict, p.route, p.note)
+def test_a_float_body_calling_a_function_named_decimal_has_no_decimal_line():
+    rows = _lines(float_through_a_function_named_decimal, "f(x) == 0")
+    assert _main(rows).verdict == "proven"
+    assert _decimal_line(rows) is None, sorted(rows)
 
 
-def test_an_annotation_naming_what_does_not_resolve_may_be_decimal():
-    _neither_proven_nor_held(_derived(unresolved.names_unknown, "f(x) == 1"))
+def test_an_annotation_naming_what_does_not_resolve_gets_a_decimal_line():
+    rows = _lines(unresolved.names_unknown, "f(x) == 1")
+    assert _decimal_line(rows) is not None, sorted(rows)
 
 
 def float_with_decimal_metadata(x: Annotated[float, Decimal]) -> float:
@@ -181,8 +248,9 @@ def float_with_decimal_metadata(x: Annotated[float, Decimal]) -> float:
 
 
 def test_the_metadata_of_an_annotated_float_is_not_its_type():
-    p = _derived(float_with_decimal_metadata, "f(x) == 1")
-    assert p.verdict == "proven", (p.verdict, p.route, p.note)
+    rows = _lines(float_with_decimal_metadata, "f(x) == 1")
+    assert _main(rows).verdict == "proven"
+    assert _decimal_line(rows) is None, sorted(rows)
 
 
 def thirds_unannotated_at_run_time(x: Decimal) -> Decimal:
@@ -193,8 +261,8 @@ thirds_unannotated_at_run_time.__annotations__ = {}
 
 
 def test_an_annotation_the_source_writes_counts_when_the_function_drops_it():
-    _neither_proven_nor_held(_derived(thirds_unannotated_at_run_time,
-                                      "f(x) == 0"))
+    _proven_with_a_falsified_decimal_line(
+        _lines(thirds_unannotated_at_run_time, "f(x) == 0"))
 
 
 # the readings below are of what the computation reaches, whether or not
