@@ -15,7 +15,15 @@ import pytest
 
 from mathema.scores.compare import Policy, classify, compare
 from mathema.scores.measurement import Settings
-from tests._scores_measurements import calls, claim, measurement, reads, regressed, row
+from tests._scores_measurements import (
+    calls,
+    claim,
+    measurement,
+    reads,
+    regressed,
+    retired,
+    row,
+)
 
 A, B, C, D = ("py:aaaaaaaaaaaa", "py:bbbbbbbbbbbb", "py:cccccccccccc",
               "py:dddddddddddd")
@@ -212,12 +220,87 @@ def test_a_claim_added_or_restated_on_unchanged_code_is_graded_like_an_edit():
     assert (v.result, v.exit) == ("fails", 1)
 
 
-def test_a_claim_removed_from_unchanged_code_is_a_claims_change_that_passes():
-    base = measurement({"m.f": row(A, claims=[claim("c", "falsified")])})
-    head = measurement({"m.f": row(A)})
+def test_a_claim_removed_from_unchanged_code_without_a_retirement_fails():
+    base = measurement({"m.f": row(A, claims=[claim("c", "falsified"), claim("d", "proven")])})
+    head = measurement({"m.f": row(A, claims=[claim("d", "proven")])})
     v = _compare(base, head)
     (r,) = v.functions
-    assert (r.kind, r.claims, v.exit) == ("claims changed", (), 0)
+    assert (r.kind, r.claims, r.claims_removed, r.fails) == ("claims changed", (), ("c",), True)
+    assert (v.result, v.exit) == ("fails", 1)
+    assert any(s.startswith("m.f: claim c removed") for s in v.reasons)
+
+
+@pytest.mark.parametrize("section", ["historical", "superseded", "discoveries"])
+def test_a_claim_removed_and_retired_by_an_acceptance_passes(section):
+    base = measurement({"m.f": row(A, claims=[claim("c", "proven")])})
+    head = measurement({"m.f": row(A, retirements=[retired(section, "c")])})
+    v = _compare(base, head)
+    (r,) = v.functions
+    assert (r.kind, r.claims_removed, r.retirements_dropped) == ("claims changed", (), ())
+    assert (v.result, v.exit) == ("passes", 0)
+
+
+def test_a_retirement_row_no_acceptance_wrote_retires_nothing():
+    base = measurement({"m.f": row(A, claims=[claim("c", "proven")])})
+    head = measurement({"m.f": row(A, retirements=[
+        retired("historical", "c", accepted=False)])})
+    v = _compare(base, head)
+    (r,) = v.functions
+    assert (r.claims_removed, v.exit) == (("c",), 1)
+
+
+def test_a_retirement_row_the_base_already_had_does_not_retire_a_claim_removed_now():
+    earlier = retired("superseded", "c")
+    base = measurement({"m.f": row(A, claims=[claim("c", "proven")], retirements=[earlier])})
+    head = measurement({"m.f": row(A, retirements=[earlier])})
+    v = _compare(base, head)
+    (r,) = v.functions
+    assert (r.claims_removed, v.exit) == (("c",), 1)
+
+
+def test_a_retirement_row_dropped_from_the_head_is_a_claims_change_that_fails():
+    base = measurement({"m.f": row(A, claims=[claim("d", "proven")],
+                                   retirements=[retired("historical", "c"),
+                                                retired("discoveries", "e")])})
+    head = measurement({"m.f": row(A, claims=[claim("d", "proven")],
+                                   retirements=[retired("discoveries", "e")])})
+    assert classify(base, head)["m.f"].kind == "claims changed"
+    v = _compare(base, head)
+    (r,) = v.functions
+    assert (r.kind, r.claims_removed, r.retirements_dropped, r.fails) == (
+        "claims changed", (), ("historical:c",), True)
+    assert (v.result, v.exit) == ("fails", 1)
+    assert any(s.startswith("m.f: retirement row historical:c dropped") for s in v.reasons)
+
+
+def test_a_retirement_row_added_with_the_claims_unchanged_passes():
+    base = measurement({"m.f": row(A, claims=[claim("d", "proven")])})
+    head = measurement({"m.f": row(A, claims=[claim("d", "proven")],
+                                   retirements=[retired("historical", "c")])})
+    v = _compare(base, head)
+    (r,) = v.functions
+    assert (r.kind, r.fails, v.exit) == ("claims changed", False, 0)
+
+
+def test_a_claim_removed_from_an_edited_or_moved_function_fails_too():
+    base = measurement({"m.f": row(A, claims=[claim("c", "proven")]),
+                        "m.g": row(B, claims=[claim("k", "proven")])})
+    head = measurement({"m.f": row(C), "n.g": row(B)})
+    v = _compare(base, head)
+    got = {r.key: (r.kind, r.claims_removed) for r in v.functions}
+    assert got == {"m.f": ("edited", ("c",)), "n.g": ("moved", ("k",))}
+    assert v.exit == 1
+
+
+def test_a_removed_function_takes_its_claims_with_it_and_is_not_a_finding():
+    base = measurement({"m.f": row(A, claims=[claim("c", "proven")],
+                                   retirements=[retired("historical", "b")])})
+    head = measurement({})
+    v = _compare(base, head)
+    (r,) = v.functions
+    assert (r.kind, r.claims_removed, r.retirements_dropped, r.fails) == (
+        "removed", (), (), False)
+    assert v.exit == 0
 
 
 def test_a_verdict_that_moved_under_an_unchanged_claim_and_unchanged_code_is_debt():
@@ -396,6 +479,7 @@ def test_the_verdict_is_a_json_document_with_result_exit_rows_scores_and_debt():
     assert [f["key"] for f in doc["functions"]] == ["m.f"]
     (f,) = doc["functions"]
     assert f["kind"] == "edited" and f["claims"][0]["grade"] == "newly falsified"
+    assert (f["claims_removed"], f["retirements_dropped"]) == ([], [])
     assert doc["scores"]["overall"]["grade"] == "lower"
     assert doc["not_compared"] == [] and doc["rescore"] == {}
     assert set(doc["debt"]) == {"untouched_falsified", "untouched_unknown",

@@ -18,7 +18,15 @@ from mathema.scores.measurement import (
     Score,
     Settings,
 )
-from tests._scores_measurements import calls, claim, measurement, reads, regressed, row
+from tests._scores_measurements import (
+    calls,
+    claim,
+    measurement,
+    reads,
+    regressed,
+    retired,
+    row,
+)
 
 
 def _full() -> Measurement:
@@ -30,7 +38,9 @@ def _full() -> Measurement:
                           claims=[claim("doubles", "falsified", refutation="corroborated",
                                         transitions=[regressed("proven", "falsified")],
                                         n=200),
-                                  claim("halves", "unknown", refutation="not reproduced")]),
+                                  claim("halves", "unknown", refutation="not reproduced")],
+                          retirements=[retired("historical", "triples"),
+                                       retired("superseded", "doubles", accepted=False)]),
             "calc.g": row("py:bbbbbbbbbbbb", state="not current", why=["code", "callee"],
                           clarity=None, clarity_state="not measured"),
             "calc.h": row("py:cccccccccccc", state="could not import",
@@ -106,3 +116,26 @@ def test_a_claim_with_an_unknown_refutation_mark_is_refused():
     doc["functions"]["calc.f"]["claims"][0]["refutation"] = "probably"
     with pytest.raises(MeasurementError, match="probably"):
         Measurement.from_dict(doc)
+
+
+def test_a_row_states_its_retirement_rows_and_a_row_without_them_reads_as_none():
+    doc = _full().to_dict()
+    assert doc["functions"]["calc.f"]["retired"] == [
+        {"section": "historical", "name": "triples", "accepted": True},
+        {"section": "superseded", "name": "doubles", "accepted": False}]
+    assert doc["functions"]["calc.g"]["retired"] == []
+    del doc["functions"]["calc.f"]["retired"]
+    assert Measurement.from_dict(doc).functions["calc.f"].retired == ()
+
+
+def test_measure_reads_every_retirement_row_of_a_record_and_whether_an_acceptance_wrote_it():
+    from mathema.scores.measure import retirements_of
+    entry = {"claims": [{"name": "live"}],
+             "historical": [{"name": "old", "accepted": {"as": "historical"}}],
+             "superseded": [{"name": "was", "accepted": {"as": "superseded"}},
+                            {"name": "hand"}],
+             "discoveries": [{"name": "found", "accepted": {"as": "discovery"}}, "junk"]}
+    assert [(r.section, r.name, r.accepted) for r in retirements_of(entry)] == [
+        ("discoveries", "found", True), ("historical", "old", True),
+        ("superseded", "was", True), ("superseded", "hand", False)]
+    assert retirements_of({}) == ()

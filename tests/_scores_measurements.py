@@ -49,10 +49,18 @@ def reads(name: str, value) -> ConstantDependency:
     return ConstantDependency(name=name, value=value)
 
 
+def retired(section: str, name: str, *, accepted: bool = True):
+    """A row of the retirement section `section` for the claim `name`,
+    moved there by an acceptance unless `accepted` is False."""
+    from mathema.scores.measurement import Retirement
+    return Retirement(section=section, name=name, accepted=accepted)
+
+
 def row(form: str, *, depends=(), state: str = "current", why=(), reason=None,
         claims=(), clarity: float | None = 0.5,
-        clarity_state: str = "measured") -> FunctionRow:
+        clarity_state: str = "measured", retirements=()) -> FunctionRow:
     """A function row whose per-function clarity is `clarity`."""
+    extra = {"retired": tuple(retirements)} if retirements else {}
     scores = {"clarity": Score(clarity if clarity_state == "measured" else None,
                                clarity_state,
                                None if clarity_state == "measured" else "stopped at the cap")}
@@ -60,7 +68,7 @@ def row(form: str, *, depends=(), state: str = "current", why=(), reason=None,
                        why=tuple(why), reason=reason, claims=tuple(claims),
                        scores=scores,
                        clarity=Clarity(posed=10.0, settled=10.0 * (clarity or 0.0),
-                                       aspects={}))
+                                       aspects={}), **extra)
 
 
 def measurement(functions: dict, *, tree: str = "tree-base", commit: str | None = None,
