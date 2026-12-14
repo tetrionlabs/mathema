@@ -279,3 +279,35 @@ def test_two_processes_with_different_hash_seeds_decide_the_corpus_alike():
         digests.append(done.stdout.strip())
     assert digests[0] == digests[1]
     assert len(digests[0]) == 64
+
+
+# ---- the shares of the budget -------------------------------------------
+
+def test_the_length_check_spends_only_its_share_of_the_budget():
+    pytest.importorskip("z3")
+    row = corpus.BY_ID["kinds_one_is_one_point_zero"]
+    decided = relate.relate(row.word, row.left, row.right)
+    assert decided.verdict == "proven"
+    lengths = decided.budget["length check"]
+    assert lengths["share"] == int(relate.LENGTH_SHARE * relate.DEFAULT_BUDGET)
+    assert lengths["spent"] <= lengths["share"]
+    assert lengths["longest"] > 0
+    assert decided.budget["spent"] < relate.DEFAULT_BUDGET // 2
+
+
+def test_a_bound_the_term_drops_is_still_reached_within_the_length_share():
+    pytest.importorskip("z3")
+    decided = relate.relate(
+        "subset", _lang("s12", lambda v: isinstance(v, str), exact(TEXT), ["", "a"]),
+        _lang("m12", lambda v: isinstance(v, str) and len(v) <= 12, exact(TEXT), []))
+    assert decided.verdict == "falsified", decided.reason
+    assert len(decided.witness["member"]) == 13
+
+
+def test_each_language_samples_within_its_obol_budget():
+    row = corpus.BY_ID["kinds_true_is_not_one"]
+    decided = relate.relate(row.word, row.left, row.right)
+    sampling = decided.budget["sampling"]
+    assert sampling["unit"] == "obols"
+    assert sampling["budget"] == relate.SAMPLING_BUDGET == 48
+    assert 0 < sampling["spent"][f"L[{row.left.name}]"] <= relate.SAMPLING_BUDGET

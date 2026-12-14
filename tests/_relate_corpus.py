@@ -40,6 +40,11 @@ from mathema.languages import Problem
 
 #: no known value breaks the row's relation
 NO_WITNESS = object()
+#: the findings that record a false proof of mathema-language's record
+#: checker, as a row's `source` names them
+KNOWN_ML_FALSE_PROOFS = ("S0 F1", "S0 F4", "S0 F8", "PR 44", "PR 45", "PR 52", "PR 53", "PR 54",
+                         "ml-public-schema-inclusion #1", "ml-public-schema-inclusion #5",
+                         "#96 family")
 
 ALL = (0, 0x10FFFF)
 DRAFT4 = "http://json-schema.org/draft-04/schema#"
@@ -379,6 +384,12 @@ class Row:
     tags: tuple = field(default_factory=tuple)
     #: for a row whose term is refused, the words the refusal names
     refusal: str = ""
+
+    @property
+    def ml_false_proof(self) -> bool:
+        """Whether the row stands for a false proof mathema-language's
+        checker is known to have made (`KNOWN_ML_FALSE_PROOFS`)."""
+        return any(source in self.source for source in KNOWN_ML_FALSE_PROOFS)
 
     @property
     def expect(self) -> str:
