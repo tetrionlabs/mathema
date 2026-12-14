@@ -1322,10 +1322,8 @@ def parameter_shapes(fn, facts, params, cj_domain: dict,
         body_kinds = _param_kinds(_without_annotations(read), params)
         body = body_evidence(fn, read, params, body_kinds, 1, offset)
         body = _within_the_annotation(fn, body)
-    from .runtime_types import scalar_type_parameters
-    for p in scalar_type_parameters(fn):
-        if p in params and kind_shape(stated.get(p)) is None:
-            # a Fraction, Decimal or date is drawn as a number
+    for p in _annotated_numbers(fn, params):
+        if kind_shape(stated.get(p)) is None:
             stated[p] = "scalar"
     for p, found in (getattr(facts, "runtime_types", None) or {}).items():
         shape = kind_shape(found[0].kind) if found else None
@@ -1356,6 +1354,30 @@ def parameter_shapes(fn, facts, params, cj_domain: dict,
                     "not read by the body", "any",
                     "the body copies it to a local it never reads"
                     if p in copied else "the body never reads it"))
+    return out
+
+
+def _annotated_numbers(fn, params: list) -> list:
+    """Intent:
+        The parameters among `params` whose annotation admits numbers
+        only: each member of it (None aside) a number class (`int`,
+        `float`, a `numbers.Number`), or `Fraction`, `Decimal` or
+        `datetime.date`, which are drawn as numbers
+        (`runtime_types.scalar_type_parameters`).
+    """
+    import numbers
+
+    from .runtime_types import _drawn_as_numbers, annotation_members, parameter_hints
+    hints = parameter_hints(fn)
+    out = []
+    for p in params:
+        if p not in hints:
+            continue
+        members = [m for m in annotation_members(hints[p]) if m is not type(None)]
+        if members and all(isinstance(m, type) and m is not bool and (
+                issubclass(m, numbers.Number) or m in _drawn_as_numbers())
+                for m in members):
+            out.append(p)
     return out
 
 

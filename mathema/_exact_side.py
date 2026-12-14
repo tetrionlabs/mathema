@@ -104,9 +104,14 @@ def _np():
 def to_exact(value):
     """A float read as the exact rational it holds, a float array, list,
     tuple or set as an object array (or the same container) of them;
+    a typed parameter's hard draw (`runtime_types.HardDraw`) and
     anything else unchanged."""
     np = _np()
     if isinstance(value, bool):
+        return value
+    from .runtime_types import HardDraw
+    if isinstance(value, HardDraw):
+        # a typed parameter's hard value reaches the call as itself
         return value
     if isinstance(value, float):
         # a signed zero has no exact counterpart and stays the float

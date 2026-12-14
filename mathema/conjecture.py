@@ -805,7 +805,20 @@ def _escaped_mapping(v: dict) -> bool:
 
 
 def _yaml_safe_value(v):
-    """One argument value in the spelling `_yaml_safe_args` stores."""
+    """One argument value in the spelling `_yaml_safe_args` stores: a
+    `Fraction`, `Decimal`, `date` or `datetime` under its own tag, as
+    the text it reads back from."""
+    import datetime
+    import decimal
+    import fractions
+    if isinstance(v, fractions.Fraction):
+        return {"fraction": f"{v.numerator}/{v.denominator}"}  # :draft
+    if isinstance(v, decimal.Decimal):
+        return {"decimal": str(v)}  # :draft
+    if isinstance(v, datetime.datetime):
+        return {"datetime": v.isoformat()}  # :draft
+    if isinstance(v, datetime.date):
+        return {"date": v.isoformat()}  # :draft
     if isinstance(v, str) and _LONE_SURROGATE.search(v):
         return {"escaped_str": _escaped_str(v)}
     if isinstance(v, complex) and not isinstance(v, (int, float)):
@@ -837,6 +850,9 @@ def _restored_value(v):
         (tag, inner), = v.items()
         if tag == "complex" and isinstance(inner, str):
             return complex(inner)
+        typed = _restored_typed(tag, inner)
+        if typed is not None:
+            return typed
         if tag == "escaped_str" and isinstance(inner, str):
             text = _unescaped_str(inner)
             if text is not None:
@@ -858,6 +874,28 @@ def _restored_value(v):
     if isinstance(v, dict):
         return {k: _restored_value(x) for k, x in v.items()}
     return v
+
+
+def _restored_typed(tag: str, inner):
+    """A `Fraction`, `Decimal`, `date` or `datetime` read back from the
+    tag and text `_yaml_safe_value` stores it under, or None."""
+    import datetime
+    import decimal
+    import fractions
+    if not isinstance(inner, str):
+        return None
+    try:
+        if tag == "fraction":
+            return fractions.Fraction(inner)
+        if tag == "decimal":
+            return decimal.Decimal(inner)
+        if tag == "datetime":
+            return datetime.datetime.fromisoformat(inner)
+        if tag == "date":
+            return datetime.date.fromisoformat(inner)
+    except (ValueError, ArithmeticError):
+        return None
+    return None
 
 
 _MAX_CORNERS = 64
@@ -6525,23 +6563,18 @@ def _guarded_annotations(fn) -> dict:
         `object`, not an Enum, not a builtin number or text type and not
         a runtime type library's, or a runtime-checkable protocol.
         `realised` is the class the drawn number is passed as
-        (`runtime_types.scalar_type_parameters`), else None.
+        (`runtime_types.scalar_type_parameters`), else None. Each
+        parameter's annotation is read on its own
+        (`runtime_types.parameter_hints`).
     """
     import collections.abc
     import enum
-    import inspect as _inspect
-    import typing
 
-    from .runtime_types import _libraries, annotation_members, scalar_type_parameters
-    try:
-        hints = typing.get_type_hints(_inspect.unwrap(fn), include_extras=True)
-    except Exception:
-        return {}
+    from .runtime_types import (_libraries, annotation_members, parameter_hints,
+                                scalar_type_parameters)
     realised = scalar_type_parameters(fn)
     out: dict = {}
-    for name, hint in hints.items():
-        if name == "return":
-            continue
+    for name, hint in parameter_hints(fn).items():
         members = [a for a in annotation_members(hint) if a is not type(None)]
         if not members or not all(isinstance(m, type) for m in members):
             continue
@@ -6560,6 +6593,64 @@ def _guarded_annotations(fn) -> dict:
     return out
 
 
+def _typed_members(members) -> list:
+    """The members of an annotation that are `Fraction`, `Decimal` or
+    `datetime.date`, or a subclass of one."""
+    from .runtime_types import _drawn_as_numbers
+    return [m for m in members
+            if isinstance(m, type) and issubclass(m, _drawn_as_numbers())]
+
+
+def _guarded_elements(fn) -> dict:
+    """Intent:
+        `{param: classes}` for each parameter annotated as a list, tuple,
+        set or sequence whose elements are `Fraction`, `Decimal` or
+        `datetime.date` values (`list[date]`, `tuple[Fraction, ...]`): a
+        falsifying witness must hold no drawn number in place of one.
+    """
+    import collections.abc as abc
+    import typing
+
+    from .runtime_types import annotation_members, parameter_hints
+    out: dict = {}
+    for name, hint in parameter_hints(fn).items():
+        for member in annotation_members(hint):
+            origin = typing.get_origin(member)
+            if origin not in (list, tuple, set, frozenset, abc.Sequence,
+                              abc.MutableSequence, abc.Set, abc.Collection,
+                              abc.Iterable):
+                continue
+            inner = [m for a in typing.get_args(member) if a is not Ellipsis
+                     for m in annotation_members(a)]
+            typed = _typed_members(inner)
+            if typed:
+                out[name] = tuple(typed)
+    return out
+
+
+def _partly_drawn(fn) -> dict:
+    """Intent:
+        `{param: annotation text}` for each parameter whose annotation
+        admits a `Fraction`, `Decimal` or `datetime.date` value, or a
+        subclass of one, that its draws never reach: a union with another
+        type (`Union[Fraction, Decimal]`, `Fraction | float`,
+        `Union[date, str]`), a type variable constrained to several, or a
+        subclass (`class MyFrac(Fraction)`). Only a parameter annotated
+        with exactly one of the three, or `Optional` of one, is drawn as
+        its type (`runtime_types.scalar_type_parameters`).
+    """
+    from .runtime_types import annotation_members, parameter_hints, scalar_type_parameters
+    realised = scalar_type_parameters(fn)
+    out: dict = {}
+    for name, hint in parameter_hints(fn).items():
+        if name in realised:
+            continue
+        members = [m for m in annotation_members(hint) if m is not type(None)]
+        if _typed_members(members):
+            out[name] = " | ".join(getattr(m, "__name__", str(m)) for m in members)
+    return out
+
+
 def _drawn_as_a_record(cls) -> bool:
     """Whether mathema draws a parameter of `cls` field by field or
     through a language: a dataclass, a named tuple, a TypedDict, a
@@ -6573,66 +6664,45 @@ def _drawn_as_a_record(cls) -> bool:
             or hasattr(cls, "__attrs_attrs__") or _adapts_to_language(cls))
 
 
-def _subclass_sensitive(fn, param: str, classes: tuple) -> "str | None":
+def _drew(row) -> bool:
+    """Whether a row's verdict rests on calls of the function with
+    drawn values: the probe route, or derive's sweep of a finite
+    domain."""
+    route = getattr(row, "route", None) or ""
+    return route.startswith(("probe", "derive:brute_force"))
+
+
+def _held_on_draws(row) -> bool:
+    """Whether `row` holds or is proven on calls of the function with
+    drawn values (`_drew`), other than a state-safety or determinism
+    row."""
+    return getattr(row, "verdict", None) in ("holds", "proven") and _drew(row) \
+        and not getattr(row, "name", "").startswith(("is_state_safe",
+                                                     "is_deterministic"))
+
+
+def _premise_of(param: str, cls) -> str:
+    """The assumption a row held on draws of `param`, annotated `cls`,
+    rests on: a `Fraction` or `Decimal` parameter is exactly that class,
+    a `datetime.date` parameter a date or a datetime."""
+    import datetime
+    if cls is datetime.date:
+        return f"{param} is a date or datetime, as annotated"  # :draft
+    return f"{param} is exactly a {cls.__name__}, as annotated"  # :draft
+
+
+def _assume_drawn_classes(rows: list, realised: dict) -> None:
     """Intent:
-        Why a value of a subclass of `param`'s annotated classes could
-        answer otherwise than the draws did, or None: the body tests the
-        parameter's exact type (`type(x) is ...`, `type(x) == ...`). A
-        parameter read as exactly its class (`_read_as_exactly`) has no
-        such reason.
+        Each row held or proven on draws (`_held_on_draws`) records the
+        class each parameter drawn as `Fraction`, `Decimal` or
+        `datetime.date` is read as (`_premise_of`), in
+        `meta["mathema.assumptions"]["annotations"]` and in its note.
     """
-    import ast as _ast
-    import inspect as _inspect
-    import textwrap as _textwrap
-    if _read_as_exactly(classes) is not None:
-        return None
-    try:
-        tree = _ast.parse(_textwrap.dedent(_inspect.getsource(_inspect.unwrap(fn))))
-    except (OSError, TypeError, SyntaxError):
-        return None
-    for node in _ast.walk(tree):
-        if isinstance(node, _ast.Compare) and any(
-                isinstance(op, (_ast.Is, _ast.IsNot, _ast.Eq, _ast.NotEq))
-                for op in node.ops):
-            for side in (node.left, *node.comparators):
-                if isinstance(side, _ast.Call) and isinstance(side.func, _ast.Name) \
-                        and side.func.id == "type" and side.args \
-                        and isinstance(side.args[0], _ast.Name) \
-                        and side.args[0].id == param:
-                    return (f"the body tests the exact type of {param}, and a "
-                            f"subclass of {' | '.join(c.__name__ for c in classes)} "
-                            f"could be passed")
-    return None
-
-
-def _read_as_exactly(classes: tuple) -> "str | None":
-    """Intent:
-        The name of the class a parameter annotated `classes` is read as
-        exactly, no subclass of it, or None: a `Fraction` or a `Decimal`
-        annotation is read as that class itself.
-    """
-    import decimal
-    import fractions
-    if len(classes) == 1 and classes[0] in (fractions.Fraction, decimal.Decimal):
-        return classes[0].__name__
-    return None
-
-
-def _assume_exact_classes(rows: list, guarded: dict) -> None:
-    """Intent:
-        Each held or proven row records that every guarded parameter
-        annotated `Fraction` or `Decimal` is read as exactly that class,
-        in `meta["mathema.assumptions"]["annotations"]` and in its note.
-    """
-    assumed = [f"{p} is exactly a {name}, as annotated"  # :draft
-               for p, (classes, _r) in guarded.items()
-               if (name := _read_as_exactly(classes)) is not None]
+    assumed = [_premise_of(p, cls) for p, cls in realised.items()]
     if not assumed:
         return
     for row in rows:
-        if getattr(row, "verdict", None) not in ("holds", "proven") or \
-                getattr(row, "name", "").startswith(("is_state_safe",
-                                                     "is_deterministic")):
+        if not _held_on_draws(row):
             continue
         meta = dict(row.meta or {})
         held = dict(meta.get("mathema.assumptions") or {})
@@ -6645,39 +6715,51 @@ def _assume_exact_classes(rows: list, guarded: dict) -> None:
                     f"{' and '.join(assumed)}").lstrip("; ")
 
 
+def _outside_the_annotation(fn, args: list, params: list) -> "tuple | None":
+    """Intent:
+        `(param, value, type text)` for the first argument of a stored
+        witness `args` that is a drawn number or text where the
+        parameter's annotation admits none (`_guarded_annotations`), or a
+        container holding a drawn number where the annotation's elements
+        are `Fraction`, `Decimal` or `date` values (`_guarded_elements`);
+        None when every argument is of its annotated type.
+    """
+    from .runtime_types import as_scalar_type
+    guarded = _guarded_annotations(fn)
+    elements = _guarded_elements(fn)
+    for p, stored in zip(params, args):
+        v = _restored_value(stored)
+        if p in guarded and isinstance(v, (int, float, complex, str, bytes)):
+            classes, realised = guarded[p]
+            received = as_scalar_type(v, realised) if realised else v
+            if not isinstance(received, classes):
+                return p, v, " | ".join(c.__name__ for c in classes)
+        if p in elements and isinstance(v, (list, tuple, set, frozenset)) and any(
+                isinstance(e, (int, float)) and not isinstance(e, bool) for e in v):
+            named = " | ".join(c.__name__ for c in elements[p])
+            return p, v, f"a collection of {named}"
+    return None
+
+
 def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
     """Intent:
-        Each row with a falsifying witness that gives a guarded parameter
-        (`_guarded_annotations`) a value that is not a member of its
-        annotated type, as the call receives it, read as unknown: a
-        counterexample is a value of the parameter's annotated type. Only
-        a number or a text drawn for such a parameter is read; a value
-        of another kind was built for the parameter, not drawn. A held
-        row whose body tests a guarded parameter's exact type reads
-        unknown (`_subclass_sensitive`), and a held row with a `Fraction`
-        or `Decimal` parameter records that it is read as exactly that
-        class (`_assume_exact_classes`).
+        A counterexample is a value of each parameter's annotated type,
+        and a claim held on draws holds for every value of it:
+        - a falsified row whose witness gives a parameter a value outside
+          its annotated type (`_outside_the_annotation`) reads unknown;
+        - a row held on draws (`_held_on_draws`) that never reached every
+          type a parameter's annotation admits (`_partly_drawn`) reads
+          unknown;
+        - a row held on draws of a parameter drawn as `Fraction`,
+          `Decimal` or `datetime.date` records the class it is read as
+          (`_assume_drawn_classes`).
     """
     import inspect as _inspect
+
+    from .runtime_types import scalar_type_parameters
     if not any(getattr(r, "verdict", None) in ("falsified", "holds", "proven")
                for r in rows):
         return rows
-    guarded = _guarded_annotations(fn)
-    if not guarded:
-        return rows
-    sensitive = {p: why for p, (classes, _r) in guarded.items()
-                 if (why := _subclass_sensitive(fn, p, classes)) is not None}
-    for row in rows:
-        if getattr(row, "verdict", None) in ("holds", "proven") and sensitive \
-                and not getattr(row, "name", "").startswith(("is_state_safe",
-                                                             "is_deterministic")):
-            p, why = next(iter(sensitive.items()))
-            row.verdict = "unknown"
-            # :draft
-            row.note = (f"{row.note or ''}; {why}, which mathema does not draw, "
-                        f"so the draws alone cannot show the claim holds for "
-                        f"every value of its type").lstrip("; ")
-    from .runtime_types import as_scalar_type
     try:
         params = list(_inspect.signature(fn).parameters)
     except (TypeError, ValueError):
@@ -6686,23 +6768,12 @@ def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
         if getattr(row, "verdict", None) != "falsified":
             continue
         args = (row.meta or {}).get("mathema.counterexample_args")
-        outside = None
-        if isinstance(args, list) and len(args) <= len(params):
-            for p, v in zip(params, args):
-                # a number or text drawn for the parameter, as the call
-                # receives it
-                if p not in guarded or not isinstance(
-                        v, (int, float, complex, str, bytes)):
-                    continue
-                classes, realised = guarded[p]
-                received = as_scalar_type(v, realised) if realised else v
-                if not isinstance(received, classes):
-                    outside = (p, v, classes)
-                    break
+        if not isinstance(args, list) or len(args) > len(params):
+            continue
+        outside = _outside_the_annotation(fn, args, params)
         if outside is None:
             continue
-        p, v, classes = outside
-        named = " | ".join(c.__name__ for c in classes)
+        p, v, named = outside
         # :draft
         row.verdict = "unknown"
         row.note = (f"{row.note or ''}; the counterexample {row.counterexample} "
@@ -6710,8 +6781,94 @@ def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
                     f"type {named}, and mathema cannot draw a {named} for "
                     f"{p}").lstrip("; ")
         row.counterexample = None
-    _assume_exact_classes(rows, guarded)
+    partly = _partly_drawn(fn)
+    for row in rows:
+        if partly and _held_on_draws(row) and row.verdict == "holds":
+            p, named = next(iter(partly.items()))
+            row.verdict = "unknown"
+            # :draft
+            row.note = (f"{row.note or ''}; {p} is annotated {named}, and its "
+                        f"draws reached only some of the types it admits, so "
+                        f"they cannot show the claim holds for every value of "
+                        f"its type").lstrip("; ")
+    _assume_drawn_classes(rows, scalar_type_parameters(fn))
     return rows
+
+
+class _HardLap:
+    """Intent:
+        A parameter's typed hard draws (`runtime_types.HardDraw`)
+        dispensed in order, then the cycle `then` the parameter had
+        (its analytically found points), if any: the same calls
+        `_sampling._synth_scalar` makes of a `_SpecialCycle`. The hard
+        draws take nothing from the probe's random stream.
+    """
+
+    def __init__(self, draws: list, then=None):
+        self._draws = list(draws)
+        self._then = then
+
+    def guaranteed_remaining(self) -> bool:
+        return bool(self._draws) or (self._then is not None
+                                     and self._then.guaranteed_remaining())
+
+    def next(self):
+        if self._draws:
+            return self._draws.pop(0)
+        return self._then.next()
+
+
+def _typed_hard_draws(fn, cj, kinds: dict) -> dict:
+    """Intent:
+        `{param: [HardDraw, ...]}` for each parameter of `fn` drawn as
+        `Fraction`, `Decimal` or `datetime.date`
+        (`runtime_types.scalar_type_parameters`) that the claim `cj`
+        leaves to the probe: the type's hard values for the binding the
+        claim gives it (`runtime_types.hard_draws`).
+    """
+    from .runtime_types import hard_draws, optional_parameters, scalar_type_parameters
+    try:
+        scalars = scalar_type_parameters(fn)
+    except Exception:
+        return {}
+    if not scalars:
+        return {}
+    optional = optional_parameters(fn)
+    bound = getattr(cj, "domain", None) or {}
+    out: dict = {}
+    for p, cls in scalars.items():
+        if p not in kinds:
+            continue
+        draws = hard_draws(cls, bound.get(p), optional=p in optional)
+        if draws:
+            out[p] = draws
+    return out
+
+
+def _received_args(fn, args) -> list:
+    """Intent:
+        A drawn argument tuple as the call received it: the argument of
+        each parameter drawn as `Fraction`, `Decimal` or `datetime.date`
+        is the value it was realised as (`_called_text.received_as`),
+        every other argument the value drawn.
+    """
+    import inspect as _inspect
+
+    from ._called_text import received_as
+    from .runtime_types import as_scalar_type, scalar_type_parameters
+    try:
+        params = list(_inspect.signature(fn).parameters)
+        scalars = scalar_type_parameters(fn)
+    except Exception:
+        return list(args)
+    out = []
+    for i, v in enumerate(args):
+        p = params[i] if i < len(params) else None
+        if p in scalars:
+            got = received_as(p, v)
+            v = as_scalar_type(got, scalars[p])
+        out.append(v)
+    return out
 
 
 def _tuple_members(bound) -> list:
@@ -18427,6 +18584,15 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         budget = cj.trials
     critical_hints, truncated_hints = setup.critical_hints, setup.truncated_hints
     extra_cycles, probe_route = setup.extra_cycles, setup.route
+    typed_draws = _typed_hard_draws(fn, cj, kinds)
+    if typed_draws:
+        # each typed parameter's hard values are drawn first, in a lap
+        # that draws nothing from `rng`, and the budget grows to hold
+        # them: every draw the probe makes without them still follows
+        extra_cycles = dict(extra_cycles)
+        for _p, _draws in typed_draws.items():
+            extra_cycles[_p] = _HardLap(_draws, extra_cycles.get(_p))
+        budget += max(len(d) for d in typed_draws.values())
     if ctx.wrapped_witness:  # :draft
         # the point derive names on the function a catching wrapper
         # wraps is among the first draws of its parameter
@@ -20160,7 +20326,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                                set(premise_draws), runtime_names, nested,
                                lap_floor, {p: c.holes for p, c in containers.items()}),
                           "mathema.confidence": _probe_density(risk, checked),
-                          "mathema.counterexample_args": _yaml_safe_args(args),
+                          "mathema.counterexample_args": _yaml_safe_args(
+                              _received_args(fn, args)),
                           **shrunk_meta, **missing_meta})
     if undecided:
         return Probe(cj.name, statement, "unknown", route="probe", n=checked,

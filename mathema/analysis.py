@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Callable
 
 from ._signatures import module_scope
+import abc
 import ast
 import cmath
 import inspect
@@ -501,17 +502,61 @@ def _resolved_annotations(fn, params: list[str]) -> dict[str, str]:
     return out
 
 
+class _ArrayLike:
+    """A stand-in for a numpy array when testing what a protocol or an
+    abstract class admits: the methods an array has that a number
+    protocol asks for (`__float__`, `__int__`, `__index__`, `__abs__`)
+    beside a container's, and no hash."""
+    __hash__ = None  # type: ignore[assignment]
+
+    def __len__(self):
+        return 1
+
+    def __iter__(self):
+        return iter((0.0,))
+
+    def __getitem__(self, i):
+        return 0.0
+
+    def __contains__(self, v):
+        return False
+
+    def __float__(self):
+        return 0.0
+
+    def __int__(self):
+        return 0
+
+    def __index__(self):
+        return 0
+
+    def __abs__(self):
+        return self
+
+    def __round__(self, n=None):
+        return self
+
+
+def _container_samples() -> tuple:
+    """One value of each container a draw can be: a list, a tuple, a
+    set, a frozenset, a dict and an array (`_ArrayLike`)."""
+    return ([0.0], (0.0,), {0.0}, frozenset({0.0}), {0.0: 0.0}, _ArrayLike())
+
+
 def _admits_container(hint, kind: str) -> bool:
     """Intent:
         Whether a value of the type `hint` names may be a container the
         body's use draws (`kind` "sequence" or "dict"): some member of a
         union is an iterable class, a generic whose origin is one, a
-        runtime-checkable protocol a list, tuple, set or dict satisfies,
-        or a type that cannot be tested (a protocol that is not
-        runtime-checkable, `Any`, a type variable, a hint that did not
-        resolve). A class that is not iterable (`Fraction`, `Decimal`,
-        `datetime.date`) or a runtime-checkable protocol no container
-        satisfies (`SupportsFloat`) admits none.
+        protocol or an abstract class one of the containers a draw can
+        be satisfies (`SupportsFloat` and `SupportsAbs` by an array,
+        `Hashable` by a tuple, `Sized` by a list), or a type that cannot
+        be tested (a protocol that is not runtime-checkable, `Any`, a
+        type variable, a hint that did not resolve), each read through
+        an `Annotated`, a `NewType` and a `TypeVar` bound. A class that
+        is not iterable (`Fraction`, `Decimal`, `datetime.date`) or an
+        abstract class no container satisfies (`numbers.Real`) admits
+        none.
     """
     import typing
     import types as _types
@@ -529,12 +574,14 @@ def _admits_container(hint, kind: str) -> bool:
     cls = typing.get_origin(hint) or hint
     if not inspect.isclass(cls):
         return True
-    if getattr(cls, "_is_protocol", False):
-        if not getattr(cls, "_is_runtime_protocol", False):
-            return True
-        samples = ([0.0], (0.0,), {0.0}, frozenset({0.0}), {0.0: 0.0})
+    if getattr(cls, "_is_protocol", False) and \
+            not getattr(cls, "_is_runtime_protocol", False):
+        return True
+    if getattr(cls, "_is_protocol", False) or inspect.isabstract(cls) or \
+            isinstance(cls, abc.ABCMeta) and cls.__module__ in (
+                "collections.abc", "typing", "numbers", "_collections_abc"):
         try:
-            return any(isinstance(s, cls) for s in samples)
+            return any(isinstance(s, cls) for s in _container_samples())
         except TypeError:
             return True
     try:

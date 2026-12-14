@@ -33,7 +33,6 @@ import ast
 import functools
 import importlib.util
 import inspect
-import sys
 import typing
 import warnings
 from dataclasses import dataclass
@@ -669,7 +668,6 @@ class _Realising:
         self._declared = declared or {}
         self._elements = elements or {}
         self._scalars = scalars or {}
-        self._optional = optional_parameters(fn) if self._scalars else set()
 
     def __getattr__(self, name):
         return getattr(self.__dict__["_fn"], name)
@@ -697,11 +695,7 @@ class _Realising:
         for name, cls in self._scalars.items():
             if name in bound.arguments:
                 drawn = bound.arguments[name]
-                binding = _binding_of_the_claim(name)
-                within = binding if _is_interval(binding) else None
-                bound.arguments[name] = as_scalar_type(
-                    drawn, cls, hard=binding is None or within is not None,
-                    optional=name in self._optional, within=within)
+                bound.arguments[name] = as_scalar_type(drawn, cls)
                 file_realised(drawn, bound.arguments[name], name)
         for name, container in self._containers.items():
             if name in bound.arguments:
@@ -907,12 +901,15 @@ def annotation_members(hint) -> list:
     """Intent:
         The types an annotation admits, each read through its spelling:
         `Annotated[T, ...]` as `T`, a `NewType` as the type it wraps, a
-        `TypeVar` as its bound (or its one constraint), and a union, an
+        `TypeVar` as its bound or its constraints, and a union, an
         `Optional[...]` included, as its members, None among them as
         `type(None)`. A string annotation is resolved before it reaches
-        here (`typing.get_type_hints`).
+        here (`parameter_hints`).
     """
     hint = _underlying_type(hint)
+    if isinstance(hint, typing.TypeVar):
+        constraints = getattr(hint, "__constraints__", ()) or ()
+        return [m for c in constraints for m in annotation_members(c)] or [hint]
     if typing.get_origin(hint) is typing.Union or \
             type(hint).__name__ == "UnionType":
         out: list = []
@@ -950,53 +947,140 @@ def _underlying_type(hint):
     return hint
 
 
-def scalar_type_parameters(fn) -> dict:
+def parameter_hints(fn) -> dict:
     """Intent:
-        `{param: cls}` for every parameter annotated with one of the
-        types `_drawn_as_numbers` lists, read through the spellings
-        `annotation_members` reads (`Optional[...]`, an alias, a string,
-        a `NewType`, a `TypeVar` bound): its drawn number is passed as a
-        member of that type (`as_scalar_type`).
+        `{param: hint}` for each parameter of `fn` with an annotation
+        that resolves, each resolved on its own (`analysis._resolved_hint`),
+        so one that does not resolve (a name imported only for type
+        checking, a class local to another function) leaves the others
+        as they are.
     """
-    try:
-        hints = typing.get_type_hints(inspect.unwrap(fn), include_extras=True)
-    except Exception:
+    from ..analysis import _resolved_hint
+    sig = _signature(fn)
+    if sig is None:
         return {}
     out: dict = {}
-    for name, hint in hints.items():
-        if name == "return":
-            continue
+    for name in sig.parameters:
+        hint = _resolved_hint(fn, name)
+        if hint is not None:
+            out[name] = hint
+    return out
+
+
+def scalar_type_parameters(fn) -> dict:
+    """Intent:
+        `{param: cls}` for every parameter annotated with exactly one of
+        the types `_drawn_as_numbers` lists, `Optional[...]` included and
+        read through the spellings `annotation_members` reads: its drawn
+        number is passed as a member of that type (`as_scalar_type`).
+    """
+    out: dict = {}
+    for name, hint in parameter_hints(fn).items():
         args = [a for a in annotation_members(hint) if a is not type(None)]
         if len(args) == 1 and any(args[0] is t for t in _drawn_as_numbers()):
             out[name] = args[0]
     return out
 
 
-def _hard_values(cls, value: float) -> list:
+def optional_parameters(fn) -> set:
+    """The parameters whose annotation admits None (`Optional[...]`)."""
+    return {n for n, h in parameter_hints(fn).items()
+            if type(None) in annotation_members(h)}
+
+
+class HardDraw(float):
     """Intent:
-        The members of `cls` a draw reaches beside the plain conversion
-        of `value`: for `Fraction`, denominators that are no power of two
-        (thirds, sevenths, a large prime), negative values, zero, and a
-        huge numerator and denominator; for `Decimal`, NaN, sNaN, both
-        infinities, -0, the exponents -2000 and +2000 and a value of 70
-        digits; for `datetime.date`, the first and the last date, a date
-        in year 9999, leap days and month ends, and the `datetime`
-        values every `date` annotation also admits: the first and the
-        last, a leap-day afternoon and an aware one in UTC.
+        A draw that stands for one hard value of a parameter's annotated
+        type (`typed`): it is a float, so the sampler bounds and orders it
+        as one (its value is the hard value's own, or a point inside the
+        parameter's interval), and the call receives `typed`
+        (`as_scalar_type`). Only a `HardDraw` is ever realised as a hard
+        value; every other draw reaches the call as the number it is.
+    """
+    typed: object
+
+    def __new__(cls, stand_in: float, typed):
+        self = super().__new__(cls, stand_in)
+        self.typed = typed
+        return self
+
+    def __reduce__(self):
+        return (HardDraw, (float(self), self.typed))
+
+
+def hard_draws(cls, binding, optional: bool = False) -> list:
+    """Intent:
+        The `HardDraw`s a parameter annotated `cls` is drawn with beside
+        its ordinary draws: with no binding (`binding` None), every hard
+        value of the type (`_hard_values`, and None for an `Optional`
+        parameter); inside an interval the claim binds, for `Fraction`
+        and `Decimal` the hard values inside it (`_hard_values_within`),
+        and for `datetime.date` every hard value of the type, which the
+        interval's numbers do not order. A domain or a finite set the
+        claim binds has none.
+    """
+    import datetime
+    import math
+    from ..domain import Interval
+    if binding is None:
+        values = [*_hard_values(cls), *([None] if optional else [])]
+        return [HardDraw(_stand_in(v), v) for v in values]
+    if not isinstance(binding, Interval):
+        return []
+    if cls is datetime.date:
+        lo, hi = (float(binding[0]), float(binding[1]))
+        if math.isfinite(lo) and math.isfinite(hi):
+            inner = lo / 2 + hi / 2
+        elif math.isfinite(lo):
+            inner = lo + 1.0
+        elif math.isfinite(hi):
+            inner = hi - 1.0
+        else:
+            inner = 0.0
+        return [HardDraw(inner, v) for v in _hard_values(cls)]
+    return [HardDraw(float(v), v) for v in _hard_values_within(cls, binding)]
+
+
+def _stand_in(value) -> float:
+    """The float a `HardDraw` for `value` holds: the value's own where it
+    is a finite number, a date's ordinal less one, else 0."""
+    import datetime
+    import math
+    if isinstance(value, datetime.date):
+        return float(value.toordinal() - 1)
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError, ArithmeticError):
+        return 0.0
+    return f if math.isfinite(f) else 0.0
+
+
+def _hard_values(cls) -> list:
+    """Intent:
+        The members of `cls` a parameter's draws reach beside its
+        ordinary ones: for `Fraction`, denominators that are no power of
+        two (thirds, sevenths, tenths, a large prime), negative values,
+        zero, and a huge numerator and denominator; for `Decimal`, NaN,
+        sNaN, both infinities, -0, the exponents -2000 and +2000, a value
+        of 70 digits and short decimals; for `datetime.date`, the first
+        and the last date, a date in year 9999, leap days and month ends,
+        and the `datetime` values every `date` annotation also admits:
+        the first and the last, a leap-day afternoon and an aware one in
+        UTC.
     """
     import datetime
     import decimal
     import fractions
-    whole = int(abs(value)) if abs(value) < 1e15 else 10 ** 15
     if cls is fractions.Fraction:
         F = fractions.Fraction
-        return [F(1 + whole, 3), F(2, 7), F(-1 - whole, 3), F(0), -F(value) - F(1, 3),
-                F(10 ** 40 + 1, 10 ** 39 + 7), F(whole + 1, 1_000_000_007),
+        return [F(1, 3), F(2, 7), F(3, 10), F(-1, 3), F(0), F(-4, 3),
+                F(10 ** 40 + 1, 10 ** 39 + 7), F(1, 1_000_000_007),
                 F(7, 2 ** 64 + 1)]
     if cls is decimal.Decimal:
         D = decimal.Decimal
         return [D("NaN"), D("sNaN"), D("Infinity"), D("-Infinity"), D("-0"),
-                D("1E-2000"), D("1E+2000"), D("1." + "3" * 69), -D(whole) - D("0.1")]
+                D("1E-2000"), D("1E+2000"), D("1." + "3" * 69), D("-0.1"),
+                D("0.3")]
     if cls is datetime.date:
         d, dt = datetime.date, datetime.datetime
         return [d.min, d.max, d(9999, 6, 15), d(2024, 2, 29), d(2000, 2, 29),
@@ -1006,41 +1090,46 @@ def _hard_values(cls, value: float) -> list:
     return []
 
 
-def _hard_values_within(cls, value: float, within) -> list:
+def _hard_values_within(cls, within) -> list:
     """Intent:
-        The members of `cls` a draw reaches inside the interval `within`
-        beside the plain conversion of `value`, each kept only where the
+        The members of `cls` inside the interval `within` a parameter's
+        draws reach beside its ordinary ones, each kept only where the
         interval's ends admit it (an open end excludes its own value).
-        For `Fraction`, with `lo` and `hi` the ends as written and
-        `span = hi - lo`: `lo + span/3`, `lo + span*2/7`,
-        `lo + span/1000000007`, the third nearest `value`, and 0. For
-        `Decimal`, computed at 80 digits: -0, `lo + span/3`, and
-        `value` plus `1E-60`. A half-infinite interval keeps the
-        candidates that need no span. No other type has any.
+        With `lo` and `hi` the ends as written and `span = hi - lo`, and
+        `a` and `b` the points a third and two thirds along: for
+        `Fraction`, `lo + span/3`, `lo + span*2/7`,
+        `lo + span/1000000007`, 0, and `a` and `b` to one and two
+        significant digits; for `Decimal`, computed at 80 digits, -0,
+        `lo + span/3`, `a` plus `1E-60`, `a` and `b` to one and two
+        significant digits, and the double nearest `a` exactly. A
+        half-infinite interval keeps 0 and -0. No other type has any.
     """
     import decimal
     import fractions
     F, D = fractions.Fraction, decimal.Decimal
     ends = [_written_end(within, at) for at in (0, 1)]
-    finite = [e is not None for e in ends]
     out: list
     if cls is F:
-        out = [F(round(3 * value), 3), F(0)]
-        if all(finite):
-            lo, hi = ends
-            span = hi - lo
-            out = [lo + span / 3, lo + span * F(2, 7), lo + span / 1_000_000_007,
-                   *out]
+        out = [F(0)]
     elif cls is D:
-        with decimal.localcontext() as ctx:
-            ctx.prec = 80
-            out = [D("-0"), D(value) + D("1E-60")]
-            if all(finite):
-                lo, hi = (D(e.numerator) / D(e.denominator) for e in ends)
-                out.insert(1, lo + (hi - lo) / 3)
+        out = [D("-0")]
     else:
         return []
-    return [v for v in out if _inside(v, within)]
+    if ends[0] is not None and ends[1] is not None:
+        lo, hi = ends
+        span = hi - lo
+        a, b = lo + span / 3, lo + span * 2 / 3
+        short = [f"{float(p):.{k}g}" for p in (a, b) for k in (1, 2)]
+        if cls is F:
+            out += [a, lo + span * F(2, 7), lo + span / 1_000_000_007,
+                    *[F(t) for t in short]]
+        else:
+            with decimal.localcontext() as ctx:
+                ctx.prec = 80
+                third = D(a.numerator) / D(a.denominator)
+                out += [third, third + D("1E-60"), *[D(t) for t in short],
+                        D(float(a))]
+    return [v for v in dict.fromkeys(out) if _inside(v, within)]
 
 
 def _written_end(within, at: int):
@@ -1074,81 +1163,55 @@ def _inside(value, within) -> bool:
         return False
 
 
-def _is_interval(binding) -> bool:
-    """Whether a claim's binding of a parameter is an interval of
-    numbers (`domain.Interval`), not a set or a domain over another
-    space."""
-    from ..domain import Interval
-    return isinstance(binding, Interval)
-
-
-def as_scalar_type(value, cls, hard: bool = False, optional: bool = False,
-                   within=None):
+def as_scalar_type(value, cls):
     """Intent:
-        A drawn finite number as a member of `cls`: the `Fraction` or
-        the `Decimal` it equals exactly, or for `datetime.date` the
-        date whose ordinal is one more than the number's whole part
-        (its magnitude, wrapped into the dates there are). With `hard`,
-        about half the draws, chosen by the drawn value itself so a
-        witness replays, are one of the type's hard values instead:
-        inside the interval `within` when the claim binds the parameter
-        to one (`_hard_values_within`), else any (`_hard_values`, and
-        None for an `Optional` parameter). A value already of `cls`, a
-        bool, a missing value or anything else is passed on unchanged,
-        and is then no member of `cls`.
+        A draw as a member of `cls`. A `HardDraw` is the hard value it
+        stands for. A finite number is the `Fraction` or `Decimal` it
+        reads as (an integral float as its integer, any other float as
+        the shortest decimal that prints as it, so a drawn `0.3` is
+        3/10), or for `datetime.date` the date whose ordinal is one more
+        than the number's whole part (its magnitude, wrapped into the
+        dates there are). A `Fraction` that is exactly a double is read
+        as that double. A value already of `cls`, a bool, a missing
+        value, a non-finite float or anything else is passed on
+        unchanged, and is then no member of `cls`.
     """
     import datetime
-    import hashlib
+    import fractions
     import math
+    if isinstance(value, HardDraw):
+        return value.typed
+    if type(value) is fractions.Fraction and _a_double(value):
+        # a draw read exactly (`_exact_side.to_exact`) is the double it
+        # holds, and reaches the call as that double does
+        value = float(value)
     if isinstance(value, cls) or isinstance(value, bool) or \
             not isinstance(value, (int, float)):
         return value
     if isinstance(value, float) and not math.isfinite(value):
         return value
-    if hard:
-        pick = int(hashlib.sha256(repr(value).encode()).hexdigest()[:8], 16)
-        hard_values = (_hard_values_within(cls, float(value), within)
-                       if within is not None else
-                       [*_hard_values(cls, float(value)),
-                        *([None] if optional else [])])
-        if pick % 2 and hard_values:
-            return hard_values[(pick // 2) % len(hard_values)]
     if cls is datetime.date:
         span = datetime.date.max.toordinal()
         return datetime.date.fromordinal(1 + int(abs(value)) % span)
+    if isinstance(value, float):
+        value = int(value) if value.is_integer() and abs(value) < 2 ** 53 \
+            else repr(value)
     try:
         return cls(value)
     except (ValueError, TypeError, ArithmeticError):
         return value
 
 
-#: no claim is being adjudicated
-_NO_CLAIM = object()
-
-
-def _binding_of_the_claim(param: str):
-    """Intent:
-        What the claim mathema is adjudicating binds `param` to: None
-        when it binds no domain for it, the binding itself (an
-        `Interval`, a `Domain`, a finite set) when it does, and
-        `_NO_CLAIM` when no claim is in hand.
-    """
-    conjecture = sys.modules.get("mathema.conjecture")
-    holder = conjecture._ADJUDICATING.get() if conjecture is not None else None
-    cj = holder.get("cj") if isinstance(holder, dict) else None
-    if cj is None:
-        return _NO_CLAIM
-    return (getattr(cj, "domain", None) or {}).get(param)
-
-
-def optional_parameters(fn) -> set:
-    """The parameters whose annotation admits None (`Optional[...]`)."""
+def _a_double(value) -> bool:
+    """Whether the `Fraction` `value` is exactly a finite double: its
+    denominator a power of two and its float equal to it."""
+    d = value.denominator
+    if d & (d - 1):
+        return False
     try:
-        hints = typing.get_type_hints(inspect.unwrap(fn))
-    except Exception:
-        return set()
-    return {n for n, h in hints.items() if n != "return"
-            and type(None) in typing.get_args(h)}
+        return float(value) == value
+    except OverflowError:
+        return False
 
 
 def as_enum_member(value, cls):
