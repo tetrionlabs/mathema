@@ -993,6 +993,16 @@ the draws and for derive: `x: Annotated[float, Finite]` with `for x in
 function without the marker. A parameter the claim does not bind is read
 by its annotation.
 
+A function that computes in `Decimal` (a parameter or its result
+annotated `Decimal`, or code that reads the decimal module or one of its
+values) is proven only by a sweep of a finite domain that runs every
+point and reads each `Decimal` operation's rounding to the context's
+precision. derive's exact reading of its arithmetic decides no other
+claim about it: `x / 3 * 3 - x` is `-1E-28` at `Decimal(1)` in the
+default context, so the probe decides the claim and the note says the
+function computes in `Decimal`. A `Fraction` computes exactly and is
+read as any other number.
+
 A call that passes nan as written (`f(nan, 0.5)`, `f(inf - inf, 0.5)`,
 `f(x=nan, y=0.5)`) is never derived with nan read as a real number.
 Where the function never reads that parameter derive reads the rest;
