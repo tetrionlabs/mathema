@@ -322,6 +322,26 @@ def test_the_error_names_the_parameter_and_both_likenesses(fn, value, message):
     assert _refusal(fn, value) == message
 
 
+class _Meters:
+    """An object that converts to a float without being a number."""
+
+    def __float__(self):
+        return 2.0
+
+
+def test_an_object_with_float_is_refused_by_its_type():
+    assert _refusal(number, _Meters()).startswith("number(): x=<")
+    assert _refusal(number, _Meters()).endswith(
+        " is _Meters; x takes a number")
+
+
+def test_a_timestamp_is_refused_by_its_type():
+    pd = pytest.importorskip("pandas")
+    assert _refusal(number, pd.Timestamp("2026-01-01")) == (
+        "number(): x=Timestamp('2026-01-01 00:00:00') is Timestamp; "
+        "x takes a number")
+
+
 def test_a_range_is_still_enforced_beside_the_likeness():
     assert ranged(0.5) == 0.5
     with pytest.raises(DomainError):
