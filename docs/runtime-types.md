@@ -109,19 +109,28 @@ type checking) leaves the others as they are. `numbers.Integral`,
 (`list[float]`, `Sequence[int]`, `npt.NDArray`, `frozenset[str]`, a
 `FloatArray` alias) is a sequence.
 
-A parameter annotated `Fraction`, `Decimal` or `datetime.date`, written
-as the class, an alias, a string, a `NewType` or a `TypeVar` bound, is
-drawn as a value of that type, and about half its draws are the type's
-hard values: fractions whose denominator is no power of two, Decimal
-NaN, the infinities, -0 and values of more digits than a double holds,
-and the first and last dates and leap days. Inside an interval the
-claim binds (`for x in [0, 1]`), those hard values lie inside the
-interval, each end open or closed as written. A `date` parameter is
+A parameter annotated `Fraction`, `Decimal` or `datetime.date` (also as
+`Optional[...]`, a `NewType`, a `TypeVar` bound, or an alias or a
+string that resolves in the function's module) is drawn as a value of
+that type. Each draw reaches the call as the number it is: a drawn
+`0.3` is `Fraction(3, 10)` or `Decimal('0.3')`, and an end or a
+midpoint of the claim's interval is that end or midpoint. The type's
+hard values are drawn as well, ahead of the other draws: fractions
+whose denominator is no power of two, Decimal NaN, the infinities, -0,
+short decimals and values of more digits than a double holds, the
+first and last dates and leap days. Inside an interval the claim binds
+(`for x in [0, 1]`), the `Fraction` and `Decimal` hard values lie
+inside it, each end open or closed as written. A `date` parameter is
 also drawn as a `datetime`, which every `date` annotation admits, so
-`len(x.isoformat()) == 10` is falsified with one. A `Fraction` or
-`Decimal` parameter is read as exactly that class, never a subclass of
-it, and a row that holds says so: `assuming x is exactly a Fraction, as
-annotated`, also listed under `mathema.assumptions` in its record.
+`len(x.isoformat()) == 10` is falsified with one.
+
+A row that holds on these draws says what it assumed: `assuming x is
+exactly a Fraction, as annotated` (no subclass of it), or `assuming x
+is a date or datetime, as annotated`, also listed under
+`mathema.assumptions` in its record. A claim whose parameter admits
+more than the draws reach (`Union[Fraction, Decimal]`, `Fraction |
+float`, a subclass of `Fraction`) is `unknown` rather than `holds`,
+and the note names the annotation.
 
 ## The hint
 
