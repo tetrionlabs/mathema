@@ -130,8 +130,12 @@ def test_a_falsifying_witness_is_of_the_annotated_type(name):
     if row.verdict == "falsified":
         hint = fn.__annotations__["x"]
         members = getattr(hint, "__args__", None) or (hint,)
+        from mathema.runtime_types import as_scalar_type, scalar_type_parameters
         witness = (row.meta or {}).get("mathema.counterexample_args")
         assert witness, row.counterexample
-        assert any(m is type(None) or isinstance(witness[0], m) for m in members
+        # the drawn value as the call received it
+        realised = scalar_type_parameters(fn).get("x")
+        received = as_scalar_type(witness[0], realised) if realised else witness[0]
+        assert any(m is type(None) or isinstance(received, m) for m in members
                    if isinstance(m, type)) or members == (SupportsFloat,) \
             or members == (SupportsIndex,), (name, witness, row.counterexample)
