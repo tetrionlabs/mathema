@@ -998,19 +998,34 @@ finite domain that runs every point and reads each `Decimal`
 operation's rounding to the context's precision. derive's exact reading
 of its arithmetic decides no other claim about it: `x / 3 * 3 - x` is
 `-1E-28` at `Decimal(1)` in the default context, so the probe decides
-the claim and the note says the function computes in `Decimal`. A
-function computes in `Decimal` when a parameter or its result is
-annotated `Decimal` (the class, a subclass, an alias of either, a
-`NewType` of one, a `TypeVar` bound or constrained to one, or a type
-built from one such as `Optional[Decimal]`; a text annotation is
-resolved in the function's module, and one that does not resolve counts
-where it names `Decimal` or the decimal module), when the claim's domain
-gives a `Decimal` value, or when its code reads the decimal module or
-one of its objects through a name, an import, a default, a closure, a
-`functools.partial`, or an attribute of a class, object or module of the
-program. A name counts by the object it stands for: a float named
-`Context` is a float. A `Fraction` computes exactly and is read as any
-other number.
+the claim and the note says the function computes in `Decimal`.
+
+A function computes in `Decimal` when a parameter or its result is
+annotated `Decimal`, when the claim's domain gives a `Decimal` value, or
+when its code reads the decimal module or one of its objects.
+
+- An annotation is `Decimal` when it is the class, a subclass, an alias
+  of either, a `NewType` of one, a `TypeVar` bound or constrained to
+  one, or a type built from one such as `Optional[Decimal]`. Of
+  `Annotated[T, ...]` only `T` is read, never the metadata.
+- A text annotation is read in the function's module, together with the
+  imports the module's source makes under `if TYPE_CHECKING:` or `if
+  typing.TYPE_CHECKING:`. Text naming anything not resolved that way (a
+  name nothing binds, an import whose module is not loaded, a call) is
+  read as possibly `Decimal`, so derive leaves the claim to the probe.
+  Where a function no longer holds an annotation its source writes, the
+  source's annotation is read.
+- The code's reads that count are a name, an import, a default
+  argument, a closure cell, a `functools.partial`'s function and
+  arguments, and a chain of up to four attributes of modules of the
+  program, classes and objects. A function of the program more than six
+  calls deep is read as possibly `Decimal`; functions of the standard
+  library and installed packages are not entered.
+
+A name counts by the object it stands for: a float named `Context` is a
+float. The reading runs none of the program's code: no annotation is
+evaluated, and no property or `__getattr__` is called. A `Fraction`
+computes exactly and is read as any other number.
 
 A call that passes nan as written (`f(nan, 0.5)`, `f(inf - inf, 0.5)`,
 `f(x=nan, y=0.5)`) is never derived with nan read as a real number.

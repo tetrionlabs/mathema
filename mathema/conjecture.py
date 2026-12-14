@@ -15935,8 +15935,8 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     """Intent:
         The derive stage (`_adjudicate_derive_reading`), whose proof of a
         claim about a computation in the decimal module
-        (`_decimal_rounding.computes_in_decimal`), or over a domain that
-        holds a `Decimal` (`_decimal_rounding.domain_holds_decimal`), stands only where every
+        (`_decimal_reach.computes_in_decimal`), or over a domain that
+        holds a `Decimal` (`_decimal_reach.domain_holds_decimal`), stands only where every
         point was run and its rounding watched (`derive:brute_force`):
         derive reads each operation as exact real arithmetic, and a
         `Decimal` operation rounds to the context's precision. Any other
@@ -15947,7 +15947,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
     if derived is None or derived.verdict not in ("proven", "holds") \
             or (derived.route or "").startswith("derive:brute_force"):
         return derived
-    from ._decimal_rounding import computes_in_decimal, domain_holds_decimal
+    from ._decimal_reach import computes_in_decimal, domain_holds_decimal
     if not (domain_holds_decimal(ctx.cj_domain)
             or computes_in_decimal(fn, *(v for v in _bound_callables(ctx.cj).values()
                                          if v is not None))):
