@@ -129,9 +129,12 @@ TEXT_READINGS = {  # :draft
 
 #: the resource units a decision may spend by default
 DEFAULT_BUDGET = 400_000  # :draft
-#: how many values `side_of` asks a language's sampler for, and as many
-#: non-members from its `outside`
-SAMPLER_DRAWS = 48  # :draft
+#: the obols a language's sampler may spend in `side_of`, one draw an
+#: obol, and as many its `outside` may; the wall-clock backstop bounds
+#: both
+SAMPLING_BUDGET = 48  # :draft
+#: the part of a decision's budget the length check may spend
+LENGTH_SHARE = 0.25  # :draft
 
 #: the texts the definition check puts at each place: lone surrogates,
 #: and members of the Unicode general categories, beyond ASCII among them
@@ -170,7 +173,8 @@ class Side:  # :draft
     `contains`, the values its sampler drew (`draws`, members or not,
     with the `seed` they were drawn with), every member when the
     language lists them (`members`, else None), and the boundary values
-    and lengths its persisted form names (`probes`, `lengths`)."""
+    and lengths its persisted form names (`probes`, `lengths`), and the
+    obols its sampler and its `outside` spent drawing them (`obols`)."""
     name: str
     contains: Callable
     draws: tuple = ()
@@ -178,6 +182,8 @@ class Side:  # :draft
     seed: "int | None" = None
     probes: tuple = ()
     lengths: tuple = ()
+    #: the obols its sampler and its `outside` spent
+    obols: tuple = (0, 0)
 
     def holds(self, value) -> bool:
         try:
@@ -403,13 +409,14 @@ class _Solving:
         left = d.left_seconds()
         if left <= 0:
             d.backstop_fired()
-        if d.spent >= d.budget:
+        cap = d.budget if d.ceiling is None else min(d.budget, d.ceiling)
+        if d.spent >= cap:
             raise _Spent(d.spent_reason())
         before = self._count()
         self.solver.push()
         try:
             self.solver.add(*constraints)
-            self.solver.set("rlimit", int(d.budget - d.spent))
+            self.solver.set("rlimit", int(cap - d.spent))
             self.solver.set("timeout", max(1, int(left * 1000)))
             interrupted = threading.Event()
 
@@ -432,7 +439,7 @@ class _Solving:
             if interrupted.is_set() or why == "timeout" or d.left_seconds() <= 0:
                 d.backstop_fired()
             # z3 reports a spent resource limit as a cancellation
-            if d.spent >= d.budget or "resource limit" in why or why == "canceled":
+            if d.spent >= cap or "resource limit" in why or why == "canceled":
                 raise _Spent(d.spent_reason())
             raise _Unknown(f"the solver gave no answer ({why})")
         finally:
@@ -542,6 +549,10 @@ class _Decision:
         self.solving: "_Solving | None" = None
         self.spent = 0
         self.hashes: dict = {}
+        #: the most the budget may be spent to while a share of it is used
+        self.ceiling: "int | None" = None
+        #: what the length check spent of its share, and how far it reached
+        self.length_record: "dict | None" = None
 
     def left_seconds(self) -> float:
         return self.deadline - time.monotonic()
@@ -555,7 +566,14 @@ class _Decision:
 
     def decision(self, verdict: str, reason: str, witness=None, assumptions=None) -> Decision:
         record = {"unit": "z3 resource units", "budget": self.budget, "spent": self.spent,
-                  "backstop seconds": self.backstop}
+                  "backstop seconds": self.backstop,
+                  "sampling": {"unit": "obols", "budget": SAMPLING_BUDGET,
+                               "spent": {self.left.name: self.left.obols[0],
+                                         self.right.name: self.right.obols[0]},
+                               "outside": {self.left.name: self.left.obols[1],
+                                           self.right.name: self.right.obols[1]}}}
+        if self.length_record is not None:
+            record["length check"] = dict(self.length_record)
         return Decision(verdict, reason, witness, ROUTE, dict(self.hashes) or None,
                         assumptions, None, record)
 
@@ -687,8 +705,9 @@ def _enumerate_lengths(checks: list, truths: dict, places: list) -> "str | None"
         Hold each term to its language at a text of every length from
         zero, at each place that holds a text, in the term's `at_most`
         and outside its `at_least`, length by length across every side
-        and place, for as long as the budget lasts. Returns the first
-        disagreement, or None.
+        and place, for as long as its share of the budget lasts
+        (`LENGTH_SHARE`). Returns the first disagreement, or None, and
+        records the share, what it spent and the longest text reached.
 
     Raises:
         _Unknown: the backstop stops it, or the solver gives no answer.
@@ -705,6 +724,21 @@ def _enumerate_lengths(checks: list, truths: dict, places: list) -> "str | None"
             for place, conditions, _ in places:
                 asks.append([check, [truth.defined, said, *conditions,
                                      place.is_("kind::string")], place, True])
+    d = checks[0].d
+    share = int(LENGTH_SHARE * d.budget)
+    started = d.spent
+    d.ceiling = started + share
+    try:
+        return _lengths_until_spent(asks, solving, z3)
+    finally:
+        d.ceiling = None
+        d.length_record = {"share": share, "spent": d.spent - started,
+                           "longest": max(check.longest for check in checks)}
+
+
+def _lengths_until_spent(asks: list, solving, z3) -> "str | None":
+    """The length check's loop: each length from zero across every ask,
+    until every ask is closed or the share is spent."""
     n = 0
     try:
         while any(ask[3] for ask in asks):
@@ -748,7 +782,7 @@ def _assumption(d: _Decision, check: _SideCheck, record: dict) -> dict:
         "\n".join([statement, *nodes]).encode("utf-8", "surrogatepass")).hexdigest()[:16]}
     entry["corroboration"] = corroboration_record(  # :draft
         check.compared, check.skipped, side.seed, draws=len(side.draws),
-        **{"sampler draws": SAMPLER_DRAWS})  # :draft
+        **{"sampling budget": SAMPLING_BUDGET})  # :draft
     return entry
 
 
@@ -959,8 +993,8 @@ def side_of(language, name: "str | None" = None) -> tuple:  # :draft
         `(definition or None, Side)` of a language: the term its
         persisted form states under `term` (or the declined term under
         `term_declined`, as a definition of kind `term_declined`), and
-        its membership, with `SAMPLER_DRAWS` values its sampler draws and
-        as many it offers from `outside`, its hazards, a seed fixed by
+        its membership, with the values its sampler draws and those it
+        offers from `outside`, each within `SAMPLING_BUDGET` obols, its hazards, a seed fixed by
         its name, every member it lists, and the boundary values of the
         schema its persisted form states (`schema_probes`).
     """
@@ -982,12 +1016,14 @@ def side_of(language, name: "str | None" = None) -> tuple:  # :draft
     seed = _guard_seed(shown)
     rng = random.Random(seed)
     draws: list = []
-    for _ in range(SAMPLER_DRAWS):
+    sampled = offered = 0
+    for _ in range(SAMPLING_BUDGET):
         try:
             draws.append(language.sample(rng))
         except Exception:
             break
-    for _ in range(SAMPLER_DRAWS):
+        sampled += 1
+    for _ in range(SAMPLING_BUDGET):
         try:
             value = language.outside(rng)
         except Exception:
@@ -995,13 +1031,14 @@ def side_of(language, name: "str | None" = None) -> tuple:  # :draft
         if value is None:
             break
         draws.append(value)
+        offered += 1
     try:
         draws.extend(h.value for h in language.hazards())
     except Exception:
         pass
     unique = list({_key(v): v for v in draws}.values())
     return definition, Side(shown, language.contains, tuple(unique), _listed(language), seed,
-                            probes, lengths)
+                            probes, lengths, (sampled, offered))
 
 
 def _key(value) -> str:
@@ -1068,6 +1105,6 @@ def standard_assumptions(text: str = PYTHON) -> dict:  # :draft
 
 __all__ = ["DECLINED", "DEFAULT_BUDGET", "NO_Z3", "ONLY_PAIRS", "PROBE_SCALARS", "PROBE_TEXTS",
            "PYTHON",
-           "Question", "ROUTE", "SAMPLER_DRAWS", "Side", "TEXT_READINGS", "TextReading", "WORDS",
+           "LENGTH_SHARE", "Question", "ROUTE", "SAMPLING_BUDGET", "Side", "TEXT_READINGS", "TextReading", "WORDS",
            "decide", "is_value", "relate", "same", "schema_probes", "side_of",
            "standard_assumptions"]
