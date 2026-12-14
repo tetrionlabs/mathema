@@ -6573,14 +6573,18 @@ def _drawn_as_a_record(cls) -> bool:
 def _subclass_sensitive(fn, param: str, classes: tuple) -> "str | None":
     """Intent:
         Why a value of a subclass of `param`'s annotated classes could
-        answer otherwise than the draws did, or None: the project
-        defines a subclass of one of them, or the body tests the
-        parameter's exact type (`type(x) is ...`, `type(x) == ...`).
+        answer otherwise than the draws did, or None: the function's
+        own top-level package defines a subclass of one of them, or the
+        body tests the parameter's exact type (`type(x) is ...`,
+        `type(x) == ...`).
     """
     import ast as _ast
     import inspect as _inspect
     import textwrap as _textwrap
     from ._examine import _project_class
+    # the subclasses that count are the ones of the function's own
+    # package: those its callers can pass
+    home = (getattr(_inspect.unwrap(fn), "__module__", "") or "").split(".", 1)[0]
     for cls in classes:
         todo: list = list(type.__subclasses__(cls)) if isinstance(cls, type) else []
         seen: set = set()
@@ -6590,7 +6594,8 @@ def _subclass_sensitive(fn, param: str, classes: tuple) -> "str | None":
                 continue
             seen.add(id(sub))
             try:
-                if _project_class(sub):
+                root = (type.__dict__["__module__"].__get__(sub) or "").split(".", 1)[0]
+                if root == home and _project_class(sub):
                     return (f"{param} is annotated {cls.__name__}, and the "
                             f"project defines its subclass {sub.__name__}")
             except Exception:
