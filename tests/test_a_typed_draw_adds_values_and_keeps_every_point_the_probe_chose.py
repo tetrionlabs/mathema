@@ -53,11 +53,19 @@ POINTS = [("below_ten_f", "for x in [0, 10], f(x) == 1", Fraction),
 
 @pytest.mark.parametrize("name,text,cls", POINTS)
 def test_an_end_a_midpoint_or_a_found_point_still_falsifies(name, text, cls):
-    (row,) = check_conjectures(globals()[name], [claim(text)])
+    fn = globals()[name]
+    (row,) = check_conjectures(fn, [claim(text)])
     assert row.verdict == "falsified", (name, row.verdict, row.note)
-    (x,) = row.meta["mathema.counterexample_args"]
-    from mathema.conjecture import _restored_value
-    assert isinstance(_restored_value(x), cls), x
+    stored = (row.meta or {}).get("mathema.counterexample_args")
+    if stored is not None:
+        from mathema.conjecture import _restored_value
+        (x,) = [_restored_value(v) for v in stored]
+    else:
+        # a point the analysis found and the call reproduced, named as
+        # the number written
+        x = cls(row.counterexample.split(" = ", 1)[1].split(":")[0].strip())
+    assert isinstance(x, cls), (row.counterexample, stored)
+    assert fn(x) == 0, x
 
 
 def few_digits(x: Decimal):
