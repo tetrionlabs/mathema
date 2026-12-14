@@ -22,6 +22,8 @@ value".
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, MutableSequence, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -308,8 +310,8 @@ class _Machine:
 
 
 def _truth(v) -> bool:
-    if isinstance(v, bool):
-        return v
+    if _is_truth(v):
+        return bool(v)
     raise InterpretError(f"a boolean was expected, got {type(v).__name__}")
 
 
@@ -346,13 +348,130 @@ def _field(value, name: str):
     raise InterpretError(f"no field {name!r}")
 
 
+def _is_truth(v) -> bool:
+    """Whether `v` is a truth value: Python's `bool`, or numpy's, which
+    is not a subclass of `bool` and is not a number either."""
+    return isinstance(v, bool) or (type(v).__module__ == "numpy"
+                                   and type(v).__name__ in ("bool", "bool_"))
+
+
+def _collection_kind(v) -> str | None:
+    """The JSON kind of a collection: `record` for a mapping, `set` for
+    a set, `list` for a mutable sequence and `tuple` for any other
+    sequence, text and bytes apart; None for a value that is not a
+    collection."""
+    if isinstance(v, (str, bytes, bytearray, memoryview)):
+        return None
+    if isinstance(v, Mapping):
+        return "record"
+    if isinstance(v, AbstractSet):
+        return "set"
+    if isinstance(v, (list, MutableSequence)):
+        return "list"
+    if isinstance(v, Sequence):
+        return "tuple"
+    return None
+
+
+def _same(a, b) -> bool:
+    """Intent:
+        Whether `a` and `b` are the same value, kind first: a truth
+        value equals only a truth value, as in JSON, so `True` is not
+        `1` and `False` is not `0`, at any depth of a tuple, a list, a
+        set or a record. Numbers compare by value (`1 == 1.0`), and a
+        NaN equals nothing. Collections are equal when they are of one
+        kind and their items are equal: a namedtuple is a tuple, a deque
+        a list, a mapping proxy a record. Inside a collection an item,
+        or a record's key, that is the very same object as its partner
+        is equal to it, as in Python's comparison of containers.
+
+    Raises:
+        InterpretError: the comparison of `a` and `b` has no single
+            truth value, as for two numpy arrays; or the two values hold
+            themselves, or are nested deeper than the interpreter's
+            stack.
+    """
+    try:
+        return _same_on(a, b, set())
+    except RecursionError:
+        raise InterpretError("the values are nested too deeply to compare") from None
+
+
+def _same_on(a, b, path: set) -> bool:
+    """`_same`, with `path` the pairs of collections being compared
+    around this one: meeting a pair again means both values contain
+    themselves."""
+    if _is_truth(a) or _is_truth(b):
+        return _is_truth(a) and _is_truth(b) and bool(a) == bool(b)
+    kind = _collection_kind(a)
+    if kind is None and _collection_kind(b) is None:
+        result = a == b
+        if _is_truth(result):
+            return bool(result)
+        raise InterpretError(f"the equality of a {type(a).__name__} and a "
+                             f"{type(b).__name__} has no single truth value")
+    if kind != _collection_kind(b) or len(a) != len(b):
+        return False
+    pair = (id(a), id(b))
+    if pair in path:
+        raise InterpretError("a value that contains itself is not compared")
+    path.add(pair)
+    try:
+        if kind in ("record", "set"):
+            pairs = _partners(a, b, path)
+            return pairs is not None and (
+                kind == "set" or all(_items_same(a[k], b[j], path) for k, j in pairs))
+        return all(_items_same(x, y, path) for x, y in zip(a, b))
+    finally:
+        path.discard(pair)
+
+
+def _items_same(x, y, path: set) -> bool:
+    return x is y or _same_on(x, y, path)
+
+
+def _partners(a, b, path: set) -> list | None:
+    """Each key or member of `a` paired with a different equal in `b`,
+    or None when one has no equal left. Python's own lookup finds the
+    usual partner; a key it does not pair is matched by a scan, since
+    values equal item by item need not hash alike (`range(1, 3)` and
+    `(1, 2)`)."""
+    try:
+        index = {k: k for k in b}
+    except TypeError:
+        index = None
+    paired: set = set()
+    pairs = []
+    for k in a:
+        partner = _MISSING
+        if index is not None:
+            try:
+                found = index.get(k, _MISSING)
+            except TypeError:
+                found = _MISSING
+            if found is not _MISSING and id(found) not in paired \
+                    and _items_same(k, found, path):
+                partner = found
+        if partner is _MISSING:
+            partner = next((j for j in b
+                            if id(j) not in paired and _items_same(k, j, path)), _MISSING)
+        if partner is _MISSING:
+            return None
+        paired.add(id(partner))
+        pairs.append((k, partner))
+    return pairs
+
+
+_MISSING = object()
+
+
 def _compare(op: str, a, b) -> bool:
     if op == "equal":
-        return a == b
+        return _same(a, b)
     if op == "not_equal":
-        return a != b
+        return not _same(a, b)
     _number(a)
     _number(b)
-    return {"less": a < b, "less_equal": a <= b,
-            "greater": a > b, "greater_equal": a >= b}[op]
+    return bool({"less": a < b, "less_equal": a <= b,
+                 "greater": a > b, "greater_equal": a >= b}[op])
 
