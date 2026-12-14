@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""A parameter is drawn as the type its annotation names: a body that
+indexes it does not turn a parameter annotated with a number type
+(`SupportsFloat`, `Union[int, float]`, through an alias or not,
+`Fraction`, `Decimal`) into a list. Each call of such a body raises, so
+no claim about it holds."""
+import datetime
+from decimal import Decimal
+from fractions import Fraction
+from typing import SupportsFloat, SupportsIndex, Union
+
+import pytest
+
+from mathema.analysis import analyze_source
+from mathema.conjecture import check_conjectures, claim
+
+Number = Union[int, float]
+
+
+def supports_float(x: SupportsFloat):
+    return x[0]
+
+
+def supports_index(x: SupportsIndex):
+    return x[0]
+
+
+def union_alias(x: Number):
+    return x[0]
+
+
+def union_written(x: Union[int, float]):
+    return x[0]
+
+
+def optional_union(x: Union[int, float, None]):
+    return x[0]
+
+
+def fraction(x: Fraction):
+    return x[0]
+
+
+def decimal_value(x: Decimal):
+    return x[0]
+
+
+def a_date(x: datetime.date):
+    return x[0]
+
+
+def a_list(x: list):
+    return x[0]
+
+
+INDEXED_NUMBERS = ["supports_float", "supports_index", "union_alias", "union_written",
+                   "optional_union", "fraction", "decimal_value", "a_date"]
+
+
+@pytest.mark.parametrize("name", INDEXED_NUMBERS)
+def test_an_indexed_parameter_annotated_with_a_non_container_is_not_a_sequence(name):
+    fn = globals()[name]
+    assert analyze_source(fn).param_kinds["x"] not in ("sequence", "vec", "dict"), name
+    (row,) = check_conjectures(fn, [claim("f(x) == f(x)", route="probe")])
+    assert row.verdict not in ("holds", "proven"), (name, row.verdict, row.note)
+
+
+def test_an_indexed_list_is_still_drawn_as_a_sequence():
+    assert analyze_source(a_list).param_kinds["x"] == "sequence"
+    (row,) = check_conjectures(a_list, [claim("f(x) == f(x)", route="probe")])
+    assert row.verdict == "holds", row.note
