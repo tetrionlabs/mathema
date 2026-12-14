@@ -30,7 +30,7 @@ from ._decimal_rounding import (_RETURNED, _WALK_CAP, _codes,
                                 _from_mathema_module)
 
 __all__ = ["computes_in_decimal", "decimal_domain_parameters",
-           "decimal_parameters", "domain_holds_decimal"]
+           "decimal_parameters"]
 
 #: the modules whose objects are decimal arithmetic
 _DECIMAL_MODULES = frozenset({"decimal", "_decimal", "_pydecimal"})
@@ -120,12 +120,6 @@ def computes_in_decimal(*callees) -> bool:  # :draft
                 return True
             todo.extend((c, level + 1) for c in reached)
     return False
-
-
-def domain_holds_decimal(domain: "dict | None") -> bool:  # :draft
-    """Whether a claim's domain gives some variable a `Decimal` value
-    (`decimal_domain_parameters`)."""
-    return bool(decimal_domain_parameters(domain))
 
 
 def decimal_domain_parameters(domain: "dict | None") -> frozenset:  # :draft
