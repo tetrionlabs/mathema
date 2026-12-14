@@ -993,12 +993,13 @@ the draws and for derive: `x: Annotated[float, Finite]` with `for x in
 function without the marker. A parameter the claim does not bind is read
 by its annotation.
 
-A function that computes in `Decimal` is proven only by a sweep of a
-finite domain that runs every point and reads each `Decimal`
-operation's rounding to the context's precision. derive's exact reading
-of its arithmetic decides no other claim about it: `x / 3 * 3 - x` is
-`-1E-28` at `Decimal(1)` in the default context, so the probe decides
-the claim and the note says the function computes in `Decimal`.
+A claim about a function that computes in `Decimal` reads on two lines,
+as a claim about a float computation does (see [mathematics and
+computation](guarantees.md#mathematics-and-computation)). derive proves
+the mathematics line in exact arithmetic, where `x / 3 * 3 - x == 0` is
+true; the `<name>[decimal]` computation line runs the real code with
+`Decimal` arguments, where `x / 3 * 3 - x` is `-1E-28` at `Decimal(1)` in
+the default context, and is falsified there with that witness.
 
 A function computes in `Decimal` when a parameter or its result is
 annotated `Decimal`, when the claim's domain gives a `Decimal` value, or
@@ -1012,7 +1013,7 @@ when its code reads the decimal module or one of its objects.
   imports the module's source makes under `if TYPE_CHECKING:` or `if
   typing.TYPE_CHECKING:`. Text naming anything not resolved that way (a
   name nothing binds, an import whose module is not loaded, a call) is
-  read as possibly `Decimal`, so derive leaves the claim to the probe.
+  read as possibly `Decimal`, so the claim gets its `[decimal]` line.
   Where a function no longer holds an annotation its source writes, the
   source's annotation is read.
 - The code's reads that count are a name, an import, a default
@@ -1025,7 +1026,7 @@ when its code reads the decimal module or one of its objects.
 A name counts by the object it stands for: a float named `Context` is a
 float. The reading runs none of the program's code: no annotation is
 evaluated, and no property or `__getattr__` is called. A `Fraction`
-computes exactly and is read as any other number.
+computes exactly and has no `[decimal]` line.
 
 A call that passes nan as written (`f(nan, 0.5)`, `f(inf - inf, 0.5)`,
 `f(x=nan, y=0.5)`) is never derived with nan read as a real number.

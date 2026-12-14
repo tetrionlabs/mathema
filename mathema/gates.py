@@ -130,7 +130,8 @@ def _whole_tuples(bound) -> bool:
 
 def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                      cap=None, reach=None, sequences=False,
-                     exact=False, holes=None, exact_premises=False):
+                     exact=False, holes=None, exact_premises=False,
+                     decimal_line=False):
     """Intent:
         Build the injected dependencies the corroboration engine needs
         for THIS claim: `evaluate(point)` decides the original claim's
@@ -166,7 +167,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
         ...]}`, are the hole values a container's slots admit: a draw
         carries them at `_floor.HOLE_RATE`, and `admits` accepts them. A
         coordinate whose domain is integer-only reaches `fn` as an int,
-        corners included.
+        corners included. With `decimal_line`, a point where a `Decimal`
+        operation rounded is judged by its executed values like any
+        other (the computation line in `Decimal`), and
+        `evaluate.decimal_rounded()` still names the rounding.
     """
     import math
     from .domain import (_as_int_if_whole, bound_to_sympy_set,
@@ -635,11 +639,12 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             touched_decimal(fn, *(bound_funcs or {}).values())
             touches_decimal[0] = learned[0] = True
         if watch.rounded:
+            rounded[0] = watch.reason
+        if watch.rounded and not decimal_line:
             # a Decimal operation rounded: the sides are neither the
             # mathematics nor float64 values, and the point is undecided
             # unless the relation fails by more than the rounding can
             # account for
-            rounded[0] = watch.reason
             if beyond_rounding(
                     lv, rv, cj.relation, watch.precision,
                     lambda a, b: relation_within(
@@ -648,7 +653,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                 return False
             return None
         if (holds_decimal(lv) or holds_decimal(rv)) \
-                and not _reads_exactly(point):
+                and not decimal_line and not _reads_exactly(point):
             # a Decimal no watched context rounded, with no exact
             # reading: it may have rounded where no flag was read, and is
             # read as a rounded one at the smallest precision watched
@@ -2637,6 +2642,188 @@ def _interval_discontinuities(cj, fn, facts, deps, cj_domain, corners):
     return points, D.Coverage(at_discontinuities=len(points),
                               discontinuity_words=D.words_of(found),
                               edge_cases=len(corners), skipped=skipped)
+
+
+#: how many drawn interior points the computation line in `Decimal` runs
+#: beside its corners and edge values, when no budget is given
+DECIMAL_DRAWS = 24
+
+
+def _decimal_edge_values(bound) -> list:
+    """Intent:
+        The `Decimal` values a computation line in `Decimal` runs for one
+        parameter beside its drawn points. Inside a finite interval
+        `[lo, hi]` (computed at 80 digits): `lo`, `hi`, `lo + span/3`,
+        `lo + span*2/7`, `-0`, and the midpoint plus `1E-60`. Over an
+        unbounded direction: 1, 2, 3, 7, -1, `0.1`, `1/3` at 80 digits,
+        `-0`, `1E-2000`, `1E+2000` and a value of 70 digits. A bound
+        listing `Decimal` values gives those. Each is finite: a NaN or an
+        infinity is no number of the claim's domain. The caller keeps
+        only the values the claim's domain admits.
+    """
+    # the finite Decimal hard values of the probe's typed draws
+    # (`runtime_types._hard_values` and `_hard_values_within`)
+    import decimal
+    from fractions import Fraction
+    D = decimal.Decimal
+    if isinstance(bound, (list, set, frozenset)) or (
+            isinstance(bound, tuple) and not hasattr(bound, "closed_lo")):
+        listed = [v for v in bound if isinstance(v, D) and v.is_finite()]
+        if listed:
+            return listed
+    ends = None
+    if isinstance(bound, tuple) and len(bound) == 2:
+        from .domain import written_end
+        try:
+            ends = tuple(written_end(bound, at) or Fraction(bound[at])
+                         for at in (0, 1))
+        except (TypeError, ValueError, OverflowError):
+            ends = None
+    with decimal.localcontext() as ctx:
+        ctx.prec = 80
+        if ends is not None:
+            lo, hi = (D(e.numerator) / D(e.denominator) for e in ends)
+            span = hi - lo
+            return [lo, hi, lo + span / 3, lo + span * 2 / 7, D("-0"),
+                    lo + span / 2 + D("1E-60")]
+        return [D(1), D(2), D(3), D(7), D(-1), D("0.1"), D(1) / D(3), D("-0"),
+                D("1E-2000"), D("1E+2000"), D("1." + "3" * 69)]
+
+
+def _decimal_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
+                       decimal_params, assum=(), budget=None, excluded=None,
+                       witness: "dict | None" = None) -> "Probe | None":  # :draft
+    """Intent:
+        The computation line in `Decimal` of a claim whose computation is
+        in `Decimal` (`_decimal_reach.computes_in_decimal`):
+        `<name>[decimal]`, the claim's relation run through the real
+        code, each parameter in `decimal_params` passed a `Decimal`, at
+        each such parameter's edge values (`_decimal_edge_values`), then
+        the domain's corners, then drawn interior points, every
+        coordinate a `Decimal` exactly equal to the number drawn. A
+        point where the executed relation fails, compared with no
+        allowance beyond a declared tolerance, falsifies it with that
+        point as a `Decimal` witness, whether or not a `Decimal`
+        operation rounded there; a raise there falsifies it as well. A
+        point with a NaN or an infinity among its coordinates is no point
+        of the claim's domain and is not run, and a point whose sides have
+        no value is classified, never judged. Otherwise it holds over the
+        points it ran.
+
+    Notes:
+        None when the claim has no point evaluation against the code.
+        `budget` bounds the drawn interior points (`DECIMAL_DRAWS` when
+        not given); `excluded` is a predicate over points the claim's
+        premises leave out; `witness`, when given, receives the point a
+        falsification names under `"point"`.
+    """
+    import decimal
+    import random
+    from ._timeout import FAST_TIMEOUT_SECONDS, _with_timeout
+    deps = _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum,
+                            exact=True, exact_premises=True,
+                            decimal_line=True)
+    if deps is None:
+        return None
+    names = list(deps["names"])
+    name = companion_name(parent.name, "decimal")
+    D = decimal.Decimal
+
+    def as_decimal(point: dict) -> dict:
+        out = dict(point)
+        for p in decimal_params:
+            v = out.get(p)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                out[p] = D(v)
+        return out
+
+    def admitted(point: dict) -> bool:
+        if any(isinstance(v, D) and not v.is_finite() for v in point.values()):
+            return False
+        try:
+            return bool(deps["admits"](point)) and (
+                excluded is None or not excluded(point))
+        except Exception:  # a point the domain cannot compare
+            return False
+
+    rng = random.Random(20260718)
+    corners = [as_decimal(c) for c in deps["corners"]]
+    base = corners[0] if corners else {}
+    if not base:
+        base = {n: deps["sample"](n, rng) for n in names}
+    points: list = []
+    for p in names:
+        if p not in decimal_params:
+            continue
+        for v in _decimal_edge_values(cj_domain.get(p)):
+            points.append({**as_decimal(base), p: v})
+    points += corners
+    draws = DECIMAL_DRAWS if budget is None else max(1, int(budget))
+    for _ in range(draws):
+        points.append(as_decimal({n: deps["sample"](n, rng) for n in names}))
+    evaluate = deps["evaluate"]
+    ran = 0
+    rounded_at = 0
+    unvalued = 0
+
+    def sweep():
+        nonlocal ran, rounded_at, unvalued
+        for point in points:
+            if not admitted(point):
+                continue
+            held = evaluate(point)
+            if held is None:
+                unvalued += 1
+                continue
+            ran += 1
+            if evaluate.decimal_rounded() is not None:
+                rounded_at += 1
+            if held is False:
+                return point
+        return None
+    try:
+        failed = _with_timeout(sweep, FAST_TIMEOUT_SECONDS)
+    except TimeoutError:
+        return Probe(name, parent.statement, "unknown", route="probe", n=ran,
+                     note=f"the Decimal computation of {parent.name}; the "
+                          f"sweep hit the {FAST_TIMEOUT_SECONDS}s "
+                          f"wall-clock cap",
+                     meta={"mathema.timeout": "fast"})
+    proven = str(parent.verdict or "").split(":", 1)[0] == "proven"
+    standing = (f"{parent.name} is mathematically proven" if proven else
+                f"{parent.name} holds on the probe's draws")
+    what = (f"the Decimal computation of {parent.name} ran at {ran} "
+            f"point{'s' if ran != 1 else ''}, each Decimal parameter "
+            f"passed a Decimal")
+    if rounded_at:
+        what += (f"; a Decimal operation rounded at {rounded_at} of them, "
+                 f"each judged by the value the code computed")
+    if unvalued:
+        what += (f"; {unvalued} point{'s' if unvalued != 1 else ''} with no "
+                 f"value to compare not judged")
+    if failed is not None:
+        if witness is not None:
+            witness["point"] = dict(failed)
+        pt = ", ".join(f"{n} = {failed[n]!r}" for n in names if n in failed)
+        rounded = evaluate.decimal_rounded()
+        why = ("a Decimal operation rounded there, and the relation fails "
+               "on the values the code computed" if rounded is not None
+               else "the relation fails on the values the code computed, "
+                    "or the code raised")
+        return Probe(name, parent.statement, "falsified", route="probe",
+                     n=ran, counterexample=pt, note=what,
+                     sketch=f"{standing}, but its Decimal computation fails "
+                            f"at {pt}: {why}",
+                     stratum={**({"mathematics": "sound"} if proven else {}),
+                              "blame": "implementation",
+                              "cause": "implementation:numerical-instability",
+                              "representation": "decimal", "witness": pt})
+    if ran == 0:
+        return Probe(name, parent.statement, "skipped", route="probe",
+                     note=f"{what}; no in-domain point satisfied the "
+                          f"claim's premises, so nothing was executed")
+    return Probe(name, parent.statement, "holds", route="probe", n=ran,
+                 note=what)
 
 
 def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,

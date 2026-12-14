@@ -29,7 +29,8 @@ import typing
 from ._decimal_rounding import (_RETURNED, _WALK_CAP, _codes,
                                 _from_mathema_module)
 
-__all__ = ["computes_in_decimal", "domain_holds_decimal"]
+__all__ = ["computes_in_decimal", "decimal_domain_parameters",
+           "decimal_parameters", "domain_holds_decimal"]
 
 #: the modules whose objects are decimal arithmetic
 _DECIMAL_MODULES = frozenset({"decimal", "_decimal", "_pydecimal"})
@@ -122,20 +123,41 @@ def computes_in_decimal(*callees) -> bool:  # :draft
 
 
 def domain_holds_decimal(domain: "dict | None") -> bool:  # :draft
-    """Whether a claim's domain gives some variable a `Decimal` value: a
-    bound that is one, a container holding one, or a domain whose pieces
-    or attributes hold one."""
-    for bound in (domain or {}).values():
-        if _decimal_object(bound) or any(
-                _decimal_object(v) for v in _own_values(bound)):
-            return True
+    """Whether a claim's domain gives some variable a `Decimal` value
+    (`decimal_domain_parameters`)."""
+    return bool(decimal_domain_parameters(domain))
+
+
+def decimal_domain_parameters(domain: "dict | None") -> frozenset:  # :draft
+    """The variables a claim's domain gives a `Decimal` value: a bound
+    that is one, a container holding one, or a domain whose pieces or
+    attributes hold one."""
+    out = set()
+    for name, bound in (domain or {}).items():
         pieces = _static(bound, "pieces")
-        if isinstance(pieces, (tuple, list)) and any(
-                _decimal_object(p) or any(_decimal_object(v)
-                                          for v in _own_values(p))
-                for p in pieces):
-            return True
-    return False
+        if _decimal_object(bound) or any(
+                _decimal_object(v) for v in _own_values(bound)) or (
+                isinstance(pieces, (tuple, list)) and any(
+                    _decimal_object(p) or any(_decimal_object(v)
+                                              for v in _own_values(p))
+                    for p in pieces)):
+            out.add(name)
+    return frozenset(out)
+
+
+def decimal_parameters(fn) -> frozenset:  # :draft
+    """The parameters of `fn` whose annotation may admit a `Decimal`
+    (`_annotation_is_decimal`), read as `_annotated_decimal` reads them:
+    a computation line in `Decimal` passes each of them a `Decimal`."""
+    if not isinstance(fn, types.FunctionType):
+        fn = next(iter(_callables_in(fn)), None)
+        if fn is None:
+            return frozenset()
+    env = _annotation_env(fn)
+    stored = _stored_annotations(fn)
+    written = {**_source_annotations(fn), **stored}
+    return frozenset(name for name, a in written.items()
+                     if name != "return" and _annotation_is_decimal(a, env))
 
 
 # reading objects without running them

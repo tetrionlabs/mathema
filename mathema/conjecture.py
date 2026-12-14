@@ -8094,6 +8094,10 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                                 ctx.companion, cj_record, written=cj.domain or {},
                                 restate=(derived.meta or {}).get("mathema.listed_left_out")),
                                 derived.name)
+                        if ctx.decimal_companion is not None:
+                            _emit_companion(out, _stamped(
+                                ctx.decimal_companion, cj_record,
+                                written=cj.domain or {}), derived.name)
                         if float_companions:
                             out.extend(_stamped(line, cj, canonical=False) for line in lines)
                         continue
@@ -8190,6 +8194,11 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                         # computation line whatever it finds
                         ctx.companion = None
                         probed.meta.pop("mathema.float_companion", None)
+                    if (ctx.decimal_companion is not None
+                            and ctx.decimal_companion.verdict != "falsified"
+                            and not written_end):
+                        ctx.decimal_companion = None
+                        probed.meta.pop("mathema.decimal_companion", None)
                 if ctx.guard_refused:
                     refused = (f"{ctx.guard_refused} draw"
                                f"{'s' if ctx.guard_refused != 1 else ''} refused "
@@ -8213,6 +8222,10 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                                          written=cj.domain or {})
                     _fold_stand_in_draws(probed, companion)
                     _emit_companion(out, companion, probed.name)
+                if ctx.decimal_companion is not None:
+                    _emit_companion(out, _stamped(
+                        ctx.decimal_companion, cj_record,
+                        written=cj.domain or {}), probed.name)
                 if float_companions:
                     out.extend(_stamped(line, cj, canonical=False) for line in lines)
             except LanguageDrawFailed as e:
@@ -10020,6 +10033,9 @@ class _ClaimContext:
     # `companion` until the orchestration loop emits it
     companion_mode: "str | None" = None
     companion: "Probe | None" = None
+    # the computation line in Decimal staged beside `companion`, for a
+    # claim whose computation is in Decimal
+    decimal_companion: "Probe | None" = None
     # the point the staged companion's falsification names, {param: value}
     companion_witness: "dict | None" = None
     # the caller's explicit trials, which bound the companion's points too
@@ -15490,6 +15506,36 @@ def _ranges_over_texts_only(cj_domain) -> bool:
     return True
 
 
+def _spawn_decimal_companion(ctx: "_ClaimContext", proven: "Probe", fn,
+                             facts, bound_funcs, assumption,
+                             excluded) -> None:  # :draft
+    """Intent:
+        Stage the computation line in `Decimal` (`gates._decimal_companion`)
+        of a claim whose float companion was staged, where its
+        computation is in `Decimal` (`_decimal_reach.computes_in_decimal`,
+        or a domain giving a `Decimal` value), and name it on the proof's
+        meta (`mathema.decimal_companion`).
+    """
+    from ._decimal_reach import (computes_in_decimal,
+                                 decimal_domain_parameters,
+                                 decimal_parameters)
+    from .gates import _decimal_companion
+    funcs = [v for v in (bound_funcs or {}).values() if callable(v)]
+    given = decimal_domain_parameters(ctx.cj_domain)
+    if not (given or computes_in_decimal(fn, *funcs)):
+        return
+    line = _decimal_companion(proven, ctx.cj, fn, facts,
+                              {**ctx.cj_domain, **ctx.receiver}, bound_funcs,
+                              decimal_parameters(fn) | given, assum=assumption,
+                              budget=ctx.companion_budget,
+                              excluded=_outside_premise_too(ctx, fn, excluded))
+    if line is None:
+        return
+    proven.meta = {**(proven.meta or {}),
+                   "mathema.decimal_companion": line.name}
+    ctx.decimal_companion = line
+
+
 def _spawn_float_companion(ctx: "_ClaimContext", proven: "Probe", fn,
                            facts, bound_funcs, assumption) -> None:
     """Intent:
@@ -15581,6 +15627,8 @@ def _spawn_float_companion(ctx: "_ClaimContext", proven: "Probe", fn,
     proven.meta = {**(proven.meta or {}),
                    "mathema.float_companion": companion.name}
     ctx.companion = companion
+    _spawn_decimal_companion(ctx, proven, fn, facts, bound_funcs, assumption,
+                             excluded)
     witness = (companion.meta or {}).get("mathema.proof_contradicted")
     if witness:
         # an executed point where the claim is false in exact arithmetic
@@ -15923,46 +15971,8 @@ def _with_written_ends(cj_domain: dict) -> dict:
     return out
 
 
-#: why derive's reading does not decide a claim about a computation in
-#: the decimal module
-_DECIMAL_DECLINED = ("the function computes in Decimal, whose operations "  # :draft
-                     "round to the context's precision, so derive's exact "
-                     "reading of its arithmetic does not decide the claim")
-
-
 def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                        extensive: bool) -> "Probe | None":
-    """Intent:
-        The derive stage (`_adjudicate_derive_reading`), whose proof of a
-        claim about a computation in the decimal module
-        (`_decimal_reach.computes_in_decimal`), or over a domain that
-        holds a `Decimal` (`_decimal_reach.domain_holds_decimal`),
-        stands only where every point was run and its rounding watched
-        (`derive:brute_force`):
-        derive reads each operation as exact real arithmetic, and a
-        `Decimal` operation rounds to the context's precision. Any other
-        such proof leaves the claim undecided, with that reason, for the
-        probe stage.
-    """
-    derived = _adjudicate_derive_reading(ctx, fn, facts, extensive)
-    if derived is None or derived.verdict not in ("proven", "holds") \
-            or (derived.route or "").startswith("derive:brute_force"):
-        return derived
-    from ._decimal_reach import computes_in_decimal, domain_holds_decimal
-    if not (domain_holds_decimal(ctx.cj_domain)
-            or computes_in_decimal(fn, *(v for v in _bound_callables(ctx.cj).values()
-                                         if v is not None))):
-        return derived
-    ctx.companion = None
-    ctx.derive_undecided = Probe(
-        ctx.cj.name, ctx.statement, "unknown", route="derive",
-        note=f"{ctx.note}; {_DECIMAL_DECLINED}".lstrip("; "),
-        meta={"mathema.derive_status": "undecided"})
-    return None
-
-
-def _adjudicate_derive_reading(ctx: "_ClaimContext", fn, facts,
-                               extensive: bool) -> "Probe | None":
     """Intent:
         The derive stage: a registered family's own derive route first,
         then the eligibility gate, then the ordinary

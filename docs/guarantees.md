@@ -49,6 +49,21 @@ limit, is established only by running that implementation, belongs to
 that implementation, and never transfers to another, however the two
 are related mathematically.
 
+A computation in `Decimal` reads the same way, on a line of its own.
+Where the derive route closes a claim whose computation is in `Decimal`,
+the proof stands in exact arithmetic and the `<name>[decimal]` line sits
+beside `<name>[float]`. It runs the real function with `Decimal`
+arguments at each `Decimal` parameter's edge values, the domain's corners
+and drawn points, each a `Decimal` exactly equal to the number drawn, and
+judges finite `Decimal` inputs of the claim's domain only: a NaN or an
+infinity is no number of the domain. It compares with no allowance
+beyond a declared tolerance and is falsified, with a `Decimal` witness,
+where the executed relation fails or the code raises; a `Decimal`
+operation that rounds to the context's precision there counts against
+it. When a computation is in `Decimal` is set out under [arguments and
+wrappers derive
+reads](derive-route.md#arguments-and-wrappers-derive-reads).
+
 An executed value is read by one rule on every path that executes
 anything, the probe route, the `[float]` companion, the computation-safety
 families (`is_numerically_stable`, `is_representation_safe`,
