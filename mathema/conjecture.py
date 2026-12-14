@@ -15936,8 +15936,9 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         The derive stage (`_adjudicate_derive_reading`), whose proof of a
         claim about a computation in the decimal module
         (`_decimal_reach.computes_in_decimal`), or over a domain that
-        holds a `Decimal` (`_decimal_reach.domain_holds_decimal`), stands only where every
-        point was run and its rounding watched (`derive:brute_force`):
+        holds a `Decimal` (`_decimal_reach.domain_holds_decimal`),
+        stands only where every point was run and its rounding watched
+        (`derive:brute_force`):
         derive reads each operation as exact real arithmetic, and a
         `Decimal` operation rounds to the context's precision. Any other
         such proof leaves the claim undecided, with that reason, for the
