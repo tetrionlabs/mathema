@@ -280,6 +280,17 @@ def length(lo: int, hi=None):
     return lambda v: isinstance(v, str) and lo <= len(v) and (hi is None or len(v) <= hi)
 
 
+def no_surrogate(v) -> bool:
+    """Whether a text holds no surrogate code point, which pydantic asks
+    of a constrained `str` (one with a length bound or a pattern)."""
+    return not any("\ud800" <= c <= "\udfff" for c in v)
+
+
+def constrained_length(lo: int, hi=None):
+    """What pydantic reads as a `str` with a length bound."""
+    return both(length(lo, hi), no_surrogate)
+
+
 def list_of(test, lo: int = 0):
     return lambda v: isinstance(v, list) and len(v) >= lo and all(test(x) for x in v)
 
@@ -302,6 +313,8 @@ class CorpusLanguage:
     draws_any: bool = False
     kind: str = "mapping"
     level: str = "schema"
+    #: the JSON Schema the persisted form states beside the term, if any
+    schema: "dict | None" = None
 
     def contains(self, value) -> bool:
         try:
@@ -342,7 +355,10 @@ class CorpusLanguage:
     def to_json(self) -> dict:
         if self.declined is not None:
             return {"name": self.name, "term_declined": dict(self.declined)}
-        return {"name": self.name, "term": self.term}
+        out = {"name": self.name, "term": self.term}
+        if self.schema is not None:
+            out["schema"] = self.schema
+        return out
 
 
 @dataclass
@@ -361,6 +377,20 @@ class Row:
     #: whether the relation truly holds, so that a proof is no false proof
     holds: bool = False
     tags: tuple = field(default_factory=tuple)
+    #: for a row whose term is refused, the words the refusal names
+    refusal: str = ""
+
+    @property
+    def expect(self) -> str:
+        """The verdict relate gives the row: `unknown` where a term is
+        refused or has no membership in this version, or where no breaking
+        value is a JSON value; `proven` where the relation holds; else
+        `falsified`."""
+        if "refused" in self.tags or self.scope == "lists" or "no_value" in self.tags:
+            return "unknown"
+        if self.holds:
+            return "proven"
+        return "unknown" if self.witness is NO_WITNESS else "falsified"
 
     @property
     def claim(self) -> str:
@@ -401,7 +431,7 @@ def _twin(row: Row, *, left=None, right=None, note: str) -> Row:
             return CorpusLanguage(lang.name + "_m", lang.test, lang.term, lang.declined,
                                   lang.pool, lang.every, lang.draws_any, lang.kind)
         return CorpusLanguage(lang.name + "_m", lang.test, term, None, lang.pool, lang.every,
-                              lang.draws_any, lang.kind)
+                              lang.draws_any, lang.kind, schema=lang.schema)
     return Row(row.id + "_misdescribed", row.source, row.word, renamed(row.left, left),
                renamed(row.right, right), row.witness, row.scope, True, row.ml, note,
                row.holds, row.tags)
@@ -464,7 +494,8 @@ def _rows() -> list:
                   [PAIR], kind="string"),
             _lang("f3_b", lambda v: v == "\U0001f600", exact(choice("\U0001f600")),
                   ["\U0001f600"], ["\U0001f600"], kind="string"),
-            "\U0001f600", note="the left term is refused (InvalidTerm)", tags=("refused",)))
+            "\U0001f600", note="the left term is refused (InvalidTerm)", tags=("refused",),
+            refusal="holds the surrogate pair U+D83D U+DE00"))
 
     # S0 F4 and ml-public-schema-inclusion #5: draft-04 ignores const
     any_x = closed({"x": anything})
@@ -637,9 +668,9 @@ def _rows() -> list:
 
     pool = [{"x": None}] + [{"x": "a" * n} for n in range(0, 7)]
     row = Row("pr54_field_length_over_arm", "PR 54 review", "subset",
-              _lang("pr54h_a", closed({"x": either(is_null, length(1, 3))}),
+              _lang("pr54h_a", closed({"x": either(is_null, constrained_length(1, 3))}),
                     exact(rec(("x", union(choice(None), text(rep(ANY_CHAR, 1, 3)))))), pool),
-              _lang("pr54h_b", closed({"x": either(is_null, length(3))}),
+              _lang("pr54h_b", closed({"x": either(is_null, constrained_length(3))}),
                     exact(rec(("x", union(choice(None), text(rep(ANY_CHAR, 3, None)))))), pool),
               {"x": "a"},
               ml=("pydantic",
@@ -728,7 +759,8 @@ def _rows() -> list:
             _lang("psi1o_a", open_x, exact(rec(("x", TEXT), rest=ANY)), pool),
             _lang("psi1o_b", closed({"x": is_text}), exact(rec(("x", TEXT))), pool),
             {"x": "a", "y": 1}, scope="open",
-            note="an open record term is refused (InvalidTerm)", tags=("refused",)))
+            note="an open record term is refused (InvalidTerm)", tags=("refused",),
+            refusal="this version reads a closed record only"))
 
     # #96 family 1: a nested record's presence read as the truth value
     pool = [{"x": {}}, {"x": True}, {"x": False}, {"x": {"y": 1}}]
@@ -775,6 +807,7 @@ def _rows() -> list:
             _lang("fam4_b", closed({"x": integer}), bounded(rec(("x", ANY)), rec(("x", choice(0)))),
                   [{"x": 0}, {"x": 1}]),
             {"x": nan}, scope="numbers", note="NaN is no JSON value, so no witness counts",
+            tags=("no_value",),
             ml=("jsonschema", _obj({"x": {"type": "number", "minimum": 0, "maximum": 0}}),
                 _obj({"x": {"type": "integer"}}))))
 

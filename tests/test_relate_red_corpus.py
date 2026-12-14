@@ -73,12 +73,11 @@ def test_each_known_witness_breaks_its_relation_by_both_memberships(row):
 
 
 @pytest.mark.parametrize("row", ROWS, ids=lambda r: r.id)
-def test_no_relation_that_fails_is_proven_through_claim_text(row):
+def test_each_relation_reads_the_verdict_its_languages_give_through_claim_text(row):
+    if row.expect != "unknown":
+        pytest.importorskip("z3")
     probe = _probe(row)
-    if row.holds:
-        assert probe.verdict != "falsified", (probe.verdict, probe.note)
-        return
-    assert probe.verdict != "proven", (probe.verdict, probe.sketch)
+    assert probe.verdict == row.expect, (probe.verdict, probe.note, probe.sketch)
     if probe.verdict == "falsified":
         witness = probe.meta["mathema.domain_relation"]["witness"]
         assert witness["executed"] is True
@@ -86,16 +85,15 @@ def test_no_relation_that_fails_is_proven_through_claim_text(row):
 
 
 @pytest.mark.parametrize("row", ROWS, ids=lambda r: r.id)
-def test_no_relation_that_fails_is_proven_by_relate(row):
+def test_each_relation_reads_the_verdict_its_languages_give_by_relate(row):
+    if row.expect != "unknown":
+        pytest.importorskip("z3")
     decided = _relate(row)
-    if row.holds:
-        assert decided.verdict != "falsified", (decided.verdict, decided.reason)
-        return
-    assert decided.verdict != "proven", (decided.verdict, decided.reason)
+    assert decided.verdict == row.expect, (decided.verdict, decided.reason)
     if decided.verdict == "falsified":
         assert _witness_breaks(row, decided.witness), decided.witness
     else:
-        assert decided.verdict == "unknown" and decided.reason
+        assert decided.reason
 
 
 @pytest.mark.parametrize("row", CLOSED_WITH_WITNESS, ids=lambda r: r.id)
@@ -116,18 +114,15 @@ def test_a_closed_record_relation_with_a_breaking_value_is_falsified_by_relate(r
     assert _witness_breaks(row, decided.witness), decided.witness
 
 
-@pytest.mark.parametrize("row", [r for r in ROWS if r.misdescribed], ids=lambda r: r.id)
-def test_a_term_that_misreads_its_language_never_reads_proven(row):
-    assert _relate(row).verdict != "proven"
-    assert _probe(row).verdict != "proven"
-
-
 @pytest.mark.parametrize("row", REFUSED, ids=lambda r: r.id)
 def test_a_refused_term_leaves_the_relation_unknown_rather_than_raising(row):
     decided = _relate(row)
     assert decided.verdict == "unknown"
-    assert "term" in decided.reason or "record" in decided.reason, decided.reason
-    assert _probe(row).verdict == "unknown"
+    assert decided.reason.startswith(f"the term of L[{row.left.name}] is refused: ")
+    assert row.refusal in decided.reason, decided.reason
+    probe = _probe(row)
+    assert probe.verdict == "unknown"
+    assert row.refusal in probe.note
 
 
 @pytest.mark.parametrize("index", range(len(corpus.REFUSALS)),
@@ -148,6 +143,12 @@ def test_a_proof_never_rests_on_a_budget_too_small_to_finish():
     decided = _relate(corpus.BY_ID["kinds_one_is_one_point_zero"], budget=1)
     assert decided.verdict == "unknown"
     assert "budget of 1 resource units" in decided.reason
+
+
+def test_a_relation_that_holds_with_a_drawn_non_member_is_proven():
+    pytest.importorskip("z3")
+    row = corpus.BY_ID["f6b_draw_outside"]
+    assert _relate(row).verdict == "proven"
 
 
 def test_a_breaking_value_drawn_from_the_language_needs_no_budget():
