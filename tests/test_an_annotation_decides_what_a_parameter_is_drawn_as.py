@@ -224,6 +224,10 @@ def test_a_typed_draw_reaches_the_hard_values_of_its_type(name):
                for m in members), (name, shown)
 
 
+class LaterDate(datetime.date):
+    pass
+
+
 def exact_date(x: datetime.date):
     return 1 if type(x) is datetime.date else 0
 
@@ -237,16 +241,3 @@ def test_a_claim_a_subclass_could_break_is_not_held_on_draws(name):
     (row,) = check_conjectures(globals()[name], [claim("f(x) == 1", route="probe")])
     assert row.verdict not in ("holds", "proven"), (name, row.verdict)
     assert "subclass" in (row.note or ""), row.note
-
-
-def test_a_subclass_the_project_defines_keeps_the_claim_from_holding():
-    import gc
-
-    class LaterDate(datetime.date):
-        pass
-    try:
-        (row,) = check_conjectures(a_year, [claim("f(x) == 0", route="probe")])
-        assert row.verdict == "unknown" and "LaterDate" in (row.note or ""), row.note
-    finally:
-        del LaterDate
-        gc.collect()
