@@ -53,6 +53,16 @@ _DYNAMIC_NAMES = frozenset({"import_module", "__import__", "globals", "vars"})
 _ATTRIBUTE_CALLS = frozenset({"getattr", "hasattr", "setattr", "delattr"})
 
 
+#: objects that stand for code, not data: the walk reads what code it can
+#: and compares no content for them
+_CODE_TYPES = (types.FunctionType, types.ModuleType, type, types.MethodType,
+               staticmethod, classmethod, property, types.BuiltinFunctionType,
+               types.BuiltinMethodType, types.MethodDescriptorType,
+               types.WrapperDescriptorType, types.GetSetDescriptorType,
+               types.MemberDescriptorType, types.ClassMethodDescriptorType,
+               types.MethodWrapperType)
+
+
 class _Uncomparable(Exception):
     """The walk met something it cannot compare by content."""
 
@@ -187,11 +197,7 @@ class _Walk:
     def value(self, v, label: str, names: set) -> None:
         """Read the code `v` can run and record its content."""
         self.code_in(v, label, names)
-        if not isinstance(v, (types.FunctionType, types.ModuleType, type,
-                              types.MethodType, staticmethod, classmethod,
-                              property, types.BuiltinFunctionType,
-                              types.BuiltinMethodType, types.MethodDescriptorType,
-                              types.WrapperDescriptorType)):
+        if not isinstance(v, _CODE_TYPES):
             self.record(label, self.snapshot(v, label, names))
 
     def code_in(self, v, label: str, names: set) -> None:
