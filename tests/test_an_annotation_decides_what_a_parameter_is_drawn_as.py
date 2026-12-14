@@ -2,9 +2,10 @@
 # Copyright 2026 Tetrion Ltd
 """A parameter is drawn as the type its annotation names: a body that
 indexes it does not turn a parameter annotated with a number type
-(`SupportsFloat`, `Union[int, float]`, through an alias or not,
-`Fraction`, `Decimal`) into a list. Each call of such a body raises, so
-no claim about it holds.
+(`Union[int, float]`, through an alias or not, `Fraction`, `Decimal`)
+into a list. Each call of such a body raises, so no claim about it
+holds. A protocol a container satisfies (`SupportsFloat`,
+`SupportsIndex`) admits one.
 
 A counterexample is a value of the parameter's annotated type: a
 `Fraction`, `Decimal` or `date` parameter is drawn as one, and a
@@ -15,7 +16,7 @@ import typing
 import uuid
 from decimal import Decimal
 from fractions import Fraction
-from typing import Optional, SupportsFloat, SupportsIndex, Union
+from typing import Optional, Union
 
 import pytest
 
@@ -23,14 +24,6 @@ from mathema.analysis import analyze_source
 from mathema.conjecture import check_conjectures, claim
 
 Number = Union[int, float]
-
-
-def supports_float(x: SupportsFloat):
-    return x[0]
-
-
-def supports_index(x: SupportsIndex):
-    return x[0]
 
 
 def union_alias(x: Number):
@@ -61,7 +54,7 @@ def a_list(x: list):
     return x[0]
 
 
-INDEXED_NUMBERS = ["supports_float", "supports_index", "union_alias", "union_written",
+INDEXED_NUMBERS = ["union_alias", "union_written",
                    "optional_union", "fraction", "decimal_value", "a_date"]
 
 
@@ -131,15 +124,13 @@ def test_a_falsifying_witness_is_of_the_annotated_type(name):
     if row.verdict == "falsified":
         hint = fn.__annotations__["x"]
         members = getattr(hint, "__args__", None) or (hint,)
-        from mathema.runtime_types import as_scalar_type, scalar_type_parameters
+        from mathema.conjecture import _restored_value
         witness = (row.meta or {}).get("mathema.counterexample_args")
         assert witness, row.counterexample
-        # the drawn value as the call received it
-        realised = scalar_type_parameters(fn).get("x")
-        received = as_scalar_type(witness[0], realised) if realised else witness[0]
+        # the witness is stored as the call received it
+        received = _restored_value(witness[0])
         assert any(m is type(None) or isinstance(received, m) for m in members
-                   if isinstance(m, type)) or members == (SupportsFloat,) \
-            or members == (SupportsIndex,), (name, witness, row.counterexample)
+                   if isinstance(m, type)), (name, witness, row.counterexample)
 
 
 # ---- typed draws reach the hard values of each type --------------------
@@ -242,7 +233,10 @@ def later_date(x: datetime.date):
     return 0 if type(x) is _Later else 1
 
 
-def test_a_body_testing_the_exact_type_of_a_date_is_not_held_on_draws():
+def test_a_date_parameter_is_assumed_to_be_a_date_or_a_datetime():
     (row,) = check_conjectures(later_date, [claim("f(x) == 1", route="probe")])
-    assert row.verdict not in ("holds", "proven"), (row.verdict, row.note)
-    assert "subclass" in (row.note or ""), row.note
+    assert row.verdict == "holds", (row.verdict, row.note)
+    assumed = ((row.meta or {}).get("mathema.assumptions") or {}).get(
+        "annotations") or []
+    assert "x is a date or datetime, as annotated" in assumed, row.meta
+    assert "assuming x is a date or datetime, as annotated" in (row.note or ""), row.note

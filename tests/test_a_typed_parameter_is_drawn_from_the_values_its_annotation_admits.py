@@ -170,7 +170,7 @@ def through_string(x: "Decimal"):
 
 
 def through_alias(x: Exact):
-    return 1 if x is not None and x.is_signed() == (x < 0) else 0
+    return 1 if x is None or x.is_signed() == (x < 0) else 0
 
 
 @pytest.mark.parametrize("name,cls", [("through_newtype", Decimal),
@@ -180,7 +180,4 @@ def through_alias(x: Exact):
 def test_an_annotation_is_read_through_a_newtype_typevar_string_or_alias(name, cls):
     (row,) = check_conjectures(globals()[name], [claim("f(x) == 1", route="probe")])
     assert row.verdict == "falsified", (name, row.verdict, row.note)
-    # `Exact` admits None as well
-    if not (name == "through_alias" and (row.counterexample or "").startswith(
-            "x = None")):
-        assert isinstance(_witness(row), cls), row.counterexample
+    assert isinstance(_witness(row), cls), row.counterexample
