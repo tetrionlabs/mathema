@@ -129,6 +129,10 @@ class Decision:
     #: for such a verdict: one entry per language read, as
     #: `check_holds_only_texts` returns it
     texts: "list | None" = None
+    #: for a decision of `mathema.relate`: the solver budget it was
+    #: given and spent, in z3 resource units, and the wall-clock
+    #: backstop over it
+    budget: "dict | None" = None
 
 
 # ---- reading ----------------------------------------------------------
@@ -1197,6 +1201,66 @@ def _decide_languages(rel: Relation) -> Decision:
     return Decision("unknown", why or UNCONFIRMED, None, "smt", definitions)
 
 
+def _relate_side(term: Term) -> "tuple | None":
+    """Intent:
+        `(definition, Side)` of one side for `mathema.relate`, or None
+        when the side is neither one language nor a finite set: a
+        language reads as `relate.side_of` reads it, named by the side's
+        text; a finite set of scalars as the choice of its values, its
+        members listed.
+    """
+    from . import relate
+    from .languages import resolve_language
+    bound = term.bound
+    if isinstance(bound, frozenset):
+        values = sorted(bound, key=repr)
+        if not all(v is None or isinstance(v, (bool, int, str)) for v in values):
+            return None
+        definition = {"kind": "record_language", "version": 1, "exact": True,
+                      "language": {"op": "choice", "values": values}}
+        return definition, relate.Side(term.text, lambda v: domain_contains(v, bound),
+                                       tuple(values), tuple(values))
+    if isinstance(bound, Domain) and bound.base_type == "L" and len(bound.pieces) == 1 \
+            and not bound.excluded and isinstance(bound.pieces[0], LanguageRef):
+        bound = bound.pieces[0]
+    if not isinstance(bound, LanguageRef):
+        return None
+    try:
+        language = resolve_language(bound)
+    except Exception:
+        return None
+    return relate.side_of(language, term.text)
+
+
+def _states_record_term(term: Term, side: "tuple | None") -> bool:
+    """Whether a side is a language stating a record-language term or a
+    declined one; a finite set never is."""
+    from . import relate
+    if isinstance(term.bound, frozenset) or side is None:
+        return False
+    definition = side[0]
+    return isinstance(definition, dict) and definition.get("kind") in (
+        "record_language", relate.DECLINED)
+
+
+def _decide_by_relate(rel: Relation) -> "Decision | None":
+    """Intent:
+        The decision of `mathema.relate` for a relation where a side's
+        language states a record-language term or a declined one, or
+        None when neither side does. A side that is neither one language
+        nor a finite set of scalars leaves such a relation `unknown`.
+    """
+    from . import relate
+    left, right = _relate_side(rel.left), _relate_side(rel.right)
+    if not (_states_record_term(rel.left, left) or _states_record_term(rel.right, right)):
+        return None
+    if left is None or right is None or left[0] is None or right[0] is None:
+        unread = rel.left.text if left is None or left[0] is None else rel.right.text
+        return Decision("unknown", f"{unread} states no term a relation with a record "
+                                   f"language reads", route=relate.ROUTE)
+    return relate.decide(relate.Question(rel.word, left[0], right[0]), left[1], right[1])
+
+
 def decide_relation(rel: Relation) -> Decision:
     """Intent:
         Decide one relation between two domains: exactly for two number
@@ -1206,7 +1270,8 @@ def decide_relation(rel: Relation) -> Decision:
     if LANGUAGE in (rel.left.kind, rel.right.kind):
         if _finite(rel.left) is not None and _finite(rel.right) is not None:
             return _decide_finite(rel)
-        return _decide_languages(rel)
+        routed = _decide_by_relate(rel)
+        return routed if routed is not None else _decide_languages(rel)
     if _finite(rel.left) is not None and _finite(rel.right) is not None:
         return _decide_finite(rel)
     try:

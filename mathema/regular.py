@@ -952,7 +952,7 @@ class _Lowering:
         return "".join(out)
 
 
-def _lower_into(nodes, z3, alphabet=None):  # :draft
+def _lower_into(nodes, z3, alphabet=None, *, ctx=None):  # :draft
     """Intent:
         The text nodes of one question lowered into z3 over one set of
         atoms, the atoms of `alphabet` (every code point when None)
@@ -965,13 +965,14 @@ def _lower_into(nodes, z3, alphabet=None):  # :draft
         apart could cut the alphabet two ways. `regex` makes its node
         canonical and refuses one with a character set the atoms were
         not cut by; `decode` refuses a character that is no atom's
-        symbol.
+        symbol. `ctx` is the z3 context the expressions are built in,
+        z3's default context when None.
 
     Raises:
         InvalidTerm: a node or the alphabet is not of the schema.
     """
     ranges = _ranges(alphabet, "alphabet") if alphabet is not None else [[0, MAX_CODE_POINT]]
-    return _Lowering(z3, ranges, [canonical(n) for n in nodes])
+    return _Lowering(z3, ranges, [canonical(n) for n in nodes], ctx)
 
 
 def find_member(alphabet: list, inside: list, outside: list, *, timeout_ms: "int | None" = None,
