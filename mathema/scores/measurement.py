@@ -420,13 +420,45 @@ class Clarity:
 
 
 @dataclass(frozen=True)
+class Retirement:
+    """Intent:
+        A row of a record's retirement sections (`discoveries`,
+        `historical`, `superseded`): the `section`, the retired claim's
+        `name`, and whether an acceptance moved it there (`accepted`, the
+        row carries an `accepted` block). A row no acceptance wrote
+        retires nothing.
+    """
+    section: str
+    name: str
+    accepted: bool = True
+
+    @property
+    def label(self) -> str:
+        """The row as `section:name`."""
+        return f"{self.section}:{self.name}"
+
+    def to_dict(self) -> dict:
+        """The row as the document states it."""
+        return {"section": self.section, "name": self.name, "accepted": self.accepted}
+
+    @classmethod
+    def from_dict(cls, doc: Any) -> Retirement:
+        """The row stated by `doc`."""
+        doc = _need(doc, dict, "retirement row")
+        return cls(section=_need(doc.get("section"), str, "retirement section"),
+                   name=str(doc.get("name") or ""),
+                   accepted=bool(doc.get("accepted", True)))
+
+
+@dataclass(frozen=True)
 class FunctionRow:
     """Intent:
         One function as measured: its `form` and `sig` identities, what
         it depends on (`depends`), its `state`, verify's trigger words
         when it is not current (`why`), the error when it could not be
         imported or resolved (`reason`), its live `claims`, its own
-        `scores`, and its `clarity` profile (None when not scored).
+        `scores`, its `clarity` profile (None when not scored), and the
+        rows of its record's retirement sections (`retired`).
     """
     form: str
     sig: str | None
@@ -437,6 +469,7 @@ class FunctionRow:
     claims: tuple[Claim, ...] = ()
     scores: Mapping[str, Score] = field(default_factory=dict)
     clarity: Clarity | None = None
+    retired: tuple[Retirement, ...] = ()
 
     def __post_init__(self) -> None:
         _one_of(self.state, FUNCTION_STATES, "function state")
@@ -450,7 +483,8 @@ class FunctionRow:
                 "state": self.state, "why": list(self.why), "reason": self.reason,
                 "claims": [c.to_dict() for c in self.claims],
                 "scores": {k: v.to_dict() for k, v in self.scores.items()},
-                "clarity": self.clarity.to_dict() if self.clarity else None}
+                "clarity": self.clarity.to_dict() if self.clarity else None,
+                "retired": [r.to_dict() for r in self.retired]}
 
     @classmethod
     def from_dict(cls, doc: Any) -> FunctionRow:
@@ -466,7 +500,8 @@ class FunctionRow:
                    claims=tuple(Claim.from_dict(c) for c in doc.get("claims") or ()),
                    scores={k: Score.from_dict(v)
                            for k, v in (doc.get("scores") or {}).items()},
-                   clarity=Clarity.from_dict(clarity) if clarity is not None else None)
+                   clarity=Clarity.from_dict(clarity) if clarity is not None else None,
+                   retired=tuple(Retirement.from_dict(r) for r in doc.get("retired") or ()))
 
 
 @dataclass(frozen=True)

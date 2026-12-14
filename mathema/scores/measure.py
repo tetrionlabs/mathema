@@ -29,7 +29,8 @@ Notes:
     source when that parses, else from its record. Its claims are its
     record's claim rows, each read with the meaning verify's gate gives
     it and its open transitions with the action verify's lenient gate
-    takes.
+    takes; its retirement rows are its record's `discoveries`,
+    `historical` and `superseded` rows.
 
     Per function, intent is read from the source (`scores.intent`),
     coverage from the coverage report or the run evidence unioned with
@@ -69,6 +70,7 @@ from .measurement import (
     Identity,
     Measurement,
     Population,
+    Retirement,
     Score,
     Settings,
     Transition,
@@ -341,6 +343,22 @@ def claims_of(rows: Sequence[Mapping] | None, actions: Mapping | None,
     return tuple(out)
 
 
+def retirements_of(entry: Mapping | None) -> tuple[Retirement, ...]:
+    """Intent:
+        Every row of a record's retirement sections, in the order of
+        `acceptance.RETIREMENT_SECTIONS` and then of the record, each
+        marked accepted when it carries an `accepted` block.
+    """
+    from ..acceptance import RETIREMENT_SECTIONS
+    out = []
+    for section in RETIREMENT_SECTIONS:
+        for r in (entry or {}).get(section) or ():
+            if isinstance(r, Mapping):
+                out.append(Retirement(section=section, name=str(r.get("name") or ""),
+                                      accepted=isinstance(r.get("accepted"), Mapping)))
+    return tuple(out)
+
+
 def _probes(rows: Sequence[Mapping] | None) -> list:
     """Intent:
         A record's claim rows that state a law, as the engine's rows
@@ -557,6 +575,7 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
         entry = (verified.get(key) or {}).get("entry") or {}
         record_rows = entry.get("claims") or []
         claims = claims_of(record_rows, actions, today)
+        retired = retirements_of(entry)
         fn = population.get(key)
         if fn is None:
             if state in ("current", "unrecorded"):
@@ -568,7 +587,8 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
                 sig=(entry.get("identity") or {}).get("sig"),
                 depends=dependencies_of(entry.get("dependencies")),
                 state=state, why=why, reason=reason, claims=claims,
-                scores={"coverage": said, "intent": said, "clarity": said})
+                scores={"coverage": said, "intent": said, "clarity": said},
+                retired=retired)
             continue
         facts = analyze(fn)
         scores: dict[str, Score] = {}
@@ -605,7 +625,7 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
             form=facts.form, sig=sig_hash(fn),
             depends=dependencies_of(function_dependencies(fn, facts)),
             state=state, why=why, reason=reason, claims=claims, scores=scores,
-            clarity=profile)
+            clarity=profile, retired=retired)
 
     budget_reason = out_of_time if ran_out else None
     totals = {

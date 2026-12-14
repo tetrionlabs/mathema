@@ -20,9 +20,10 @@ Notes:
       function or constant it depends on differs (a function's form, a
       constant's value, or one depended on by one side only);
     - `claims changed`: a key on both sides with the same form and the
-      same dependencies whose claims differ by name or statement;
-    - `untouched`: a key on both sides with the same form, dependencies
-      and claims.
+      same dependencies whose claims differ by name or statement, or
+      whose retirement rows differ;
+    - `untouched`: a key on both sides with the same form, dependencies,
+      claims and retirement rows.
 
     compare refuses (`could not run`, exit 2) when the base measurement
     is not of the tree asked for, or when a function it would grade (new,
@@ -46,6 +47,14 @@ Notes:
     untouched function. A claim blocking the same way on the base is
     carried debt. Claims on untouched functions are counted as debt and
     never fail.
+
+    On an edited, moved, affected or claims-changed function, a claim
+    the base has and the head does not fails unless the head retires it
+    (a retirement row of that name an acceptance wrote, which the base
+    did not have: `accept --as historical`, `superseded` or
+    `discovery`), and a retirement row the base has and the head does
+    not fails, as `mathema review` and mathema-language's review gate
+    read them. A removed function's claims and rows go with it.
 
     Clarity of an edited function is reported against its base: `lower`,
     `same` or `higher` where both sides measured it under the same
@@ -170,8 +179,11 @@ class FunctionGrade:
         moved, its state on the head (None when removed), why it was
         classified as it was and anything else to say about it
         (`reasons`), the import error when it could not import
-        (`error`), the claims the change made block, and its clarity
-        grade (None where clarity is not graded).
+        (`error`), the claims the change made block, its clarity grade
+        (None where clarity is not graded), the base's claims the head
+        neither has nor retires (`claims_removed`), and the base's
+        retirement rows the head does not have, as `section:name`
+        (`retirements_dropped`).
     """
     key: str
     kind: str
@@ -181,12 +193,16 @@ class FunctionGrade:
     claims: tuple[ClaimGrade, ...] = ()
     clarity: ClarityGrade | None = None
     error: str | None = None
+    claims_removed: tuple[str, ...] = ()
+    retirements_dropped: tuple[str, ...] = ()
 
     @property
     def fails(self) -> bool:
-        """Whether the row is a finding: it could not import, or a claim
-        on it fails."""
-        return self.error is not None or any(c.fails for c in self.claims)
+        """Whether the row is a finding: it could not import, a claim on
+        it fails, a claim was removed without a retirement, or a
+        retirement row was dropped."""
+        return (self.error is not None or any(c.fails for c in self.claims)
+                or bool(self.claims_removed) or bool(self.retirements_dropped))
 
     def to_dict(self) -> dict:
         """The row as the verdict document states it."""
@@ -194,6 +210,8 @@ class FunctionGrade:
                 "head_state": self.head_state, "reasons": list(self.reasons),
                 "error": self.error, "claims": [c.to_dict() for c in self.claims],
                 "clarity": self.clarity.to_dict() if self.clarity else None,
+                "claims_removed": list(self.claims_removed),
+                "retirements_dropped": list(self.retirements_dropped),
                 "fails": self.fails}
 
 
@@ -352,6 +370,27 @@ def _stated(row: FunctionRow) -> set[tuple[str, str]]:
     return {(c.name, c.statement) for c in row.claims}
 
 
+def _retired(row: FunctionRow) -> set[tuple[str, str, bool]]:
+    """Intent:
+        A function's retirement rows as `(section, name, accepted)`.
+    """
+    return {(r.section, r.name, r.accepted) for r in row.retired}
+
+
+def removals(base: FunctionRow, head: FunctionRow) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Intent:
+        The claims `base` has and `head` neither has nor retires, and
+        the retirement rows (`section:name`) `base` has and `head` does
+        not, each sorted. A claim is retired on the head by an accepted
+        retirement row of its name the base did not have.
+    """
+    had = {r.label for r in base.retired}
+    newly_retired = {r.name for r in head.retired if r.accepted and r.label not in had}
+    gone = {c.name for c in base.claims} - {c.name for c in head.claims} - newly_retired
+    dropped = had - {r.label for r in head.retired}
+    return tuple(sorted(gone)), tuple(sorted(dropped))
+
+
 def _alone_by_form(keys: set[str], rows: Mapping[str, FunctionRow]) -> dict[str, str]:
     """Intent:
         Each form exactly one of `keys` has, mapped to that key.
@@ -372,7 +411,7 @@ def classify(base: Measurement, head: Measurement) -> dict[str, Change]:
             out[key] = Change("edited")
         elif reasons := dependency_changes(was, now):
             out[key] = Change("affected", reasons=reasons)
-        elif _stated(was) != _stated(now):
+        elif _stated(was) != _stated(now) or _retired(was) != _retired(now):
             out[key] = Change("claims changed")
         else:
             out[key] = Change("untouched")
@@ -626,6 +665,7 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
             rows_out.append(FunctionGrade(key, ch.kind, ch.base_key, now.state, notes,
                                           error=now.reason or "no error recorded"))
             continue
+        removed, dropped = removals(was, now) if was is not None else ((), ())
         graded = now.claims
         if ch.kind == "claims changed" and was is not None:
             kept = _stated(was)
@@ -635,7 +675,8 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
         claims, same = _claim_grades(graded, before)
         carried += same
         rows_out.append(FunctionGrade(key, ch.kind, ch.base_key, now.state, notes, claims,
-                                      _clarity_grade(ch.kind, was, now, clarity_unlike)))
+                                      _clarity_grade(ch.kind, was, now, clarity_unlike),
+                                      claims_removed=removed, retirements_dropped=dropped))
 
     unlike = {n: _unlike(n, base, head) for n in SCORES}
     changed_inputs = tuple(n for n in INPUTS if unlike[n] is not None)
@@ -653,6 +694,10 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
         if r.error is not None:
             reasons.append(f"{r.key} could not import: {r.error}")
         reasons += [f"{r.key}: claim {c.name} {c.grade}" for c in r.claims if c.fails]
+        reasons += [f"{r.key}: claim {name} removed without a retirement"  # :draft
+                    for name in r.claims_removed]
+        reasons += [f"{r.key}: retirement row {label} dropped"  # :draft
+                    for label in r.retirements_dropped]
     fails = bool(reasons)
     return Verdict("fails" if fails else "passes", 1 if fails else 0, tuple(reasons),
                    tuple(rows_out), scores,
