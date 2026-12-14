@@ -44,6 +44,10 @@ Notes:
     three. A codebase figure is not current when a function it counts
     is not current.
 
+    A function's clarity is read from the per-function clarity cache
+    (`clarity_cache`) when nothing it is computed from moved, and is the
+    engine's otherwise; a cached clarity is the one the engine gives.
+
     `budget`, when given, is the seconds the measurement may take from
     its start: a function reached after it has run out keeps its row,
     and its coverage and clarity, and so the codebase's, read not
@@ -443,22 +447,64 @@ class _EvidenceFreshness:
         return False
 
 
-def _clarity(fn, rows) -> tuple[Score, Clarity | None]:
+def _clarity(fn, rows) -> tuple[Score, Clarity | None, bool]:
     """Intent:
         A function's clarity score and profile, posed and read with the
-        engine and its record's claim rows.
+        engine and its record's claim rows, and whether the engine
+        returned without raising.
     """
-    from .clarity.score import ASPECTS, score_function
+    from .clarity import score as clarity
+    from .clarity.score import ASPECTS
     try:
-        fs = score_function(fn, claims=_probes(rows))
+        fs = clarity.score_function(fn, claims=_probes(rows))
     except Exception as exc:
-        return Score(None, "not measured", f"clarity raised {type(exc).__name__}"), None
+        return (Score(None, "not measured", f"clarity raised {type(exc).__name__}"),
+                None, False)
     aspects = {a: {"posed": f.posed, "settled": f.settled}
                for a, f in fs.aspects if a in ASPECTS}
     profile = Clarity(posed=fs.posed, settled=fs.settled, aspects=aspects)
     if fs.posed <= 0.0:
-        return Score(None, "not measured", "the function poses no question"), profile
-    return Score(fs.settled / fs.posed, "measured"), profile
+        return Score(None, "not measured", "the function poses no question"), profile, True
+    return Score(fs.settled / fs.posed, "measured"), profile, True
+
+
+@dataclass(frozen=True)
+class _ClarityCache:
+    """Intent:
+        The clarity cache of one measurement: the project `root` it is
+        stored under, the environment digest every entry shares, and the
+        reach of the measurement's functions (`_badges_cache.Reach`).
+    """
+    root: str
+    env: str
+    reach: Any
+
+
+def _cached_clarity(key: str, fn, rows, cache: _ClarityCache | None
+                    ) -> tuple[Score, Clarity | None]:
+    """Intent:
+        A function's clarity score and profile: the cached ones when an
+        entry is stored under its digest (`clarity_cache`), else the
+        engine's, stored when the engine returned without raising and no
+        wall-clock cap fired meanwhile. With no cache, the engine's.
+    """
+    if cache is None:
+        return _clarity(fn, rows)[:2]
+    from .._timeout import _WallClockExpired
+    from . import clarity_cache
+    try:
+        digest = clarity_cache.function_digest(
+            cache.env, cache.reach.digest(cache.env, key, fn), rows)
+    except Exception:
+        return _clarity(fn, rows)[:2]
+    hit = clarity_cache.read(cache.root, digest)
+    if hit is not None:
+        return hit
+    fired = _WallClockExpired.fired
+    score, profile, ok = _clarity(fn, rows)
+    if ok and _WallClockExpired.fired == fired:
+        clarity_cache.write(cache.root, digest, score, profile)
+    return score, profile
 
 
 def _codebase(states: Sequence[str], measured: Callable[[], Score],
@@ -478,7 +524,8 @@ def _codebase(states: Sequence[str], measured: Callable[[], Score],
 def measure(root: str = ".", evidence: RunEvidence | None = None, *,
             ignore_current: bool = False, targets: Sequence[str] | None = None,
             budget: float | None = None,
-            clean_commit: Callable[[str], str | None] | None = None) -> Measurement:
+            clean_commit: Callable[[str], str | None] | None = None,
+            cache: bool = True) -> Measurement:
     """Intent:
         The measurement of the project at `root`, over the functions
         under `targets` (every key in the stores when None); see the
@@ -488,7 +535,9 @@ def measure(root: str = ".", evidence: RunEvidence | None = None, *,
         reads the stores as they are and checks nothing. `budget` is the
         seconds the measurement may take. `clean_commit(root)` gives the
         commit the tree is, or None when the tree is not a clean commit;
-        with no `clean_commit` the commit is None.
+        with no `clean_commit` the commit is None. `cache` reads and
+        writes the per-function clarity cache (`clarity_cache`); False
+        neither reads nor writes it.
     """
     import warnings
     from datetime import date
@@ -515,11 +564,11 @@ def measure(root: str = ".", evidence: RunEvidence | None = None, *,
         with run_scope():
             return _measure(root, evidence, targets, budget, clean_commit,
                             population, found, start, __version__,
-                            date.today().isoformat())
+                            date.today().isoformat(), cache)
 
 
 def _measure(root, evidence, targets, budget, clean_commit, population, found,
-             start, version, today) -> Measurement:
+             start, version, today, cache=True) -> Measurement:
     """Intent:
         `measure` once the population and its freshness are read, inside
         its run scope.
@@ -559,6 +608,14 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
         freshness = coverage_freshness(root)
         report = freshness.method is not None
         coverage_data = read_test_coverage(root) if report else None
+    clarity_cache = None
+    if cache:
+        from .._badges_cache import Reach
+        from ..compendium import load_library_claims
+        from .clarity_cache import environment
+        clarity_cache = _ClarityCache(
+            root, environment(root, frozenset(load_library_claims(root))),
+            Reach(root, verified, declared))
     deadline = start + budget if budget is not None else None
     out_of_time = (f"the measurement budget of {budget:g} s ran out"  # :draft
                    if budget is not None else None)
@@ -618,7 +675,8 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
             else:
                 scores["coverage"] = _coverage.function_coverage(
                     lines, report=report, command=command, missing=missing).score()
-            scores["clarity"], profile = _clarity(fn, record_rows)
+            scores["clarity"], profile = _cached_clarity(key, fn, record_rows,
+                                                         clarity_cache)
             if profile is not None and profile.posed > 0.0:
                 profiles.append(profile)
         rows[key] = FunctionRow(
