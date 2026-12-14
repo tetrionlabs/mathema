@@ -659,15 +659,13 @@ class _Realising:
     def __init__(self, fn, bindings: dict, sig, enums: "dict | None" = None,
                  containers: "dict | None" = None,
                  declared: "dict | None" = None,
-                 elements: "dict | None" = None,
-                 scalars: "dict | None" = None):
+                 elements: "dict | None" = None):
         functools.update_wrapper(self, fn)
         self._fn, self._bindings, self._sig = fn, bindings, sig
         self._enums = enums or {}
         self._containers = containers or {}
         self._declared = declared or {}
         self._elements = elements or {}
-        self._scalars = scalars or {}
 
     def __getattr__(self, name):
         return getattr(self.__dict__["_fn"], name)
@@ -692,11 +690,6 @@ class _Realising:
         for name, cls in self._enums.items():
             if name in bound.arguments:
                 bound.arguments[name] = as_enum_member(bound.arguments[name], cls)
-        for name, cls in self._scalars.items():
-            if name in bound.arguments:
-                drawn = bound.arguments[name]
-                bound.arguments[name] = as_scalar_type(drawn, cls)
-                file_realised(drawn, bound.arguments[name], name)
         for name, container in self._containers.items():
             if name in bound.arguments:
                 bound.arguments[name] = as_annotated(bound.arguments[name],
@@ -853,15 +846,13 @@ def calling(fn, facts, declared: "dict | None" = None):
     kinds = getattr(facts, "param_kinds", None) or {}
     elements = {p: made for p, k in kinds.items() if k in SEQUENCE_KINDS
                 and (made := annotated_element(fn, p)) in ("int", "bool")}
-    scalars = scalar_type_parameters(fn)
-    if not bindings and not enums and not containers and not elements \
-            and not scalars:
+    if not bindings and not enums and not containers and not elements:
         return exiting_as_raise(fn)
     sig = _signature(fn)
     if sig is None:
         return exiting_as_raise(fn)
     return exiting_as_raise(_Realising(fn, bindings, sig, enums, containers,
-                                       declared, elements, scalars))
+                                       declared, elements))
 
 
 def enum_parameters(fn) -> dict:
@@ -885,63 +876,6 @@ def enum_parameters(fn) -> dict:
                 and issubclass(args[0], enum.Enum):
             out[name] = args[0]
     return out
-
-
-def _drawn_as_numbers() -> tuple:
-    """The types whose values are drawn as numbers and passed as the
-    member of the type a number stands for: `Fraction`, `Decimal` and
-    `datetime.date`."""
-    import datetime
-    import decimal
-    import fractions
-    return (fractions.Fraction, decimal.Decimal, datetime.date)
-
-
-def scalar_type_parameters(fn) -> dict:
-    """Intent:
-        `{param: cls}` for every parameter annotated with one of the
-        types `_drawn_as_numbers` lists (`Optional[...]` included): its
-        drawn number is passed as a member of that type
-        (`as_scalar_type`).
-    """
-    try:
-        hints = typing.get_type_hints(inspect.unwrap(fn))
-    except Exception:
-        return {}
-    out: dict = {}
-    for name, hint in hints.items():
-        if name == "return":
-            continue
-        args = [a for a in typing.get_args(hint) if a is not type(None)] \
-            if typing.get_origin(hint) is not None else [hint]
-        if len(args) == 1 and any(args[0] is t for t in _drawn_as_numbers()):
-            out[name] = args[0]
-    return out
-
-
-def as_scalar_type(value, cls):
-    """Intent:
-        A drawn finite number as a member of `cls`: the `Fraction` or
-        the `Decimal` it equals exactly, or for `datetime.date` the
-        date whose ordinal is one more than the number's whole part
-        (its magnitude, wrapped into the dates there are). A value
-        already of `cls`, a bool, a missing value or anything else is
-        passed on unchanged, and is then no member of `cls`.
-    """
-    import datetime
-    import math
-    if isinstance(value, cls) or isinstance(value, bool) or \
-            not isinstance(value, (int, float)):
-        return value
-    if isinstance(value, float) and not math.isfinite(value):
-        return value
-    if cls is datetime.date:
-        span = datetime.date.max.toordinal()
-        return datetime.date.fromordinal(1 + int(abs(value)) % span)
-    try:
-        return cls(value)
-    except (ValueError, TypeError, ArithmeticError):
-        return value
 
 
 def as_enum_member(value, cls):
