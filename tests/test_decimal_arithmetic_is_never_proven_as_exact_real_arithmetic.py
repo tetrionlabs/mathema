@@ -77,9 +77,21 @@ def test_a_body_that_calls_a_decimal_function_is_not_proven_exactly():
     _not_proven(_verdict(thirds_through, "f(x) == 0"))
 
 
-def test_a_false_claim_over_a_decimal_parameter_is_falsified_or_unknown():
+def test_a_claim_over_a_decimal_parameter_on_the_derive_route_is_unknown():
+    (p,) = check_conjectures(thirds, [claim("f(x) == 0", route="derive")])
+    assert p.verdict == "unknown", (p.verdict, p.route, p.note)
+    assert "computes in Decimal" in (p.note or ""), p.note
+
+
+def test_the_record_says_why_derive_left_a_decimal_claim_to_the_probe():
     p = _verdict(thirds, "f(x) == 0")
-    assert p.verdict in ("falsified", "unknown"), (p.verdict, p.route, p.note)
+    assert "computes in Decimal" in (p.note or ""), (p.verdict, p.note)
+
+
+def test_a_finite_sweep_of_a_decimal_division_is_not_proven():
+    # 1/3 * 3 rounds to 0.9999999999999999999999999999 in the default
+    # context, so the sweep reads no exact point
+    _not_proven(_verdict(thirds_built, "for x in {1, 2, 4}, f(x) == 0"))
 
 
 def test_a_fraction_computation_is_still_proven_exactly():

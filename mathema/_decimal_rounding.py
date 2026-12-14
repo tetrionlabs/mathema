@@ -30,12 +30,13 @@ import contextlib
 import decimal
 import functools
 import math
+import re
 import sys
 from fractions import Fraction
 
 __all__ = ["REASONS", "ROUNDED", "RoundingWatch", "UNBOUND", "UNSEEN",
-           "beyond_rounding", "holds_decimal", "may_touch_decimal",
-           "touched_decimal", "watched"]
+           "beyond_rounding", "computes_in_decimal", "holds_decimal",
+           "may_touch_decimal", "touched_decimal", "watched"]
 
 #: why a point where a `Decimal` operation rounded is not counted
 ROUNDED = "a Decimal operation rounded; the exact reading declined"
@@ -577,6 +578,11 @@ def touched_decimal(*callees) -> None:
         for fn in _functions_in(callee):
             if not _from_mathema_module(fn):
                 _TOUCHES[fn.__code__] = True
+                _RETURNED.add(fn.__code__)
+
+
+#: the code of each callee a run saw return a `Decimal`
+_RETURNED: set = set()
 
 
 #: the most functions one `may_touch_decimal` walk reads
@@ -694,6 +700,125 @@ def _functions_in(value) -> list:
         if wrapped is not None:
             stack.append(wrapped)
     return found
+
+
+def computes_in_decimal(*callees) -> bool:  # :draft
+    """Intent:
+        Whether the computation `callees` stand for reads values of the
+        decimal module, whose operations round to the context's
+        precision and whose NaN and infinities have no real reading: a
+        callee, or a Python function it reaches through the names its
+        code reads, its closure cells and its default arguments (six
+        calls deep, at most `_WALK_CAP` functions, past which the answer
+        is True), names one of `_DECIMAL_NAMES`, annotates a parameter or
+        its result with `Decimal` (or a type spelled with it, such as
+        `list[Decimal]`), or reads a value that is the decimal module, an
+        object of it or a container holding one (a global, a module's
+        attribute it names, a closure cell, a default, a bound method's
+        receiver's attribute). A run that returned a `Decimal` from a
+        callee (`touched_decimal`) answers True. A callee with no Python
+        code is read as computing in none.
+
+    Notes:
+        Unlike `may_touch_decimal`, a module whose globals merely hold
+        decimal objects does not make every function of it compute in
+        decimal: only the values the code reads count.
+    """
+    if "decimal" not in sys.modules and "_decimal" not in sys.modules:
+        return False
+    seen: set = set()
+    todo: list = []
+    for callee in callees:
+        if _decimal_object(getattr(callee, "__self__", None), receiver=True):
+            return True
+        todo.extend((f, 0) for f in _functions_in(callee)
+                    if not _from_mathema_module(f))
+    while todo:
+        fn, level = todo.pop()
+        if id(fn) in seen:
+            continue
+        seen.add(id(fn))
+        if len(seen) > _WALK_CAP or fn.__code__ in _RETURNED:
+            return True
+        if _from_mathema_module(fn):
+            continue
+        names: set = set()
+        for nested in _codes(fn.__code__):
+            names.update(nested.co_names)
+        if names & _DECIMAL_NAMES or _annotated_decimal(fn):
+            return True
+        read = [fn.__globals__.get(n, _UNRESOLVED) for n in names]
+        read = [v for v in read if v is not _UNRESOLVED]
+        for cell in fn.__closure__ or ():
+            try:
+                read.append(cell.cell_contents)
+            except ValueError:
+                pass
+        read += list(fn.__defaults__ or ())
+        read += list((fn.__kwdefaults__ or {}).values())
+        for value in read:
+            if isinstance(value, type(sys)):
+                if value is decimal or any(
+                        _decimal_object(getattr(value, n, None))
+                        for n in names):
+                    return True
+                continue
+            if _decimal_object(value):
+                return True
+            if level < 6 and value is not None:
+                todo.extend((f, level + 1) for f in _functions_in(value))
+    return False
+
+
+def _decimal_object(value, receiver: bool = False) -> bool:
+    """Whether `value` is the decimal module, an object or class of it, or
+    a list, tuple, set or dict holding one at any depth; with
+    `receiver`, also an object whose own attributes hold one."""
+    if value is None:
+        return False
+    if value is decimal:
+        return True
+    if isinstance(value, type):
+        return issubclass(value, (decimal.Decimal, decimal.Context))
+    if isinstance(value, (decimal.Decimal, decimal.Context)):
+        return True
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_decimal_object(v) for v in value)
+    if isinstance(value, dict):
+        return any(_decimal_object(v) for v in value.values())
+    if receiver and not isinstance(value, type(sys)):
+        try:
+            held = vars(value)
+        except TypeError:
+            return False
+        return any(_decimal_object(v) for v in list(held.values()))
+    return False
+
+
+def _annotated_decimal(fn) -> bool:
+    """Whether a parameter or the result of `fn` is annotated with
+    `Decimal`, as the class itself, a subclass of it, or a type whose
+    spelling names it (`list[Decimal]`, `"decimal.Decimal"`)."""
+    try:
+        annotations = dict(getattr(fn, "__annotations__", None) or {})
+    except Exception:  # an annotation naming what does not resolve
+        annotations = {}
+        try:
+            import annotationlib  # type: ignore[import-not-found]
+            annotations = annotationlib.get_annotations(
+                fn, format=annotationlib.Format.STRING)
+        except Exception:
+            return False
+    for a in annotations.values():
+        if isinstance(a, type) and issubclass(a, decimal.Decimal):
+            return True
+        if _DECIMAL_WORD.search(a if isinstance(a, str) else repr(a)):
+            return True
+    return False
+
+
+#: `Decimal` as a whole word of an annotation's spelling
+_DECIMAL_WORD = re.compile(r"\bDecimal\b")
 
 
 def holds_decimal(value) -> bool:

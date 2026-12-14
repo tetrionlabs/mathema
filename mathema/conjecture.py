@@ -15923,8 +15923,43 @@ def _with_written_ends(cj_domain: dict) -> dict:
     return out
 
 
+#: why derive's reading does not decide a claim about a computation in
+#: the decimal module
+_DECIMAL_DECLINED = ("the function computes in Decimal, whose operations "  # :draft
+                     "round to the context's precision, so derive's exact "
+                     "reading of its arithmetic does not decide the claim")
+
+
 def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                        extensive: bool) -> "Probe | None":
+    """Intent:
+        The derive stage (`_adjudicate_derive_reading`), whose proof of a
+        claim about a computation in the decimal module
+        (`_decimal_rounding.computes_in_decimal`) stands only where every
+        point was run and its rounding watched (`derive:brute_force`):
+        derive reads each operation as exact real arithmetic, and a
+        `Decimal` operation rounds to the context's precision. Any other
+        such proof leaves the claim undecided, with that reason, for the
+        probe stage.
+    """
+    derived = _adjudicate_derive_reading(ctx, fn, facts, extensive)
+    if derived is None or derived.verdict not in ("proven", "holds") \
+            or (derived.route or "").startswith("derive:brute_force"):
+        return derived
+    from ._decimal_rounding import computes_in_decimal
+    if not computes_in_decimal(fn, *(v for v in _bound_callables(ctx.cj).values()
+                                     if v is not None)):
+        return derived
+    ctx.companion = None
+    ctx.derive_undecided = Probe(
+        ctx.cj.name, ctx.statement, "unknown", route="derive",
+        note=f"{ctx.note}; {_DECIMAL_DECLINED}".lstrip("; "),
+        meta={"mathema.derive_status": "undecided"})
+    return None
+
+
+def _adjudicate_derive_reading(ctx: "_ClaimContext", fn, facts,
+                               extensive: bool) -> "Probe | None":
     """Intent:
         The derive stage: a registered family's own derive route first,
         then the eligibility gate, then the ordinary
