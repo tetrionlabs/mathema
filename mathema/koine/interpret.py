@@ -346,11 +346,42 @@ def _field(value, name: str):
     raise InterpretError(f"no field {name!r}")
 
 
+def _same(a, b) -> bool:
+    """Intent:
+        Whether `a` and `b` are the same value, kind first: a truth
+        value equals only a truth value, as in JSON, so `True` is not
+        `1` and `False` is not `0`, at any depth of a tuple, a list or
+        a record. Numbers compare by value (`1 == 1.0`), and a NaN
+        equals nothing. Inside a tuple, a list or a record an element
+        that is the very same object as its partner is equal to it, as
+        in Python's comparison of containers.
+    """
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return (type(a) is type(b) and len(a) == len(b)
+                and all(x is y or _same(x, y) for x, y in zip(a, b)))
+    if isinstance(a, dict) and isinstance(b, dict):
+        if len(a) != len(b):
+            return False
+        for key, value in a.items():
+            partner = next((k for k in b if _same(k, key)), _MISSING)
+            if partner is _MISSING:
+                return False
+            if not (value is b[partner] or _same(value, b[partner])):
+                return False
+        return True
+    return a == b
+
+
+_MISSING = object()
+
+
 def _compare(op: str, a, b) -> bool:
     if op == "equal":
-        return a == b
+        return _same(a, b)
     if op == "not_equal":
-        return a != b
+        return not _same(a, b)
     _number(a)
     _number(b)
     return {"less": a < b, "less_equal": a <= b,

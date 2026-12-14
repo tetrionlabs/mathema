@@ -124,7 +124,7 @@ def test_the_solver_finds_no_truth_value_equal_to_a_number(number, truth):
     equal = _record(Term("operator::comparison::equal", (present, Int(number))))
     found = solver_question.find_member([a_truth, equal], [], valued_only=True)
     assert found.status == "none"
-    assert rt.interpret(equal, truth) == Value(False)
+    assert rt.interpret(equal, [truth]) == Value(False)
 
 
 @pytest.mark.parametrize("number", [0, 1])
