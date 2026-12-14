@@ -272,3 +272,46 @@ def test_a_called_function_returning_a_numpy_truth_value_is_not_a_number():
             (f"operator::membership::in({call}, [1, 2])", False)):
         outcome = interpret(_returns(expression), {"a": 1, "b": 0}, calls)
         assert outcome == Value(expected) and type(outcome.value) is bool
+
+
+@pytest.mark.parametrize("left, right", [
+    (frozenset({range(1, 3)}), frozenset({(1, 2)})), ({range(1, 3): 0}, {(1, 2): 0}),
+    ({range(1, 3), (1, 2)}, {(1, 2), range(1, 3)}),
+])
+def test_members_and_keys_compare_item_by_item(left, right):
+    assert _equal(range(1, 3), (1, 2)) is True
+    assert _equal(left, right) is True
+    assert _not_equal(left, right) is False
+
+
+def test_each_member_is_paired_with_a_different_partner():
+    assert _equal({range(1, 3), (1, 2)}, {(1, 2), (3, 4)}) is False
+    assert _equal({range(1, 3): 0, (1, 2): 0}, {(1, 2): 0, (3, 4): 0}) is False
+
+
+def _cycles():
+    a, b = [], []
+    a.append(a)
+    b.append(b)
+    d1, d2 = {}, {}
+    d1["k"] = d1
+    d2["k"] = d2
+    return [(a, b), (d1, d2), ([a], [b])]
+
+
+@pytest.mark.parametrize("pair", range(3))
+def test_two_distinct_cyclic_values_are_not_compared(pair):
+    left, right = _cycles()[pair]
+    with pytest.raises(InterpretError):
+        _equal(left, right)
+    with pytest.raises(InterpretError):
+        _not_equal(left, right)
+    assert _equal(left, left) is True
+
+
+def test_a_value_nested_past_the_stack_is_not_compared():
+    left, right = [], []
+    for _ in range(5000):
+        left, right = [left], [right]
+    with pytest.raises(InterpretError):
+        _equal(left, right)
