@@ -105,12 +105,14 @@ def _held(fn, param="x"):
 
 def test_the_likeness_row_records_a_number_parameter():
     assert _held(plain) == {"admits": ["number"],
-                            "coercions": []}
+                            "coercions": [],
+                            "exempt": ["NA", "NaT", "missing", "nan"]}
 
 
 def test_the_likeness_row_records_a_for_each_parameter():
     assert _held(scale) == {"admits": ["number", "sequence"],
-                            "coercions": []}
+                            "coercions": [],
+                            "exempt": ["NA", "NaT", "missing", "nan"]}
 
 
 def test_the_likeness_row_records_a_mixed_domain():
@@ -118,7 +120,8 @@ def test_the_likeness_row_records_a_mixed_domain():
     def step(x: float):
         return x
     assert _held(step) == {"admits": ["number", "text"],
-                           "coercions": []}
+                           "coercions": [],
+                           "exempt": ["NA", "NaT", "missing", "nan"]}
 
 
 def test_the_likeness_row_records_a_flag():
@@ -126,4 +129,5 @@ def test_the_likeness_row_records_a_flag():
     def switch(b: bool):
         return b
     assert _held(switch, "b") == {"admits": ["flag"],
-                                  "coercions": []}
+                                  "coercions": [],
+                                  "exempt": ["NA", "NaT", "missing", "nan"]}

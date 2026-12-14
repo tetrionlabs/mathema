@@ -576,6 +576,17 @@ _COERCIONS: frozenset = frozenset()
 #: what a for_each number parameter takes, as a refusal names it
 _FOR_EACH_WORDS = "a number, or numbers for each"
 
+#: the missing values the likeness guard lets through whatever likeness
+#: a parameter takes, by the word `domain.member_of` gives each: nan
+#: (any value unequal to itself, a Decimal NaN), NA (pandas NA), NaT
+#: (pandas NaT) and missing (a hole sentinel). Each goes on to the
+#: domain, which refuses it only where it excludes the missing values
+_LIKENESS_EXEMPT = ("NA", "NaT", "missing", "nan")
+
+#: the exemption as the likeness row's sketch states it
+_LIKENESS_EXEMPT_WORDS = ("except a missing value (nan, NA, NaT or a hole), "
+                          "which only a domain that excludes it refuses")
+
 
 def _iterated(value) -> bool:
     """Whether `enforce_domain` reads `value` as a sequence: a list or
@@ -979,13 +990,23 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     domain's own rule. A parameter with neither a domain nor an
     annotation of a guarded likeness (`Any`, `object`, a union of two
     types, `bytes`, a `Literal`) is not checked, nor is one whose domain
-    is a language of records, and a missing value such as NaN is judged
-    by the domain alone. A refusal is a `DomainError` naming the
+    is a language of records. A missing value (a NaN, pandas NA, pandas
+    NaT, a hole sentinel) passes the likeness guard whatever the
+    likeness, `x: str` included, and is judged by the domain alone,
+    which refuses it only where it excludes the missing values
+    (`[0, 1] \\ {missing}`). A refusal is a `DomainError` naming the
     parameter, the likeness given and the likeness it takes
-    (`ema(): alpha='a' is text; alpha takes a number`); each parameter
-    the guard holds gets an `excluded_outside_likeness(p)` claim, proven
-    by construction, and each for_each parameter a `for_each(p)`
-    claim, which the probe decides.
+    (`ema(): alpha='a' is text; alpha takes a number`). A value of
+    another type is refused by its type, even one that converts to the
+    likeness: a `pd.Timestamp`, or an object with `__float__`, passed
+    for `x: float` (`f(): x=Timestamp('2026-01-01 00:00:00') is
+    Timestamp; x takes a number`). Each parameter the guard holds gets
+    an `excluded_outside_likeness(p)` claim, proven by construction,
+    whose `mathema.likeness` meta lists the missing values it lets
+    through (`exempt`), and each for_each parameter a `for_each(p)`
+    claim, which the probe decides; a for_each parameter's
+    `excluded_outside_domain(p)` claim says each element outside the
+    domain is refused.
 
     Raises:
         DomainError: at decoration, `for_each` names a parameter that

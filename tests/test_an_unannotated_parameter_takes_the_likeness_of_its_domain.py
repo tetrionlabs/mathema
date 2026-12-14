@@ -117,4 +117,5 @@ def test_the_likeness_row_is_declared_for_an_unannotated_parameter():
     rows = {p.name: p for p in mathema.check(interval, claims=[]).probes}
     row = rows["excluded_outside_likeness[x]"]
     assert row.verdict == "proven", row
-    assert row.meta["mathema.likeness"] == {"admits": ["number"], "coercions": []}
+    assert row.meta["mathema.likeness"] == {"admits": ["number"], "coercions": [],
+                                            "exempt": ["NA", "NaT", "missing", "nan"]}

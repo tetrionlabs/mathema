@@ -2081,7 +2081,7 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
     """Intent:
         The structural half of excluded_outside_domain[param]: the
         function must raise on any input outside param's declared
-        domain. Proven when the function is wrapped by
+        domain, and for a for_each param on each element outside it. Proven when the function is wrapped by
         @enforce_domain (values) or @enforce_dimensions (shape) covering
         this parameter, rejection by construction, the wrapper checks
         every call before the body runs, the wrapper being one those
@@ -2112,13 +2112,15 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
             # the two cannot be compared: the trials decide
             return None
         held = _enforced_likeness(fn).get(param)
-        checked = (f"each element of {param}" if held is not None and held[1]
-                   else param)
+        if held is not None and held[1]:
+            checked = (f"refuses each element of {param} outside its "
+                       f"declared domain")
+        else:
+            checked = f"checks {param} against its declared domain"
         return ProofResult(
             "proven",
             sketch=f"rejection by construction: the enforce_domain "
-                   f"wrapper checks {checked} against its declared domain "
-                   f"before the body ever runs")
+                   f"wrapper {checked} before the body ever runs")
     shaped = getattr(fn, "__mathema_enforced_dimensions__", None)
     if shaped is not None and param in shaped:
         from ._shapes import expected
@@ -2138,7 +2140,10 @@ def _excluded_outside_likeness_derive(fn, facts, lhs_src: str, rhs_src: str,
         param is not of a likeness param takes (a number, a flag, text,
         a sequence or a mapping, as its declared domain and then its
         annotation say, with the coercions `authoring._COERCIONS` lists
-        and None only where admitted) is refused before the body runs.
+        and None only where admitted) is refused before the body runs,
+        except a missing value (`authoring._LIKENESS_EXEMPT`), which goes
+        on to the domain and is refused only where the domain excludes
+        the missing values.
         Proven when the function is the wrapper `enforce_domain` built
         with its likeness guard (`authoring._built_by_enforcement`) and
         that wrapper holds param (`__mathema_enforced_likeness__`);
@@ -2148,7 +2153,8 @@ def _excluded_outside_likeness_derive(fn, facts, lhs_src: str, rhs_src: str,
     Notes:
         rhs_src/relation/domain/tolerance kept for protocol uniformity.
     """
-    from .authoring import _built_by_enforcement, _taken_words
+    from .authoring import (_LIKENESS_EXEMPT_WORDS, _built_by_enforcement,
+                            _taken_words)
     from .symbolic import ProofResult
     param = lhs_src
     if not _built_by_enforcement(fn):
@@ -2161,7 +2167,7 @@ def _excluded_outside_likeness_derive(fn, facts, lhs_src: str, rhs_src: str,
         "proven",
         sketch=f"{param} takes {_taken_words(likeness, for_each)}; the "
                f"enforce_domain wrapper refuses anything else before the "
-               f"body runs",
+               f"body runs, {_LIKENESS_EXEMPT_WORDS}",
         meta={"mathema.likeness": _likeness_record(likeness, for_each)})
 
 
@@ -2274,14 +2280,17 @@ def _likeness_record(likeness, for_each: bool) -> dict:
         What the likeness guard admits for one parameter, as data: the
         likenesses it takes (`"sequence"` added for a for_each
         number parameter, which takes a collection of numbers), sorted,
-        and each coercion of `authoring._COERCIONS` it takes, as
-        `[given, taken]` pairs, sorted.
+        each coercion of `authoring._COERCIONS` it takes, as
+        `[given, taken]` pairs, sorted, and the missing values it lets
+        through to the domain whatever the likeness
+        (`authoring._LIKENESS_EXEMPT`), sorted.
     """
-    from .authoring import _COERCIONS
+    from .authoring import _COERCIONS, _LIKENESS_EXEMPT
     admits = set(likeness) | ({"sequence"} if for_each else set())
     return {"admits": sorted(admits),
             "coercions": sorted([given, taken] for given, taken in _COERCIONS
-                                if taken in admits)}
+                                if taken in admits),
+            "exempt": sorted(_LIKENESS_EXEMPT)}
 
 
 def _enforced_inside(enforced, stated) -> bool:
