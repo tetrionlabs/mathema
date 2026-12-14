@@ -11,6 +11,7 @@ the function's real behaviour, or a definition wrong on a string the
 claim names, contradicts what a proof would say."""
 import ast
 import re
+import types
 
 import pytest
 
@@ -28,6 +29,14 @@ def check_ude(s):
     if not _B_STAR.fullmatch(s):
         raise UnicodeDecodeError(s)
     return s
+
+
+_SHADOWED = types.ModuleType("shadowed_slugs")
+vars(_SHADOWED)["__class__"] = T.SLUG
+
+
+def is_slug_shadowed(text):
+    return _SHADOWED.__class__.match(text) is not None
 
 
 def _returns_itself(fn, text):
@@ -63,7 +72,8 @@ def _defined_then_itself(fn, text):
 
 
 #: (id, function, claim, expected, the language enumerated, the claim's
-#: truth at one text of it); expected is a verdict or "not proven"
+#: truth at one text of it); expected is a verdict, "not proven", or
+#: "not held" (neither proven nor holds)
 CASES = [
     ("defined_slug", T.check_slug,
      "for text in L[anytext], assuming f is defined, f(text) == text", "proven",
@@ -101,6 +111,8 @@ CASES = [
     ("unicode_decode_error_cannot_be_built", check_ude,
      "for s in L[anytext], raises(f(s + \"a\"), UnicodeDecodeError)", "not proven",
      None, None),
+    ("module_type_descriptor_shadows_held_pattern", is_slug_shadowed,
+     "for text in L[slugs], f(text) == True", "not held", None, None),
     ("literal_the_definition_misses", T.check_slug,
      'L[tail] disjoint {"a-xyz"}', "not proven", None, None),
     ("literal_not_in_a_wrong_definition", T.check_slug,
@@ -133,6 +145,9 @@ def test_each_review_case_gives_its_verdict(name, fn, text, expected, language, 
     row = T.row(fn, text, route="best")
     if expected == "not proven":
         assert row.verdict != "proven", (row.verdict, row.sketch)
+        return
+    if expected == "not held":
+        assert row.verdict not in ("proven", "holds"), (row.verdict, row.note)
         return
     assert row.verdict == expected, (row.verdict, row.note, row.sketch)
     if expected == "proven":

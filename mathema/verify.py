@@ -327,6 +327,25 @@ def _explains_a_chain_move(triggers: list) -> bool:
                for t in triggers)
 
 
+def _with_reach(fn, deps: "list | None", reach: "list | None" = None) -> "list | None":
+    """`deps` with the module-level values the project code `fn` can
+    run reads (`_reached_values.reached_values`, or `reach` when read
+    already), compared by content when freshness is read."""
+    from ._reached_values import reached_values
+    if deps is None:
+        return deps
+    return [*deps, *(reach if reach is not None else reached_values(fn))]
+
+
+def _uncomparable(deps) -> "str | None":
+    """Why the values a dependency list's code reaches cannot be compared
+    by content, or None when they can."""
+    from ._reached_values import UNCOMPARABLE
+    return next((d.get("why") or "" for d in deps or []
+                 if d.get("kind") == "reached" and d.get("name") == UNCOMPARABLE),
+                None)
+
+
 def _only_newly_read(entry: dict, fn, facts) -> bool:
     """Intent:
         Whether a record `entry` was written before calls through a
@@ -2415,6 +2434,20 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
 
     pending: list = []   # (key, why, claims_for_gate, rec_or_none,
                          #  deps, accepted, unresolved, source_line)
+    # every key's reached values, read once before any claim runs, so a
+    # value the running code changes (a cache it fills) reads the same
+    # in every run
+    from ._reached_values import reached_values
+    reach_at_start: dict = {}
+    for key in keys:
+        if key in broken:
+            continue
+        try:
+            start_fn = _resolve_func_ref(key, root=root)
+        except Exception:
+            start_fn = None
+        if start_fn is not None:
+            reach_at_start[key] = reached_values(start_fn)
     for key in keys:
         record_written = False
         try:
@@ -2755,7 +2788,9 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                         and not stale_rows.get(key)
                         and (premise_now == (recorded_premises or {})
                              if premise_now or recorded_premises else True))
-            deps_now = function_dependencies(fn, facts_now) if is_fresh else None
+            deps_now = _with_reach(
+                fn, function_dependencies(fn, facts_now),
+                reach_at_start.get(key)) if is_fresh else None
             dependency_changed = is_fresh and any(
                 _dependency_state(d, verified) == "invalidated"
                 for d in deps_now or [])
@@ -2811,6 +2846,27 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                                       or any(stored_deps[n].get("value")
                                              != live_consts[n].get("value")
                                              for n in stored_deps))
+                # the values the code it reaches reads, each by its
+                # content
+                stored_reach = {d.get("name"): d.get("value") for d in
+                                verified_entry.get("dependencies") or []
+                                if d.get("kind") == "reached"}
+                live_reach = {d.get("name"): d.get("value") for d in deps_now or []
+                              if d.get("kind") == "reached"}
+                # a record written before these were stored is adjudicated
+                # again, the values first read rather than changed
+                constants_first_read = not dependency_changed \
+                    and not stored_reach and bool(live_reach)
+                dependency_changed = dependency_changed or \
+                    stored_reach != live_reach
+                # a reach that cannot be compared is never current
+                uncomparable = _uncomparable(deps_now)
+                if uncomparable is not None:
+                    dependency_changed = True
+                    constants_first_read = False
+            else:
+                constants_first_read = False
+                uncomparable = None
             risk = _risk_state(verified_entry)
 
             # a key the user NAMED is always re-adjudicated: freshness is
@@ -2871,11 +2927,15 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                 premises = {**stub_premises,
                             **{ref: {"cycle": True}
                                for ref in premise_cycles[key]}}
+            # the values read before the claims run, as a later sweep
+            # reads them before running anything of the function's
+            reach_before = _with_reach(fn, [], reach_at_start.get(key))
             rec = check(fn, claims=claims if claims else [],
                         trials_downscale=trials_scale,
                         known_premises=premises,
                         pseudo_infinity=merged_entry.get("pseudo_infinity"),
                         runtime_types=merged_entry.get("runtime_types"))
+            rec.dependencies = [*rec.dependencies, *(reach_before or [])]
             rec.probes = [p for p in rec.probes
                           if getattr(p, "name", None) not in withheld]
             rec.probes, late_notes = _strip_retired_probes(
@@ -2896,6 +2956,10 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
             # :draft
             why = (REVERIFY_CAUSE if recorded_form
                    and predates_form_scheme(verified_entry or {})
+                   else (f"a value its code reaches cannot be compared "
+                         f"({uncomparable})") if uncomparable is not None
+                   else "values its code reaches first recorded"
+                   if constants_first_read
                    else "dependency changed" if dependency_changed
                    else (f"library version changed ({version_moved[0]} to "
                          f"{version_moved[1]})") if version_moved is not None
@@ -2940,10 +3004,15 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                     provenance=body_moved, library_version=version_moved,
                     premises=premise_now != (recorded_premises or {})
                     if premise_now or recorded_premises else False,
-                    dependency=dependency_changed,
+                    dependency=dependency_changed and not constants_first_read
+                    and uncomparable is None,
                     language_definition=language_moved)
                 if reasoning_moved:
                     triggers.append("reasoning-version")
+                if constants_first_read:
+                    triggers.append("newly-read")
+                if uncomparable is not None:
+                    triggers.append("uncomparable")
                 stored_deps = verified_entry.get("dependencies")
                 if not dependency_changed and _dependency_keys(stored_deps) \
                         != _dependency_keys(rec.dependencies) \
@@ -2951,7 +3020,8 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                     triggers.append("newly-read")
                 rec.meta["mathema.invalidated_by"] = triggers
                 if [t for t in triggers
-                        if t not in ("reasoning-version", "newly-read")]:
+                        if t not in ("reasoning-version", "newly-read",
+                                     "uncomparable")]:
                     invalidated_keys.add(key)
                 roots = chain_moved(verified_entry.get("dependencies") or [],
                                     deps_now or []) if dependency_changed else []

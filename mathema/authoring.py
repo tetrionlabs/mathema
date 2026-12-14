@@ -18,6 +18,7 @@ decorator or docstring claim without editing code.
 from __future__ import annotations
 
 import re
+import sys
 import weakref
 
 from .analysis import _read_block
@@ -550,6 +551,35 @@ def _explicit_bound(bounds):
     return bounds
 
 
+def _entries(value, rank: int):
+    """The entries of a nested list or tuple at depth `rank`, each as it
+    is held (an array held there is one entry); an array or a series is
+    read through `_shapes.leaves`."""
+    from ._shapes import leaves
+    if isinstance(value, (list, tuple)):
+        for v in value:
+            if rank > 1:
+                yield from _entries(v, rank - 1)
+            else:
+                yield v
+        return
+    yield from leaves(value)
+
+
+def _regular(value, shape: tuple) -> bool:
+    """Whether a nested list or tuple `value` has `shape` at every depth:
+    each row at a depth holds as many items as `shape` says there, and
+    an entry at the last depth is not itself a list or a tuple. A value
+    of another type (an array, a series) is read by its own shape."""
+    if not isinstance(value, (list, tuple)):
+        return not shape or not isinstance(value, (list, tuple))
+    if not shape or len(value) != shape[0]:
+        return False
+    if len(shape) == 1:
+        return not any(isinstance(v, (list, tuple)) for v in value)
+    return all(_regular(v, shape[1:]) for v in value)
+
+
 def enforce_domain(domain: dict | None = None, key: str | None = None,
                    root: str = "."):
     """Decorator: wrap a function so a call with an out-of-domain
@@ -588,8 +618,11 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     function accepts, never widens it, so composing it with the
     function's own existing guards (if any) is always safe."""
     def decorator(fn):
+        import dataclasses
         import functools
 
+        from ._shapes import (describe, dimension_plan, dims_of, entry_problem,
+                              expected, fixed_size, observed_shape)
         from .domain import number_member
         from .grammar import is_missing, domain_contains, render_domain
         from .types import domain_from_signature
@@ -664,6 +697,8 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
                 return (f"={_witness_value(value)} outside its declared domain "
                         f"{render_domain(bounds, show_missing=True)}"
                         f"{_why_outside(value, bounds)}")
+            if dims_of(bounds):
+                return _space_violation(value, bounds)
             # A sequence-valued argument (list/tuple/array/Series, any
             # real iterable that isn't itself a string/bytes/mapping) is
             # checked element by element against the same domain a
@@ -686,17 +721,85 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
                 return f"={value!r} outside its declared domain {render_domain(bounds, show_missing=True)}"
             return None
 
+        def _space_violation(value, bounds) -> "str | None":
+            """Why a value is outside a space, worded after the
+            parameter's name as `enforce_dimensions` words it: its shape
+            breaks the space's dimensions at any depth (a named axis
+            admits any length, none included), or an entry is outside
+            the element domain."""
+            dims = dims_of(bounds)
+            shape = observed_shape(value)
+            text = render_domain(bounds, show_missing=True)
+            if isinstance(value, (list, tuple)) and not value and dims \
+                    and fixed_size(dims[0]) is None:
+                # a free first axis of length 0 holds nothing to read
+                return None
+            if shape is None or len(shape) != len(dims):
+                return (f" {describe(shape, value)}; the domain {text} expects "
+                        f"{expected(dims)}")
+            if not _regular(value, shape):
+                return (f" has rows of different shapes; the domain {text} "
+                        f"expects {expected(dims)}")
+            for n, d in zip(shape, dims):
+                if fixed_size(d) is not None and n != fixed_size(d):
+                    return (f" {describe(shape)}; the domain {text} expects "
+                            f"{expected(dims)}")
+            element = dataclasses.replace(bounds, dims=()) \
+                if dataclasses.is_dataclass(bounds) \
+                and not isinstance(bounds, type) else bounds
+            numeric = getattr(element, "base_type", None) != "L" and not (
+                isinstance(element, frozenset)
+                or any(isinstance(p, frozenset)
+                       for p in getattr(element, "pieces", None) or ()))
+            for i, el in enumerate(_entries(value, len(dims))):
+                if numeric and not is_missing(el) and (
+                        isinstance(el, getattr(sys.modules.get("numpy"), "ndarray", ()))
+                        or number_member(el, element) is None):
+                    return (f" has element {i} ({el!r}), which is not a number "
+                            f"of its declared domain {text}")
+                if not _check_scalar(el, element, slot=True):
+                    return (f" has element {i} ({el!r}) outside its declared "
+                            f"domain {text}")
+            return None
+
         policies = _policies_from_declared_claims(fn, key, root)
+
+        spaces = {p: b for p, b in merged_domain.items() if dims_of(b)}
+        try:
+            from .types import shapes_from_signature
+            space_plan = dimension_plan(
+                {p: m for p, m in shapes_from_signature(fn).items() if p in spaces},
+                spaces)
+        except ValueError:
+            space_plan = dimension_plan({}, spaces)
+        # the shapes alone: each entry is judged below, in this guard's words
+        space_plan = dataclasses.replace(space_plan, elements={})
 
         def _check(args, kwargs):
             """The arguments bound to `fn`'s parameters, raising
-            `DomainError` at the first outside its domain."""
+            `DomainError` at the first outside its domain: a value whose
+            shape breaks the space its domain binds, in the words
+            `enforce_dimensions` uses, then a value or an entry outside."""
             bound = sig.bind(*args, **kwargs)
             bound.apply_defaults()
+            if spaces:
+                # an empty value over a space whose first axis is free fits
+                shaped = {n: v for n, v in bound.arguments.items()
+                          if not (n in spaces and isinstance(v, (list, tuple))
+                                  and not v and dims_of(spaces[n])
+                                  and fixed_size(dims_of(spaces[n])[0]) is None)}
+                problem, _names = entry_problem(space_plan, shaped)
+                if problem is not None:
+                    raise DomainError(f"{fn.__name__}: {problem}")
             for name, value in bound.arguments.items():
                 problem = _violation(name, value)
                 if problem is not None:
-                    raise DomainError(f"{fn.__name__}(): {name}{problem}")
+                    # a space's refusal is worded as enforce_dimensions
+                    # words it, the function's name first
+                    head = f"{fn.__name__}:" if name in spaces else f"{fn.__name__}():"
+                    sep = "" if problem.startswith(("=", " ")) or name not in spaces \
+                        else " "
+                    raise DomainError(f"{head} {name}{sep}{problem}")
             return bound
 
         @functools.wraps(fn)

@@ -129,6 +129,16 @@ def _stored_names(tree: ast.AST) -> set:
     return names
 
 
+def _data_descriptor_on_type(owner, name: str) -> bool:
+    """Whether `name` on `type(owner)`'s MRO is a data descriptor, which
+    attribute lookup on `owner` reads ahead of `owner`'s own namespace."""
+    for klass in type(owner).__mro__:
+        if name in vars(klass):
+            found = type(vars(klass)[name])
+            return hasattr(found, "__set__") or hasattr(found, "__delete__")
+    return False
+
+
 class _Reader:
     """One function's source read against the objects its names are
     bound to."""
@@ -168,6 +178,11 @@ class _Reader:
             if node.attr not in namespace:
                 raise _Declined(f"{ast.unparse(node)} is not a name the module holds "
                                 f"itself (it may be computed when read)")
+            # a data descriptor the module's type defines is found before
+            # the namespace, so the namespace's entry is never what is read
+            if _data_descriptor_on_type(owner, node.attr):
+                raise _Declined(f"{ast.unparse(node)} is answered by the module's type, "
+                                f"not by the name the module holds")
             return namespace[node.attr]
         raise _Declined(f"{ast.unparse(node)} is not a name")
 

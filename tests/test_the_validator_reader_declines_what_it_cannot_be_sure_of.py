@@ -437,6 +437,22 @@ def test_a_name_a_module_holds_is_read_though_the_module_has_a_getattr():
     assert isinstance(read, Validator) and read.pattern is PAT
 
 
+@pytest.mark.parametrize("name", ["__class__", "__dict__"])
+def test_a_module_name_a_type_descriptor_answers_for_is_declined(name):
+    # attribute lookup on a module finds the data descriptor its type
+    # defines before the module's own namespace, so `module.__class__`
+    # is the module type whatever the namespace holds under that name
+    import types
+    shadowed = types.ModuleType("shadowed_patterns")
+    vars(shadowed)[name] = PAT
+    source = _DOTTED_SOURCE.format(module="shadowed_patterns").replace("PAT", name)
+    fn = _define(source, {"shadowed_patterns": shadowed}, f"shadowed {name}")
+    with pytest.raises(AttributeError):
+        fn("abc")
+    declined = read_validator(fn)
+    assert isinstance(declined, str) and "type" in declined
+
+
 def test_a_code_constant_of_another_type_with_the_same_repr_is_declined():
     class Sly(str):
         def __repr__(self):

@@ -38,6 +38,7 @@ is neither a write nor a hidden read here.
 from __future__ import annotations
 
 import ast
+import collections
 import builtins
 import importlib
 import importlib.util
@@ -759,14 +760,36 @@ def _construction_unread(cls) -> "str | None":
     return None
 
 
-def _store_hooks(cls) -> "str | None":
+def _exception_construction_unread(cls) -> "str | None":
+    """What building the exception class `cls` runs besides its
+    `__init__`, as text, or None: a metaclass `__call__`, a `__new__`
+    written in Python (the builtin exceptions' own `__new__` stores the
+    arguments and runs nothing else), or a `__del__`."""
+    if type(cls).__call__ is not type.__call__:
+        return "whose metaclass defines __call__"
+    owner = next((k for k in _mro(cls) if "__new__" in vars(k)), None)
+    new = vars(owner)["__new__"] if owner is not None else None
+    if isinstance(new, (staticmethod, classmethod)):
+        new = new.__func__
+    if not isinstance(new, types.BuiltinFunctionType):
+        return "whose __new__ runs when it is built"
+    if any("__del__" in vars(k) for k in _mro(cls) if k is not object):
+        return "whose __del__ runs when the object is dropped"
+    return None
+
+
+def _store_hooks(cls, builtin_setattr: bool = False) -> "str | None":
     """What storing or reading an attribute on an instance of `cls`
     runs besides the plain store, as text, or None: a `__setattr__`
     other than `object`'s, a `__getattr__` or `__getattribute__`
     (`_hooks_attributes`), or a class-level descriptor with `__set__`
     or `__delete__` other than a property with neither setter nor
-    deleter."""
-    if cls.__setattr__ is not object.__setattr__:
+    deleter. With `builtin_setattr`, a `__setattr__` a builtin class
+    defines (`BaseException`'s, on some Python versions) stores plainly."""
+    owner = next((k for k in _mro(cls) if "__setattr__" in vars(k)), object)
+    if cls.__setattr__ is not object.__setattr__ and not (
+            builtin_setattr and owner.__module__ == "builtins"
+            and isinstance(vars(owner)["__setattr__"], _C_DESCRIPTORS)):
         return "whose __setattr__ runs at each store"
     if _hooks_attributes(cls):
         return "whose attribute lookup runs its own code"
@@ -815,16 +838,117 @@ def _dataclass_unread(cls) -> "str | None":
     return None
 
 
+#: a class's own namespace, read without its metaclass's attribute lookup
+_TYPE_DICT = type.__dict__["__dict__"]
+
+
+def _own_code_files(cls) -> set:
+    """The files the class's own functions were compiled from: each
+    function, staticmethod, classmethod and property accessor in its
+    namespace, and each function those wrap (`__wrapped__`)."""
+    files: set = set()
+    for value in _TYPE_DICT.__get__(cls).values():
+        if isinstance(value, (staticmethod, classmethod)):
+            value = value.__func__
+        found = [value.fget, value.fset, value.fdel] \
+            if isinstance(value, property) else [value]
+        for fn in found:
+            for _ in range(16):
+                if not isinstance(fn, types.FunctionType):
+                    break
+                files.add(fn.__code__.co_filename)
+                fn = fn.__dict__.get("__wrapped__")
+    return files
+
+
+def _held_by_its_module(cls, module) -> bool:
+    """Whether `module` holds `cls` itself under its qualified name."""
+    held = module
+    qualname = _TYPE_QUALNAME.__get__(cls)
+    for part in (qualname if isinstance(qualname, str) else "<>").split("."):
+        if not isinstance(held, (types.ModuleType, type)):
+            return False
+        held = _module_attribute(held, part) if isinstance(
+            held, types.ModuleType) else _TYPE_DICT.__get__(held).get(
+            part, _ABSENT)
+    return held is cls
+
+
+def _holds_project_object(value) -> bool:
+    """Whether `value` is an object of a project class, or a list,
+    tuple, set, frozenset, deque or dict that holds one at any depth
+    (keys included), or any other object whose attributes (`__dict__`
+    and slots) hold one, as a module-level holding is read. A container too large
+    to read whole counts as holding one."""
+    todo, seen = [value], 0
+    while todo:
+        item = todo.pop()
+        seen += 1
+        if seen > 10000:
+            return True
+        if isinstance(item, (list, tuple, set, frozenset, collections.deque)):
+            todo.extend(item)
+            continue
+        if isinstance(item, dict):
+            todo.extend(item.keys())
+            todo.extend(item.values())
+            continue
+        if isinstance(item, (type, types.ModuleType, types.FunctionType,
+                             int, float, complex, str, bytes, bool, range,
+                             type(None))):
+            continue
+        if any(_project_class(k) for k in _mro(type(item))):
+            return True
+        # any other object holds what its attributes hold
+        todo.extend(_own_attributes(item))
+    return False
+
+
+def _own_attributes(item) -> list:
+    """The values an object's `__dict__` and its classes' slots hold, read
+    without running its code."""
+    found: list = []
+    try:
+        held = object.__getattribute__(item, "__dict__")
+    except (AttributeError, TypeError):
+        held = None
+    if isinstance(held, dict):
+        found.extend(held.values())
+    for k in _mro(type(item)):
+        slots = _TYPE_DICT.__get__(k).get("__slots__", ())
+        for slot in ((slots,) if isinstance(slots, str) else slots):
+            if slot in ("__dict__", "__weakref__"):
+                continue
+            try:
+                found.append(object.__getattribute__(item, slot))
+            except (AttributeError, TypeError):
+                pass
+    return found
+
+
 def _project_class(cls) -> bool:
     """Whether a class is defined in project source, outside the
-    standard library and the installed packages."""
-    named = _static_value(cls, "__module__")
+    standard library and the installed packages: one of its own
+    functions was compiled from a project file, or the module its
+    `__module__` names is a project file. A class whose own functions
+    were all compiled from no file, and that the library module it
+    names does not hold under its qualified name, is read as project
+    code too: nothing shows it is library code."""
+    files = _own_code_files(cls)
+    real = {f for f in files if not f.startswith("<")}
+    if any(not _library_file(f, _INSTALLED) for f in real):
+        return True
+    named = _TYPE_MODULE.__get__(cls)
     module = sys.modules.get(named) if isinstance(named, str) else None
     path = _module_attribute(module, "__file__") if module is not None \
         else None
-    if not isinstance(path, str) or not path:
+    if isinstance(path, str) and path and not _library_file(path, _INSTALLED):
+        return True
+    if real:
         return False
-    return not _library_file(path, _INSTALLED)
+    # no function of its own has a file: library only when the module it
+    # names holds it
+    return not (module is not None and _held_by_its_module(cls, module))
 
 
 def _dotted(node) -> "str | None":
@@ -1408,7 +1532,7 @@ def _joined(*origins: dict) -> dict:
 
 
 def _argument_for(fn, node: ast.Call, param: str, bound=None,
-                  constructing: bool = False):
+                  constructing: "bool | type" = False):
     """The expression a call passes for `param` of `fn`, `bound` for a
     method's first parameter, or None when the call's arguments cannot
     be matched (a starred argument or a `**` mapping)."""
@@ -1473,14 +1597,16 @@ def _unwrapped(fn):
 
 
 def examine(fn, generator: "str | None" = None,
-            constructing: bool = False) -> Effects:
+            constructing: "bool | type" = False) -> Effects:
     """Intent:
         The effects of calling `fn`, read from its source and the source
         of every project function it reaches, cached per function.
         `generator` names a parameter that passes in a random generator
         the caller owns, whose draws are neither writes nor hidden reads.
         `constructing` reads `fn` as a class's `__init__`, whose first
-        parameter is the object being made.
+        parameter is the object being made; a class given there is the
+        class being built, whose resolution order `super().__init__`
+        follows.
     """
     # two code objects with the same text at the same line are equal
     # whatever file each is in, so the file is part of the key
@@ -1759,7 +1885,7 @@ _LITERAL_TYPES = {ast.List: list, ast.Tuple: tuple, ast.Set: set,
 class _Examiner:
     """One function's examination (see `examine`)."""
 
-    def __init__(self, fn, generator, constructing: bool = False):
+    def __init__(self, fn, generator, constructing: "bool | type" = False):
         self.constructing = constructing
         self.fn = _unwrapped(fn)
         self.name = getattr(self.fn, "__name__", "f")
@@ -1842,8 +1968,29 @@ class _Examiner:
                         r"FrozenSet|AbstractSet)\b", note) and not numeric:
                 self.text_sets.add(p)
         body = tree.body if isinstance(tree.body, list) else [tree.body]
+        start = dict(self.origin)
         for stmt in body:
             self.visit(stmt)
+        held = self._held_defaults(params)
+        if held:
+            # a call that leaves a parameter out runs the body on the
+            # default the function holds: read once more with each such
+            # parameter bound to its default
+            first = (self.origin, self.narrowed)
+            self.origin = {**start, **held}
+            used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+            for p, origin in held.items():
+                if p in used:
+                    # one object every call that leaves `p` out shares,
+                    # as a module-level value is
+                    self.effects.add(Site(
+                        "unknown", f"{self.name} reads the default of {p}, "
+                        f"a {type(origin[1]).__name__} other code can "
+                        f"change"))
+            self.narrowed = {}
+            for stmt in body:
+                self.visit(stmt)
+            self.origin, self.narrowed = first
         self.effects.settle()
         returned = [self._origin_of(r.value) if r.value is not None
                     else ("fresh",) for r in _own_returns(tree)] if \
@@ -1865,6 +2012,25 @@ class _Examiner:
                     self.effects.arg_writes.append((p, site))
                     break
         return self.effects
+
+    def _held_defaults(self, params: list) -> dict:
+        """`{parameter: origin}` for each parameter whose default is an
+        object of a project class or a container holding one
+        (`_holds_project_object`), as the value the function holds."""
+        try:
+            signature = inspect.signature(self.fn, follow_wrapped=False)
+        except (TypeError, ValueError):
+            return {}
+        held = {}
+        for p in params:
+            found = signature.parameters.get(p)
+            default = found.default if found is not None \
+                else inspect.Parameter.empty
+            if default is inspect.Parameter.empty:
+                continue
+            if _holds_project_object(default):
+                held[p] = ("value", default, f"the default of {self.name}.{p}")
+        return held
 
     # what a name or expression is
 
@@ -2519,6 +2685,18 @@ class _Examiner:
                 returned = (("opaque", f"what {node.name} returns"),)
             if returned is not None and isinstance(node, ast.FunctionDef):
                 self.origin[node.name] = ("local_fn", returned)
+            return
+        if isinstance(node, ast.Raise):
+            # `raise E` and `raise ... from E` with a class build it
+            for part in (node.exc, node.cause):
+                if part is None:
+                    continue
+                self.expr(part)
+                origin = self._origin_of(part)
+                if not isinstance(part, ast.Call) and origin[0] == "value" \
+                        and isinstance(origin[1], type) \
+                        and issubclass(origin[1], BaseException):
+                    self._exception_built(origin[1], None)
             return
         if isinstance(node, ast.Delete):
             for target in node.targets:
@@ -3275,7 +3453,7 @@ class _Examiner:
         self.effects.add(Site("unknown", text))
 
     def _reach(self, fn, node: "ast.Call | None" = None,
-               bound=None, constructing: bool = False,
+               bound=None, constructing: "bool | type" = False,
                written: "str | None" = None) -> None:
         """Examine a project function this body reaches, and merge it.
         At a call (`node`), a write the callee makes to one of its own
@@ -3327,6 +3505,8 @@ class _Examiner:
         for keyword in node.keywords:
             self.expr(keyword.value)
         func = node.func
+        if self._super_init(node):
+            return
         self._decimal_callable(node)
         if isinstance(func, ast.Name) and func.id in (
                 *_ORDERED_CONSUMERS, "str", "repr", "format") \
@@ -3536,6 +3716,9 @@ class _Examiner:
             self._reach(obj, node, written=written)
             self._out_keyword(node)
             return
+        if isinstance(obj, type) and issubclass(obj, BaseException) and \
+                self._exception_built(obj, node):
+            return
         if isinstance(obj, type) and not issubclass(obj, BaseException) and \
                 _project_source(getattr(obj, "__init__", None)) is not None:
             # a project class: constructing it runs its __init__
@@ -3565,6 +3748,65 @@ class _Examiner:
             return
         self._library(obj, _qualified(obj) or shown, node, shown=shown,
                       owner=owner, written=written)
+
+    def _super_init(self, node: ast.Call) -> bool:
+        """`super().__init__(...)` in the `__init__` of an exception
+        class being built (`constructing` the class itself): the next
+        `__init__` on that class's resolution order after the class
+        the method is defined in runs. A builtin exception's own
+        `__init__`, which stores the arguments, runs nothing else; a
+        project one is read. True when the call was read here."""
+        func = node.func
+        cls = self.constructing
+        if not (isinstance(cls, type) and isinstance(func, ast.Attribute)
+                and func.attr == "__init__"
+                and isinstance(func.value, ast.Call)
+                and isinstance(func.value.func, ast.Name)
+                and func.value.func.id == "super" and not func.value.args
+                and not func.value.keywords and "super" not in self.origin
+                and self.scope.get("super", super) is super):
+            return False
+        names = self.fn.__code__.co_freevars
+        cells = self.fn.__closure__ or ()
+        defining = next((c.cell_contents for n, c in zip(names, cells)
+                         if n == "__class__"), None)
+        order = _mro(cls)
+        if defining not in order:
+            return False
+        after = order[order.index(defining) + 1:]
+        owner = next((k for k in after if "__init__" in vars(k)), None)
+        init = vars(owner)["__init__"] if owner is not None else None
+        if isinstance(init, _C_DESCRIPTORS) and owner.__module__ == "builtins":
+            return True
+        if isinstance(init, types.FunctionType) and \
+                _project_source(init) is not None:
+            self._reach(init, node, bound=func.value, constructing=cls)
+            return True
+        return False
+
+    def _exception_built(self, cls, node: "ast.Call | None") -> bool:
+        """Building the exception class `cls`, by a call or by a `raise`
+        that names the class (`node` None): when a class it inherits
+        from is project code, its `__init__` is read, and a metaclass
+        `__call__`, a `__new__` written in Python, a `__del__`, or a
+        store hook (`_store_hooks`) is unknown. False when every class
+        it inherits from is library code, which `_library` reads."""
+        if not any(_project_class(k) for k in _mro(cls)):
+            return False
+        unread = _exception_construction_unread(cls) or _store_hooks(
+            cls, builtin_setattr=True)
+        if not self._construction_read(cls, unread):
+            return True
+        init = inspect.getattr_static(cls, "__init__", None)
+        if isinstance(init, types.FunctionType):
+            # read against the class built, whose resolution order
+            # decides what `super().__init__` runs
+            self._reach(init, node, constructing=cls)
+        elif not isinstance(init, _C_DESCRIPTORS):
+            self.effects.add(Site("unknown", f"{self.name} constructs "
+                                  f"{cls.__name__}, whose __init__ mathema "
+                                  f"cannot read"))
+        return True
 
     def _construction_read(self, cls, unread: "str | None") -> bool:
         """Whether building `cls` is read by its `__init__`; when not,
