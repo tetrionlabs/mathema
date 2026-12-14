@@ -11,10 +11,11 @@ A counterexample is a value of the parameter's annotated type: a
 parameter of a type mathema cannot draw is never falsified by a value of
 another type."""
 import datetime
+import typing
 import uuid
 from decimal import Decimal
 from fractions import Fraction
-from typing import SupportsFloat, SupportsIndex, Union
+from typing import Optional, SupportsFloat, SupportsIndex, Union
 
 import pytest
 
@@ -139,3 +140,104 @@ def test_a_falsifying_witness_is_of_the_annotated_type(name):
         assert any(m is type(None) or isinstance(received, m) for m in members
                    if isinstance(m, type)) or members == (SupportsFloat,) \
             or members == (SupportsIndex,), (name, witness, row.counterexample)
+
+
+# ---- typed draws reach the hard values of each type --------------------
+
+def pow2_den(x: Fraction):
+    d = x.denominator
+    return 1 if d & (d - 1) == 0 else 0
+
+
+def float_exact(x: Fraction):
+    return 1 if Fraction(float(x)) == x else 0
+
+
+def small_den(x: Fraction):
+    return 1 if x.denominator < 2 ** 60 else 0
+
+
+def non_negative(x: Fraction):
+    return 1 if x >= 0 else 0
+
+
+def dec_self_eq(x: Decimal):
+    return 1 if x == x else 0
+
+
+def dec_finite(x: Decimal):
+    return 1 if x.is_finite() else 0
+
+
+def dec_negzero(x: Decimal):
+    return 1 if x.is_signed() == (x < 0) else 0
+
+
+def dec_short(x: Decimal):
+    return 1 if len(x.as_tuple().digits) <= 60 else 0
+
+
+def dec_exp(x: Decimal):
+    return 1 if x.as_tuple().exponent >= -1100 else 0
+
+
+def date_next(x: datetime.date):
+    try:
+        return 1 if x + datetime.timedelta(days=1) > x else 0
+    except OverflowError:
+        return 0
+
+
+def date_prev(x: datetime.date):
+    try:
+        return 1 if x - datetime.timedelta(days=1) < x else 0
+    except OverflowError:
+        return 0
+
+
+def date_year(x: datetime.date):
+    return 1 if x.year < 9999 else 0
+
+
+def not_a_leap_day(x: datetime.date):
+    return 0 if (x.month, x.day) == (2, 29) else 1
+
+
+def opt_frac(x: Optional[Fraction]):
+    return 1 if x is not None and x.denominator & (x.denominator - 1) == 0 else 0
+
+
+HARD_VALUES = ["pow2_den", "float_exact", "small_den", "non_negative", "dec_self_eq",
+               "dec_finite", "dec_negzero", "dec_short", "dec_exp", "date_next",
+               "date_prev", "date_year", "not_a_leap_day", "opt_frac"]
+
+
+@pytest.mark.parametrize("name", HARD_VALUES)
+def test_a_typed_draw_reaches_the_hard_values_of_its_type(name):
+    fn = globals()[name]
+    (row,) = check_conjectures(fn, [claim("f(x) == 1", route="probe")])
+    assert row.verdict == "falsified", (name, row.verdict, row.note)
+    hint = typing.get_type_hints(fn)["x"]
+    members = [m for m in typing.get_args(hint) or (hint,)]
+    shown = row.counterexample or ""
+    assert any(m.__name__ in shown or (m is type(None) and "None" in shown)
+               for m in members), (name, shown)
+
+
+class LaterDate(datetime.date):
+    pass
+
+
+def exact_date(x: datetime.date):
+    return 1 if type(x) is datetime.date else 0
+
+
+def exact_fraction(x: Fraction):
+    return 1 if type(x) is Fraction else 0
+
+
+@pytest.mark.parametrize("name", ["exact_date", "exact_fraction"])
+def test_a_claim_a_subclass_could_break_is_not_held_on_draws(name):
+    (row,) = check_conjectures(globals()[name], [claim("f(x) == 1", route="probe")])
+    assert row.verdict not in ("holds", "proven"), (name, row.verdict)
+    assert "subclass" in (row.note or ""), row.note
