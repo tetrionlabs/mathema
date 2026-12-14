@@ -622,7 +622,7 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
         import functools
 
         from ._shapes import (describe, dimension_plan, dims_of, entry_problem,
-                              expected, fixed_size, observed_shape)
+                              expected, fixed_size, leaves, observed_shape)
         from .domain import number_member
         from .grammar import is_missing, domain_contains, render_domain
         from .types import domain_from_signature
