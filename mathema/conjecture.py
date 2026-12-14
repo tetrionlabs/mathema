@@ -6587,7 +6587,8 @@ def _subclass_sensitive(fn, param: str, classes: tuple) -> "str | None":
     import textwrap as _textwrap
     from ._examine import _project_class
     for cls in classes:
-        todo, seen = list(type.__subclasses__(cls)) if isinstance(cls, type) else [], set()
+        todo: list = list(type.__subclasses__(cls)) if isinstance(cls, type) else []
+        seen: set = set()
         while todo:
             sub = todo.pop()
             if id(sub) in seen:
