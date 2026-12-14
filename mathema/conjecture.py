@@ -6511,10 +6511,108 @@ def check_conjectures(fn, conjectures: list[Conjecture],
                            fn_mats, runtime_mats, domain, trials,
                            trials_scale, facts, extensive, known_premises,
                            float_companions, pseudo_infinity)
-        return _stamp_language_definitions(
-            out + [_adjudicate_domain_relation(c, fn) for c in between], built, fn)
+        return _witnesses_of_the_annotated_type(fn, _stamp_language_definitions(
+            out + [_adjudicate_domain_relation(c, fn) for c in between], built, fn))
     finally:
         STATED.reset(stated_token)
+
+
+def _guarded_annotations(fn) -> dict:
+    """Intent:
+        `{param: (classes, realised)}` for each parameter whose
+        annotation names classes a falsifying witness must be a member
+        of: a class or a union of classes that are not iterable, not
+        `object`, not an Enum, not a builtin number or text type and not
+        a runtime type library's, or a runtime-checkable protocol.
+        `realised` is the class the drawn number is passed as
+        (`runtime_types.scalar_type_parameters`), else None.
+    """
+    import collections.abc
+    import enum
+    import inspect as _inspect
+    import typing
+
+    from .runtime_types import _libraries, scalar_type_parameters
+    try:
+        hints = typing.get_type_hints(_inspect.unwrap(fn))
+    except Exception:
+        return {}
+    realised = scalar_type_parameters(fn)
+    out: dict = {}
+    for name, hint in hints.items():
+        if name == "return":
+            continue
+        members = [a for a in typing.get_args(hint) if a is not type(None)] \
+            if typing.get_origin(hint) is typing.Union or type(hint).__name__ \
+            == "UnionType" else [hint]
+        if not members or not all(isinstance(m, type) for m in members):
+            continue
+        guarded = True
+        for m in members:
+            root = (getattr(m, "__module__", "") or "").split(".", 1)[0]
+            if getattr(m, "_is_protocol", False):
+                guarded = guarded and bool(getattr(m, "_is_runtime_protocol", False))
+                continue
+            if m in (int, float, complex, bool, str, bytes, object) or \
+                    issubclass(m, (enum.Enum, collections.abc.Iterable)) or \
+                    root in _libraries():
+                guarded = False
+        if guarded:
+            out[name] = (tuple(members), realised.get(name))
+    return out
+
+
+def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
+    """Intent:
+        Each row with a falsifying witness that gives a guarded parameter
+        (`_guarded_annotations`) a value that is not a member of its
+        annotated type, as the call receives it, read as unknown: a
+        counterexample is a value of the parameter's annotated type. A
+        falsified row with no witness arguments to read stands only
+        where every guarded parameter's draws are passed as its type.
+    """
+    import inspect as _inspect
+    if not any(getattr(r, "verdict", None) == "falsified" for r in rows):
+        return rows
+    guarded = _guarded_annotations(fn)
+    if not guarded:
+        return rows
+    from .runtime_types import as_scalar_type
+    try:
+        params = list(_inspect.signature(fn).parameters)
+    except (TypeError, ValueError):
+        params = []
+    for row in rows:
+        if getattr(row, "verdict", None) != "falsified":
+            continue
+        args = (row.meta or {}).get("mathema.counterexample_args")
+        outside = None
+        if isinstance(args, list) and len(args) <= len(params):
+            for p, v in zip(params, args):
+                if p not in guarded or v is None:
+                    continue
+                classes, realised = guarded[p]
+                received = as_scalar_type(v, realised) if realised else v
+                if not isinstance(received, classes):
+                    outside = (p, v, classes)
+                    break
+        else:
+            unrealised = [p for p, (c, r) in guarded.items() if r is None]
+            if unrealised:
+                outside = (unrealised[0], None, guarded[unrealised[0]][0])
+        if outside is None:
+            continue
+        p, v, classes = outside
+        named = " | ".join(c.__name__ for c in classes)
+        # :draft
+        given = f"gives {p} = {v!r}, which is" if v is not None else \
+            f"cannot be shown to give {p}"
+        row.verdict = "unknown"
+        row.note = (f"{row.note or ''}; the counterexample {row.counterexample} "
+                    f"{given} not a value of its annotated type {named}, and "
+                    f"mathema cannot draw a {named} for {p}").lstrip("; ")
+        row.counterexample = None
+    return rows
 
 
 def _tuple_members(bound) -> list:
