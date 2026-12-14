@@ -141,6 +141,26 @@ def test_the_mathematics_row_of_a_check_is_falsified_where_f_returns_none():
     assert "nan" not in rows["c"].counterexample.lower(), rows["c"].counterexample
     assert not any(p.verdict == "proven" for p in rows.values()), \
         [(p.name, p.verdict) for p in rows.values()]
+    # the record names why: the implementation returned an absence where
+    # its return type promises a value
+    assert rows["c"].stratum == {
+        "blame": "implementation", "cause": "implementation:absent",
+        "witness": "x = 0"}, rows["c"].stratum
+    from mathema.records import claim_row
+    assert claim_row(rows["c"])["reason"] == "implementation:absent"
+    assert "[implementation:absent]" in repr(rec), repr(rec)
+
+
+@pytest.mark.parametrize("fn", _UNDECLARED, ids=lambda fn: fn.__name__)
+@pytest.mark.parametrize("law", _REFLEXIVE[:2])
+def test_the_falsified_claim_blames_the_undeclared_none(fn, law):
+    (p,) = check_conjectures(fn, [claim(law, route="derive")])
+    assert p.verdict == "falsified", (fn.__name__, law, p.verdict)
+    assert (p.stratum or {}).get("cause") == "implementation:absent", p.stratum
+    assert (p.stratum or {}).get("blame") == "implementation", p.stratum
+    assert "mathematics" not in (p.stratum or {}), p.stratum
+    assert p.counterexample.startswith(p.stratum["witness"] + ":"), \
+        (p.stratum, p.counterexample)
 
 
 @pytest.mark.parametrize("law", _REFLEXIVE[:2])
