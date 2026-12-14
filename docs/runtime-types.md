@@ -109,6 +109,20 @@ type checking) leaves the others as they are. `numbers.Integral`,
 (`list[float]`, `Sequence[int]`, `npt.NDArray`, `frozenset[str]`, a
 `FloatArray` alias) is a sequence.
 
+A parameter annotated `Fraction`, `Decimal` or `datetime.date`, written
+as the class, an alias, a string, a `NewType` or a `TypeVar` bound, is
+drawn as a value of that type, and about half its draws are the type's
+hard values: fractions whose denominator is no power of two, Decimal
+NaN, the infinities, -0 and values of more digits than a double holds,
+and the first and last dates and leap days. Inside an interval the
+claim binds (`for x in [0, 1]`), those hard values lie inside the
+interval, each end open or closed as written. A `date` parameter is
+also drawn as a `datetime`, which every `date` annotation admits, so
+`len(x.isoformat()) == 10` is falsified with one. A `Fraction` or
+`Decimal` parameter is read as exactly that class, never a subclass of
+it, and a row that holds says so: `assuming x is exactly a Fraction, as
+annotated`, also listed under `mathema.assumptions` in its record.
+
 ## The hint
 
 When the body uses a parameter as a vector, a matrix or a table (a
