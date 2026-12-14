@@ -115,7 +115,8 @@ def _neither_proven_nor_held(p):
 
 @pytest.mark.parametrize("fn", [
     thirds, thirds_text, thirds_text_alias, thirds_optional, thirds_union,
-    thirds_annotated, thirds_bounded, thirds_constrained, thirds_newtype, thirds_through,
+    thirds_annotated, thirds_bounded, thirds_constrained, thirds_newtype,
+    thirds_through,
     forms.as_alias, forms.as_named_alias, forms.as_optional_alias,
     forms.as_subclass, unresolved.names_decimal,
 ], ids=lambda fn: fn.__name__)
