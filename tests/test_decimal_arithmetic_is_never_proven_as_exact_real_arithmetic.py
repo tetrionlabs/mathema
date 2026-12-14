@@ -18,11 +18,14 @@ from typing import Annotated, NewType, Optional, TypeVar
 
 import pytest
 
-from mathema._decimal_rounding import computes_in_decimal
+from mathema._decimal_reach import computes_in_decimal
 from mathema.conjecture import check_conjectures, claim
 
 from tests import _decimal_annotation_forms as forms
+from tests import _decimal_consts_holder as holder
 from tests import _decimal_helper
+from tests import _decimal_side_effects as sidefx
+from tests import _decimal_type_checking as checked
 from tests import _decimal_unresolved_annotations as unresolved
 
 THREE = Decimal(3)
@@ -118,7 +121,8 @@ def _neither_proven_nor_held(p):
     thirds_annotated, thirds_bounded, thirds_constrained, thirds_newtype,
     thirds_through,
     forms.as_alias, forms.as_named_alias, forms.as_optional_alias,
-    forms.as_subclass, unresolved.names_decimal,
+    forms.as_subclass, unresolved.names_decimal, unresolved.names_unknown,
+    checked.as_checked_alias, checked.as_checked_subclass,
 ], ids=lambda fn: fn.__name__)
 def test_a_claim_over_a_parameter_annotated_decimal_is_not_derived(fn):
     _neither_proven_nor_held(_derived(fn, "f(x) == 0"))
@@ -168,9 +172,25 @@ def test_a_float_body_calling_a_function_named_decimal_keeps_its_proof():
     assert p.verdict == "proven", (p.verdict, p.route, p.note)
 
 
-def test_an_annotation_naming_an_unknown_type_keeps_its_proof():
-    p = _derived(unresolved.names_unknown, "f(x) == 1")
+def float_with_decimal_metadata(x: Annotated[float, Decimal]) -> float:
+    return (x + 1) ** 2 - x ** 2 - 2 * x
+
+
+def test_the_metadata_of_an_annotated_float_is_not_its_type():
+    p = _derived(float_with_decimal_metadata, "f(x) == 1")
     assert p.verdict == "proven", (p.verdict, p.route, p.note)
+
+
+def thirds_unannotated_at_run_time(x: Decimal) -> Decimal:
+    return x / 3 * 3 - x
+
+
+thirds_unannotated_at_run_time.__annotations__ = {}
+
+
+def test_an_annotation_the_source_writes_counts_when_the_function_drops_it():
+    _neither_proven_nor_held(_derived(thirds_unannotated_at_run_time,
+                                      "f(x) == 0"))
 
 
 # the readings below are of what the computation reaches, whether or not
@@ -199,6 +219,10 @@ def via_module_attribute(x):
     return _decimal_helper.root_squared(x) - x
 
 
+def via_a_module_two_attributes_deep(x):
+    return x / holder.consts.THREE * holder.consts.THREE - x
+
+
 def via_local_import(x):
     from decimal import Decimal as Local
     return Local(x) / 3 * 3 - x
@@ -222,6 +246,7 @@ def float_named_decimal(x: float) -> float:
 
 @pytest.mark.parametrize("fn", [via_class_attribute, via_object_attribute,
                                 via_partial, via_module_attribute,
+                                via_a_module_two_attributes_deep,
                                 via_local_import],
                          ids=lambda fn: fn.__name__)
 def test_a_decimal_reached_through_an_attribute_partial_or_import_is_seen(fn):
@@ -234,3 +259,26 @@ def test_a_decimal_reached_through_an_attribute_partial_or_import_is_seen(fn):
                          ids=lambda fn: fn.__name__)
 def test_a_name_that_only_spells_a_decimal_name_is_not_a_decimal(fn):
     assert not computes_in_decimal(fn)
+
+
+def _float_chain(depth):
+    """A function reaching a float constant through `depth` calls, each
+    to a function its module holds by name."""
+    source = "".join(f"def g{i}(x):\n    return g{i + 1}(x)\n"
+                     for i in range(depth))
+    source += f"def g{depth}(x):\n    return x * K\n"
+    namespace = {"K": 2.0}
+    exec(compile(source, "<float chain>", "exec"), namespace)
+    return namespace["g0"]
+
+
+def test_a_computation_past_the_calls_the_reading_enters_is_assumed_decimal():
+    assert not computes_in_decimal(_float_chain(3))
+    assert computes_in_decimal(_float_chain(12))
+
+
+@pytest.mark.parametrize("fn", sidefx.FUNCTIONS, ids=lambda fn: fn.__name__)
+def test_reading_a_function_for_decimal_runs_none_of_its_code(fn):
+    sidefx.CALLS.clear()
+    computes_in_decimal(fn)
+    assert sidefx.CALLS == []
