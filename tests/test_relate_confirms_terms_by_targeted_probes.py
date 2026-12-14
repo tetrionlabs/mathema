@@ -291,10 +291,58 @@ def test_the_length_check_spends_only_its_share_of_the_budget():
     lengths = decided.budget["length check"]
     assert lengths["share"] == int(relate.LENGTH_SHARE * relate.DEFAULT_BUDGET)
     # z3 stops at the first step past its resource limit, so the share
-    # can be passed by that one step
-    assert lengths["spent"] < lengths["share"] + lengths["share"] // 100
+    # can be passed by that one step and no more
+    assert lengths["spent"] <= lengths["share"] + _one_step(row)
     assert lengths["longest"] > 0
     assert decided.budget["spent"] < relate.DEFAULT_BUDGET // 2
+
+
+def _one_step(row) -> int:
+    """The most a z3 check over the row's terms, of the kind the length
+    check asks, spends past the resource limit it is given, counted as
+    relate counts it: from before its constraints are asserted, since
+    asserting them is work the limit does not bound, to the step at which
+    it stops."""
+    import z3
+
+    from mathema.koine import record_membership, solver_question
+    documents = [record_membership.membership_documents(language.term)[0]
+                 for language in (row.left, row.right)]
+    ctx = z3.Context()
+    reading = solver_question._Reading(z3, documents, ctx=ctx)
+    place = reading.root
+    solver = z3.Solver(ctx=ctx)
+    solver.add(*reading.shape())
+
+    def count() -> int:
+        return int(solver.statistics().get_key_value("rlimit count"))
+    largest = 0
+    formulas = [f for truth in reading.truths for f in (truth.formula, z3.Not(truth.formula))]
+    for formula in formulas:
+        for n in (0, 3, 9, 17):
+            for limit in range(50, 6000, 211):
+                before = count()
+                solver.push()
+                solver.add(formula, place.is_("kind::string"),
+                           z3.Length(place.text) == n)
+                solver.set("rlimit", limit)
+                if solver.check() == z3.unknown:
+                    largest = max(largest, count() - before - limit)
+                solver.pop()
+    return largest
+
+
+def test_one_z3_step_past_a_resource_limit_is_measured_and_small():
+    pytest.importorskip("z3")
+    step = _one_step(corpus.BY_ID["kinds_one_is_one_point_zero"])
+    assert 0 <= step < relate.DEFAULT_BUDGET * relate.LENGTH_SHARE
+
+
+def test_a_proof_spends_its_budget_to_within_one_z3_step():
+    pytest.importorskip("z3")
+    row = corpus.BY_ID["kinds_one_is_one_point_zero"]
+    decided = relate.relate(row.word, row.left, row.right, budget=150_000)
+    assert decided.budget["spent"] <= 150_000 + _one_step(row)
 
 
 def test_a_bound_the_term_drops_is_still_reached_within_the_length_share():
@@ -407,3 +455,144 @@ def test_the_backstop_stops_a_solver_check_far_under_its_budget():
                                 relate.Side("L[b]", member, draws),
                                 budget=10 ** 9, backstop_seconds=2.0)
     _stopped_within(decided, time.monotonic() - started, 2.0)
+
+
+# ---- round three probes: numbers, flags, lookarounds, objects -----------
+
+def _not_five(v) -> bool:
+    return not (corpus.is_number(v) and v == 5)
+
+
+def _multiple_of_half(v) -> bool:
+    if not corpus.is_number(v):
+        return True
+    quotient = v / 0.5
+    return int(quotient) == quotient
+
+
+def test_a_dropped_multiple_of_is_caught_at_a_fraction_no_small_step_divides():
+    pytest.importorskip("z3")
+    term = exact(corpus.complement(choice(5)))
+    pool = [None, "a", 1, {}, True]
+    decided = relate.relate(
+        "subset", _lang("r4a", _not_five, term, pool, schema={"not": {"const": 5}}),
+        _lang("r4b", corpus.both(_not_five, _multiple_of_half), term, pool,
+              schema={"not": {"const": 5}, "multipleOf": 0.5}))
+    assert decided.verdict == "falsified", decided.reason
+    assert not _multiple_of_half(decided.witness["member"])
+
+
+def _search(pattern):
+    compiled = re.compile(pattern)
+    return lambda v: isinstance(v, str) and compiled.search(v) is not None
+
+
+def test_a_case_insensitive_pattern_read_as_case_sensitive_is_caught():
+    pytest.importorskip("z3")
+    decided = relate.relate(
+        "subset", _lang("r1a", _search("(?i)^abc$"), exact(text(corpus.lit("abc"))), ["abc"],
+                        schema={"type": "string", "pattern": "(?i)^abc$"}),
+        _lang("r1b", lambda v: v == "abc", exact(choice("abc")), ["abc"],
+              schema={"const": "abc"}))
+    assert decided.verdict == "falsified", decided.reason
+    assert decided.witness["member"].lower() == "abc" and decided.witness["member"] != "abc"
+
+
+def test_a_case_insensitive_field_pattern_read_as_case_sensitive_is_caught():
+    pytest.importorskip("z3")
+    schema = {"type": "object", "properties": {"x": {"type": "string", "pattern": "(?i)^abc$"}},
+              "required": ["x"], "additionalProperties": False}
+    decided = relate.relate(
+        "subset", _lang("p1a", corpus.closed({"x": _search("(?i)^abc$")}),
+                        exact(rec(("x", text(corpus.lit("abc"))))), [{"x": "abc"}], schema=schema),
+        _lang("p1b", corpus.closed({"x": lambda v: v == "abc"}), exact(rec(("x", choice("abc")))),
+              [{"x": "abc"}]))
+    assert decided.verdict == "falsified", decided.reason
+
+
+def test_a_proof_over_a_pattern_with_a_flag_a_term_does_not_state_is_unknown():
+    pytest.importorskip("z3")
+    decided = relate.relate(
+        "subset", _lang("fa", _search("(?i)^abc$"), exact(text(corpus.case_free("abc"))),
+                        ["abc", "ABC"], schema={"type": "string", "pattern": "(?i)^abc$"}),
+        _lang("fb", lambda v: isinstance(v, str), exact(TEXT), ["a"]))
+    assert decided.verdict == "unknown", decided.reason
+    assert "(?i)^abc$" in decided.reason and "flag" in decided.reason
+
+
+def test_a_dropped_lookahead_is_caught_at_the_patterns_own_literal():
+    pytest.importorskip("z3")
+    pool = ["", "a", "hello"]
+    decided = relate.relate(
+        "subset", _lang("r3a", corpus.is_text, exact(TEXT), pool, schema={"type": "string"}),
+        _lang("r3b", _search("^(?!zq)"), exact(TEXT), pool,
+              schema={"type": "string", "pattern": "^(?!zq)"}))
+    assert decided.verdict == "falsified", decided.reason
+    assert decided.witness["member"].startswith("zq")
+
+
+def test_an_object_value_inside_a_not_is_probed():
+    pytest.importorskip("z3")
+    base = {"type": "object", "properties": {"x": {"type": "string"}},
+            "additionalProperties": False}
+    shape = corpus.closed({"x": corpus.is_text}, required=())
+    term = exact(rec(("x", TEXT, False)))
+    decided = relate.relate(
+        "subset", _lang("r5a", shape, term, [{}, {"x": "a"}], schema=base),
+        _lang("r5b", corpus.both(shape, lambda v: v != {"x": "zz"}), term, [{}, {"x": "a"}],
+              schema={**base, "not": {"const": {"x": "zz"}}}))
+    assert decided.verdict == "falsified", decided.reason
+    assert decided.witness["member"] == {"x": "zz"}
+
+
+def test_the_length_record_names_the_longest_length_completed_at_each_side_and_place():
+    pytest.importorskip("z3")
+    row = corpus.BY_ID["kinds_one_is_one_point_zero"]
+    decided = relate.relate(row.word, row.left, row.right)
+    completed = decided.budget["length check"]["completed"]
+    assert set(completed) == {"L[ko_a]", "L[ko_b]"}
+    for places in completed.values():
+        assert places and all(isinstance(n, int) for n in places.values())
+    longest = decided.budget["length check"]["longest"]
+    assert longest == max(n for places in completed.values() for n in places.values())
+
+
+# ---- the backstop off the main thread, and its name ----------------------
+
+def test_a_backstop_off_the_main_thread_is_said_not_guaranteed_and_a_run_past_it_is_unknown():
+    import threading
+    import warnings
+    backtracks = re.compile(r"(a+)+$")
+    slow = _lang("tslow", lambda v: isinstance(v, str) and backtracks.match(v) is not None,
+                 exact(TEXT), ["a" * 25 + "b"])
+    out: dict = {}
+
+    def run() -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out["d"] = relate.relate("subset", slow,
+                                     _lang("tany", lambda v: True, exact(TEXT), ["a"]),
+                                     backstop_seconds=0.2)
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
+    decided = out["d"]
+    assert decided.verdict == "unknown"
+    assert "backstop of 0.2 s" in decided.reason
+    assert "not a hard stop off the main thread" in decided.reason
+
+
+def test_the_backstop_reason_names_the_backstop_given_not_the_time_left():
+    import warnings
+
+    class Many(CorpusLanguage):
+        def members(self, limit):
+            return tuple(str(i) for i in range(10 ** 6))
+
+    many = Many("many", corpus.is_text, exact(TEXT), pool=("a",))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        decided = relate.relate("subset", many, _lang("anyt", corpus.is_text, exact(TEXT), ["a"]),
+                                backstop_seconds=0.3)
+    assert decided.verdict == "unknown"
+    assert "backstop of 0.3 s" in decided.reason
