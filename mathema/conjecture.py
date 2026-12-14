@@ -6532,9 +6532,9 @@ def _guarded_annotations(fn) -> dict:
     import inspect as _inspect
     import typing
 
-    from .runtime_types import _libraries, scalar_type_parameters
+    from .runtime_types import _libraries, annotation_members, scalar_type_parameters
     try:
-        hints = typing.get_type_hints(_inspect.unwrap(fn))
+        hints = typing.get_type_hints(_inspect.unwrap(fn), include_extras=True)
     except Exception:
         return {}
     realised = scalar_type_parameters(fn)
@@ -6542,9 +6542,7 @@ def _guarded_annotations(fn) -> dict:
     for name, hint in hints.items():
         if name == "return":
             continue
-        members = [a for a in typing.get_args(hint) if a is not type(None)] \
-            if typing.get_origin(hint) is typing.Union or type(hint).__name__ \
-            == "UnionType" else [hint]
+        members = [a for a in annotation_members(hint) if a is not type(None)]
         if not members or not all(isinstance(m, type) for m in members):
             continue
         guarded = True
@@ -6578,34 +6576,16 @@ def _drawn_as_a_record(cls) -> bool:
 def _subclass_sensitive(fn, param: str, classes: tuple) -> "str | None":
     """Intent:
         Why a value of a subclass of `param`'s annotated classes could
-        answer otherwise than the draws did, or None: the function's
-        own top-level package defines a subclass of one of them, or the
-        body tests the parameter's exact type (`type(x) is ...`,
-        `type(x) == ...`).
+        answer otherwise than the draws did, or None: the body tests the
+        parameter's exact type (`type(x) is ...`, `type(x) == ...`). A
+        parameter read as exactly its class (`_read_as_exactly`) has no
+        such reason.
     """
     import ast as _ast
     import inspect as _inspect
     import textwrap as _textwrap
-    from ._examine import _project_class
-    # the subclasses that count are the ones of the function's own
-    # package: those its callers can pass
-    home = (getattr(_inspect.unwrap(fn), "__module__", "") or "").split(".", 1)[0]
-    for cls in classes:
-        todo: list = list(type.__subclasses__(cls)) if isinstance(cls, type) else []
-        seen: set = set()
-        while todo:
-            sub = todo.pop()
-            if id(sub) in seen:
-                continue
-            seen.add(id(sub))
-            try:
-                root = (type.__dict__["__module__"].__get__(sub) or "").split(".", 1)[0]
-                if root == home and _project_class(sub):
-                    return (f"{param} is annotated {cls.__name__}, and the "
-                            f"project defines its subclass {sub.__name__}")
-            except Exception:
-                return f"{param} is annotated {cls.__name__}, whose subclasses cannot be read"
-            todo.extend(type.__subclasses__(sub))
+    if _read_as_exactly(classes) is not None:
+        return None
     try:
         tree = _ast.parse(_textwrap.dedent(_inspect.getsource(_inspect.unwrap(fn))))
     except (OSError, TypeError, SyntaxError):
@@ -6625,6 +6605,46 @@ def _subclass_sensitive(fn, param: str, classes: tuple) -> "str | None":
     return None
 
 
+def _read_as_exactly(classes: tuple) -> "str | None":
+    """Intent:
+        The name of the class a parameter annotated `classes` is read as
+        exactly, no subclass of it, or None: a `Fraction` or a `Decimal`
+        annotation is read as that class itself.
+    """
+    import decimal
+    import fractions
+    if len(classes) == 1 and classes[0] in (fractions.Fraction, decimal.Decimal):
+        return classes[0].__name__
+    return None
+
+
+def _assume_exact_classes(rows: list, guarded: dict) -> None:
+    """Intent:
+        Each held or proven row records that every guarded parameter
+        annotated `Fraction` or `Decimal` is read as exactly that class,
+        in `meta["mathema.assumptions"]["annotations"]` and in its note.
+    """
+    assumed = [f"{p} is exactly a {name}, as annotated"  # :draft
+               for p, (classes, _r) in guarded.items()
+               if (name := _read_as_exactly(classes)) is not None]
+    if not assumed:
+        return
+    for row in rows:
+        if getattr(row, "verdict", None) not in ("holds", "proven") or \
+                getattr(row, "name", "").startswith(("is_state_safe",
+                                                     "is_deterministic")):
+            continue
+        meta = dict(row.meta or {})
+        held = dict(meta.get("mathema.assumptions") or {})
+        held["annotations"] = [*(held.get("annotations") or ()),
+                               *[a for a in assumed
+                                 if a not in (held.get("annotations") or ())]]
+        meta["mathema.assumptions"] = held
+        row.meta = meta
+        row.note = (f"{row.note or ''}; assuming "  # :draft
+                    f"{' and '.join(assumed)}").lstrip("; ")
+
+
 def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
     """Intent:
         Each row with a falsifying witness that gives a guarded parameter
@@ -6632,7 +6652,11 @@ def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
         annotated type, as the call receives it, read as unknown: a
         counterexample is a value of the parameter's annotated type. Only
         a number or a text drawn for such a parameter is read; a value
-        of another kind was built for the parameter, not drawn.
+        of another kind was built for the parameter, not drawn. A held
+        row whose body tests a guarded parameter's exact type reads
+        unknown (`_subclass_sensitive`), and a held row with a `Fraction`
+        or `Decimal` parameter records that it is read as exactly that
+        class (`_assume_exact_classes`).
     """
     import inspect as _inspect
     if not any(getattr(r, "verdict", None) in ("falsified", "holds", "proven")
@@ -6686,6 +6710,7 @@ def _witnesses_of_the_annotated_type(fn, rows: list) -> list:
                     f"type {named}, and mathema cannot draw a {named} for "
                     f"{p}").lstrip("; ")
         row.counterexample = None
+    _assume_exact_classes(rows, guarded)
     return rows
 
 

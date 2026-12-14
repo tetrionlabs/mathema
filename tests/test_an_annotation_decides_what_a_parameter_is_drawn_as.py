@@ -228,25 +228,21 @@ def exact_date(x: datetime.date):
     return 1 if type(x) is datetime.date else 0
 
 
-def exact_fraction(x: Fraction):
-    return 1 if type(x) is Fraction else 0
+def test_a_claim_a_datetime_breaks_is_falsified_by_one():
+    (row,) = check_conjectures(exact_date, [claim("f(x) == 1", route="probe")])
+    assert row.verdict == "falsified", (row.verdict, row.note)
+    assert "datetime.datetime(" in (row.counterexample or ""), row.counterexample
 
 
-@pytest.mark.parametrize("name", ["exact_date", "exact_fraction"])
-def test_a_claim_a_subclass_could_break_is_not_held_on_draws(name):
-    (row,) = check_conjectures(globals()[name], [claim("f(x) == 1", route="probe")])
-    assert row.verdict not in ("holds", "proven"), (name, row.verdict)
+class _Later(datetime.date):
+    pass
+
+
+def later_date(x: datetime.date):
+    return 0 if type(x) is _Later else 1
+
+
+def test_a_body_testing_the_exact_type_of_a_date_is_not_held_on_draws():
+    (row,) = check_conjectures(later_date, [claim("f(x) == 1", route="probe")])
+    assert row.verdict not in ("holds", "proven"), (row.verdict, row.note)
     assert "subclass" in (row.note or ""), row.note
-
-
-def test_a_subclass_the_project_defines_keeps_the_claim_from_holding():
-    import gc
-
-    class LaterDate(datetime.date):
-        pass
-    try:
-        (row,) = check_conjectures(a_year, [claim("f(x) == 0", route="probe")])
-        assert row.verdict == "unknown" and "LaterDate" in (row.note or ""), row.note
-    finally:
-        del LaterDate
-        gc.collect()
