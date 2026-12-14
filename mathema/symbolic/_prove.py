@@ -1752,6 +1752,26 @@ def _witness_corroborated(callable_target, arg_exprs: list,
     return exc == NO_VALUE and _returns_no_value(outcome[1])
 
 
+def _walk_with_none_exits(fn, facts, domain: "dict | None" = None,
+                          missed_out: "list | None" = None) -> tuple:
+    """Intent:
+        `partiality_walk` over `fn`, with every way its body hands back
+        a None its return type does not declare added as an `ABSENT`
+        guard. Such a None is no value, so a proof of a value claim
+        over a region that reaches it does not stand. A return type
+        that declares None (`Optional[float]`, `Any`) makes the None a
+        value, and no guard is added.
+    """
+    from .._missing_words import declared_optional_return
+    from ._partiality import ABSENT, partiality_walk
+    if declared_optional_return(fn) is not None:
+        return partiality_walk(fn, facts, domain, missed_out=missed_out)
+    regions: list = []
+    guards, unread = partiality_walk(fn, facts, domain, missed_out=missed_out,
+                                     none_out=regions)
+    return list(guards) + [(r, ABSENT) for r in regions], unread
+
+
 def _returned_words(callable_target, arg_exprs: list, witness: dict) -> str:
     """What the real call did at the witness, for a counterexample: the
     complex value, nan or infinity it returned, or the exception it
@@ -1887,6 +1907,21 @@ def _raise_region_verdict(lhs_src: str, rhs_src: str, lifted,
             continue
         witness = _find_guard_witness(cond, points, base, ext_params,
                                       domain, assumptions)
+        from ._partiality import ABSENT
+        if exc == ABSENT:
+            # f hands back a None its return type does not declare
+            # somewhere in the domain: no value there, so the value
+            # expressions prove nothing, and the calls decide the claim
+            # with the None as a value of its own
+            at = ("" if witness is None else " (at " + ", ".join(
+                f"{name} = {_witness_value_text(witness[sym])}"
+                for name, sym in ext_params.items() if sym in witness) + ")")
+            return ProofResult(
+                "undecided",
+                sketch=f"{call_text} can return None inside the declared "  # :draft
+                       f"domain{at}, which its return type does not "
+                       f"declare, so the calls decide the claim",
+                meta={"mathema.engine": "undeclared-none"})
         if witness is not None:
             # a disproof requires an EXECUTED witness: the real call,
             # run at this point, must actually raise. A symbolic
@@ -3064,11 +3099,10 @@ def _loop_proof_raise_gate(fn, facts, domain, proof: ProofResult) -> ProofResult
         division by a loop-built value) keeps it undecided too.
     """
     from ._fold import _cond_truth_over
-    from ._partiality import partiality_walk
     missed: list = []
     try:
-        guards, _unread = partiality_walk(fn, facts, domain or {},
-                                          missed_out=missed)
+        guards, _unread = _walk_with_none_exits(fn, facts, domain or {},
+                                                missed_out=missed)
     except TimeoutError:
         raise
     except Exception:
@@ -3082,7 +3116,7 @@ def _loop_proof_raise_gate(fn, facts, domain, proof: ProofResult) -> ProofResult
                    f"{missed[0]}, so a raise inside the domain is not "
                    f"ruled out",
             meta=dict(proof.meta))
-    from ._partiality import NO_VALUE
+    from ._partiality import ABSENT, NO_VALUE
     for cond, exc in guards:
         # a loop body's guard reads its range index, a nonnegative
         # integer at every trip
@@ -3091,7 +3125,9 @@ def _loop_proof_raise_gate(fn, facts, domain, proof: ProofResult) -> ProofResult
                    and sym.is_nonnegative}
         if _cond_truth_over(cond, {**(domain or {}), **indices}) is True:
             continue
-        fails = ("have no value" if exc == NO_VALUE else f"raise {exc}")
+        fails = ("have no value" if exc == NO_VALUE else
+                 "return a None its return type does not declare"  # :draft
+                 if exc == ABSENT else f"raise {exc}")
         return ProofResult(
             "undecided",
             sketch=f"{proof.sketch}; not kept as a proof: the code may "
@@ -4047,9 +4083,8 @@ def _try_prove(fn, facts, lhs_src: str, rhs_src: str, relation: str,
             # a bound function's own raise regions gate the claim
             # exactly like f's do; without this, derive could prove
             # an identity probe falsifies at g's first raising sample
-            from ._partiality import partiality_walk as _pwalk
             try:
-                g_guards, g_unread = _pwalk(gfn, gfacts)
+                g_guards, g_unread = _walk_with_none_exits(gfn, gfacts)
                 g_guards = list(g_guards)
             except TimeoutError:
                 raise
@@ -4292,11 +4327,10 @@ def _try_prove(fn, facts, lhs_src: str, rhs_src: str, relation: str,
     # zero, join whatever explicit guards the lift itself found: the
     # standard library's partiality is a raise like any other, and the
     # same pedantic raise-region verdict below adjudicates both
-    from ._partiality import partiality_walk
     # the first `own_count` guards are f's own explicit raise branches
     own_count = len(piecewise_guards)
     try:
-        implicit, unread = partiality_walk(fn, facts, domain or {})
+        implicit, unread = _walk_with_none_exits(fn, facts, domain or {})
     except TimeoutError:
         raise
     except Exception:

@@ -58,6 +58,10 @@ from ._base import NotSymbolic, _bind_params, _expr_to_sympy, strip_docstring
 #: raising: the call returns nan or an infinity there
 NO_VALUE = "no value"
 
+#: the exception-name slot of a guard whose region is where the function
+#: hands back a None its return type does not declare
+ABSENT = "absent"
+
 # the parameter symbols the current walk knows are called with an int
 _INT_SYMS: contextvars.ContextVar = contextvars.ContextVar(
     "mathema_int_syms", default=frozenset())
@@ -1018,6 +1022,133 @@ def _no_value_where(node: ast.AST, env: dict, carried: dict, scope: dict,
     return None
 
 
+def _none_where(node: ast.AST, env: dict, carried: dict, scope: dict):
+    """Intent:
+        The region where an expression's value is None, as a sympy
+        condition over the parameters (`sympy.false` when no None
+        reaches it), or `None` when a None takes part in a way this
+        reading does not follow.
+
+    Notes:
+        A None reaches the value as the constant itself, through a local
+        name that holds one (`carried` maps a name to the region where
+        it does, `None` when not followed), a conditional expression's
+        arms (under its condition), and a call to a function the lift
+        inlines, where that function returns None (`_callee_none_where`).
+        An `and` or `or` with a None operand returns it on some inputs
+        and is not followed. Any other operation on a None raises or
+        does not give the None back, so no None reaches its value.
+    """
+    from ._conditioned import _condition_to_sympy
+    if isinstance(node, ast.Constant):
+        return sympy.true if node.value is None else sympy.false
+    if isinstance(node, ast.Name):
+        return carried.get(node.id, sympy.false)
+    if isinstance(node, ast.IfExp):
+        body = _none_where(node.body, env, carried, scope)
+        orelse = _none_where(node.orelse, env, carried, scope)
+        if body is None or orelse is None:
+            return None
+        if body is sympy.false and orelse is sympy.false:
+            return sympy.false
+        cond = _condition_to_sympy(node.test, dict(env))
+        if cond is None:
+            return None
+        return sympy.Or(sympy.And(cond, body),
+                        sympy.And(sympy.Not(cond), orelse))
+    if isinstance(node, ast.BoolOp):
+        parts = [_none_where(v, env, carried, scope) for v in node.values]
+        return sympy.false if all(p is sympy.false for p in parts) else None
+    if isinstance(node, ast.Call):
+        return _callee_none_where(node, env, scope)
+    return sympy.false
+
+
+def _callee_none_where(node: ast.Call, env: dict, scope: dict):
+    """Intent:
+        The region, over the caller's symbols, where a call to a function
+        the lift inlines returns None: the callee's own None exits
+        (`partiality_walk` with `none_out`), with its parameters replaced
+        by the call's arguments. `sympy.false` for a call to anything
+        else, and when the callee returns None nowhere; `None` when the
+        callee's None exits cannot be stated at this call.
+    """
+    callee, self_call = _inlined_callee(node, scope)
+    if callee is None:
+        return sympy.false
+    if id(callee) in _CALLEE_PATH.get():
+        return None
+    from ..analysis import effective_facts
+    try:
+        cfacts = effective_facts(callee)
+    except Exception:
+        return sympy.false
+    if cfacts.tree is None:
+        return sympy.false
+    regions: list = []
+    token = _CALLEE_PATH.set(_CALLEE_PATH.get() | {id(callee)})
+    try:
+        _guards, unread = partiality_walk(callee, cfacts, none_out=regions)
+        params, aggregate = _bind_params(callee, cfacts)
+    except TimeoutError:
+        raise
+    except Exception:
+        return None
+    finally:
+        _CALLEE_PATH.reset(token)
+    if unread and not _may_give_none(cfacts.tree):
+        return sympy.false
+    if unread or any(r is None for r in regions):
+        return None
+    if not regions:
+        return sympy.false
+    sig = list(cfacts.params)
+    if self_call == "instance":
+        sig = sig[1:]
+    if node.keywords or len(node.args) != len(sig) \
+            or any(aggregate.get(p) is not None for p in sig):
+        return None
+    try:
+        args = [_expr_to_sympy(a, dict(env)) for a in node.args]
+    except NotSymbolic:
+        return None
+    if any(isinstance(a, tuple) for a in args):
+        return None
+    subs = {params[p]: a for p, a in zip(sig, args)}
+    return sympy.Or(*regions).subs(subs, simultaneous=True)
+
+
+def _may_give_none(tree) -> bool:
+    """Intent:
+        Whether a function body can hand back None as it is written: it
+        spells a None, has a bare `return`, or has a way to its end that
+        no return or raise closes.
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and node.value is None:
+            return True
+        if isinstance(node, ast.Return) and node.value is None:
+            return True
+
+    def leaves(block) -> bool:
+        if not block:
+            return False
+        last = block[-1]
+        if isinstance(last, (ast.Return, ast.Raise)):
+            return True
+        if isinstance(last, ast.If):
+            return leaves(last.body) and leaves(last.orelse)
+        return False
+    return not leaves(strip_docstring(getattr(tree, "body", [])))
+
+
+def _has_exit(stmts) -> bool:
+    """Whether any statement in `stmts`, at any depth, returns or
+    raises."""
+    return any(isinstance(n, (ast.Return, ast.Raise))
+               for st in stmts for n in ast.walk(st))
+
+
 def _range_index(stmt: ast.For, env: dict) -> dict:
     """Intent:
         `{name: symbol}` for the loop variable of `for i in range(n)` or
@@ -1095,7 +1226,8 @@ def partiality_guards(fn, facts) -> list:
 def partiality_walk(fn, facts, domain: "dict | None" = None,
                     complex_out: "list | None" = None,
                     opaque_out: "list | None" = None,
-                    missed_out: "list | None" = None) -> "tuple[list, str | None]":
+                    missed_out: "list | None" = None,
+                    none_out: "list | None" = None) -> "tuple[list, str | None]":
     """Intent:
         The implicit raise regions of a straight-line (or simply
         branched) body, as (condition, exception name) guards over the
@@ -1126,6 +1258,13 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
         `missed_out` is a list, it receives every operation whose raise
         region the walk read but could not state (a divisor that does
         not lift), apart from the statements it stopped at.
+
+        When `none_out` is a list, it receives the region of every way
+        the body hands back None: a `return None`, a bare `return`, a
+        returned value a None reaches (`_none_where`), and the way to
+        the end of the body with no return. A None exit whose region is
+        not read exactly (one behind a branch that exits on only some of
+        its paths, say) is reported as missed instead.
     """
     if facts.tree is None:
         return [], "no source"
@@ -1164,6 +1303,32 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
     # the region where each local name holds a nan or infinity literal's
     # value (`None` where that is not followed)
     carried: dict = {}
+    # the region where each local name holds None, and whether the path
+    # condition is still exact about which points reach the statement
+    tracking = none_out is not None
+    none_carried: dict = {}
+    path_exact = [True]
+
+    def none_exit(region, path_cond, stmt) -> None:
+        # a way out of the body whose value is None in `region`
+        if region is sympy.false or _unreached(path_cond):
+            return
+        line = getattr(stmt, "lineno", "?")
+        if region is None:
+            missed.append(f"line {line}: a None whose reach on the "
+                          f"returned value is not read")
+        elif not path_exact[0]:
+            missed.append(f"line {line}: a None returned after a branch "
+                          f"that exits on only some of its paths")
+        else:
+            none_out.append(sympy.And(path_cond, region))
+
+    def note_partial_exit(*blocks) -> None:
+        # a block that exits on some of its paths and not all of them
+        # leaves the path condition after it wider than the points
+        # that reach there
+        if any(_has_exit(b) and not always_exits(b) for b in blocks if b):
+            path_exact[0] = False
 
     def no_value_where(node, env):
         return _no_value_where(node, env, carried, scope, local)
@@ -1224,6 +1389,17 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
                         missed, int_syms)
         carry(name, region if read else no_value_where(value_node, env),
               path_cond_box[0])
+        if tracking:
+            held = _none_where(value_node, env, none_carried, scope)
+            old = none_carried.get(name, sympy.false)
+            cond = path_cond_box[0]
+            if held is None or (old is None and cond is not sympy.true):
+                none_carried[name] = None
+            elif cond is sympy.true:
+                none_carried[name] = held
+            else:
+                none_carried[name] = sympy.Or(sympy.And(cond, held),
+                                              sympy.And(sympy.Not(cond), old))
         env = {k: v for k, v in env.items() if k != name}
         lambdas.pop(name, None)
         try:
@@ -1247,7 +1423,7 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
                 and always_exits(last.orelse)
         return False
 
-    def walk(stmts, path_cond, env):
+    def walk(stmts, path_cond, env, top=False):
         for stmt in stmts:
             path_cond_box[0] = path_cond
             if lambdas:
@@ -1310,6 +1486,10 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
                 if stmt.value is not None:
                     _guards_in_expr(stmt.value, env, path_cond, guards, scope, missed, int_syms)
                     no_value_reach(stmt.value, env, path_cond)
+                if tracking:
+                    none_exit(sympy.true if stmt.value is None else
+                              _none_where(stmt.value, env, none_carried, scope),
+                              path_cond, stmt)
                 return   # nothing after a return executes
             elif isinstance(stmt, ast.If):
                 cond = _condition_to_sympy(stmt.test, env)
@@ -1328,11 +1508,13 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
                     walk(live, path_cond, env)
                     if always_exits(live):
                         return
+                    note_partial_exit(live)
                     continue
                 _guards_in_expr(stmt.test, env, path_cond, guards, scope, missed, int_syms)
                 walk(stmt.body, sympy.And(path_cond, cond), env)
                 if stmt.orelse:
                     walk(stmt.orelse, sympy.And(path_cond, sympy.Not(cond)), env)
+                note_partial_exit(stmt.body, stmt.orelse)
                 # a guard's condition must be EXACT about reachability
                 # (the raise-region witness is verified against the
                 # condition, not by running the function, so an
@@ -1400,6 +1582,8 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
                         body_cond = None
                 if body_cond is None:
                     stop(stmt)
+                if _has_exit([stmt]):
+                    path_exact[0] = False
                 loop_names = set()
                 for node in ast.walk(stmt):
                     if isinstance(node, ast.Name) and isinstance(
@@ -1432,6 +1616,32 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
                 for name in loop_names:
                     if carried.get(name, sympy.false) is not sympy.false:
                         carried[name] = None
+                if tracking:
+                    # a name the loop rebinds to None, or that held None
+                    # before it, holds None from trip to trip in a way
+                    # not followed, and a None the body returns is not
+                    # read
+                    for node in ast.walk(stmt):
+                        if isinstance(node, (ast.Assign, ast.AnnAssign)) \
+                                and node.value is not None \
+                                and _none_where(node.value, env, none_carried,
+                                                scope) is not sympy.false:
+                            for t in (node.targets if isinstance(node, ast.Assign)
+                                      else [node.target]):
+                                for n in ast.walk(t):
+                                    if isinstance(n, ast.Name):
+                                        none_carried[n.id] = None
+                    for name in loop_names:
+                        if none_carried.get(name, sympy.false) is not sympy.false:
+                            none_carried[name] = None
+                    for node in ast.walk(stmt):
+                        if isinstance(node, ast.Return) and (
+                                node.value is None
+                                or _none_where(node.value, env, none_carried,
+                                               scope) is not sympy.false):
+                            missed.append(f"line {node.lineno}: a None "
+                                          f"returned inside a loop body, "
+                                          f"whose region is not read")
                 env = {k: v for k, v in env.items() if k not in loop_names}
                 if body_cond is not None:
                     # a name the body assigns changes from trip to trip,
@@ -1467,6 +1677,9 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
             else:
                 stop(stmt)
                 return
+        if top and tracking and not always_exits(stmts):
+            # the way to the end of the body with no return hands back None
+            none_exit(sympy.true, path_cond, stmts[-1] if stmts else None)
     token = _COMPLEX_OUT.set(complex_out)
     opaque_token = _OPAQUE_OUT.set(opaque_out)
     read_token = _READ_CHECK.set(
@@ -1480,7 +1693,7 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
         name for name, bound in (domain or {}).items()
         if bound == "C" or getattr(bound, "base_type", None) == "C"))
     try:
-        walk(strip_docstring(facts.tree.body), sympy.true, dict(params))
+        walk(strip_docstring(facts.tree.body), sympy.true, dict(params), top=True)
     finally:
         _RETURNS_COMPLEX.reset(returns_token)
         _COMPLEX_NAMES.reset(names_token)

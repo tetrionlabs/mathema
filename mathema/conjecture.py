@@ -19058,6 +19058,16 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                          if call_inf[0] is not None else "f returned nan")
                       + ", and no value for a finite input")
                 break
+            if not call_raised[0] and not at_missing(args) \
+                    and not declared_return and not states_none \
+                    and any(o is None for o in f_call.outputs()):
+                # f returned a None its return type does not declare,
+                # which is no value, so the claim's own side has none
+                # either
+                from ._missing_words import undeclared_none_words
+                checked += 1
+                cx = f"{_point_text(args)}: {undeclared_none_words(fn)}"
+                break
             if not call_raised[0] and long_literals and cj.tolerance is None:
                 # the claim's own side raised on its float evaluation,
                 # which reads a long literal rounded: decided on the
