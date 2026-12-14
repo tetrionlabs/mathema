@@ -9814,6 +9814,16 @@ def _shrink_language_witness(cj, kinds, cj_domain, env, args, code_l, code_r,
     return args, current, steps
 
 
+def _absent_stratum(witness: str) -> dict:
+    """Intent:
+        The stratum of a claim falsified where f returned a None its
+        return type does not declare: the implementation is blamed, with
+        the cause `implementation:absent`, at `witness`.
+    """
+    return {"blame": "implementation", "cause": "implementation:absent",
+            "witness": witness}
+
+
 def _arbitrate_empirical_fallback(probed: "Probe", ctx: "_ClaimContext") -> "Probe":
     """Intent:
         Decide which report stands when a route="best"/"derive" claim
@@ -19067,6 +19077,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 from ._missing_words import undeclared_none_words
                 checked += 1
                 cx = f"{_point_text(args)}: {undeclared_none_words(fn)}"
+                cx_stratum = _absent_stratum(_point_text(args))
                 break
             if not call_raised[0] and long_literals and cj.tolerance is None:
                 # the claim's own side raised on its float evaluation,
@@ -19559,6 +19570,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                         checked += 1
                         cx = (f"{_point_text(args)}: "
                               f"{undeclared_none_words(fn)}")
+                        cx_stratum = _absent_stratum(_point_text(args))
                         break
             if absence_agrees(lv, rv, cj.relation):
                 # absence compares as absence: None agrees with None
