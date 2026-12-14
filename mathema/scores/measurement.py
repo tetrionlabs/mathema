@@ -13,9 +13,10 @@
     the first one it breaks.
 
 Notes:
-    A score's state is `measured` (it has a number), `not measured` (it
-    has a reason and no number) or `not current` (no number). A number
-    never stands where nothing was measured.
+    A score's state is `measured` (it has a number), `at least` (its
+    number is a lower bound, with a reason), `not measured` (it has a
+    reason and no number) or `not current` (no number). A number never
+    stands where nothing was measured.
 
     A function's state is `current`, `not current` (with the trigger
     words verify gives in `why`), `unrecorded`, `could not import` or
@@ -35,7 +36,7 @@ from typing import Any
 
 SCHEMA = "measurement/1"
 SCORES = ("coverage", "intent", "clarity", "overall")
-SCORE_STATES = ("measured", "not measured", "not current")
+SCORE_STATES = ("measured", "at least", "not measured", "not current")
 FUNCTION_STATES = ("current", "not current", "unrecorded", "could not import",
                    "unresolvable")
 REFUTATIONS = ("corroborated", "not reproduced")
@@ -222,7 +223,8 @@ class Population:
 class Score:
     """Intent:
         One score: its `value` between 0 and 1 when `state` is
-        `measured`, else None; `reason` says why a score is not measured.
+        `measured` or `at least` (a lower bound), else None; `reason`
+        says why a score is a lower bound or not measured.
     """
     value: float | None
     state: str
@@ -230,13 +232,13 @@ class Score:
 
     def __post_init__(self) -> None:
         _one_of(self.state, SCORE_STATES, "score state")
-        if self.state == "measured":
+        if self.state in ("measured", "at least"):
             if self.value is None:
-                raise MeasurementError("a measured score must have a value")
+                raise MeasurementError(f"a score that is {self.state} must have a value")
         elif self.value is not None:
             raise MeasurementError(f"a score that is {self.state} has no value")
-        if self.state == "not measured" and not self.reason:
-            raise MeasurementError("a score that is not measured must say why")
+        if self.state in ("not measured", "at least") and not self.reason:
+            raise MeasurementError(f"a score that is {self.state} must say why")
 
     @property
     def measured(self) -> bool:

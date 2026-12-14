@@ -45,7 +45,9 @@ from mathema.scores.clarity.premises import (
     Checker, Query, evidence_from_premises, evidence_stated, once,
     premises_of, relocate, split_regions,
 )
-from mathema.scores.clarity.questions import Implication, Posed, pose, rollup
+from mathema.scores.clarity.questions import (
+    VERSION, Implication, Posed, pose, rollup,
+)
 from mathema.scores.clarity.types import (
     DRAWS, GUARD, POINTS, REMAINDER, WITNESS, ZERO, Evidence, Figure,
     Group, Region, Rules,
@@ -54,6 +56,9 @@ from mathema.scores.clarity.types import (
 ASPECTS = ("domain", "mapping", "character", "effects", "execution",
            "dependencies")
 """The aspects, in the order figures are listed."""
+
+DEFINITION = f"clarity@{VERSION}"  # :draft
+"""The definition the score is computed under."""
 
 TOLERANCE = 1e-9
 """How far two sums of the same bits may differ in floating point."""

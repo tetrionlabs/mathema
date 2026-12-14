@@ -104,6 +104,9 @@ _BUDGET_LABELS = {"function": "function", "scope": "module and package",
 
 DEFAULTS = Settings()
 
+#: the definition the score is computed under
+DEFINITION = "intent@draft-1"  # :draft
+
 # --- words and statements ----------------------------------------------
 
 _TAG = re.compile(r"(?<![\w#/])#([A-Za-z][A-Za-z0-9_-]{1,40})\b")

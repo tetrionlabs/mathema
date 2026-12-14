@@ -1,0 +1,641 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""Intent:
+    `measure`: the measurement of one source tree (schema
+    `measurement/1`, `measurement.Measurement`), read from the project's
+    source, its committed records and, when given, the evidence of a
+    test run.
+
+Notes:
+    The population is the one the badges score over: every function
+    defined under `targets`, or with no targets every key the declared
+    and verified stores hold that resolves to a live function. A
+    claimed key under the same scope that does not resolve is a row too,
+    in the state the freshness test gives it (`could not import`,
+    `unresolvable`).
+
+    Each row's state is what `mathema verify` would find before checking
+    anything (`_freshness.read_freshness`). Unless `ignore_current` is
+    set, the keys that are not current or unrecorded are checked first
+    (`verify.verify_project` with `only`), and the freshness is read
+    again. The freshness states `locked changed`, `lock out of step`
+    and `unreadable` are read as `not current`, the state named first
+    in `why`.
+
+    A row's form and dependencies are read from the live function as
+    verify reads them (`analyze`, `inventory.function_dependencies`);
+    for a key that does not resolve, the form is read from its module's
+    source when that parses, else from its record. Its claims are its
+    record's claim rows, each read with the meaning verify's gate gives
+    it and its open transitions with the action verify's lenient gate
+    takes.
+
+    Per function, intent is read from the source (`scores.intent`),
+    coverage from the coverage report or the run evidence unioned with
+    the lines checked claims reached (`scores.coverage`), and clarity by
+    posing the function's questions and reading the engine and its
+    record (`scores.clarity.score.score_function`). A function that is
+    not current has coverage and clarity `not current`. The codebase
+    figures are: coverage, covered over statement lines; intent, the
+    mean of the function figures; clarity, settled over posed bits
+    pooled over the functions; overall, `scores.overall.overall` of the
+    three. A codebase figure is not current when a function it counts
+    is not current.
+
+    `budget`, when given, is the seconds the measurement may take from
+    its start: a function reached after it has run out keeps its row,
+    and its coverage and clarity, and so the codebase's, read not
+    measured.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from . import coverage as _coverage
+from . import overall as _overall
+from .measurement import (
+    Claim,
+    Clarity,
+    ConstantDependency,
+    Dependency,
+    FunctionDependency,
+    FunctionRow,
+    Identity,
+    Measurement,
+    Population,
+    Score,
+    Settings,
+    Transition,
+)
+from .run_evidence import RunEvidence
+
+#: freshness states read as `not current`
+_NOT_CURRENT_STATES = ("not current", "locked changed", "lock out of step",
+                       "unreadable")
+
+_README_NAMES = ("README.md", "README.rst", "README.txt", "README")
+
+
+def definitions() -> dict[str, str]:
+    """Intent:
+        The definition version of each score.
+    """
+    from . import intent
+    from .clarity import score as clarity
+    return {"coverage": _coverage.DEFINITION, "intent": intent.DEFINITION,
+            "clarity": clarity.DEFINITION, "overall": _overall.DEFINITION}
+
+
+def tree_digest(files: Mapping[str, bytes]) -> str:
+    """Intent:
+        `sha256:<hex>` over the files, each its `/`-separated relative
+        path, its length and its bytes, in path order.
+    """
+    h = hashlib.sha256()
+    for path in sorted(files):
+        data = files[path]
+        h.update(path.encode())
+        h.update(b"\0")
+        h.update(str(len(data)).encode())
+        h.update(b"\0")
+        h.update(data)
+    return "sha256:" + h.hexdigest()
+
+
+# --- population ----------------------------------------------------------
+
+
+def _population(targets: Sequence[str] | None, root: str) -> dict[str, Any]:
+    """Intent:
+        `{key: fn}`: every function defined under `targets`, or every
+        key the declared and verified stores hold that resolves to a
+        live function, imported with `root` on `sys.path`.
+    """
+    from ..targets import _root_on_path
+    if targets:
+        from ..audit import discover
+        with _root_on_path(root):
+            return dict(discover(list(targets)))
+    from ..conjecture import _resolve_func_ref
+    from ..spec import load_declared, load_verified
+    keys = sorted(set(load_declared(root)) | set(load_verified(root)))
+    out = {}
+    with _root_on_path(root):
+        for key in keys:
+            fn = _resolve_func_ref(key)
+            if fn is not None:
+                out[key] = fn
+    return out
+
+
+def _in_scope(key: str, targets: Sequence[str] | None) -> bool:
+    """Intent:
+        Whether `key` lies under one of `targets` (a module or package,
+        or `module:qualname`); every key does when there are none.
+    """
+    if not targets:
+        return True
+    for t in targets:
+        if ":" in t:
+            mod, qual = t.split(":", 1)
+            if key == f"{mod}.{qual}":
+                return True
+        elif key == t or key.startswith(t + "."):
+            return True
+    return False
+
+
+def _rule(targets: Sequence[str] | None) -> str:
+    """Intent:
+        The population rule in plain words.
+    """
+    if targets:
+        return "functions defined under " + ", ".join(targets)  # :draft
+    return "every key in the declared and verified stores"  # :draft
+
+
+# --- sources -------------------------------------------------------------
+
+
+def _relative(path: str, root: str) -> str:
+    """Intent:
+        `path` relative to `root`, `/`-separated.
+    """
+    return os.path.relpath(os.path.realpath(path),
+                           os.path.realpath(root)).replace(os.sep, "/")
+
+
+def _module_files(population: Mapping[str, Any]) -> dict[str, str]:
+    """Intent:
+        Each module the population's functions live in, and each package
+        holding one, mapped to its source file.
+    """
+    import inspect
+    import sys
+    out: dict[str, str] = {}
+    for fn in population.values():
+        module = getattr(fn, "__module__", None)
+        try:
+            path = inspect.getsourcefile(fn)
+        except TypeError:
+            path = None
+        if not module or not path:
+            continue
+        out.setdefault(module, path)
+        parts = module.split(".")
+        for i in range(1, len(parts)):
+            pkg = ".".join(parts[:i])
+            init = getattr(sys.modules.get(pkg), "__file__", None)
+            if init and init.endswith("__init__.py"):
+                out.setdefault(pkg, init)
+    return out
+
+
+def _static_file(root: str, key: str) -> tuple[str, str] | None:
+    """Intent:
+        `(path, qualname)` for a key whose module source lies under
+        `root` (or `root/src`), found by its dotted name without
+        importing it; None when no such file exists.
+    """
+    parts = key.split(".")
+    for base in (root, os.path.join(root, "src")):
+        for i in range(len(parts) - 1, 0, -1):
+            stem = os.path.join(base, *parts[:i])
+            for path in (stem + ".py", os.path.join(stem, "__init__.py")):
+                if os.path.isfile(path):
+                    return path, ".".join(parts[i:])
+    return None
+
+
+def _static_form(root: str, key: str) -> str | None:
+    """Intent:
+        The form of the function `key` read from its module's source
+        without importing it; None when the source is not found, does
+        not parse, or defines no such function.
+    """
+    import ast
+
+    from ..identity import form_hash
+    from .intent import functions_in
+    found = _static_file(root, key)
+    if found is None:
+        return None
+    path, qualname = found
+    try:
+        with open(path, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+    except (OSError, SyntaxError, ValueError):
+        return None
+    for name, node, _method in functions_in(tree):
+        if name == qualname:
+            return form_hash(node)
+    return None
+
+
+def _readme(root: str) -> str | None:
+    """Intent:
+        The project's README text, None when it has none.
+    """
+    for name in _README_NAMES:
+        path = os.path.join(root, name)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+    return None
+
+
+def _intent_figures(modules: Mapping[str, str], readme: str | None
+                    ) -> dict[str, float | None]:
+    """Intent:
+        Each function's intent figure in `modules` (dotted name to
+        source file), keyed `module.qualname`.
+    """
+    from . import intent
+    files = {}
+    for module, path in modules.items():
+        tail = "/__init__.py" if path.endswith("__init__.py") else ".py"
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            files[module.replace(".", "/") + tail] = fh.read()
+    codebase = intent.score_codebase(files, readme=readme)
+    return {f"{p.module}.{p.qualname}": p.figure for p in codebase.functions}
+
+
+# --- claims --------------------------------------------------------------
+
+
+def _volunteered(meta: Mapping, note: str) -> bool:
+    """Intent:
+        Whether mathema conjectured the claim itself: its surface is
+        `mathema`, or its note says so.
+    """
+    return meta.get("mathema.surface") == "mathema" or note.startswith(
+        "conjectured by mathema")
+
+
+def _refutation(meta: Mapping) -> str | None:
+    """Intent:
+        A claim's refutation mark: `not reproduced` when no run
+        reproduced its witness, `corroborated` when one did, else None.
+    """
+    if meta.get("mathema.not_reproduced"):
+        return "not reproduced"
+    if meta.get("mathema.reproduced_in"):
+        return "corroborated"
+    return None
+
+
+def claims_of(rows: Sequence[Mapping] | None, actions: Mapping | None,
+              today: str | None) -> tuple[Claim, ...]:
+    """Intent:
+        A record's claim rows as a measurement's claims: each with the
+        meaning verify's gate gives it (its verdict family, or `accepted
+        risk`, `suggestion` or `foreign grammar`), its refutation mark,
+        and its open transitions on `today` with the action verify's
+        lenient gate takes under `actions` (`transitions.load_actions`).
+    """
+    from ..records import classify_verdict
+    from ..transitions import action_for, open_transitions, read_invalidated_verdict
+    named = [c for c in rows or () if isinstance(c, Mapping) and c.get("name")]
+    suggested = {c["name"] for c in named
+                 if _volunteered(c.get("meta") or {}, str(c.get("note") or ""))}
+    out = []
+    for c in named:
+        verdict, meta = read_invalidated_verdict(c.get("verdict") or "",
+                                                 dict(c.get("meta") or {}))
+        note = str(c.get("note") or "")
+        accepted = c.get("accepted") or {}
+        family = classify_verdict(verdict)
+        moves: tuple[Transition, ...] = ()
+        if "mathema.foreign_grammar" in meta:
+            meaning = "foreign grammar"
+        else:
+            if meta.get("mathema.companion_of") in suggested:
+                meaning = "suggestion"
+            elif _volunteered(meta, note) and not meta.get("mathema.policy"):
+                meaning = "suggestion"
+            elif verdict == "skipped:unknown_but_accepted":
+                meaning = "accepted risk"
+            elif (family == "unknown" and accepted.get("as") == "risk"
+                  and not accepted.get("stale")):
+                meaning = "accepted risk"
+            else:
+                meaning = family
+            moves = tuple(
+                Transition(kind=str(t.get("kind") or ""), frm=str(t.get("from") or ""),
+                           to=str(t.get("to") or ""), cause=str(t.get("cause") or ""),
+                           action=action_for(dict(t), "lenient",
+                                             dict(actions) if actions else None))
+                for t in open_transitions(meta, today))
+        n = c.get("n")
+        out.append(Claim(name=str(c["name"]),
+                         statement=str(c.get("statement") or c.get("law") or ""),
+                         verdict=verdict, route=c.get("route"),
+                         n=n if isinstance(n, int) and n else None, meaning=meaning,
+                         refutation=_refutation(meta), transitions=moves))
+    return tuple(out)
+
+
+def _probes(rows: Sequence[Mapping] | None) -> list:
+    """Intent:
+        A record's claim rows that state a law, as the engine's rows
+        (`records.Probe`), for clarity to read.
+    """
+    from ..records import Probe
+    out = []
+    for c in rows or ():
+        if not isinstance(c, Mapping) or not c.get("name"):
+            continue
+        statement = c.get("statement") or c.get("law")
+        if not statement:
+            continue
+        meta = dict(c.get("meta") or {})
+        out.append(Probe(name=str(c["name"]), statement=str(statement),
+                         verdict=str(c.get("verdict") or ""), n=c.get("n") or 0,
+                         counterexample=c.get("counterexample"), note=c.get("note"),
+                         sketch=c.get("sketch"), condition=c.get("condition"),
+                         route=c.get("route"), meta=meta, domain=c.get("domain"),
+                         grammar=c.get("grammar"), tolerance=c.get("tolerance"),
+                         stratum=meta.get("mathema.stratum")))
+    return out
+
+
+# --- dependencies --------------------------------------------------------
+
+
+def dependencies_of(entries: Sequence[Mapping] | None) -> tuple[Dependency, ...]:
+    """Intent:
+        The functions (and classes) with a form and the module constants
+        among dependency entries (`inventory.function_dependencies`, or
+        a record's `dependencies`), in their order.
+    """
+    from ..identity import namespaced_form
+    out: list[Dependency] = []
+    for d in entries or ():
+        if not isinstance(d, Mapping):
+            continue
+        if d.get("kind") == "constant":
+            out.append(ConstantDependency(name=str(d.get("name")), value=d.get("value")))
+        elif d.get("key") and isinstance(d.get("form"), str):
+            out.append(FunctionDependency(key=str(d["key"]),
+                                          form=namespaced_form(d["form"]) or ""))
+    return tuple(out)
+
+
+# --- freshness -----------------------------------------------------------
+
+
+def _state(found) -> tuple[str, tuple[str, ...], str | None]:
+    """Intent:
+        `(state, why, reason)` of a row from its freshness
+        (`_freshness.RecordFreshness`, None for a key with no record).
+    """
+    if found is None:
+        return "unrecorded", (), None
+    if found.state == "current":
+        return "current", (), None
+    if found.state in _NOT_CURRENT_STATES:
+        why = tuple(found.triggers) or ((found.why,) if found.why else ())
+        if found.state != "not current":
+            why = (found.state, *why)
+        return "not current", why, found.detail or None
+    if found.state == "unrecorded":
+        return "unrecorded", (), found.detail or None
+    return found.state, (), found.detail or None
+
+
+# --- scoring -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _EvidenceFreshness:
+    """Intent:
+        The freshness of coverage read from run evidence: its lines
+        describe every file, as the run's own stamp says.
+    """
+    method: str = "run evidence"
+
+    def is_stale(self, path: str) -> bool:
+        """No file is stale."""
+        return False
+
+
+def _clarity(fn, rows) -> tuple[Score, Clarity | None]:
+    """Intent:
+        A function's clarity score and profile, posed and read with the
+        engine and its record's claim rows.
+    """
+    from .clarity.score import ASPECTS, score_function
+    try:
+        fs = score_function(fn, claims=_probes(rows))
+    except Exception as exc:
+        return Score(None, "not measured", f"clarity raised {type(exc).__name__}"), None
+    aspects = {a: {"posed": f.posed, "settled": f.settled}
+               for a, f in fs.aspects if a in ASPECTS}
+    profile = Clarity(posed=fs.posed, settled=fs.settled, aspects=aspects)
+    if fs.posed <= 0.0:
+        return Score(None, "not measured", "the function poses no question"), profile
+    return Score(fs.settled / fs.posed, "measured"), profile
+
+
+def _codebase(states: Sequence[str], measured: Callable[[], Score],
+              budget_reason: str | None) -> Score:
+    """Intent:
+        A codebase score: not current when a counted function's score
+        is not current, not measured when the budget ran out before a
+        counted function was scored, else `measured()`.
+    """
+    if "not current" in states:
+        return Score(None, "not current")
+    if budget_reason is not None:
+        return Score(None, "not measured", budget_reason)
+    return measured()
+
+
+def measure(root: str = ".", evidence: RunEvidence | None = None, *,
+            ignore_current: bool = False, targets: Sequence[str] | None = None,
+            budget: float | None = None,
+            clean_commit: Callable[[str], str | None] | None = None) -> Measurement:
+    """Intent:
+        The measurement of the project at `root`, over the functions
+        under `targets` (every key in the stores when None); see the
+        module notes. `evidence` is the run evidence whose coverage is
+        read in place of the project's coverage report; its coverage is
+        not read when its stamp names another tree. `ignore_current`
+        reads the stores as they are and checks nothing. `budget` is the
+        seconds the measurement may take. `clean_commit(root)` gives the
+        commit the tree is, or None when the tree is not a clean commit;
+        with no `clean_commit` the commit is None.
+    """
+    import warnings
+    from datetime import date
+
+    from .. import __version__
+    from .._freshness import read_freshness
+    from .._run_scope import run_scope
+    from ..analysis import StateDependenceWarning
+
+    start = time.monotonic()
+    root = os.path.abspath(root)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", StateDependenceWarning)
+        population = _population(targets, root)
+        found = read_freshness(root)
+        if not ignore_current:
+            stale = sorted(k for k, f in found.items()
+                           if _in_scope(k, targets)
+                           and f.state in ("not current", "unrecorded"))
+            if stale:
+                from ..verify import verify_project
+                verify_project(root, only=stale)
+                found = read_freshness(root)
+        with run_scope():
+            return _measure(root, evidence, targets, budget, clean_commit,
+                            population, found, start, __version__,
+                            date.today().isoformat())
+
+
+def _measure(root, evidence, targets, budget, clean_commit, population, found,
+             start, version, today) -> Measurement:
+    """Intent:
+        `measure` once the population and its freshness are read, inside
+        its run scope.
+    """
+    from .. import analyze
+    from ..identity import sig_hash
+    from ..inventory import (coverage_freshness, function_dependencies,
+                             read_test_coverage, suggest_coverage_command)
+    from ..spec import load_declared, load_verified
+    from ..transitions import load_actions
+    from . import intent
+
+    keys = sorted(set(population) | {k for k in found if _in_scope(k, targets)})
+    verified, declared = load_verified(root), load_declared(root)
+    actions = load_actions(root)
+    modules = _module_files(population)
+    sources: dict[str, bytes] = {}
+    for path in set(modules.values()) | {
+            f[0] for k in keys if k not in population
+            and (f := _static_file(root, k)) is not None}:
+        with open(path, "rb") as fh:
+            sources[_relative(path, root)] = fh.read()
+    tree = tree_digest(sources)
+    figures = _intent_figures(modules, _readme(root))
+
+    command = suggest_coverage_command(root)
+    missing = None
+    if evidence is not None and (evidence.stamp.tree in (None, tree)):
+        coverage_data, freshness, report = (evidence.executed(root),
+                                            _EvidenceFreshness(), True)
+    elif evidence is not None:
+        coverage_data, freshness, report = None, _EvidenceFreshness(), False
+        missing = (f"the run evidence is of another tree ({evidence.stamp.tree}), "
+                   f"not this one ({tree})")  # :draft
+        command = None
+    else:
+        freshness = coverage_freshness(root)
+        report = freshness.method is not None
+        coverage_data = read_test_coverage(root) if report else None
+    deadline = start + budget if budget is not None else None
+    out_of_time = (f"the measurement budget of {budget:g} s ran out"  # :draft
+                   if budget is not None else None)
+
+    rows: dict[str, FunctionRow] = {}
+    counted_lines: list[_coverage.Lines] = []
+    coverage_states: list[str] = []
+    clarity_states: list[str] = []
+    profiles: list[Clarity] = []
+    intent_values: list[float] = []
+    ran_out = False
+    for key in keys:
+        state, why, reason = _state(found.get(key))
+        entry = (verified.get(key) or {}).get("entry") or {}
+        record_rows = entry.get("claims") or []
+        claims = claims_of(record_rows, actions, today)
+        fn = population.get(key)
+        if fn is None:
+            if state in ("current", "unrecorded"):
+                state, reason = "unresolvable", reason or "no live function"
+            said = Score(None, "not measured", f"the function {state}")
+            rows[key] = FunctionRow(
+                form=_static_form(root, key) or (entry.get("identity") or {}).get("form")
+                or "",
+                sig=(entry.get("identity") or {}).get("sig"),
+                depends=dependencies_of(entry.get("dependencies")),
+                state=state, why=why, reason=reason, claims=claims,
+                scores={"coverage": said, "intent": said, "clarity": said})
+            continue
+        facts = analyze(fn)
+        scores: dict[str, Score] = {}
+        figure = figures.get(key)
+        scores["intent"] = (Score(figure, "measured") if figure is not None else
+                            Score(None, "not measured", "no item of intent applies"))
+        if figure is not None:
+            intent_values.append(figure)
+        profile = None
+        if state == "not current":
+            scores["coverage"] = scores["clarity"] = Score(None, "not current")
+            coverage_states.append("not current")
+            clarity_states.append("not current")
+        elif deadline is not None and time.monotonic() > deadline:
+            ran_out = True
+            scores["coverage"] = scores["clarity"] = Score(None, "not measured",
+                                                           out_of_time)
+        else:
+            lines, capped = _coverage.lines_of(
+                fn, root=root, coverage_data=coverage_data, freshness=freshness,
+                declared=declared, verified=verified)
+            counted_lines.append(lines)
+            if capped and not report:
+                scores["coverage"] = Score(
+                    None, "not measured",
+                    "the coverage step stopped at the wall-clock cap")  # :draft
+            else:
+                scores["coverage"] = _coverage.function_coverage(
+                    lines, report=report, command=command, missing=missing).score()
+            scores["clarity"], profile = _clarity(fn, record_rows)
+            if profile is not None and profile.posed > 0.0:
+                profiles.append(profile)
+        rows[key] = FunctionRow(
+            form=facts.form, sig=sig_hash(fn),
+            depends=dependencies_of(function_dependencies(fn, facts)),
+            state=state, why=why, reason=reason, claims=claims, scores=scores,
+            clarity=profile)
+
+    budget_reason = out_of_time if ran_out else None
+    totals = {
+        "coverage": _codebase(coverage_states, lambda: _coverage.codebase_coverage(
+            counted_lines, report=report, command=command, missing=missing).score(),
+            budget_reason),
+        "intent": (Score(sum(intent_values) / len(intent_values), "measured")
+                   if intent_values else
+                   Score(None, "not measured", "no function has an item of intent")),
+        "clarity": _codebase(clarity_states, lambda: _pooled(profiles), budget_reason),
+    }
+    totals["overall"] = _overall.overall(totals["coverage"], totals["intent"],
+                                         totals["clarity"])
+    identity = Identity(
+        root=os.path.basename(root), commit=clean_commit(root) if clean_commit else None,
+        tree=tree, mathema=version, definitions=definitions(),
+        settings={"coverage": Settings(),
+                  "intent": Settings.of(intent.DEFAULTS.changes()),
+                  "clarity": Settings(), "overall": Settings()},
+        evidence=evidence.digest() if evidence is not None else None)
+    return Measurement(identity=identity,
+                       population=Population(rule=_rule(targets), count=len(rows)),
+                       scores=totals, functions=rows)
+
+
+def _pooled(profiles: Sequence[Clarity]) -> Score:
+    """Intent:
+        The codebase's clarity: settled over posed bits summed over the
+        functions that pose a question.
+    """
+    posed = sum(p.posed for p in profiles)
+    if posed <= 0.0:
+        return Score(None, "not measured", "no function poses a question")
+    return Score(sum(p.settled for p in profiles) / posed, "measured")

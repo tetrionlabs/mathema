@@ -539,6 +539,8 @@ def _unmeasured(score: Score, side: str) -> str:
     """
     if score.state == "not current":
         return f"not current on the {side}"
+    if score.state == "at least":
+        return f"only a lower bound on the {side}: {score.reason}"
     return f"not measured on the {side}: {score.reason}"
 
 
