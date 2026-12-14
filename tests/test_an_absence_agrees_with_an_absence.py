@@ -70,32 +70,28 @@ _REFLEXIVE = "for x in [0, 1] \\ {missing}, f(x) == f(x)"
 
 def test_an_undeclared_none_falsifies_the_value_claim_with_no_row_of_its_own():
     rows = _probes(none_undeclared, _REFLEXIVE)
-    computation = rows["c[float]"]
-    assert computation.verdict == "falsified", (computation.verdict, computation.note)
-    assert computation.counterexample.startswith(
+    # f has no value where it returns the None, so the claim's own row is
+    # falsified there and has no [float] line under it, as for the nan twin
+    value = rows["c"]
+    assert value.verdict == "falsified", (value.verdict, value.note)
+    assert "c[float]" not in rows, sorted(rows)
+    assert value.counterexample.startswith(
         "x = 0: f returned None from present inputs, and its return type "
-        "(float) does not declare it"), computation.counterexample
-    assert "Optional[float]" in computation.counterexample, computation.counterexample
-    assert "nan" not in computation.counterexample.lower(), computation.counterexample
-    # the failure is the implementation's: an absence where the declared
-    # return type promises a value
-    assert computation.stratum == {
-        "mathematics": "sound", "blame": "implementation",
-        "cause": "implementation:absent", "witness": "x = 0"}, computation.stratum
+        "(float) does not declare it"), value.counterexample
+    assert none_undeclared(0.0) is None
+    assert "Optional[float]" in value.counterexample, value.counterexample
+    assert "nan" not in value.counterexample.lower(), value.counterexample
     flagged = [p for p in rows.values()
                if ((p.meta or {}).get("mathema.policy") or {}).get("kind") == "absent"
                and p.meta["mathema.policy"].get("parameter") is None]
     assert not flagged, [(p.name, p.verdict) for p in flagged]
     shown = repr(mathema.check(none_undeclared, claims=[claim(_REFLEXIVE, name="c")]))
-    head = next(line for line in shown.splitlines() if line.startswith("  c "))
-    assert head.rstrip().endswith("falsified at x = 0"), head
+    head = next(line for line in shown.splitlines() if line.startswith("  falsified c: "))
+    assert head.rstrip().endswith("f(x) = f(x)"), head
+    assert "counterexample x = 0: f returned None" in shown, shown
     assert "absent(f) introduces" not in shown, shown
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "derive-undeclared-none-exit-proven: derive reads f's `return None` as an "
-    "opaque value and proves f(x) == f(x) by reflexivity, so the mathematics "
-    "row stays proven where f has no value"))
 def test_an_undeclared_none_falsifies_the_mathematics_row_on_route_derive():
     # f(x: float) -> float returns None everywhere: by decision D a None the
     # return type does not declare is no value, and a value claim fails at a
@@ -193,7 +189,11 @@ def test_a_return_type_that_admits_none_declares_the_absence(fn, declared):
 
 def test_an_unannotated_return_does_not_declare_the_absence():
     rows = _probes(none_unannotated, _REFLEXIVE)
-    computation = rows["c[float]"]
-    assert computation.verdict == "falsified", (computation.verdict, computation.note)
+    value = rows["c"]
+    assert value.verdict == "falsified", (value.verdict, value.note)
+    assert "c[float]" not in rows, sorted(rows)
+    assert value.counterexample.startswith("x = 0: f returned None"), \
+        value.counterexample
+    assert none_unannotated(0.0) is None
     assert "its return type (no annotation) does not declare it" in \
-        computation.counterexample, computation.counterexample
+        value.counterexample, value.counterexample
