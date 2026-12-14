@@ -1752,6 +1752,21 @@ def _witness_corroborated(callable_target, arg_exprs: list,
     return exc == NO_VALUE and _returns_no_value(outcome[1])
 
 
+def _side_is_none(*sides) -> bool:
+    """Whether a side of the claim's relation is the literal None
+    (`f(x) == None`)."""
+    for side in sides:
+        if not side:
+            continue
+        try:
+            tree = ast.parse(str(side).strip(), mode="eval")
+        except SyntaxError:
+            continue
+        if isinstance(tree.body, ast.Constant) and tree.body.value is None:
+            return True
+    return False
+
+
 def _walk_with_none_exits(fn, facts, domain: "dict | None" = None,
                           missed_out: "list | None" = None) -> tuple:
     """Intent:
@@ -1908,6 +1923,10 @@ def _raise_region_verdict(lhs_src: str, rhs_src: str, lifted,
         witness = _find_guard_witness(cond, points, base, ext_params,
                                       domain, assumptions)
         from ._partiality import ABSENT
+        if exc == ABSENT and _side_is_none(lhs_src, rhs_src):
+            # a claim that states None as a side declares the absence,
+            # as an Optional[...] return type does
+            continue
         if exc == ABSENT:
             # f hands back a None its return type does not declare
             # somewhere in the domain: no value there, so the value
