@@ -993,15 +993,24 @@ the draws and for derive: `x: Annotated[float, Finite]` with `for x in
 function without the marker. A parameter the claim does not bind is read
 by its annotation.
 
-A function that computes in `Decimal` (a parameter or its result
-annotated `Decimal`, or code that reads the decimal module or one of its
-values) is proven only by a sweep of a finite domain that runs every
-point and reads each `Decimal` operation's rounding to the context's
-precision. derive's exact reading of its arithmetic decides no other
-claim about it: `x / 3 * 3 - x` is `-1E-28` at `Decimal(1)` in the
-default context, so the probe decides the claim and the note says the
-function computes in `Decimal`. A `Fraction` computes exactly and is
-read as any other number.
+A function that computes in `Decimal` is proven only by a sweep of a
+finite domain that runs every point and reads each `Decimal`
+operation's rounding to the context's precision. derive's exact reading
+of its arithmetic decides no other claim about it: `x / 3 * 3 - x` is
+`-1E-28` at `Decimal(1)` in the default context, so the probe decides
+the claim and the note says the function computes in `Decimal`. A
+function computes in `Decimal` when a parameter or its result is
+annotated `Decimal` (the class, a subclass, an alias of either, a
+`NewType` of one, a `TypeVar` bound or constrained to one, or a type
+built from one such as `Optional[Decimal]`; a text annotation is
+resolved in the function's module, and one that does not resolve counts
+where it names `Decimal` or the decimal module), when the claim's domain
+gives a `Decimal` value, or when its code reads the decimal module or
+one of its objects through a name, an import, a default, a closure, a
+`functools.partial`, or an attribute of a class, object or module of the
+program. A name counts by the object it stands for: a float named
+`Context` is a float. A `Fraction` computes exactly and is read as any
+other number.
 
 A call that passes nan as written (`f(nan, 0.5)`, `f(inf - inf, 0.5)`,
 `f(x=nan, y=0.5)`) is never derived with nan read as a real number.
