@@ -19408,19 +19408,18 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                   f"of the final values to {watch.precision} digits can "
                   f"account for")
             break
-        if (watch.rounded or unseen) and in_decimal:
-            # a computation in Decimal is judged on the values it computed,
-            # with no allowance beyond a declared tolerance
+        if (watch.rounded or unseen) and in_decimal and relation_within(
+                lv, rv, cj.relation,
+                cj.tolerance if cj.tolerance is not None else _exact_slack(cj),
+                0.0, claim_side, exact_inequality=cj.tolerance is None) is False:
+            # a computation in Decimal whose computed values fail the
+            # relation, with no allowance beyond a declared tolerance: a
+            # witness against it, wherever the rounding came from
             checked += 1
-            if relation_within(lv, rv, cj.relation,
-                               cj.tolerance if cj.tolerance is not None
-                               else _exact_slack(cj), 0.0, claim_side,
-                               exact_inequality=cj.tolerance is None) is False:
-                cx = (f"{_point_text(args)}: {lv!r} vs {rv!r}, where a "
-                      f"Decimal operation rounded and the computation in "
-                      f"Decimal gives these values")
-                break
-            continue
+            cx = (f"{_point_text(args)}: {lv!r} vs {rv!r}, where a Decimal "
+                  f"operation rounded and the computation in Decimal gives "
+                  f"these values")
+            break
         if watch.rounded or unseen:
             # a Decimal operation rounded: the sides are neither the
             # mathematics nor float64 values, and the draw is not counted
