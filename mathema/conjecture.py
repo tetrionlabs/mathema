@@ -6676,6 +6676,8 @@ def _adjudicate_domain_relation(cj, fn=None) -> "Probe":
     detail = {"relations": [[r.left.text, r.word, r.right.text] for r in stated.relations]}
     if decision.witness is not None:
         detail["witness"] = decision.witness
+    if decision.budget is not None:
+        detail["budget"] = decision.budget
     if decision.definitions:
         detail["definitions"] = decision.definitions
         if decision.witness is not None:
@@ -6687,13 +6689,15 @@ def _adjudicate_domain_relation(cj, fn=None) -> "Probe":
         return Probe(cj.name, statement, "unknown", route="derive",
                      note=decision.reason, meta=meta, grammar=cj.grammar)
     meta["mathema.derive_route"] = decision.route
-    path = ("smt: membership, regular language" if decision.route == "smt"
-            else "domain sets")
+    path = {"smt": "smt: membership, regular language",
+            "relate": "smt: membership, record language"}.get(decision.route, "domain sets")
     assumed = ""
-    if decision.route == "smt" and decision.assumptions is not None:
+    if decision.route in ("smt", "relate") and decision.assumptions is not None:
         # a verdict that rests on definitions says which, and how each stands
+        from . import relate
         meta["mathema.assumptions"] = {
-            "standard": domain_relations.standard_assumptions(),
+            "standard": (domain_relations.standard_assumptions() if decision.route == "smt"
+                         else relate.standard_assumptions()),
             "definitions": decision.assumptions, "texts": decision.texts or []}
         assumed = "; " + domain_relations.assuming_text(decision.assumptions,
                                                         decision.verdict)
