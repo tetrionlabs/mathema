@@ -30,7 +30,7 @@ from ._decimal_rounding import (_RETURNED, _WALK_CAP, _codes,
                                 _from_mathema_module)
 
 __all__ = ["computes_in_decimal", "decimal_domain_parameters",
-           "decimal_parameters"]
+           "parameter_types"]
 
 #: the modules whose objects are decimal arithmetic
 _DECIMAL_MODULES = frozenset({"decimal", "_decimal", "_pydecimal"})
@@ -98,18 +98,16 @@ def computes_in_decimal(*callees) -> bool:  # :draft
             continue
         if _imports_decimal(fn.__code__) or _annotated_decimal(fn):
             return True
-        names: set = set()
-        for nested in _codes(fn.__code__):
-            names.update(nested.co_names)
+        globals_read, attributes = _names_read(fn.__code__)
         env = fn.__globals__
-        read = [env[n] for n in names if n in env]
+        read = [env[n] for n in globals_read if n in env]
         read += _cells(fn)
         read += list(fn.__defaults__ or ())
         read += list((fn.__kwdefaults__ or {}).values())
         found: list = []
         for v in read:
             found.append(v)
-            found.extend(_attribute_chains(v, names))
+            found.extend(_attribute_chains(v, attributes))
         for v in found:
             if _decimal_object(v):
                 return True
@@ -139,19 +137,25 @@ def decimal_domain_parameters(domain: "dict | None") -> frozenset:  # :draft
     return frozenset(out)
 
 
-def decimal_parameters(fn) -> frozenset:  # :draft
-    """The parameters of `fn` whose annotation may admit a `Decimal`
-    (`_annotation_is_decimal`), read as `_annotated_decimal` reads them:
-    a computation line in `Decimal` passes each of them a `Decimal`."""
+def parameter_types(fn) -> tuple:  # :draft
+    """`(admitting, typed_otherwise)`: the parameters of `fn` whose
+    annotation may admit a `Decimal` (`_annotation_is_decimal`), and those
+    annotated with a type that admits none (`float`, `int`, `Fraction`,
+    ...). Each annotation is read as `_annotated_decimal` reads it: as
+    stored, or from the source where the function holds none."""
     if not isinstance(fn, types.FunctionType):
         fn = next(iter(_callables_in(fn)), None)
         if fn is None:
-            return frozenset()
+            return frozenset(), frozenset()
     env = _annotation_env(fn)
-    stored = _stored_annotations(fn)
-    written = {**_source_annotations(fn), **stored}
-    return frozenset(name for name, a in written.items()
-                     if name != "return" and _annotation_is_decimal(a, env))
+    written = {**_source_annotations(fn), **_stored_annotations(fn)}
+    admitting: set = set()
+    otherwise: set = set()
+    for name, a in written.items():
+        if name == "return" or a is None:
+            continue
+        (admitting if _annotation_is_decimal(a, env) else otherwise).add(name)
+    return frozenset(admitting), frozenset(otherwise)
 
 
 # reading objects without running them
@@ -349,6 +353,28 @@ def _library_module(module) -> bool:
     """Whether a module is part of the standard library or an installed
     package (a built-in module has no file)."""
     return _library_path(_static(module, "__file__"))
+
+
+#: the instructions that read a name from the module's globals
+_GLOBAL_READS = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "LOAD_FROM_DICT_OR_GLOBALS"})
+#: the instructions that read an attribute of a value
+_ATTRIBUTE_READS = frozenset({"LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR"})
+
+
+def _names_read(code) -> tuple:
+    """The global names `code` (or code nested in it) reads, and the
+    attribute names it reads of any value: a name read only as an
+    attribute (`Cfg.scale`) is no read of a global of that name."""
+    globals_read: set = set()
+    attributes: set = set()
+    for nested in _codes(code):
+        for ins in dis.get_instructions(nested):
+            if ins.opname in _GLOBAL_READS and isinstance(ins.argval, str):
+                globals_read.add(ins.argval)
+            elif ins.opname in _ATTRIBUTE_READS \
+                    and isinstance(ins.argval, str):
+                attributes.add(ins.argval)
+    return globals_read, attributes
 
 
 def _imports_decimal(code) -> bool:

@@ -15518,7 +15518,7 @@ def _spawn_decimal_companion(ctx: "_ClaimContext", proven: "Probe", fn,
     """
     from ._decimal_reach import (computes_in_decimal,
                                  decimal_domain_parameters,
-                                 decimal_parameters)
+                                 parameter_types)
     from .gates import _decimal_companion
     funcs = [v for v in (bound_funcs or {}).values() if callable(v)]
     given = decimal_domain_parameters(ctx.cj_domain)
@@ -15526,10 +15526,15 @@ def _spawn_decimal_companion(ctx: "_ClaimContext", proven: "Probe", fn,
         return
     line = _decimal_companion(proven, ctx.cj, fn, facts,
                               {**ctx.cj_domain, **ctx.receiver}, bound_funcs,
-                              decimal_parameters(fn) | given, assum=assumption,
+                              parameter_types(fn), given=given,
+                              assum=assumption,
                               budget=ctx.companion_budget,
                               excluded=_outside_premise_too(ctx, fn, excluded))
     if line is None:
+        return
+    if isinstance(line, str):
+        proven.meta = {**(proven.meta or {}),
+                       "mathema.decimal_companion": line}
         return
     proven.meta = {**(proven.meta or {}),
                    "mathema.decimal_companion": line.name}
@@ -18452,6 +18457,13 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # whether a draw's computation can reach decimal arithmetic, so its
     # calls are read for the decimal contexts' own methods
     touches_decimal = may_touch_decimal(fn, *bound_funcs.values())
+    # whether the claim's computation is in Decimal, so a draw where a
+    # Decimal operation rounded is judged on the values it computed: the
+    # probe's row is then the claim's computation line
+    from ._decimal_reach import computes_in_decimal, decimal_domain_parameters
+    in_decimal = bool(decimal_domain_parameters(ctx.cj_domain)) \
+        or computes_in_decimal(fn, *(v for v in bound_funcs.values()
+                                     if callable(v)))
     pinned = _pinned_arg_sets(cj, len(kinds), kinds=list(kinds.values()))
     # `^n` holds n = 1: after every other draw, one more takes every free
     # axis that two parameters share, or that spans a matrix, at its
@@ -19396,6 +19408,19 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                   f"of the final values to {watch.precision} digits can "
                   f"account for")
             break
+        if (watch.rounded or unseen) and in_decimal:
+            # a computation in Decimal is judged on the values it computed,
+            # with no allowance beyond a declared tolerance
+            checked += 1
+            if relation_within(lv, rv, cj.relation,
+                               cj.tolerance if cj.tolerance is not None
+                               else _exact_slack(cj), 0.0, claim_side,
+                               exact_inequality=cj.tolerance is None) is False:
+                cx = (f"{_point_text(args)}: {lv!r} vs {rv!r}, where a "
+                      f"Decimal operation rounded and the computation in "
+                      f"Decimal gives these values")
+                break
+            continue
         if watch.rounded or unseen:
             # a Decimal operation rounded: the sides are neither the
             # mathematics nor float64 values, and the draw is not counted

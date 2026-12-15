@@ -246,7 +246,11 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                              reference_side, relation_within)
     from ._tolerance import bare as _bare
     from .conjecture import _exact_slack
-    declared = _exact_slack(cj) if exact else cj.tolerance
+    if decimal_line:
+        # the computation line in Decimal: a declared tolerance, else none
+        declared = cj.tolerance if cj.tolerance is not None else _exact_slack(cj)
+    else:
+        declared = _exact_slack(cj) if exact else cj.tolerance
     claim_side = reference_side(cj)
     # the gap and the result's magnitude at the last miss
     miss: list = [None]
@@ -2664,21 +2668,13 @@ def _decimal_edge_values(bound) -> list:
     # the finite Decimal hard values of the probe's typed draws
     # (`runtime_types._hard_values` and `_hard_values_within`)
     import decimal
-    from fractions import Fraction
     D = decimal.Decimal
     if isinstance(bound, (list, set, frozenset)) or (
             isinstance(bound, tuple) and not hasattr(bound, "closed_lo")):
         listed = [v for v in bound if isinstance(v, D) and v.is_finite()]
         if listed:
             return listed
-    ends = None
-    if isinstance(bound, tuple) and len(bound) == 2:
-        from .domain import written_end
-        try:
-            ends = tuple(written_end(bound, at) or Fraction(bound[at])
-                         for at in (0, 1))
-        except (TypeError, ValueError, OverflowError):
-            ends = None
+    ends = _written_ends(bound)
     with decimal.localcontext() as ctx:
         ctx.prec = 80
         if ends is not None:
@@ -2690,17 +2686,62 @@ def _decimal_edge_values(bound) -> list:
                 D("1E-2000"), D("1E+2000"), D("1." + "3" * 69)]
 
 
+def _written_ends(bound) -> "tuple | None":
+    """The ends of an interval bound as the exact rationals written
+    (`domain.written_end`), an end recorded only as a double read as the
+    decimal it prints as; None for a bound that is no interval or has an
+    infinite end."""
+    from fractions import Fraction
+    if not (isinstance(bound, tuple) and len(bound) == 2):
+        return None
+    from .domain import written_end
+    ends = []
+    for at in (0, 1):
+        exact = written_end(bound, at)
+        if exact is None:
+            try:
+                exact = Fraction(repr(float(bound[at])))
+            except (TypeError, ValueError, OverflowError):
+                return None
+        ends.append(exact)
+    return tuple(ends)
+
+
+def _decimal_within(bound, value) -> bool:
+    """Whether a `Decimal` lies within an interval bound's ends as
+    written, each end closed or open as the bound states; True for any
+    other bound."""
+    from fractions import Fraction
+    ends = _written_ends(bound)
+    if ends is None:
+        return True
+    v = Fraction(value)
+    lo, hi = ends
+    above = v >= lo if getattr(bound, "closed_lo", True) else v > lo
+    below = v <= hi if getattr(bound, "closed_hi", True) else v < hi
+    return above and below
+
+
 def _decimal_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
-                       decimal_params, assum=(), budget=None, excluded=None,
-                       witness: "dict | None" = None) -> "Probe | None":  # :draft
+                       parameter_types=(frozenset(), frozenset()),
+                       given=frozenset(),
+                       assum=(), budget=None, excluded=None,
+                       witness: "dict | None" = None
+                       ) -> "Probe | str | None":  # :draft
     """Intent:
         The computation line in `Decimal` of a claim whose computation is
         in `Decimal` (`_decimal_reach.computes_in_decimal`):
         `<name>[decimal]`, the claim's relation run through the real
-        code, each parameter in `decimal_params` passed a `Decimal`, at
-        each such parameter's edge values (`_decimal_edge_values`), then
-        the domain's corners, then drawn interior points, every
-        coordinate a `Decimal` exactly equal to the number drawn. A
+        code, a `Decimal` passed for each variable of the claim that
+        names a parameter whose annotation admits one, each numeric
+        variable whose parameter has no annotation, and each variable in
+        `given` (a domain giving `Decimal` values); `parameter_types` is
+        `(admitting, typed_otherwise)` (`_decimal_reach.parameter_types`),
+        and a parameter typed otherwise is passed what it is drawn as. It runs at each such
+        variable's edge values (`_decimal_edge_values`), then the
+        domain's corners, then drawn interior points, each coordinate
+        the `Decimal` a drawn number prints as, and only where it lies
+        within the claim's interval ends as written (`_decimal_within`). A
         point where the executed relation fails, compared with no
         allowance beyond a declared tolerance, falsifies it with that
         point as a `Decimal` witness, whether or not a `Decimal`
@@ -2711,8 +2752,9 @@ def _decimal_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
         points it ran.
 
     Notes:
-        None when the claim has no point evaluation against the code.
-        `budget` bounds the drawn interior points (`DECIMAL_DRAWS` when
+        None when the claim has no point evaluation against the code,
+        and a `none (...)` text saying why when no variable of the claim
+        takes a `Decimal`. `budget` bounds the drawn interior points (`DECIMAL_DRAWS` when
         not given); `excluded` is a predicate over points the claim's
         premises leave out; `witness`, when given, receives the point a
         falsification names under `"point"`.
@@ -2721,11 +2763,19 @@ def _decimal_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
     import random
     from ._timeout import FAST_TIMEOUT_SECONDS, _with_timeout
     deps = _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum,
-                            exact=True, exact_premises=True,
-                            decimal_line=True)
+                            exact_premises=True, decimal_line=True)
     if deps is None:
         return None
     names = list(deps["names"])
+    kinds = getattr(facts, "param_kinds", None) or {}
+    admitting, typed_otherwise = parameter_types
+    decimal_params = frozenset(given) | frozenset(
+        n for n in names if n in admitting or (
+            n not in typed_otherwise
+            and kinds.get(n, "scalar") in ("scalar", "unknown")))
+    if not decimal_params:
+        return ("none (no variable of the claim takes a Decimal: each is "
+                "a parameter annotated with another type)")
     name = companion_name(parent.name, "decimal")
     D = decimal.Decimal
 
@@ -2733,12 +2783,19 @@ def _decimal_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
         out = dict(point)
         for p in decimal_params:
             v = out.get(p)
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
-                out[p] = D(v)
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                continue
+            try:
+                out[p] = D(repr(v)) if isinstance(v, float) else D(v)
+            except (ValueError, ArithmeticError):
+                continue
         return out
 
     def admitted(point: dict) -> bool:
         if any(isinstance(v, D) and not v.is_finite() for v in point.values()):
+            return False
+        if not all(_decimal_within(cj_domain.get(p), point[p])
+                   for p in decimal_params if isinstance(point.get(p), D)):
             return False
         try:
             return bool(deps["admits"](point)) and (
@@ -2792,9 +2849,9 @@ def _decimal_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
     proven = str(parent.verdict or "").split(":", 1)[0] == "proven"
     standing = (f"{parent.name} is mathematically proven" if proven else
                 f"{parent.name} holds on the probe's draws")
+    passed = ", ".join(n for n in names if n in decimal_params)
     what = (f"the Decimal computation of {parent.name} ran at {ran} "
-            f"point{'s' if ran != 1 else ''}, each Decimal parameter "
-            f"passed a Decimal")
+            f"point{'s' if ran != 1 else ''}, {passed} passed a Decimal")
     if rounded_at:
         what += (f"; a Decimal operation rounded at {rounded_at} of them, "
                  f"each judged by the value the code computed")

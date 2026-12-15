@@ -999,7 +999,17 @@ computation](guarantees.md#mathematics-and-computation)). derive proves
 the mathematics line in exact arithmetic, where `x / 3 * 3 - x == 0` is
 true; the `<name>[decimal]` computation line runs the real code with
 `Decimal` arguments, where `x / 3 * 3 - x` is `-1E-28` at `Decimal(1)` in
-the default context, and is falsified there with that witness.
+the default context, and is falsified there with that witness. The line
+passes a `Decimal` for each variable whose parameter's annotation admits
+one, each numeric variable whose parameter has no annotation, and each
+variable the domain gives `Decimal` values; a parameter annotated with
+another type is passed what it is drawn as, and where no variable takes
+a `Decimal` there is no line and the proof's `mathema.decimal_companion`
+says why. Its witnesses lie within the claim's interval ends as written,
+each drawn number passed as the `Decimal` it prints as. Where derive does
+not prove such a claim, the probe's row is the computation line: a draw
+where a `Decimal` operation rounded is judged on the values the code
+computed, with no allowance beyond a declared tolerance.
 
 A function computes in `Decimal` when a parameter or its result is
 annotated `Decimal`, when the claim's domain gives a `Decimal` value, or
