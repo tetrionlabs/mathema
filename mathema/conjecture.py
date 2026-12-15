@@ -6571,12 +6571,12 @@ def _guarded_annotations(fn) -> dict:
     import enum
 
     from .runtime_types import (_libraries, annotation_members, parameter_hints,
-                                scalar_type_parameters)
+                                plain_class, scalar_type_parameters)
     realised = scalar_type_parameters(fn)
     out: dict = {}
     for name, hint in parameter_hints(fn).items():
         members = [a for a in annotation_members(hint) if a is not type(None)]
-        if not members or not all(isinstance(m, type) for m in members):
+        if not members or not all(plain_class(m) for m in members):
             continue
         guarded = True
         for m in members:
@@ -6596,9 +6596,9 @@ def _guarded_annotations(fn) -> dict:
 def _typed_members(members) -> list:
     """The members of an annotation that are `Fraction`, `Decimal` or
     `datetime.date`, or a subclass of one."""
-    from .runtime_types import _drawn_as_numbers
+    from .runtime_types import _drawn_as_numbers, plain_class
     return [m for m in members
-            if isinstance(m, type) and issubclass(m, _drawn_as_numbers())]
+            if plain_class(m) and issubclass(m, _drawn_as_numbers())]
 
 
 def _guarded_elements(fn) -> dict:

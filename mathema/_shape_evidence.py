@@ -1367,14 +1367,15 @@ def _annotated_numbers(fn, params: list) -> list:
     """
     import numbers
 
-    from .runtime_types import _drawn_as_numbers, annotation_members, parameter_hints
+    from .runtime_types import (_drawn_as_numbers, annotation_members, parameter_hints,
+                                plain_class)
     hints = parameter_hints(fn)
     out = []
     for p in params:
         if p not in hints:
             continue
         members = [m for m in annotation_members(hints[p]) if m is not type(None)]
-        if members and all(isinstance(m, type) and m is not bool and (
+        if members and all(plain_class(m) and m is not bool and (
                 issubclass(m, numbers.Number) or m in _drawn_as_numbers())
                 for m in members):
             out.append(p)

@@ -988,6 +988,13 @@ def optional_parameters(fn) -> set:
             if type(None) in annotation_members(h)}
 
 
+def plain_class(member) -> bool:
+    """Whether an annotation member is a class itself, not a
+    parameterised generic such as `list[date]` (which Python 3.10 also
+    reports as a type)."""
+    return isinstance(member, type) and typing.get_origin(member) is None
+
+
 class HardDraw(float):
     """Intent:
         A draw that stands for one hard value of a parameter's annotated
