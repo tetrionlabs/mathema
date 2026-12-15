@@ -1022,31 +1022,67 @@ def _no_value_where(node: ast.AST, env: dict, carried: dict, scope: dict,
     return None
 
 
-def _none_where(node: ast.AST, env: dict, carried: dict, scope: dict):
+def _none_where(node: ast.AST, env: dict, carried: dict, scope: dict,
+                params: frozenset = frozenset()):
     """Intent:
         The region where an expression's value is None, as a sympy
-        condition over the parameters (`sympy.false` when no None
-        reaches it), or `None` when a None takes part in a way this
-        reading does not follow.
+        condition over the parameters (`sympy.false` when the value is
+        never None), or `None` when this reading cannot show which: an
+        expression it does not follow may be None anywhere.
 
     Notes:
         A None reaches the value as the constant itself, through a local
         name that holds one (`carried` maps a name to the region where
-        it does, `None` when not followed), a conditional expression's
-        arms (under its condition), and a call to a function the lift
-        inlines, where that function returns None (`_callee_none_where`).
-        An `and` or `or` with a None operand returns it on some inputs
-        and is not followed. Any other operation on a None raises or
-        does not give the None back, so no None reaches its value.
+        it does, `None` when not followed), a module name bound to None,
+        a conditional expression's arms (under its condition), and a
+        call to a function the lift inlines, where that function returns
+        None (`_callee_none_where`). Arithmetic, a comparison, a
+        container or text literal, a call to a function known to return
+        a number, and a field or item of a parameter (`params`) are
+        never None. An item or field of anything else, an `and` or `or`
+        with an operand that may be None, and any other expression are
+        not followed.
     """
     from ._conditioned import _condition_to_sympy
+
+    def where(sub):
+        return _none_where(sub, env, carried, scope, params)
+
     if isinstance(node, ast.Constant):
         return sympy.true if node.value is None else sympy.false
     if isinstance(node, ast.Name):
-        return carried.get(node.id, sympy.false)
+        if node.id in carried:
+            return carried[node.id]
+        if node.id in params:
+            return sympy.false
+        if node.id in scope:
+            return sympy.true if scope[node.id] is None else sympy.false
+        return None
+    if isinstance(node, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.Tuple,
+                         ast.List, ast.Set, ast.Dict, ast.JoinedStr,
+                         ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp,
+                         ast.GeneratorExp)):
+        return sympy.false
+    if isinstance(node, ast.NamedExpr):
+        return where(node.value)
+    if isinstance(node, (ast.Subscript, ast.Attribute)):
+        # an item or field of a parameter is a value the claim draws;
+        # of a module, the value the module holds now
+        base = node.value
+        while isinstance(base, (ast.Subscript, ast.Attribute)):
+            base = base.value
+        if isinstance(base, ast.Name) and base.id in params \
+                and base.id not in carried:
+            return sympy.false
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                and node.value.id not in carried and node.value.id not in params:
+            holder = scope.get(node.value.id)
+            if isinstance(holder, types.ModuleType):
+                return sympy.true if getattr(holder, node.attr, None) is None \
+                    else sympy.false
+        return None
     if isinstance(node, ast.IfExp):
-        body = _none_where(node.body, env, carried, scope)
-        orelse = _none_where(node.orelse, env, carried, scope)
+        body, orelse = where(node.body), where(node.orelse)
         if body is None or orelse is None:
             return None
         if body is sympy.false and orelse is sympy.false:
@@ -1057,11 +1093,31 @@ def _none_where(node: ast.AST, env: dict, carried: dict, scope: dict):
         return sympy.Or(sympy.And(cond, body),
                         sympy.And(sympy.Not(cond), orelse))
     if isinstance(node, ast.BoolOp):
-        parts = [_none_where(v, env, carried, scope) for v in node.values]
+        parts = [where(v) for v in node.values]
         return sympy.false if all(p is sympy.false for p in parts) else None
     if isinstance(node, ast.Call):
         return _callee_none_where(node, env, scope)
-    return sympy.false
+    return None
+
+
+#: modules whose functions return a number, an array or a truth value,
+#: never None
+_VALUE_MODULES = ("math.", "cmath.", "numpy.")
+
+
+def _returns_a_value(node: ast.Call, scope: dict) -> bool:
+    """Intent:
+        Whether a call the lift does not inline is to a function known
+        to return a value, never None: a type (its constructor), one
+        with a partiality lemma, one listed as total, or a function of
+        `math`, `cmath` or `numpy`.
+    """
+    target, keys = _call_target(node, scope)
+    if isinstance(target, type):
+        return True
+    known = _TOTAL_CALLS | _TOTAL_WITH_TWO_ARGS | _TRUTH_CALLS
+    return any(key in known or key in _PARTIALITY_LEMMAS
+               or key.startswith(_VALUE_MODULES) for key in keys)
 
 
 def _callee_none_where(node: ast.Call, env: dict, scope: dict):
@@ -1075,16 +1131,16 @@ def _callee_none_where(node: ast.Call, env: dict, scope: dict):
     """
     callee, self_call = _inlined_callee(node, scope)
     if callee is None:
-        return sympy.false
+        return sympy.false if _returns_a_value(node, scope) else None
     if id(callee) in _CALLEE_PATH.get():
         return None
     from ..analysis import effective_facts
     try:
         cfacts = effective_facts(callee)
     except Exception:
-        return sympy.false
+        return None
     if cfacts.tree is None:
-        return sympy.false
+        return None
     regions: list = []
     token = _CALLEE_PATH.set(_CALLEE_PATH.get() | {id(callee)})
     try:
@@ -1140,6 +1196,17 @@ def _may_give_none(tree) -> bool:
             return leaves(last.body) and leaves(last.orelse)
         return False
     return not leaves(strip_docstring(getattr(tree, "body", [])))
+
+
+def _none_defaults(fn) -> list:
+    """The parameters of `fn` whose default value is None."""
+    import inspect
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return []
+    return [name for name, prm in sig.parameters.items()
+            if prm.default is None]
 
 
 def _has_exit(stmts) -> bool:
@@ -1306,7 +1373,11 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
     # the region where each local name holds None, and whether the path
     # condition is still exact about which points reach the statement
     tracking = none_out is not None
-    none_carried: dict = {}
+    param_names = frozenset(facts.params or ())
+    # a parameter whose default is None holds None wherever the call
+    # leaves it out, which the walk does not follow
+    none_carried: dict = {name: None for name in _none_defaults(fn)
+                          if name in param_names}
     path_exact = [True]
 
     def none_exit(region, path_cond, stmt) -> None:
@@ -1390,7 +1461,7 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
         carry(name, region if read else no_value_where(value_node, env),
               path_cond_box[0])
         if tracking:
-            held = _none_where(value_node, env, none_carried, scope)
+            held = _none_where(value_node, env, none_carried, scope, param_names)
             old = none_carried.get(name, sympy.false)
             cond = path_cond_box[0]
             if held is None or (old is None and cond is not sympy.true):
@@ -1488,7 +1559,7 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
                     no_value_reach(stmt.value, env, path_cond)
                 if tracking:
                     none_exit(sympy.true if stmt.value is None else
-                              _none_where(stmt.value, env, none_carried, scope),
+                              _none_where(stmt.value, env, none_carried, scope, param_names),
                               path_cond, stmt)
                 return   # nothing after a return executes
             elif isinstance(stmt, ast.If):
@@ -1625,7 +1696,8 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
                         if isinstance(node, (ast.Assign, ast.AnnAssign)) \
                                 and node.value is not None \
                                 and _none_where(node.value, env, none_carried,
-                                                scope) is not sympy.false:
+                                                scope, param_names) \
+                                is not sympy.false:
                             for t in (node.targets if isinstance(node, ast.Assign)
                                       else [node.target]):
                                 for n in ast.walk(t):
@@ -1638,7 +1710,8 @@ def partiality_walk(fn, facts, domain: "dict | None" = None,
                         if isinstance(node, ast.Return) and (
                                 node.value is None
                                 or _none_where(node.value, env, none_carried,
-                                               scope) is not sympy.false):
+                                               scope, param_names)
+                                is not sympy.false):
                             missed.append(f"line {node.lineno}: a None "
                                           f"returned inside a loop body, "
                                           f"whose region is not read")

@@ -336,6 +336,45 @@ _ADMITS_NONE = {"none", "nonetype", "types.nonetype", "any", "typing.any",
                 "object", "builtins.object"}
 
 
+def _union_text_admits_none(text: str) -> bool:
+    """Intent:
+        Whether an annotation written as text is a union with None among
+        its members: `Union[float, None]`, `typing.Union[None, float]`,
+        `float | None`, nested or quoted.
+    """
+    import ast
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        return False
+
+    def is_none(node) -> bool:
+        if isinstance(node, ast.Constant):
+            if node.value is None:
+                return True
+            if isinstance(node.value, str):
+                return _union_text_admits_none(node.value) or \
+                    node.value.strip().lower() in _ADMITS_NONE
+            return False
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            return ast.unparse(node).replace(" ", "").lower() in _ADMITS_NONE
+        return admits(node)
+
+    def admits(node) -> bool:
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            return is_none(node.left) or is_none(node.right)
+        if isinstance(node, ast.Subscript):
+            head = ast.unparse(node.value).replace(" ", "")
+            if head in ("Optional", "typing.Optional"):
+                return True
+            if head in ("Union", "typing.Union"):
+                members = (node.slice.elts if isinstance(node.slice, ast.Tuple)
+                           else [node.slice])
+                return any(is_none(m) for m in members)
+        return False
+    return admits(tree.body)
+
+
 def declared_optional_return(fn) -> "str | None":
     """The return annotation's text when it declares that the output may
     be absent: `Optional[float]`, `float | None`, and a type that admits
@@ -353,7 +392,8 @@ def declared_optional_return(fn) -> "str | None":
         text = ann.strip().strip("'\"")
         low = text.replace(" ", "").lower()
         if low.startswith(("optional[", "typing.optional[")) or "|none" in low \
-                or low.startswith("none|") or low in _ADMITS_NONE:
+                or low.startswith("none|") or low in _ADMITS_NONE \
+                or _union_text_admits_none(text):
             return (text.replace("typing.", "").replace("builtins.", "")
                     .replace("types.", ""))
         return None

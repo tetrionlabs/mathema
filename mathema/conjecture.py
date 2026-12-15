@@ -19587,6 +19587,11 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
             cx = (f"{_point_text(args)}: "
                   f"{_linalg_eval.shown(lv)!r} vs {_linalg_eval.shown(rv)!r}, "
                   f"{absence_words(lv, rv, cj.relation)}")
+            if not states_none and any(o is None for o in f_call.outputs()):
+                # the None is f's own, one its return type does not
+                # declare, which is no value
+                cx = f"{cx}; {undeclared_none_words(fn)}"
+                cx_stratum = _absent_stratum(_point_text(args))
             break
         if missing_in:
             # the code returned a value at a missing input: judged as
