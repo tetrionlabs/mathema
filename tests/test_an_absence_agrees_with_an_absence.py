@@ -11,8 +11,9 @@ value and agrees with nothing.
 A None f returns from present inputs is legitimate only where the
 return type declares it (`-> Optional[float]`). Where it does not, the
 None is no value and the value claim fails there, even where both sides
-are that None: the computation line is falsified with the call as its
-witness, and no separate policy row is made for it. The wording names
+are that None: the claim's own row is falsified with the call as its
+witness, naming the cause `implementation:absent`, with no [float] line
+under it and no separate policy row. The wording names
 absence, never a nan, for a None.
 """
 from __future__ import annotations
@@ -79,6 +80,9 @@ def test_an_undeclared_none_falsifies_the_value_claim_with_no_row_of_its_own():
         "x = 0: f returned None from present inputs, and its return type "
         "(float) does not declare it"), value.counterexample
     assert none_undeclared(0.0) is None
+    assert value.stratum == {"blame": "implementation",
+                             "cause": "implementation:absent",
+                             "witness": "x = 0"}, value.stratum
     assert "Optional[float]" in value.counterexample, value.counterexample
     assert "nan" not in value.counterexample.lower(), value.counterexample
     flagged = [p for p in rows.values()
