@@ -140,10 +140,12 @@ def _proven_with_a_falsified_decimal_line(rows):
 
 
 def _no_proof_without_a_failing_decimal_line(rows):
+    """Neither a proof nor a hold of the main row stands without a
+    computation line that falsifies it."""
     main, line = _main(rows), _decimal_line(rows)
-    if main.verdict == "proven":
+    if main.verdict in ("proven", "holds"):
         assert line is not None and line.verdict == "falsified", \
-            (main.verdict, main.route, line and line.verdict)
+            (main.verdict, main.route, line and line.verdict, main.note)
 
 
 @pytest.mark.parametrize("fn", [
@@ -190,7 +192,9 @@ def test_a_domain_of_decimal_values_gets_a_falsified_decimal_line():
     rows = _lines(unannotated_thirds, "f(x) == 0",
                   domain={"x": [Decimal(1), Decimal(2), Decimal(7)]})
     _no_proof_without_a_failing_decimal_line(rows)
-    assert _decimal_line(rows) is not None, sorted(rows)
+    line = _decimal_line(rows)
+    assert line is not None and line.verdict == "falsified", \
+        (sorted(rows), line and line.verdict)
 
 
 def test_the_proof_names_its_decimal_line():
@@ -239,8 +243,13 @@ def test_a_float_body_calling_a_function_named_decimal_has_no_decimal_line():
 
 
 def test_an_annotation_naming_what_does_not_resolve_gets_a_decimal_line():
+    # (x + 1) ** 2 rounds to 28 digits at x = 1E+2000, where the
+    # computed value is -2E+2000, not 1
     rows = _lines(unresolved.names_unknown, "f(x) == 1")
-    assert _decimal_line(rows) is not None, sorted(rows)
+    line = _decimal_line(rows)
+    assert line is not None and line.verdict == "falsified", \
+        (sorted(rows), line and line.verdict)
+    assert "Decimal(" in (line.counterexample or ""), line.counterexample
 
 
 def float_with_decimal_metadata(x: Annotated[float, Decimal]) -> float:
@@ -354,3 +363,75 @@ def test_reading_a_function_for_decimal_runs_none_of_its_code(fn):
     sidefx.CALLS.clear()
     computes_in_decimal(fn)
     assert sidefx.CALLS == []
+
+
+# a computation in Decimal with no parameter annotated Decimal
+
+def scale(y: Decimal):
+    return y / 2 ** 61 * 2 ** 61
+
+
+def through_a_decimal_helper(x):
+    return scale(x) - x
+
+
+def returns_a_decimal(x) -> Decimal:
+    return x / 3 * 3 - x
+
+
+@pytest.mark.parametrize("fn", [through_a_decimal_helper, returns_a_decimal],
+                         ids=lambda fn: fn.__name__)
+def test_an_unannotated_parameter_of_a_decimal_computation_is_passed_a_decimal(fn):
+    rows = _lines(fn, "f(x) == 0")
+    _proven_with_a_falsified_decimal_line(rows)
+    line = _decimal_line(rows)
+    assert "x passed a Decimal" in (line.note or ""), line.note
+
+
+def float_typed_with_a_decimal_result(x: float) -> Decimal:
+    return x * 2 - x - x
+
+
+def test_a_decimal_computation_no_parameter_of_can_take_a_decimal_has_no_line():
+    rows = _lines(float_typed_with_a_decimal_result, "f(x) == 0")
+    main = _main(rows)
+    assert main.verdict == "proven", (main.verdict, main.note)
+    assert _decimal_line(rows) is None, sorted(rows)
+    said = (main.meta or {}).get("mathema.decimal_companion", "")
+    assert said.startswith("none ("), main.meta
+
+
+def test_no_decimal_line_says_a_parameter_was_passed_a_decimal_it_was_not():
+    rows = _lines(thirds, "f(x) == 0")
+    assert "each Decimal parameter" not in (_decimal_line(rows).note or "")
+
+
+# witnesses inside interval ends written as decimals
+
+def plus_one_minus_one(x: Decimal):
+    return (x + 1) - 1 - x
+
+
+@pytest.mark.parametrize("fn, law, lo, hi", [
+    (thirds, "for x in [0, 0.1], f(x) == 0", "0", "0.1"),
+    (plus_one_minus_one, "for x in [0, 1e-30], f(x) == 0", "0", "1E-30"),
+], ids=["a tenth", "1e-30"])
+def test_the_witness_lies_within_the_ends_as_written(fn, law, lo, hi):
+    rows = _lines(fn, law)
+    _proven_with_a_falsified_decimal_line(rows)
+    text = _decimal_line(rows).counterexample
+    witness = Decimal(text[len("x = Decimal('"):-2])
+    assert Decimal(lo) <= witness <= Decimal(hi), witness
+
+
+# where derive cannot read the body, the probe row is the computation
+
+def built_inside(x):
+    d = Decimal(x)
+    return d / 3 * 3 - d
+
+
+def test_a_rounded_draw_counts_against_a_decimal_computation_on_the_probe():
+    main = _main(_lines(built_inside, "for x in [0, 1], f(x) == 0"))
+    assert main.verdict == "falsified", (main.verdict, main.route, main.note)
+    assert main.counterexample, main
