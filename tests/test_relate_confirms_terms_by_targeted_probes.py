@@ -513,11 +513,11 @@ def test_a_case_insensitive_field_pattern_read_as_case_sensitive_is_caught():
 def test_a_proof_over_a_pattern_with_a_flag_a_term_does_not_state_is_unknown():
     pytest.importorskip("z3")
     decided = relate.relate(
-        "subset", _lang("fa", _search("(?i)^abc$"), exact(text(corpus.case_free("abc"))),
-                        ["abc", "ABC"], schema={"type": "string", "pattern": "(?i)^abc$"}),
+        "subset", _lang("fa", _search("(?i)^abc\\Z"), exact(text(corpus.case_free("abc"))),
+                        ["abc", "ABC"], schema={"type": "string", "pattern": "(?i)^abc\\Z"}),
         _lang("fb", lambda v: isinstance(v, str), exact(TEXT), ["a"]))
     assert decided.verdict == "unknown", decided.reason
-    assert "(?i)^abc$" in decided.reason and "flag" in decided.reason
+    assert "(?i)^abc\\\\Z" in decided.reason and "flag" in decided.reason
 
 
 def test_a_dropped_lookahead_is_caught_at_the_patterns_own_literal():
@@ -694,9 +694,15 @@ def test_values_a_dropped_not_names_at_two_places_are_probed_together():
 def test_a_repeat_bound_a_dropped_pattern_names_is_probed_as_a_length():
     pytest.importorskip("z3")
     pool = ["", "a", "hello"]
-    decided = relate.relate("subset", _lang("lra", corpus.is_text, exact(TEXT), pool,
-                                            schema={"type": "string"}),
-                            _string_lang("lrb", "^.{0,17}\\Z", exact(TEXT), pool))
+    lower = exact(text(rep(chars((97, 122)), 0, None)))
+
+    def lowercase(v) -> bool:
+        return isinstance(v, str) and re.fullmatch("[a-z]*", v) is not None
+    decided = relate.relate("subset", _lang("lra", lowercase, lower, pool,
+                                            schema={"type": "string", "pattern": "^[a-z]*\\Z"}),
+                            _lang("lrb", corpus.both(lowercase, _search("^[a-z]{0,17}\\Z")), lower,
+                                  pool, schema={"type": "string",
+                                                "pattern": "^[a-z]{0,17}\\Z"}))
     assert decided.verdict == "falsified", decided.reason
     assert len(decided.witness["member"]) > 17
 
@@ -766,3 +772,11 @@ def test_off_the_main_thread_a_run_past_the_backstop_is_not_said_to_be_stopped()
     assert "before it was made" not in decided.reason
     assert "past its wall-clock backstop of 0.2 s" in decided.reason
     assert decided.budget["backstop guaranteed"] is False
+
+
+def test_a_pattern_with_a_literal_past_the_longest_probe_builds_no_probe_from_it():
+    started = time.monotonic()
+    texts = relate.pattern_texts("a" * 100_000)
+    assert time.monotonic() - started < 5
+    assert all(len(t) <= relate.LONGEST_PROBE for t in texts)
+    assert sum(len(t) for t in texts) <= 20 * relate.LONGEST_PROBE
