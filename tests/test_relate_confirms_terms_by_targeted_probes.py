@@ -617,3 +617,152 @@ def test_a_dropped_format_is_caught_at_a_member_of_the_format():
               schema={"type": "string", "not": {"format": "ipv4"}}))
     assert decided.verdict == "falsified", decided.reason
     assert not _not_ipv4(decided.witness["member"])
+
+
+# ---- round four probes: newline, class case, split literals, joints ------
+
+def _string_lang(name, pattern, term, pool):
+    return _lang(name, _search(pattern), term, pool, schema={"type": "string", "pattern": pattern})
+
+
+@pytest.mark.parametrize("pattern,term", [
+    ("^abc$", text(corpus.lit("abc"))),
+])
+def test_a_dollar_read_as_the_end_of_the_text_is_caught_before_a_final_newline(pattern, term):
+    pytest.importorskip("z3")
+    decided = relate.relate("subset", _string_lang("q11a", pattern, exact(term), ["abc"]),
+                            _lang("q11b", lambda v: v == "abc", exact(choice("abc")), ["abc"]))
+    assert decided.verdict == "falsified", decided.reason
+    assert decided.witness["member"] == "abc\n"
+
+
+def test_a_slug_pattern_with_a_dollar_is_caught_against_one_ending_at_the_text():
+    pytest.importorskip("z3")
+    slug = exact(text(rep(chars((97, 122)), 1, None)))
+    decided = relate.relate("subset", _string_lang("q11c", "^[a-z]+$", slug, ["abc", "z"]),
+                            _string_lang("q11d", "^[a-z]+\\Z", slug, ["abc", "z"]))
+    assert decided.verdict == "falsified", decided.reason
+    assert decided.witness["member"].endswith("\n")
+
+
+def test_a_proof_over_a_pattern_ending_at_a_dollar_is_unknown():
+    pytest.importorskip("z3")
+    faithful = exact(text(corpus.cat(rep(chars((97, 122)), 1, None),
+                                     rep(corpus.lit("\n"), 0, 1))))
+    decided = relate.relate("subset", _string_lang("da", "^[a-z]+$", faithful, ["abc", "abc\n"]),
+                            _lang("db", corpus.is_text, exact(TEXT), ["a"]))
+    assert decided.verdict == "unknown", decided.reason
+    assert "'^[a-z]+$'" in decided.reason and "$" in decided.reason
+
+
+def test_case_through_a_class_on_one_letter_is_caught():
+    pytest.importorskip("z3")
+    decided = relate.relate("subset", _string_lang("q1a", "^[aA]bc$", exact(text(corpus.lit("abc"))),
+                                                   ["abc"]),
+                            _lang("q1b", lambda v: v == "abc", exact(choice("abc")), ["abc"]))
+    assert decided.verdict == "falsified", decided.reason
+    assert decided.witness["member"] == "Abc"
+
+
+@pytest.mark.parametrize("pattern,starts", [("^(?!z.q)", "z"), ("^(?!z[q])", "zq")])
+def test_literals_a_dropped_lookahead_splits_are_probed_joined(pattern, starts):
+    pytest.importorskip("z3")
+    pool = ["", "a", "hello"]
+    decided = relate.relate("subset", _lang("q2a", corpus.is_text, exact(TEXT), pool,
+                                            schema={"type": "string"}),
+                            _string_lang("q2b", pattern, exact(TEXT), pool))
+    assert decided.verdict == "falsified", decided.reason
+    member = decided.witness["member"]
+    assert member.startswith(starts) and re.search(pattern, member) is None
+
+
+def test_values_a_dropped_not_names_at_two_places_are_probed_together():
+    pytest.importorskip("z3")
+    shape = corpus.closed({"x": corpus.is_text, "y": corpus.is_text}, required=())
+    record = {"type": "object", "properties": {"x": {"type": "string"}, "y": {"type": "string"}},
+              "additionalProperties": False}
+    term = exact(rec(("x", TEXT, False), ("y", TEXT, False)))
+    decided = relate.relate(
+        "subset", _lang("q3a", shape, term, [{}, {"x": "a"}], schema=record),
+        _lang("q3b", corpus.both(shape, lambda v: v != {"x": "p", "y": "q"}), term, [{}, {"x": "a"}],
+              schema={**record, "not": {"properties": {"x": {"const": "p"}, "y": {"const": "q"}},
+                                        "required": ["x", "y"]}}))
+    assert decided.verdict == "falsified", decided.reason
+    assert decided.witness["member"] == {"x": "p", "y": "q"}
+
+
+def test_a_repeat_bound_a_dropped_pattern_names_is_probed_as_a_length():
+    pytest.importorskip("z3")
+    pool = ["", "a", "hello"]
+    decided = relate.relate("subset", _lang("lra", corpus.is_text, exact(TEXT), pool,
+                                            schema={"type": "string"}),
+                            _string_lang("lrb", "^.{0,17}\\Z", exact(TEXT), pool))
+    assert decided.verdict == "falsified", decided.reason
+    assert len(decided.witness["member"]) > 17
+
+
+# ---- amounts no probe can be built from ----------------------------------
+
+@pytest.mark.parametrize("schema", [{"maximum": 10 ** 400}, {"multipleOf": 10 ** 400},
+                                    {"minimum": -(10 ** 400)}, {"multipleOf": 0},
+                                    {"multipleOf": float("inf")}, {"maximum": 1e308},
+                                    {"enum": [float("nan"), float("inf")]}])
+def test_a_number_no_neighbour_can_be_taken_of_never_raises(schema):
+    side = _lang("big", corpus.is_text, exact(TEXT), ["a"], schema=schema)
+    decided = relate.relate("=", side, _lang("bigb", corpus.is_text, exact(TEXT), ["a"]))
+    assert decided.verdict in ("proven", "unknown", "falsified")
+
+
+def test_a_length_past_the_longest_probe_text_is_not_built_and_a_proof_is_unknown():
+    pytest.importorskip("z3")
+    huge = _lang("huge", corpus.is_text, exact(TEXT), ["a"],
+                 schema={"type": "string", "maxLength": 300_000_000})
+    started = time.monotonic()
+    decided = relate.relate("=", huge, _lang("hugeb", corpus.is_text, exact(TEXT), ["a"]))
+    assert time.monotonic() - started < 30
+    assert decided.verdict == "unknown", decided.reason
+    assert str(relate.LONGEST_PROBE) in decided.reason and "300000000" in decided.reason
+
+
+# ---- a decision stopped while its languages are read ---------------------
+
+def test_a_decision_stopped_reading_its_languages_carries_the_whole_budget_record():
+    import warnings
+
+    class SlowDraw(CorpusLanguage):
+        def sample(self, rng):
+            time.sleep(0.05)
+            return "a"
+    slow = SlowDraw("slowdraw", corpus.is_text, exact(TEXT), pool=("a",))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        decided = relate.relate("subset", slow, _lang("anyr", corpus.is_text, exact(TEXT), ["a"]),
+                                backstop_seconds=0.3)
+    assert decided.verdict == "unknown"
+    assert decided.budget["backstop seconds"] == 0.3
+    assert decided.budget["backstop guaranteed"] is True
+    assert decided.budget["budget"] == relate.DEFAULT_BUDGET
+
+
+def test_off_the_main_thread_a_run_past_the_backstop_is_not_said_to_be_stopped():
+    import threading
+    import warnings
+    backtracks = re.compile(r"(a+)+$")
+    slow = _lang("tslow2", lambda v: isinstance(v, str) and backtracks.match(v) is not None,
+                 exact(TEXT), ["a" * 24 + "b"])
+    out: dict = {}
+
+    def run() -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            out["d"] = relate.relate("subset", slow,
+                                     _lang("tany2", lambda v: True, exact(TEXT), ["a"]),
+                                     backstop_seconds=0.2)
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
+    decided = out["d"]
+    assert decided.verdict == "unknown"
+    assert "before it was made" not in decided.reason
+    assert "past its wall-clock backstop of 0.2 s" in decided.reason
+    assert decided.budget["backstop guaranteed"] is False
