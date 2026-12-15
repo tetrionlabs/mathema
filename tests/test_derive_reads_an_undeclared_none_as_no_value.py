@@ -7,7 +7,13 @@ where f returns None, however the None is reached: a `return None`, a
 branch, a bare `return`, a way to the end of the body with no return, a
 conditional expression, a local name, or a helper whose None f returns.
 A reflexive law (`f(x) == f(x)`, `f(x) - f(x) == 0`, `f(x) <= f(x)`)
-has no proof there.
+has no proof there, and the falsified row names its cause,
+`implementation:absent`.
+
+A None reached in a way derive does not follow (an item of a tuple or a
+list, a global, a parameter's default) gives no proof either: derive
+leaves the claim to the calls, and a reflexive law over a function that
+returns None everywhere that way is falsified.
 
 A None the return type declares (`-> Optional[float]`) is a value, and
 a None only outside the claim's domain is not reached, so neither
@@ -16,7 +22,7 @@ falsifies the claim.
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Optional, Union
 
 import pytest
 
@@ -98,11 +104,97 @@ def a_value_everywhere(x: float) -> float:
     return x
 
 
+def none_declared_as_a_union(x: float) -> Union[float, None]:
+    if x > 0.5:
+        return None
+    return x
+
+
+def none_declared_as_a_union_written_as_text(x: float) -> "Union[None, float]":
+    if x > 0.5:
+        return None
+    return x
+
+
+def none_declared_with_a_bar(x: float) -> "float | None":
+    if x > 0.5:
+        return None
+    return x
+
+
+def none_as_an_item_of_a_tuple(x: float) -> float:
+    return (None, x)[0]
+
+
+def none_as_an_item_of_a_local_tuple(x: float) -> float:
+    t = (None, x)
+    return t[0]
+
+
+def none_as_an_item_of_a_nested_tuple(x: float) -> float:
+    return ((None, x), x)[0][0]
+
+
+def none_as_an_item_of_a_list(x: float) -> float:
+    return [None, x][0]
+
+
+def none_as_a_value_of_a_dict(x: float) -> float:
+    return {0: None}[0]
+
+
+def none_as_an_item_after_a_walrus(x: float) -> float:
+    if (t := (None, x)):
+        return t[0]
+    return x
+
+
+def _pair(x):
+    return (None, x)
+
+
+def none_as_an_item_of_a_helper_result(x: float) -> float:
+    return _pair(x)[0]
+
+
+def _item(x):
+    return (None, x)[0]
+
+
+def none_from_a_helper_returning_an_item(x: float) -> float:
+    return _item(x)
+
+
+_NOTHING = None
+
+
+def none_from_a_global(x: float) -> float:
+    return _NOTHING
+
+
+def none_from_a_default(x: float, d=None) -> float:
+    return d
+
+
+def none_as_an_item_on_a_branch(x: float) -> float:
+    if x > 0.5:
+        return (None, x)[0]
+    return x
+
+
 _UNDECLARED = [
     none_everywhere, none_on_a_branch, bare_return_on_a_branch,
     falls_off_the_end, none_in_a_conditional_expression,
     none_through_a_local, none_from_an_unannotated_helper,
     none_from_a_float_helper, none_from_an_optional_helper,
+]
+
+_UNFOLLOWED = [
+    none_as_an_item_of_a_tuple, none_as_an_item_of_a_local_tuple,
+    none_as_an_item_of_a_nested_tuple, none_as_an_item_of_a_list,
+    none_as_a_value_of_a_dict, none_as_an_item_after_a_walrus,
+    none_as_an_item_of_a_helper_result, none_from_a_helper_returning_an_item,
+    none_from_a_global, none_from_a_default, none_as_an_item_on_a_branch,
 ]
 
 _REFLEXIVE = [
@@ -152,7 +244,7 @@ def test_the_mathematics_row_of_a_check_is_falsified_where_f_returns_none():
 
 
 @pytest.mark.parametrize("fn", _UNDECLARED, ids=lambda fn: fn.__name__)
-@pytest.mark.parametrize("law", _REFLEXIVE[:2])
+@pytest.mark.parametrize("law", _REFLEXIVE)
 def test_the_falsified_claim_blames_the_undeclared_none(fn, law):
     (p,) = check_conjectures(fn, [claim(law, route="derive")])
     assert p.verdict == "falsified", (fn.__name__, law, p.verdict)
@@ -201,3 +293,34 @@ def test_a_declared_none_is_a_value_and_does_not_falsify_the_claim(fn):
 def test_a_function_with_a_value_everywhere_is_still_proven(law):
     (p,) = check_conjectures(a_value_everywhere, [claim(law, route="derive")])
     assert p.verdict == "proven", (law, p.verdict, p.sketch, p.note)
+
+
+@pytest.mark.parametrize("fn", _UNFOLLOWED, ids=lambda fn: fn.__name__)
+@pytest.mark.parametrize("law", _REFLEXIVE)
+def test_a_none_derive_does_not_follow_gives_no_proof(fn, law):
+    (p,) = check_conjectures(fn, [claim(law, route="derive")])
+    assert p.verdict == "falsified", (fn.__name__, law, p.verdict, p.route,
+                                      p.sketch, p.note)
+    assert fn(_witness_x(p.counterexample)) is None, p.counterexample
+    assert (p.stratum or {}).get("cause") == "implementation:absent", p.stratum
+
+
+@pytest.mark.parametrize("name", [
+    "none_as_an_item_of_a_tuple", "none_as_an_item_of_a_nested_tuple",
+    "none_from_a_helper_returning_an_item", "none_on_a_branch"])
+def test_a_bound_function_that_returns_an_undeclared_none_gives_no_proof(name):
+    law = (f"let g = tests.test_derive_reads_an_undeclared_none_as_no_value.{name}, "
+           f"for x in [0, 1] \\ {{missing}}, g(x) == g(x)")
+    (p,) = check_conjectures(a_value_everywhere, [claim(law, route="derive")])
+    assert p.verdict != "proven", (name, p.verdict, p.sketch)
+
+
+@pytest.mark.parametrize("fn", [none_declared_as_a_union,
+                                none_declared_as_a_union_written_as_text,
+                                none_declared_with_a_bar],
+                         ids=lambda fn: fn.__name__)
+def test_a_union_with_none_declares_the_absence_however_it_is_written(fn):
+    from mathema._missing_words import declared_optional_return
+    assert declared_optional_return(fn) is not None, fn.__annotations__
+    (p,) = check_conjectures(fn, [claim(_REFLEXIVE[0], route="derive")])
+    assert p.verdict != "falsified", (fn.__name__, p.verdict, p.counterexample)
