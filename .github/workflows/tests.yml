@@ -161,6 +161,34 @@ jobs:
       - run: pip install -e '.[test]'
       - run: python -m pytest -q -n 2
 
+  # The latest z3-solver and sympy, past the bounds pyproject states,
+  # under the full suite. A green run on a release the bounds exclude is
+  # the first half of the evidence for raising a bound; the second is
+  # that the verdict families are unchanged on it. A red here is
+  # information about a release mathema does not yet support, never a
+  # reason to block a pull request.
+  dependency-canary:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[test]'
+      # --no-deps installs the two releases without re-resolving
+      # mathema's own bounds, which would otherwise hold them back
+      - run: pip install --upgrade --no-deps z3-solver sympy
+      - name: the releases under test
+        run: |
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import sympy, z3
+          print(f"z3-solver {z3.get_version_string()}, sympy {sympy.__version__}")
+          PY
+      - run: python -m pytest -q -n 2
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 15

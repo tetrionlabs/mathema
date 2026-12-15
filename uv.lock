@@ -1291,10 +1291,10 @@ requires-dist = [
     { name = "pytest-xdist", marker = "extra == 'test'", specifier = ">=3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", marker = "python_full_version >= '3.11' and extra == 'dev'", specifier = ">=0.6" },
-    { name = "sympy", specifier = ">=1.12,<2" },
+    { name = "sympy", specifier = ">=1.12,<1.15" },
     { name = "tomli", marker = "python_full_version < '3.11' and extra == 'test'", specifier = ">=2" },
     { name = "twine", marker = "python_full_version >= '3.11' and extra == 'dev'", specifier = ">=5" },
-    { name = "z3-solver", marker = "extra == 'smt'", specifier = ">=4.12" },
+    { name = "z3-solver", marker = "extra == 'smt'", specifier = ">=4.12,<5.5" },
 ]
 provides-extras = ["docs", "numpy", "pandas", "polars", "test", "dev", "mcp", "smt", "coverage", "symbology", "language", "all"]
 

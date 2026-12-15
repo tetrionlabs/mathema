@@ -13,10 +13,13 @@ requires-python = ">=3.10"
 license = "BUSL-1.1"
 license-files = ["LICENSE.md", "LICENSING.md"]
 authors = [{ name = "Tetrion Ltd", email = "contact@tetrion.co" }]
-# sympy is bounded below the next major: a derive-route verdict
+# sympy is bounded to the minor releases the test suite and the verdict
+# families have been run on (1.12 to 1.14): a derive-route verdict
 # depends on sympy's own simplification and canonical ordering, so a
-# major release can change what proves without any change here.
-dependencies = ["sympy>=1.12,<2", "pyyaml>=6"]
+# new minor release can change what proves without any change here. The
+# bound is raised once the dependency canary passes on the new release
+# and the verdict families are unchanged on it.
+dependencies = ["sympy>=1.12,<1.15", "pyyaml>=6"]
 keywords = ["claim-driven-development", "spec-driven-development",
             "test-driven-development", "software-verification",
             "property-based-testing", "design-by-contract",
@@ -93,8 +96,11 @@ dev = ["build>=1; python_version >= '3.11'", "twine>=5; python_version >= '3.11'
 mcp = ["mcp>=1.2,<3"]
 # The nlsat extensive rung, z3's nonlinear-real-arithmetic decision
 # procedure as an optional proof backend (a ~100 MB native library;
-# the ladder silently skips the rung without it).
-smt = ["z3-solver>=4.12"]
+# the ladder silently skips the rung without it). Bounded to the
+# releases the test suite has been run on (4.12 to 5.4): what z3 proves,
+# and whether it stays inside its timeout and resource limit, can change
+# between releases. Raised by the same rule as sympy above.
+smt = ["z3-solver>=4.12,<5.5"]
 # Reading a NATIVE `.coverage` report for the test source of `mathema
 # coverage` (Apache-2.0, no transitive deps). The pass itself needs no
 # third-party dependency: it traces with the stdlib `sys.settrace` and
