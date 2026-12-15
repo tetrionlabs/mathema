@@ -20,7 +20,7 @@ def test_a_grid_over_the_time_budget_is_sampled_and_holds(monkeypatch):
     monkeypatch.setattr(B, "_SWEEP_SECONDS", 1e-9)
     text = ("for a in {0, 1, 2, 3}, b in {0, 1, 2}, c in {0, 1}, x in {1, None}, "
             "f(a, b, c, x) == 0")
-    (row,) = check_conjectures(zero_of_four, [claim(text)])
+    (row,) = check_conjectures(zero_of_four, [claim(text)], float_companions=False)
     assert row.verdict == "holds", (row.verdict, row.route, row.note)
     assert "the 24 combinations of a, b, c are over the sweep's time budget" in row.note, \
         row.note
@@ -30,5 +30,5 @@ def test_a_grid_over_the_time_budget_is_sampled_and_holds(monkeypatch):
 def test_a_small_grid_is_still_run_whole_and_proven():
     text = ("for a in {0, 1, 2, 3}, b in {0, 1, 2}, c in {0, 1}, x in {1, None}, "
             "f(a, b, c, x) == 0")
-    (row,) = check_conjectures(zero_of_four, [claim(text)])
+    (row,) = check_conjectures(zero_of_four, [claim(text)], float_companions=False)
     assert row.verdict == "proven", (row.verdict, row.route, row.note)

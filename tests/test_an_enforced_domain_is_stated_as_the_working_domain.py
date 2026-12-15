@@ -22,7 +22,7 @@ def enforced_root(x: float) -> float:
 
 
 def _one(fn, text):
-    (p,) = check_conjectures(fn, [claim(text)])
+    (p,) = check_conjectures(fn, [claim(text)], float_companions=False)
     return p
 
 

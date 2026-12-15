@@ -93,7 +93,7 @@ def rounded_over(x: float) -> float:
 
 
 def _verdict(fn, law, route, **kw):
-    (p,) = check_conjectures(fn, [claim(law, route=route, **kw)])
+    (p,) = check_conjectures(fn, [claim(law, route=route, **kw)], float_companions=False)
     return p
 
 

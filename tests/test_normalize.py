@@ -35,7 +35,7 @@ def test_nonzero_start_range_fold_proves(tmp_path):
             return total
         """, "norm_a")
     (p,) = check_conjectures(mod.arith_from_one, [claim(
-        "for n in [1,50], f(n) == n*(n-1)/2", route="derive")])
+        "for n in [1,50], f(n) == n*(n-1)/2", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch)
 
 
@@ -68,10 +68,10 @@ def test_tuple_unpack_and_swap(tmp_path):
             return a - b
         """, "norm_c")
     (p,) = check_conjectures(mod.unpack, [claim(
-        "for theta in [0,6], f(theta) == 1", route="derive")])
+        "for theta in [0,6], f(theta) == 1", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch)
     (p,) = check_conjectures(mod.swap_pair, [claim(
-        "for a in [0,5], b in [0,5], f(a,b) == b - a", route="derive")])
+        "for a in [0,5], b in [0,5], f(a,b) == b - a", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch)
 
 
@@ -89,7 +89,7 @@ def test_loop_body_temporary_inlines(tmp_path):
     lifted = lift_fold(mod.with_temp, analyze(mod.with_temp))
     assert lifted is not None, "temp inlining did not reach the fold recognizer"
     (p,) = check_conjectures(mod.with_temp, [claim(
-        "for xs in [0, 10], f(xs) >= 0")])
+        "for xs in [0, 10], f(xs) >= 0")], float_companions=False)
     # the sign of a symbolic-length sum stays a prover gap; the pin
     # here is the LIFT (above) plus honest evidence with the sampler
     # respecting the element domain (this used to falsify falsely)
@@ -107,7 +107,7 @@ def test_module_constant_inlines_with_explicit_note(tmp_path):
         """, "norm_e")
     (p,) = check_conjectures(mod.margin, [claim(
         "for a in [0,5], b in [0,5], c in [0,5], "
-        "f(a,b,c) == (a+b+c)/2", route="derive")])
+        "f(a,b,c) == (a+b+c)/2", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch)
     assert "module constants read when it was checked: HALF = 0.5" in p.note
     # the pedantic mirror: a float constant is its float value, never
@@ -203,9 +203,9 @@ def test_fold_epilogue_and_sequential_loops(tmp_path):
         "for coupon in [1,10], y in [0.01,0.2], face_value in [50,100], "
         "n in [1,10], f(coupon,y,face_value,n) == "
         "coupon*(1 - (1+y)**(-n))/y + face_value*(1+y)**(-n)",
-        route="derive")])
+        route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch)
     (p,) = check_conjectures(mod.two_loops, [claim(
         "for n in [1,20], m in [1,20], "
-        "f(n,m) == n*(n-1)/2 + m*(m-1)*(2*m-1)/6", route="derive")])
+        "f(n,m) == n*(n-1)/2 + m*(m-1)*(2*m-1)/6", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch)

@@ -157,7 +157,7 @@ def test_unannotated_numpy_sequence_param_is_synthesized_as_a_sequence(tmp_path)
     (pr2,) = check_conjectures(
         mod.needs_seven,
         [_claim("for x in [-1e6, 1e6]^n, assuming is_defined(f), f(x, y, True) >= -1e9",
-                route="probe")])
+                route="probe")], float_companions=False)
     assert pr2.verdict == "holds" and pr2.n > 0
 
 

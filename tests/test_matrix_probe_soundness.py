@@ -40,7 +40,7 @@ def fixed2(A: Mat(2, 2)):
 
 
 def _one(fn, law, route="best"):
-    (p,) = check_conjectures(fn, [claim(law, route=route)])
+    (p,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     return p
 
 

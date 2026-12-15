@@ -884,13 +884,13 @@ def test_fold_claim_scaled_return_and_alpha_one_collapse_together_proven():
     # claim; the two now have to compose correctly, not just work in
     # isolation.
     results = check_conjectures(
-        ema_scaled, [claim("f(x, 1.0, 2.0) == 2 * x[-1]", route="derive")])
+        ema_scaled, [claim("f(x, 1.0, 2.0) == 2 * x[-1]", route="derive")], float_companions=False)
     assert results[0].verdict == "proven"
 
 
 def test_fold_claim_post_processed_return_zero_factor_collapses_proven():
     results = check_conjectures(
-        mean_of_list, [claim("f(x) * 0.0 == 0.0", route="derive")])
+        mean_of_list, [claim("f(x) * 0.0 == 0.0", route="derive")], float_companions=False)
     assert results[0].verdict == "proven"
 
 
@@ -1194,7 +1194,7 @@ def test_sum_claim_two_pass_variance_reflexivity_proven():
     # summand (via `mean`), which plain sympy.simplify() can't handle
     # without raising.
     results = check_conjectures(
-        two_pass_variance, [claim("f(xs) == f(xs)", route="derive")])
+        two_pass_variance, [claim("f(xs) == f(xs)", route="derive")], float_companions=False)
     assert results[0].verdict == "proven"
 
 
@@ -1272,7 +1272,7 @@ def test_lift_fold_external_init_empty_sequence_returns_initial_value():
 # --- proving claims against a fold lift (try_prove_fold, via check_conjectures) ---
 
 def test_fold_claim_alpha_one_collapses_to_last_element_proven():
-    results = check_conjectures(ema, [claim("f(x, 1.0) == x[-1]", route="derive")])
+    results = check_conjectures(ema, [claim("f(x, 1.0) == x[-1]", route="derive")], float_companions=False)
     assert results[0].verdict == "proven"
 
 
@@ -1425,7 +1425,7 @@ def test_proven_fold_claim_reaches_the_reasoning_chain():
         def __init__(self, facts, probes):
             self.facts, self.probes, self.lifted, self.concepts = facts, probes, None, []
 
-    results = check_conjectures(ema, [claim("f(x, 1.0) == x[-1]", route="derive")])
+    results = check_conjectures(ema, [claim("f(x, 1.0) == x[-1]", route="derive")], float_companions=False)
     assert results[0].verdict == "proven"
     chain = reasoning_chain(_Record(analyze_source(ema), results))
     derivation_steps = [c for c in chain if c["step"] == "derivation"]
@@ -1453,7 +1453,7 @@ def test_proven_scalar_claim_quantifier_reflects_a_declared_domain():
 
 
 def test_proven_fold_claim_quantifies_over_the_sequence():
-    results = check_conjectures(ema, [claim("f(x, 1.0) == x[-1]", route="derive")])
+    results = check_conjectures(ema, [claim("f(x, 1.0) == x[-1]", route="derive")], float_companions=False)
     assert results[0].verdict == "proven"
     assert results[0].condition == "∀ x ∈ Seq(ℝ)"
 
@@ -1463,7 +1463,7 @@ def test_proven_fold_claim_merges_a_free_scalar_parameter_without_a_name_collisi
     # pool would otherwise also assign to a remapped scalar, a real
     # bug this test locks in the fix for.
     results = check_conjectures(
-        ema, [claim("f(x, alpha) == f(x, alpha)", route="derive")])
+        ema, [claim("f(x, alpha) == f(x, alpha)", route="derive")], float_companions=False)
     assert results[0].verdict == "proven"
     assert results[0].condition is not None
     assert "x ∈ Seq(ℝ)" in results[0].condition
@@ -1509,7 +1509,7 @@ def test_humanize_renders_eq_and_power_readably():
 
 
 def test_proof_sketch_uses_humanized_piecewise_not_raw_sympy_repr():
-    results = check_conjectures(ema, [claim("f(x, 1.0) == x[-1]", route="derive")])
+    results = check_conjectures(ema, [claim("f(x, 1.0) == x[-1]", route="derive")], float_companions=False)
     assert results[0].verdict == "proven"
     assert "Piecewise" not in results[0].sketch
     assert "when L = 1" in results[0].sketch
@@ -1770,7 +1770,7 @@ def test_degenerate_domain_pins_through_the_fold_route_too():
     # defined earlier in this file, a second, differently-parameterized
     # `ema` here would silently shadow it at module scope.
     results = check_conjectures(
-        ema, [claim("for alpha in [1, 1], f(x, alpha) == x[-1]", route="derive")])
+        ema, [claim("for alpha in [1, 1], f(x, alpha) == x[-1]", route="derive")], float_companions=False)
     assert results[0].verdict == "proven"
 
 

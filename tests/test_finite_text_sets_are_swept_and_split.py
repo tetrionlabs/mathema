@@ -49,7 +49,7 @@ def fee_either(side: Side, qty: float) -> float:
 
 
 def _one(fn, law):
-    (p,) = check_conjectures(fn, [claim(law)])
+    (p,) = check_conjectures(fn, [claim(law)], float_companions=False)
     return p
 
 

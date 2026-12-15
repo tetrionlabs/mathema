@@ -56,7 +56,7 @@ def add_off(x: float, y: float) -> float:
                                              ("probe", "holds")])
 def test_compound_bars_adjudicate(route, supported):
     law = "for x in [0, 1], y in [0, 1], |x + y - f(x, y)| <= 1e-9"
-    (p,) = check_conjectures(add, [claim(law, route=route)])
+    (p,) = check_conjectures(add, [claim(law, route=route)], float_companions=False)
     assert p.verdict == supported, (p.verdict, p.note)
     (q,) = check_conjectures(add_off, [claim(law, route=route)])
     assert q.verdict == "falsified" and q.counterexample
@@ -86,7 +86,7 @@ def test_the_lexicon_bar_entries_prove_against_their_example(fname, key):
     from mathema.lexicon import EXAMPLE_FUNCTIONS, LEXICON
     fn, keys = EXAMPLE_FUNCTIONS[fname]
     assert key in keys
-    (p,) = check_conjectures(fn, [claim(LEXICON[key])])
+    (p,) = check_conjectures(fn, [claim(LEXICON[key])], float_companions=False)
     assert p.verdict == "proven", (key, p.verdict, p.note)
 
 

@@ -62,7 +62,7 @@ def first_is_one(xs: np.ndarray):
 
 
 def _verdict(fn, law, **kw):
-    (p,) = check_conjectures(fn, [claim(law, route="probe", **kw)])
+    (p,) = check_conjectures(fn, [claim(law, route="probe", **kw)], float_companions=False)
     return p
 
 
@@ -72,7 +72,7 @@ def test_a_mean_lies_between_the_extremes_whatever_the_runtime_type(fn):
     # the mathematics is proven; the float64 computation overflows at
     # the same-sign pair of largest doubles, where the sum is inf, and
     # holds on a range whose sums stay finite
-    (proof,) = check_conjectures(fn, [claim(_BETWEEN)])
+    (proof,) = check_conjectures(fn, [claim(_BETWEEN)], float_companions=False)
     assert (proof.verdict, proof.route) == ("proven", "derive"), \
         (proof.verdict, proof.note)
     p = _verdict(fn, _BETWEEN)

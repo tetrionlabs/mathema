@@ -32,7 +32,7 @@ def largest_seen(xs: list, y0: float) -> float:
 
 def _largest(fn, statement: str) -> tuple:
     SEEN.clear()
-    (p,) = check_conjectures(fn, [claim(statement, route="probe")])
+    (p,) = check_conjectures(fn, [claim(statement, route="probe")], float_companions=False)
     finite = [v for v in SEEN if math.isfinite(v)]
     return p, max(finite)
 
@@ -67,12 +67,12 @@ def _witness_elements(p) -> list:
 def test_an_unbound_list_is_not_falsified_past_the_declared_inf():
     # without the binding the probe meets the cancelling pair at 1e16
     (wide,) = check_conjectures(walk_total, [claim(
-        "for y0 in [-10, 10], f(xs, y0) == f(xs, 0) + y0", route="probe")])
+        "for y0 in [-10, 10], f(xs, y0) == f(xs, 0) + y0", route="probe")], float_companions=False)
     assert wide.verdict == "falsified"
     assert max(_witness_elements(wide)) > 1e7, wide.counterexample
     (p,) = check_conjectures(walk_total, [claim(
         "let |inf| be 1e7, for y0 in [-10, 10], f(xs, y0) == f(xs, 0) + y0",
-        route="probe")])
+        route="probe")], float_companions=False)
     # sums of eight elements within 1e7 keep y0 to the allowance
     assert p.verdict == "holds", p.counterexample
 
@@ -86,5 +86,5 @@ def test_a_probe_only_line_is_offered_the_binding_its_run_holds_under():
     offer = line.meta["mathema.infinity_offer"]["words"]
     (held,) = check_conjectures(walk_total, [claim(
         f"{offer}, for y0 in [-10, 10], f(xs, y0) == f(xs, 0) + y0",
-        route="probe")])
+        route="probe")], float_companions=False)
     assert held.verdict == "holds", held.counterexample

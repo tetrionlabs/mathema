@@ -13,7 +13,7 @@ pd = pytest.importorskip("pandas")
 def test_a_bound_series_receiver_is_drawn_from_r_n():
     (p,) = check_conjectures(pd.Series.corr, [claim(
         "for self in R^n, other in R^n, abs(f(self, other)) <= 1 + 1e-9",
-        route="probe")])
+        route="probe")], float_companions=False)
     witness = p.counterexample or ""
     assert "Series([]" not in witness, witness
     assert "dtype: object" not in witness, witness
@@ -23,7 +23,7 @@ def test_a_bound_series_receiver_meets_the_premise_it_is_drawn_under():
     (p,) = check_conjectures(pd.Series.corr, [claim(
         "for self in R^n, other in R^n, assuming dim(self) == dim(other) "
         "and dim(self) >= 3, abs(f(self, other)) <= 1 + 1e-9",
-        route="probe")])
+        route="probe")], float_companions=False)
     witness = p.counterexample or ""
     if p.verdict == "falsified":
         drawn = witness.split("self = ", 1)[1].split("], ", 1)[0]

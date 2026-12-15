@@ -161,7 +161,7 @@ def callers(tmp_path, monkeypatch):
 
 
 def _row(fn, law):
-    (p,) = check_conjectures(fn, [claim(law)])
+    (p,) = check_conjectures(fn, [claim(law)], float_companions=False)
     return p
 
 

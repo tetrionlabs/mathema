@@ -41,8 +41,8 @@ def test_the_canonical_text_reparses_to_the_same_claim_and_verdict():
     original = claim("for A in R^(m,n), f(A) == f(A)", route="probe")
     restored = claim(canonical_claim_text(original), route="probe")
     assert restored.domain["A"].absent
-    (before,) = check_conjectures(entries, [original], extensive=False)
-    (after,) = check_conjectures(entries, [restored], extensive=False)
+    (before,) = check_conjectures(entries, [original], extensive=False, float_companions=False)
+    (after,) = check_conjectures(entries, [restored], extensive=False, float_companions=False)
     assert not after.verdict.startswith("skipped"), (after.verdict, after.note)
     assert before.verdict == after.verdict, (before.verdict, before.note,
                                              after.verdict, after.note)

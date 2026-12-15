@@ -35,6 +35,6 @@ def size_less_100(xs: frozenset) -> int:
 
 def test_a_falsified_claim_over_a_frozenset_writes_as_json():
     (p,) = check_conjectures(size_less_100, [claim(
-        "f(xs) >= 0", route="probe")])
+        "f(xs) >= 0", route="probe")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     json.dumps(p.meta)

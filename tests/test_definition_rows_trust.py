@@ -75,7 +75,7 @@ def _check(root, fn, law=_LEVERAGE):
     compendium.uninstall()
     compendium.install(str(root))
     try:
-        (p,) = check_conjectures(fn, [claim(law)])
+        (p,) = check_conjectures(fn, [claim(law)], float_companions=False)
     finally:
         compendium.uninstall()
     return p

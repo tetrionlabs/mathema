@@ -21,9 +21,9 @@ def sum_fields(cfg: Config) -> float:
 
 
 def test_the_own_name_proves_what_f_proves():
-    (by_f,) = check_conjectures(sum_fields, [claim("f(cfg) == cfg.a + cfg.b", route="derive")])
+    (by_f,) = check_conjectures(sum_fields, [claim("f(cfg) == cfg.a + cfg.b", route="derive")], float_companions=False)
     (by_name,) = check_conjectures(sum_fields, [claim("sum_fields(cfg) == cfg.a + cfg.b",
-                                                      route="derive")])
+                                                      route="derive")], float_companions=False)
     assert by_f.verdict == "proven"
     assert by_name.verdict == "proven", by_name.note
     assert "sum_fields(cfg)" in by_name.statement

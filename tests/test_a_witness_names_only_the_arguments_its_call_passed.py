@@ -22,7 +22,7 @@ def scaled_window(x: float, k: int = 3) -> float:
 
 @pytest.mark.parametrize("route", [{}, {"route": "probe"}])
 def test_a_vector_claim_leaving_out_a_defaulted_parameter_never_names_it(route):
-    (p,) = check_conjectures(short_window, [claim("for xs in R^n, f(xs) >= 0", **route)])
+    (p,) = check_conjectures(short_window, [claim("for xs in R^n, f(xs) >= 0", **route)], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     assert p.counterexample.startswith("xs = "), p.counterexample
     assert "k = " not in p.counterexample, p.counterexample
@@ -33,7 +33,7 @@ def test_a_vector_claim_leaving_out_a_defaulted_parameter_never_names_it(route):
 
 def test_a_vector_claim_passing_the_defaulted_parameter_names_it():
     (p,) = check_conjectures(short_window, [claim(
-        "for xs in R^n, k in {5}, f(xs, k) >= 0", route="probe")])
+        "for xs in R^n, k in {5}, f(xs, k) >= 0", route="probe")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     assert "k = 5" in p.counterexample, p.counterexample
 
@@ -59,7 +59,7 @@ def test_a_library_methods_witness_replays_as_written():
     np = pytest.importorskip("numpy")
     (p,) = check_conjectures(pd.Series.corr, [claim(
         "for self in R^n, other in R^n, abs(f(self, other)) <= 1 + 1e-9",
-        route="probe")])
+        route="probe")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     # the defaulted parameters the claim leaves out ran at their defaults
     assert "method = " not in p.counterexample, p.counterexample

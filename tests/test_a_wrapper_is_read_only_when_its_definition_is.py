@@ -76,7 +76,7 @@ class Holder:
 
 
 def _row(fn, text: str, route: str = "best"):
-    (row,) = check_conjectures(fn, [claim(text, route=route)])
+    (row,) = check_conjectures(fn, [claim(text, route=route)], float_companions=False)
     return row
 
 

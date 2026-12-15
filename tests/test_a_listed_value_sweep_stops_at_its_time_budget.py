@@ -33,7 +33,7 @@ def test_a_sweep_slower_than_its_estimate_stops_at_the_time_budget(monkeypatch):
     monkeypatch.setattr(C, "_listed_value_clock", lambda: float(_TICKS[0]))
     members = ", ".join(str(i) for i in range(200))
     text = f"for a in {{{members}}}, x in {{1, None}}, f(a, x) == 0"
-    (row,) = check_conjectures(slow_off_the_trial, [claim(text)])
+    (row,) = check_conjectures(slow_off_the_trial, [claim(text)], float_companions=False)
     assert row.verdict == "holds", (row.verdict, row.route, row.note)
     assert ("the sweep's time budget stopped the listed value x = None after "
             "13 of its 200 points of a, which held at 13") in row.note, row.note
@@ -44,7 +44,7 @@ def test_a_grid_over_the_point_budget_says_so(monkeypatch):
     monkeypatch.setattr(B, "BRUTE_FORCE_POINT_BUDGET", 10)
     members = ", ".join(str(i) for i in range(20))
     text = f"for a in {{{members}}}, x in {{1, None}}, f(a, x) == 0"
-    (row,) = check_conjectures(zero_of_two, [claim(text)])
+    (row,) = check_conjectures(zero_of_two, [claim(text)], float_companions=False)
     assert row.verdict == "holds", (row.verdict, row.route, row.note)
     assert "the 20 combinations of a are over the sweep's point budget" in row.note, \
         row.note

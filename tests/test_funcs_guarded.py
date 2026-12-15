@@ -23,7 +23,7 @@ def test_guarded_bound_function_lifts_and_the_pair_identity_proves():
         return 1.0 - math.exp(-lam * x)
     (p,) = check_conjectures(cdf, [claim(
         "for x in [0,10], lam in [0.1,5], f(x,lam) + g(x,lam) == 1",
-        funcs={"g": survival}, route="derive")])
+        funcs={"g": survival}, route="derive")], float_companions=False)
     assert p.verdict == "proven"
 
 
@@ -39,7 +39,7 @@ def test_orbital_pair_identity_proves_through_the_shared_guard():
         return a * (1 - e)
     (p,) = check_conjectures(apoapsis, [claim(
         "for a in [0.5,10], e in [0,0.9], f(a,e) + g(a,e) == 2*a",
-        funcs={"g": periapsis}, route="derive")])
+        funcs={"g": periapsis}, route="derive")], float_companions=False)
     assert p.verdict == "proven"
 
 
@@ -99,7 +99,7 @@ def test_nested_guarded_composition_proves(tmp_path):
         "for rho in [500,2000], v in [10,50], diameter in [0.5,2], "
         "mu in [1e-6,1e-5], f(rho,v,diameter,mu) == "
         "h(g(rho,v,diameter,mu)) * rho*v**2/(2*diameter)",
-        funcs={"g": mod.reynolds, "h": mod.blasius_f}, route="derive")])
+        funcs={"g": mod.reynolds, "h": mod.blasius_f}, route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 
@@ -143,9 +143,9 @@ def outer(n: int) -> float:
 """, "fgp_d")
     (p,) = check_conjectures(mod.outer, [claim(
         "Sum(g(j), j, 1, 4) == 20", funcs={"g": mod.triangular},
-        route="derive")])
+        route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
     (p,) = check_conjectures(mod.outer, [claim(
         "for n in [1,10] subset Z, Sum(g(j), j, 1, n) == n*(n+1)*(n+2)/6",
-        funcs={"g": mod.triangular}, route="derive")])
+        funcs={"g": mod.triangular}, route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)

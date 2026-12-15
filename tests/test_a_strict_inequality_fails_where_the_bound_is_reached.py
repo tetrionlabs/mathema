@@ -22,7 +22,7 @@ def negated_square(x: float) -> float:
 
 
 def _one(fn, law):
-    (p,) = check_conjectures(fn, [claim(law)], extensive=True)
+    (p,) = check_conjectures(fn, [claim(law)], extensive=True, float_companions=False)
     return p
 
 

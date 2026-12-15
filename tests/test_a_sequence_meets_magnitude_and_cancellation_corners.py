@@ -45,7 +45,7 @@ def test_a_cancelling_pair_falsifies_the_computation_with_its_conditioning():
     # the conditioning at the draw explains
     (p,) = check_conjectures(running_total, [claim(
         "for xs in R^n, y0 in [-10, 10], f(xs, y0 + 1) == f(xs, y0) + 1",
-        route="probe")])
+        route="probe")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     assert "xs = [1e+16, -1e+16" in p.counterexample or \
         "xs = [1e+300, -1e+300" in p.counterexample, p.counterexample
@@ -155,7 +155,7 @@ def solve_for(A: np.ndarray, b: np.ndarray):
 
 
 def _falsified_at_the_limit(fn, law):
-    (p,) = check_conjectures(fn, [claim(law)])
+    (p,) = check_conjectures(fn, [claim(law)], float_companions=False)
     assert p.verdict == "falsified", (law, p.verdict, p.note)
     assert "e+308" in (p.counterexample or ""), p.counterexample
     return p

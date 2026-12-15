@@ -98,7 +98,7 @@ def mod(tmp_path_factory):
 
 def _check(fn, law, **kw):
     from mathema.conjecture import check_conjectures, claim
-    (p,) = check_conjectures(fn, [claim(law, **kw)])
+    (p,) = check_conjectures(fn, [claim(law, **kw)], float_companions=False)
     return p
 
 

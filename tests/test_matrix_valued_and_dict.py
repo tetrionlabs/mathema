@@ -26,7 +26,7 @@ def _load(tmp_path, body, name="m"):
 
 
 def _one(fn, law):
-    (pr,) = check_conjectures(fn, [claim(law)])
+    (pr,) = check_conjectures(fn, [claim(law)], float_companions=False)
     return pr
 
 

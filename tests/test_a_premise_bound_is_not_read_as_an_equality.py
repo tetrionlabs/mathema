@@ -35,7 +35,7 @@ def test_the_slack_is_nonnegative_and_not_zero():
 
 
 def _one(fn, statement):
-    (p,) = check_conjectures(fn, [claim(statement)])
+    (p,) = check_conjectures(fn, [claim(statement)], float_companions=False)
     return p
 
 

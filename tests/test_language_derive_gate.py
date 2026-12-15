@@ -33,7 +33,7 @@ def _load(tmp_path, body, name="lang_fns"):
 
 
 def _one(fn, law, route="best"):
-    (p,) = check_conjectures(fn, [claim(law, route=route)])
+    (p,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     return p
 
 

@@ -87,7 +87,7 @@ def test_claim_level_schur_proves_under_extensive():
 
     (p,) = check_conjectures(schur_expression, [claim(
         "for a in [0,10], b in [0,10], c in [0,10], f(a,b,c) >= 0",
-        route="derive")], extensive=True)
+        route="derive")], extensive=True, float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch)
 
 
@@ -100,7 +100,7 @@ def test_claim_level_motzkin_proves_via_nlsat():
 
     (p,) = check_conjectures(motzkin, [claim(
         "for x in [-10,10], y in [-10,10], f(x,y) >= 0",
-        route="derive")], extensive=True)
+        route="derive")], extensive=True, float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch)
     assert "nlsat" in (p.sketch or "")
 

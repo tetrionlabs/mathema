@@ -75,7 +75,7 @@ _LIFTED = [c for c in _CASES if c[0] in (recip_after_import, sqrt_from_import,
                          ids=[c[0].__name__ for c in _LIFTED])
 def test_the_same_claim_away_from_the_raise_is_proven(fn, rel, raising, safe):
     (p,) = check_conjectures(fn, [claim(f"for x in {safe}, {rel}",
-                                        route="derive")])
+                                        route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 
@@ -102,7 +102,7 @@ def test_linspace_with_a_non_integer_count_is_a_raise_region():
     assert p.verdict != "proven", (p.verdict, p.note)
     (q,) = check_conjectures(ramp, [claim(
         "for amp in [0, 2], n in [2, 10] ⊂ Z, f(amp, n)[0] == 0",
-        route="derive")])
+        route="derive")], float_companions=False)
     assert q.verdict == "proven", (q.verdict, q.note)
 
 

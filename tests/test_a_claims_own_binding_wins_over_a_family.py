@@ -67,7 +67,7 @@ def cost_family():
 
 def _row(statement, name=None, **kwargs):
     made = claim(statement, name=name, **kwargs) if name else claim(statement, **kwargs)
-    (p,) = check_conjectures(scale, [made])
+    (p,) = check_conjectures(scale, [made], float_companions=False)
     return p
 
 

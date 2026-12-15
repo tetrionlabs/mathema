@@ -25,7 +25,7 @@ def test_missing_prerequisite_note_starts_with_the_remark():
 
 
 def test_literal_argument_inference_note_starts_with_the_remark():
-    (p,) = check_conjectures(scaled, [claim("f(x, 1.0) == x")])
+    (p,) = check_conjectures(scaled, [claim("f(x, 1.0) == x")], float_companions=False)
     assert p.note == "inferred a=1 from the claim's own literal argument"
 
 

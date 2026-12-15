@@ -166,6 +166,6 @@ def test_a_claim_naming_no_missing_value_reads_and_checks_as_on_develop(
         fn, text, verdict, route, canonical, statement):
     cj = claim(text)
     assert canonical_claim_text(cj) == canonical
-    (row,) = check_conjectures(fn, [cj])
+    (row,) = check_conjectures(fn, [cj], float_companions=False)
     assert (row.verdict, row.route, row.statement) == (verdict, route, statement), (
         row.verdict, row.route, row.statement, row.counterexample, row.note)

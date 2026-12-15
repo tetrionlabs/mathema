@@ -160,7 +160,7 @@ def polars_letters(s: pl.Series):
                          ids=["pandas", "polars"])
 def test_a_vector_of_strings_is_realised_as_a_string_series(fn):
     (p,) = check_conjectures(
-        fn, [claim('for s in {"uu", "v"}^n \\ {missing}, f(s) >= dim(s)')])
+        fn, [claim('for s in {"uu", "v"}^n \\ {missing}, f(s) >= dim(s)')], float_companions=False)
     assert p.verdict in ("holds", "proven"), (p.verdict, p.note,
                                               p.counterexample)
 

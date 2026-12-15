@@ -46,7 +46,7 @@ _ROUTES = [None, "derive", "probe"]
 
 def _row(fn, law, route=None):
     kw = {} if route is None else {"route": route}
-    (p,) = check_conjectures(fn, [claim(law, **kw)])
+    (p,) = check_conjectures(fn, [claim(law, **kw)], float_companions=False)
     return p
 
 

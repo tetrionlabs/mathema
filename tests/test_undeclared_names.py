@@ -26,7 +26,7 @@ def summand(i: float) -> float:
 
 
 def _probe(fn, law):
-    (probe,) = check_conjectures(fn, [claim(law)])
+    (probe,) = check_conjectures(fn, [claim(law)], float_companions=False)
     return probe
 
 

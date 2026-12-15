@@ -66,7 +66,7 @@ def test_a_claim_side_with_no_value_in_the_domain_falsifies_the_claim(fn, text):
     (square, "for x in [0.5, 1], f(x) + 1/x**2 >= 0"),
 ])
 def test_the_same_claim_where_every_side_has_a_value_is_proven(fn, text):
-    (p,) = check_conjectures(fn, [claim(text, route="derive")])
+    (p,) = check_conjectures(fn, [claim(text, route="derive")], float_companions=False)
     assert p.verdict == "proven", (text, p.verdict, p.sketch)
 
 

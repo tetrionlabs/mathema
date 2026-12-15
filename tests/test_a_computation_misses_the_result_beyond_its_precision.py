@@ -48,7 +48,7 @@ def _kappa_note(p) -> str:
 
 def test_a_cancelling_pair_falsifies_the_shift_on_an_unbound_list():
     (p,) = check_conjectures(running_total, [claim(
-        f"for xs in R^n, y0 in [-10, 10], {_SHIFT}", route="probe")])
+        f"for xs in R^n, y0 in [-10, 10], {_SHIFT}", route="probe")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     assert "ill-conditioned here (κ ≈" in _kappa_note(p), p.note
     assert "no float64 computation can deliver this result at inputs of " \
@@ -192,7 +192,7 @@ def test_a_literal_in_one_call_does_not_narrow_the_proof_either():
     # `f(xs, 0)` passes a literal where the claim also quantifies y0: the
     # proof must range over y0, where this shift is false
     (p,) = check_conjectures(not_a_shift, [claim(
-        "for xs in R^n, y0 in R, f(xs, y0) == f(xs, 0) + y0", route="derive")])
+        "for xs in R^n, y0 in R, f(xs, y0) == f(xs, 0) + y0", route="derive")], float_companions=False)
     assert p.verdict != "proven", (p.verdict, p.note)
     rows = {p.name: p for p in mathema.check(not_a_shift, claims=[
         mathema.claim("f(xs, y0) == f(xs, 0) + y0", name="shift")]).probes}

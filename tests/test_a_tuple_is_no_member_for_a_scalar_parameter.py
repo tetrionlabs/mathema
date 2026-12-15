@@ -31,5 +31,5 @@ def test_a_tuple_bound_to_a_number_is_refused(law):
 
 
 def test_a_tuple_bound_to_a_tuple_parameter_is_kept():
-    (p,) = check_conjectures(first, [claim("for xs in {(), (1,)}, f(xs) <= 1")])
+    (p,) = check_conjectures(first, [claim("for xs in {(), (1,)}, f(xs) <= 1")], float_companions=False)
     assert not p.verdict.startswith("skipped"), (p.verdict, p.note)

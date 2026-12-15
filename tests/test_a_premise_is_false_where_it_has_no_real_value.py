@@ -32,7 +32,7 @@ def test_a_root_in_the_premise_does_not_produce_a_witness():
 def test_a_claim_under_a_root_premise_is_proven():
     (p,) = check_conjectures(
         ident, [claim("assuming sqrt(x) > 0.5, for x in [-1, 1], f(x) > 0")],
-        extensive=True)
+        extensive=True, float_companions=False)
     assert p.verdict == "proven"
     assert "derive found a disproof" not in (p.note or "")
 

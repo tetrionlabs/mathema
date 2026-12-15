@@ -32,7 +32,7 @@ def ema(tmp_path_factory):
 
 def _one(fn, law):
     from mathema.conjecture import check_conjectures, claim
-    (p,) = check_conjectures(fn, [claim(law, route="best")])
+    (p,) = check_conjectures(fn, [claim(law, route="best")], float_companions=False)
     return p
 
 

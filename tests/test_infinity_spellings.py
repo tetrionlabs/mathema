@@ -37,7 +37,7 @@ def scaled_by(infinity: float) -> float:
 
 
 def _adjudicate(fn, law, route="best"):
-    (p,) = check_conjectures(fn, [claim(law, route=route)])
+    (p,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     return p
 
 

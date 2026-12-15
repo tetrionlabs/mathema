@@ -83,7 +83,7 @@ def test_abs_under_negated_argument_proves_on_a_positive_domain():
         return abs(partial) * sigma
     (p,) = check_conjectures(lin_unc, [claim(
         "for partial in [0.1,5], sigma in [0.1,2], "
-        "f(partial,sigma) == f(-partial,sigma)", route="derive")])
+        "f(partial,sigma) == f(-partial,sigma)", route="derive")], float_companions=False)
     assert p.verdict == "proven"
     assert (p.meta or {}).get("mathema.corroboration") is None
 
@@ -101,7 +101,7 @@ def test_literal_argument_inside_the_domain_still_bakes_the_sign():
             raise ValueError("second length cannot be negative")
         return abs(len1 - len2)
     (p,) = check_conjectures(edit_distance_lower_bound, [claim(
-        "for len1 in [0,10000], f(len1,0) == len1", route="derive")])
+        "for len1 in [0,10000], f(len1,0) == len1", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch)
 
 
@@ -132,7 +132,7 @@ def test_computed_argument_to_a_bound_function_keeps_the_bake():
     (p,) = check_conjectures(power_absolute_uncertainty, [claim(
         "for x in [0.1,10], sigma_x in [0,1000], n in [1,5], "
         "f(x,sigma_x,n) == g(n*x**(n-1),sigma_x)",
-        funcs={"g": linear_propagated}, route="derive")])
+        funcs={"g": linear_propagated}, route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch)
 
 
@@ -162,7 +162,7 @@ def test_grammar_name_resolutions_are_rendered_never_silent():
 
     (p,) = check_conjectures(takes_gamma, [claim(
         "for gamma in [1,5], v in [1,5], f(gamma,v) == gamma*v",
-        route="derive")])
+        route="derive")], float_companions=False)
     assert p.verdict == "proven"
     assert "shadowing the grammar's gamma" in p.note
 
@@ -170,7 +170,7 @@ def test_grammar_name_resolutions_are_rendered_never_silent():
         return f * x
 
     (p,) = check_conjectures(takes_f, [claim(
-        "for f in [1,5], x in [1,5], f(f,x) == f*x", route="derive")])
+        "for f in [1,5], x in [1,5], f(f,x) == f*x", route="derive")], float_companions=False)
     assert p.verdict == "proven"
     assert "names both the function under test and its own parameter" in p.note
 
@@ -178,7 +178,7 @@ def test_grammar_name_resolutions_are_rendered_never_silent():
         return 2.0 * x
 
     (p,) = check_conjectures(plain, [claim(
-        "for x in [1,5], f(x) <= e*x", route="derive")])
+        "for x in [1,5], f(x) <= e*x", route="derive")], float_companions=False)
     assert "bare 'e' reads as the mathematical constant" in p.note
 
     (p,) = check_conjectures(plain, [claim(
@@ -277,7 +277,7 @@ def test_results_come_back_in_declaration_order():
     names = [p.name for p in _cc(_grow, [
         claim("assuming grows holds, for x in [0,10], f(x) == 2*x", name="doubles"),
         claim("for x in [0,10], f(x) >= x", name="grows"),
-    ])]
+    ], float_companions=False)]
     assert names == ["doubles", "grows"]
 
 

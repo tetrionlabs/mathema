@@ -25,7 +25,7 @@ def factor(k: float) -> float:
 
 
 def _probe(fn, law, route="derive"):
-    (probe,) = check_conjectures(fn, [claim(law, route=route)])
+    (probe,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     return probe
 
 

@@ -81,7 +81,7 @@ def test_a_value_claim_with_an_unrun_disproof_takes_the_ordinary_route(
         register, route):
     register("valfam", _ValueFamily())
     (p,) = check_conjectures(fine, [claim(
-        "for x in [1, 5], f(x) >= 0", name="valfam", route=route)])
+        "for x in [1, 5], f(x) >= 0", name="valfam", route=route)], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
     assert p.route == "derive"
     assert p.meta.get("mathema.corroboration") is None, p.meta

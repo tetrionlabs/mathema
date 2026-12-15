@@ -20,7 +20,7 @@ def _load(tmp_path, body, name="m"):
 
 def _v(fn, law):
     from mathema.conjecture import check_conjectures, claim
-    (pr,) = check_conjectures(fn, [claim(law)])
+    (pr,) = check_conjectures(fn, [claim(law)], float_companions=False)
     return pr.verdict
 
 

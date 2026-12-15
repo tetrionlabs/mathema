@@ -36,7 +36,7 @@ _RAISES_INTERVAL = ("for x in {1, 2, None}, k in [0, 1], assuming x != None, "
 
 
 def _row(fn, text, route):
-    (row,) = check_conjectures(fn, [claim(text, route=route)])
+    (row,) = check_conjectures(fn, [claim(text, route=route)], float_companions=False)
     return row
 
 

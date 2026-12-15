@@ -69,7 +69,7 @@ def test_a_stated_binding_wins(tmp_path, str_adaptor):
             """The text, unchanged."""
             return s
     ''')
-    (p,) = check_conjectures(mod.same, [claim('for s in {"x", "y"}, f(s) == s')])
+    (p,) = check_conjectures(mod.same, [claim('for s in {"x", "y"}, f(s) == s')], float_companions=False)
     assert "inferred" not in p.note
 
 
@@ -82,7 +82,7 @@ def test_without_an_adaptor_nothing_is_inferred(tmp_path, monkeypatch):
                 """The text, unchanged."""
                 return s
         ''')
-        (p,) = check_conjectures(mod.same, [claim("f(s) == s")])
+        (p,) = check_conjectures(mod.same, [claim("f(s) == s")], float_companions=False)
         # no language: the type fact alone
         assert "L[" not in p.note
         assert "inferred s in : str from its own str annotation" in p.note
@@ -99,6 +99,6 @@ def test_a_literal_annotation_keeps_its_finite_set(tmp_path, str_adaptor):
             """The mode, unchanged."""
             return mode
     ''')
-    (p,) = check_conjectures(mod.pick, [claim("f(mode) == mode")])
+    (p,) = check_conjectures(mod.pick, [claim("f(mode) == mode")], float_companions=False)
     assert "from its own annotation's stated values" in p.note
     assert "adaptor" not in p.note

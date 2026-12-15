@@ -74,7 +74,7 @@ class Plain:
 
 
 def _run(fn, law, **kw):
-    (p,) = check_conjectures(fn, [claim(law, **kw)])
+    (p,) = check_conjectures(fn, [claim(law, **kw)], float_companions=False)
     return p
 
 

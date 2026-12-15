@@ -33,7 +33,7 @@ def _check():
     compendium.uninstall()
     definitions._LIBRARY_CACHE.clear()
     try:
-        (p,) = check_conjectures(total, [claim(_SCALE, route="derive")])
+        (p,) = check_conjectures(total, [claim(_SCALE, route="derive")], float_companions=False)
     finally:
         definitions._LIBRARY_CACHE.clear()
         compendium.uninstall()

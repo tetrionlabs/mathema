@@ -81,7 +81,7 @@ VOUCHES = {"executed": {"mathema.witness_executed": True},
 def test_a_value_claim_a_package_vouches_for_takes_the_ordinary_route(
         register, vouch, statement, route):
     register("pkgvalue", _plain_family(_vouching_derive(VOUCHES[vouch])))
-    (p,) = check_conjectures(fine, [claim(statement, name="pkgvalue", route=route)])
+    (p,) = check_conjectures(fine, [claim(statement, name="pkgvalue", route=route)], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.counterexample, p.note)
 
 
@@ -100,7 +100,7 @@ def test_a_package_replacing_a_sequence_family_is_corroborated_by_a_run(register
     derive.__module__ = PACKAGE
     register("dot_product", _plain_family(derive))
     (p,) = check_conjectures(dot, [claim(
-        "assuming len(a) == len(b), f(a, b) == f(b, a)", name="sym", route="derive")])
+        "assuming len(a) == len(b), f(a, b) == f(b, a)", name="sym", route="derive")], float_companions=False)
     assert p.verdict != "falsified", (p.verdict, p.counterexample, p.note)
     assert p.meta.get("mathema.corroboration") != "reproduced", p.meta
 
@@ -133,7 +133,7 @@ def test_a_package_safety_member_calling_itself_examined_is_held_to_the_rule(
         register, name, statement, claim_name):
     register(name, SafetyFamily(name, derive=_site_derive, whole_function=True,
                                 examined_only=True))
-    (p,) = check_conjectures(fine, [claim(statement, name=claim_name)])
+    (p,) = check_conjectures(fine, [claim(statement, name=claim_name)], float_companions=False)
     if claim_name is not None:
         # a value claim: with the family's disproof set aside, the
         # ordinary route decides it, and f(x) == f(x) holds of `fine`

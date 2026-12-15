@@ -38,7 +38,7 @@ def test_best_escalates_to_an_nlsat_proof_when_available():
     # the same claim, extra installed: the attained minimum at x = 0 is
     # exactly what nlsat decides and refinement cannot, proven, and
     # no attempt log because nothing stayed open
-    (p,) = check_conjectures(branchy, [claim("f(x) >= 1", route="best")])
+    (p,) = check_conjectures(branchy, [claim("f(x) >= 1", route="best")], float_companions=False)
     assert p.verdict == "proven"
     assert "nlsat" in (p.sketch or "")
 

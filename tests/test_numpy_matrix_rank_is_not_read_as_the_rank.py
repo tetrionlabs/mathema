@@ -44,7 +44,7 @@ def test_numpy_disagrees_with_the_rank_at_a_small_singular_value():
 
 def test_the_gram_rank_through_numpy_is_not_proven():
     (p,) = check_conjectures(gram_rank, [claim(
-        "for A in R^(m,n), f(A) == rank(A)", route="derive")])
+        "for A in R^(m,n), f(A) == rank(A)", route="derive")], float_companions=False)
     assert p.verdict != "proven", (p.verdict, p.sketch)
 
 

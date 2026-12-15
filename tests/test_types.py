@@ -227,7 +227,7 @@ def test_a_shaped_witness_conforms_to_the_declared_shapes():
         return float(x.T @ A @ x)
 
     (p,) = mathema.claims.check_conjectures(
-        quad_form, [mathema.claim("f(A, x) >= 0", route="probe")])
+        quad_form, [mathema.claim("f(A, x) >= 0", route="probe")], float_companions=False)
     args = (p.meta or {}).get("mathema.counterexample_args")
     assert args is not None, p.note
     matrix, vector = args

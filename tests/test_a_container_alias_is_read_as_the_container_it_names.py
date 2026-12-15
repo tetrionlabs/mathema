@@ -112,6 +112,6 @@ def test_a_scalar_named_by_its_type_keeps_its_kind(text, kind):
 
 @pytest.mark.parametrize("law", ["f(xs) >= 0", "f(xs) == len(xs)"])
 def test_a_count_over_an_int_list_alias_holds(law):
-    (p,) = check_conjectures(count, [claim(law)])
+    (p,) = check_conjectures(count, [claim(law)], float_companions=False)
     assert p.verdict in ("proven", "holds"), (p.verdict, p.counterexample,
                                               p.note)

@@ -22,7 +22,7 @@ def year_total(r: list) -> float:
 
 
 def _one(text):
-    (p,) = check_conjectures(year_total, [claim(text)])
+    (p,) = check_conjectures(year_total, [claim(text)], float_companions=False)
     return p
 
 

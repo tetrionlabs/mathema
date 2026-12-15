@@ -21,7 +21,7 @@ def guarded_neg(x: float) -> float:
 
 
 def _one(law):
-    (p,) = check_conjectures(guarded_neg, [claim(law)])
+    (p,) = check_conjectures(guarded_neg, [claim(law)], float_companions=False)
     return p
 
 
@@ -67,7 +67,7 @@ def outside_unit(x: float) -> float:
 
 
 def test_a_two_parameter_guard_leaves_a_working_domain_with_no_witness_in_it():
-    (p,) = check_conjectures(ordered_gap, [claim("f(x, y) >= 0")])
+    (p,) = check_conjectures(ordered_gap, [claim("f(x, y) >= 0")], float_companions=False)
     assert p.verdict in ("proven", "holds"), (p.verdict, p.counterexample,
                                               p.note)
     assert "f's own guard raises where x > y" in (p.note or ""), p.note

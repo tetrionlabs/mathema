@@ -127,7 +127,7 @@ def test_a_value_claim_over_a_pole_of_tan_is_falsified_at_the_pole():
     (power_of, "for x in [1, 2], y in [-1, 1], f(x, y) > 0"),
 ])
 def test_the_same_claim_away_from_those_points_is_still_proven(fn, text):
-    (p,) = check_conjectures(fn, [claim(text, route="derive")])
+    (p,) = check_conjectures(fn, [claim(text, route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch, p.note)
 
 

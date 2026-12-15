@@ -41,7 +41,7 @@ def folds(tmp_path_factory):
 
 def _one(fn, law, funcs, route="derive"):
     from mathema.conjecture import check_conjectures, claim
-    (p,) = check_conjectures(fn, [claim(law, route=route, funcs=funcs)])
+    (p,) = check_conjectures(fn, [claim(law, route=route, funcs=funcs)], float_companions=False)
     return p
 
 
@@ -84,7 +84,7 @@ def test_the_battery_equivariances_now_prove_on_linear_folds(folds):
     for name in ("scale_equivariant", "translation_equivariant"):
         law = next(c for c in mathema.suggest_claims(folds.ema)
                    if getattr(c, "name", None) == name)
-        (p,) = check_conjectures(folds.ema, [law])
+        (p,) = check_conjectures(folds.ema, [law], float_companions=False)
         assert p.verdict == "proven", (name, p.verdict, p.note)
     # the check: ema reads x[0], so its empty-input line is falsified
     # with the empty list, and so is each claim

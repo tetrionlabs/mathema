@@ -35,7 +35,7 @@ def test_numpys_clip_definition_holds_on_its_natural_bounds():
         "for a in R^n, a_min in R, a_max in R, assuming a_min <= a_max, "
         "f(a, a_min, a_max) ~= ((a + a_min + abs(a - a_min)) / 2 + a_max "
         "- abs((a + a_min + abs(a - a_min)) / 2 - a_max)) / 2",
-        route="probe")])
+        route="probe")], float_companions=False)
     assert p.verdict == "holds", (p.verdict, p.counterexample)
 
 

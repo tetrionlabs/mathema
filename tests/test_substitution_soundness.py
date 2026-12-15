@@ -78,10 +78,10 @@ def test_two_pins_never_collapse_argument_order(tmp_path):
 
     # the true pinned statements still prove, both orders
     (direct,) = check_conjectures(mod.diff2, [claim(
-        "for q in [3,3], p in [5,5], f(q, p) == -7", route="derive")])
+        "for q in [3,3], p in [5,5], f(q, p) == -7", route="derive")], float_companions=False)
     assert direct.verdict == "proven"
     (reordered,) = check_conjectures(mod.diff2, [claim(
-        "for q in [3,3], p in [5,5], f(p, q) == -1", route="derive")])
+        "for q in [3,3], p in [5,5], f(p, q) == -1", route="derive")], float_companions=False)
     assert reordered.verdict == "proven"
 
 
@@ -94,5 +94,5 @@ def test_pinned_scalar_composes_with_a_transformed_argument(tmp_path):
     # must flow through the argument expression (2*3 = 6), never
     # collapse the body first.
     (p,) = check_conjectures(mod.scaled, [claim(
-        "for k in [3,3], f(x, 2*k) == 6*x", route="derive")])
+        "for k in [3,3], f(x, 2*k) == 6*x", route="derive")], float_companions=False)
     assert p.verdict == "proven"

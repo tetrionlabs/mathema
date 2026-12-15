@@ -14,7 +14,7 @@ def ident(x: float) -> float:
 
 
 def _derive(law):
-    (p,) = check_conjectures(ident, [claim(law, route="derive")])
+    (p,) = check_conjectures(ident, [claim(law, route="derive")], float_companions=False)
     return p
 
 

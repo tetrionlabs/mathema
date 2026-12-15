@@ -32,7 +32,7 @@ def ordered_gap(x: float, y: float) -> float:
 
 
 def test_a_value_claim_over_no_valid_domain_is_unknown():
-    (p,) = check_conjectures(nothing, [claim("f(x) >= 0")])
+    (p,) = check_conjectures(nothing, [claim("f(x) >= 0")], float_companions=False)
     assert p.verdict == "unknown", (p.verdict, p.route, p.sketch, p.note)
     assert "no valid domain" in (p.note or ""), p.note
     assert "working domain is the domain left" not in (p.note or ""), p.note
@@ -61,14 +61,14 @@ def test_a_stated_domain_the_guards_refuse_still_falsifies():
 
 
 def test_one_guard_states_the_domain_it_leaves():
-    (p,) = check_conjectures(nonnegative_only, [claim("f(x) >= 0")])
+    (p,) = check_conjectures(nonnegative_only, [claim("f(x) >= 0")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
     assert "the working domain is x in [0, oo): f's own guard raises " \
         "where x < 0" in (p.note or ""), p.note
 
 
 def test_a_two_parameter_guard_names_what_it_refuses_as_refused():
-    (p,) = check_conjectures(ordered_gap, [claim("f(x, y) >= 0")])
+    (p,) = check_conjectures(ordered_gap, [claim("f(x, y) >= 0")], float_companions=False)
     assert "f's own guard raises where x > y" in (p.note or ""), p.note
     assert "domain left by f's guards (x > y)" not in (p.note or ""), p.note
 

@@ -44,7 +44,7 @@ def test_idempotence_proves_for_projection_shapes(shapes):
     from mathema.conjecture import check_conjectures, claim
     (p,) = check_conjectures(shapes.clamp01,
                              [claim("for x in [-5, 5], f(f(x)) == f(x)",
-                                    route="derive")])
+                                    route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 

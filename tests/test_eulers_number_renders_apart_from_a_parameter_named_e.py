@@ -33,7 +33,7 @@ def test_the_parameter_itself_still_renders_as_e():
     cj = claim("for e in [1, 5], f(e) == e")
     text = canonical_claim_text(cj)
     assert "exp(1)" not in text
-    (p,) = check_conjectures(ident, [_reread(text)])
+    (p,) = check_conjectures(ident, [_reread(text)], float_companions=False)
     assert p.verdict == "proven"
 
 

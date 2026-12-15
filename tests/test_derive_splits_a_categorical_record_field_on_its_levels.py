@@ -163,7 +163,7 @@ def orders(monkeypatch, tmp_path):
 
 
 def _one(fn, law):
-    (p,) = check_conjectures(fn, [claim(law)])
+    (p,) = check_conjectures(fn, [claim(law)], float_companions=False)
     return p
 
 

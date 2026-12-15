@@ -112,7 +112,7 @@ ORDINARY = "for x in [1, 5], f(x) >= 2"
 
 def _broken_and_ordinary(statement, name=None, route="best"):
     made = claim(statement, name=name, route=route) if name else claim(statement, route=route)
-    rows = check_conjectures(gain, [made, claim(ORDINARY, name="ordinary")])
+    rows = check_conjectures(gain, [made, claim(ORDINARY, name="ordinary")], float_companions=False)
     (broken,) = [p for p in rows if p.name != "ordinary"]
     (ordinary,) = [p for p in rows if p.name == "ordinary"]
     return broken, ordinary

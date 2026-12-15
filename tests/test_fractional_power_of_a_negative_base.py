@@ -30,7 +30,7 @@ def guarded_root(x: float) -> float:
 
 
 def _v(fn, law):
-    (p,) = check_conjectures(fn, [claim(law, route="derive")])
+    (p,) = check_conjectures(fn, [claim(law, route="derive")], float_companions=False)
     return p
 
 

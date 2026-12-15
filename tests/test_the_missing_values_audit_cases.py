@@ -269,7 +269,7 @@ def series_top(xs: pd.Series) -> float:
 
 def test_a_claim_through_cummax_holds_where_the_series_skips_holes():
     (row,) = check_conjectures(series_top, [claim(
-        "for xs in [0, 1]^n, f(xs) == max(cummax(xs))")])
+        "for xs in [0, 1]^n, f(xs) == max(cummax(xs))")], float_companions=False)
     assert row.verdict != "falsified", row.counterexample
 
 
@@ -429,7 +429,7 @@ def nan_above_half(xs: np.ndarray) -> np.ndarray:
 
 def test_a_hole_in_fs_output_fails_a_claim_that_reduces_it():
     (row,) = check_conjectures(nan_above_half, [claim(
-        "for xs in [0, 1]^n \\ {missing}, sum(f(xs)) <= sum(xs)")])
+        "for xs in [0, 1]^n \\ {missing}, sum(f(xs)) <= sum(xs)")], float_companions=False)
     assert row.verdict == "falsified", (row.verdict, row.note)
     assert row.counterexample.endswith("f returned nan"), row.counterexample
 

@@ -58,7 +58,7 @@ def test_an_equal_length_premise_holds_by_construction(strict_dot):
     # without the premise the free 2..8 draws mismatch and hit the
     # raise, a genuine out-of-contract falsification
     (bare,) = check_conjectures(strict_dot, [claim(
-        f"{_RANGE}, f(x, y) == f(y, x)", route="probe")])
+        f"{_RANGE}, f(x, y) == f(y, x)", route="probe")], float_companions=False)
     assert bare.verdict == "falsified"
 
     # with it, lengths are drawn equal, so the raise region is never
@@ -67,7 +67,7 @@ def test_an_equal_length_premise_holds_by_construction(strict_dot):
                      "assuming dim(x, 0) == dim(y, 0), f(x, y) == f(y, x)",
                      "assuming rows(x) == rows(y), f(x, y) == f(y, x)"):
         (p,) = check_conjectures(strict_dot, [claim(f"{_RANGE}, {spelling}",
-                                                    route="probe")])
+                                                    route="probe")], float_companions=False)
         assert p.verdict == "holds", (spelling, p.note)
 
 
@@ -76,7 +76,7 @@ def test_a_bounded_length_premise_constrains_the_draw(strict_dot):
     # below the floor (a raise on a too-short input would falsify)
     (p,) = check_conjectures(strict_dot, [claim(
         f"{_RANGE}, assuming dim(x, 0) == dim(y, 0) and dim(x, 0) >= 4, "
-        "f(x, y) == f(y, x)", route="probe")])
+        "f(x, y) == f(y, x)", route="probe")], float_companions=False)
     assert p.verdict == "holds", p.note
 
 
@@ -256,13 +256,13 @@ def test_a_shared_space_dimension_draws_equal_lengths(strict_dot):
     # constraint
     (shared,) = check_conjectures(strict_dot, [claim(
         "for x in [-1e6, 1e6]^n, y in [-1e6, 1e6]^n, f(x, y) == f(y, x)",
-        route="probe")])
+        route="probe")], float_companions=False)
     assert shared.verdict == "holds", (shared.verdict, shared.note)
     # distinct dimension names are free to differ, so the strict
     # function's own length guard falsifies
     (distinct,) = check_conjectures(strict_dot, [claim(
         "for x in [-1e6, 1e6]^n, y in [-1e6, 1e6]^m, f(x, y) == f(y, x)",
-        route="probe")])
+        route="probe")], float_companions=False)
     assert distinct.verdict == "falsified"
 
 
@@ -394,7 +394,7 @@ def test_a_structure_marker_narrows_synthesis(tmp_path):
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     (pr,) = check_conjectures(m.diag_sum,
-                              [claim("for a in R^(n*n), f(a) > 0", route="probe")])
+                              [claim("for a in R^(n*n), f(a) > 0", route="probe")], float_companions=False)
     assert pr.verdict == "holds", (pr.verdict, pr.note)
 
 
@@ -415,10 +415,10 @@ def test_assuming_structure_narrows_synthesis(tmp_path):
     spec.loader.exec_module(m)
     (held,) = check_conjectures(m.diag_sum, [claim(
         "assuming a is positive definite, for a in R^(n*n), f(a) > 0",
-        route="probe")])
+        route="probe")], float_companions=False)
     assert held.verdict == "holds", (held.verdict, held.note)
     (bare,) = check_conjectures(m.diag_sum, [claim(
-        "for a in R^(n*n), f(a) > 0", route="probe")])
+        "for a in R^(n*n), f(a) > 0", route="probe")], float_companions=False)
     assert bare.verdict == "falsified"
 
 
@@ -454,9 +454,9 @@ def test_a_premise_reaches_the_sequence_derive_route(tmp_path, monkeypatch):
     import mathema
     fn = _repeat(tmp_path, monkeypatch)
     (bare,) = mathema.claims.check_conjectures(
-        fn, [mathema.claim("f(xs, s) >= 0", route="derive")])
+        fn, [mathema.claim("f(xs, s) >= 0", route="derive")], float_companions=False)
     (premised,) = mathema.claims.check_conjectures(
-        fn, [mathema.claim("assuming s >= 0, f(xs, s) >= 0", route="derive")])
+        fn, [mathema.claim("assuming s >= 0, f(xs, s) >= 0", route="derive")], float_companions=False)
     assert bare.verdict == "falsified", bare.sketch
     assert premised.verdict == "proven", premised.sketch
 
@@ -533,10 +533,10 @@ def test_a_premise_relating_two_parameters_reaches_the_sequence_route(
     importlib.invalidate_caches()
     fn = __import__("spreadmod").spread
     (bare,) = mathema.claims.check_conjectures(
-        fn, [mathema.claim("f(xs, lo, hi) >= 0", route="derive")])
+        fn, [mathema.claim("f(xs, lo, hi) >= 0", route="derive")], float_companions=False)
     (premised,) = mathema.claims.check_conjectures(
         fn, [mathema.claim("assuming hi >= lo, f(xs, lo, hi) >= 0",
-                           route="derive")])
+                           route="derive")], float_companions=False)
     assert bare.verdict == "falsified", bare.sketch
     assert premised.verdict == "proven", premised.sketch
 
@@ -595,7 +595,7 @@ def test_a_fixed_dimension_premise_proves_on_derive(tmp_path, monkeypatch):
 
     def verdict(law):
         (p,) = mathema.claims.check_conjectures(
-            fn, [mathema.claim(law, route="derive")])
+            fn, [mathema.claim(law, route="derive")], float_companions=False)
         return p.verdict, p.sketch
 
     # without the premise the claim really is false for other lengths
@@ -638,5 +638,5 @@ def test_a_shared_dimension_premise_ties_two_lengths_on_derive(
     assert bare.verdict == "falsified", bare.verdict
     (premised,) = mathema.claims.check_conjectures(
         fn, [mathema.claim("assuming len(x) == len(y), len(x) == len(y)",
-                           route="derive")])
+                           route="derive")], float_companions=False)
     assert premised.verdict == "proven", (premised.verdict, premised.sketch)

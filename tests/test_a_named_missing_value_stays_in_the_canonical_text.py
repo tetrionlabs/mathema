@@ -263,7 +263,7 @@ def test_the_default_written_out_by_hand_is_the_plain_domain(by_hand, plain, fn)
 
 
 def _row(fn, cj):
-    (row,) = check_conjectures(fn, [cj])
+    (row,) = check_conjectures(fn, [cj], float_companions=False)
     return row
 
 

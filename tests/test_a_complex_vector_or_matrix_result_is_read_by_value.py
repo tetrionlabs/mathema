@@ -153,7 +153,7 @@ def test_a_real_matrix_claim_names_the_complex_value_returned():
     pytest.importorskip("numpy")
     from mathema.conjecture import check_conjectures, claim
     (p,) = check_conjectures(complex_of, [claim(
-        "for A in R^(n,n), f(A) == f(A)")])
+        "for A in R^(n,n), f(A) == f(A)")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     assert "f returned the complex value [[" in p.counterexample, \
         p.counterexample

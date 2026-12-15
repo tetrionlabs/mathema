@@ -43,5 +43,5 @@ def test_a_frobenius_norm_squared_is_the_exact_sum_of_squares():
 
 def test_the_squared_length_identity_holds_at_the_magnitude_corner():
     (p,) = check_conjectures(identity, [claim(
-        "for x in R^n, dot(f(x), f(x)) == norm(f(x))**2")])
+        "for x in R^n, dot(f(x), f(x)) == norm(f(x))**2")], float_companions=False)
     assert p.verdict == "holds", (p.verdict, p.note)

@@ -65,5 +65,5 @@ def test_the_faulted_row_stands_where_its_claim_was_declared(cost_family):
     rows = check_conjectures(gain, [
         claim("for x in [1, 5], f(x) >= 2", name="first"),
         claim(COST, name="cost", route="probe"),
-        claim("for x in [1, 5], f(x) <= 10", name="last")])
+        claim("for x in [1, 5], f(x) <= 10", name="last")], float_companions=False)
     assert [p.name for p in rows] == ["first", "cost", "last"]

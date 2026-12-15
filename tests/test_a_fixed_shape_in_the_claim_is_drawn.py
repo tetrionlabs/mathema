@@ -98,7 +98,7 @@ def test_a_fixed_length_is_drawn_on_the_probe(mod):
 
 def test_a_fixed_axis_and_a_shared_name_mix_in_one_binding(mod):
     (p,) = check_conjectures(mod.entries, [claim(
-        "for A in R^(n,15), f(A) == f(A)", route="probe")])
+        "for A in R^(n,15), f(A) == f(A)", route="probe")], float_companions=False)
     assert p.verdict == "holds", (p.verdict, p.note)
     shapes = set(mod.SEEN)
     assert all(len(s) == 2 and s[1] == 15 for s in shapes), sorted(shapes)

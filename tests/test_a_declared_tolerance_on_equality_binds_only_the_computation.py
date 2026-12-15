@@ -30,7 +30,7 @@ def swept_close(x: float) -> float:
 
 def _v(fn, law, route, tolerance):
     (p,) = check_conjectures(fn, [claim(law, route=route,
-                                        tolerance=tolerance)])
+                                        tolerance=tolerance)], float_companions=False)
     return p
 
 

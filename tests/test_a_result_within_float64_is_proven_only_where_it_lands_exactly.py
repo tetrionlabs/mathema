@@ -55,7 +55,7 @@ def square(x: float) -> float:
 
 
 def _check(fn, law, **kw):
-    (p,) = check_conjectures(fn, [claim(law, name="c")], **kw)
+    (p,) = check_conjectures(fn, [claim(law, name="c")], float_companions=False, **kw)
     return p
 
 

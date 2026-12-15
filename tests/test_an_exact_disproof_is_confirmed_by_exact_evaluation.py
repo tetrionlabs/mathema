@@ -61,7 +61,7 @@ def nudged_by_a_literal(x: float) -> float:
 
 
 def _check(fn, law, **kw):
-    (p,) = check_conjectures(fn, [claim(law, **kw)])
+    (p,) = check_conjectures(fn, [claim(law, **kw)], float_companions=False)
     return p
 
 

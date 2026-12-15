@@ -49,7 +49,7 @@ def test_a_containment_witness_shrinks_to_the_character_that_fails():
 
 
 def test_a_length_witness_stays_the_member_at_the_bound():
-    (p,) = check_conjectures(headline, [claim("for s in L[any_text, len <= 81], f(s) == s")])
+    (p,) = check_conjectures(headline, [claim("for s in L[any_text, len <= 81], f(s) == s")], float_companions=False)
     assert p.verdict == "falsified"
     assert p.counterexample.startswith("s = '" + "a" * 81 + "':")
 

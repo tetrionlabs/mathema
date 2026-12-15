@@ -50,7 +50,7 @@ def test_a_real_difference_is_still_found():
 ])
 @pytest.mark.parametrize("route", ["derive", "best"])
 def test_the_identity_is_proven_or_holds(fn, law, route):
-    (p,) = check_conjectures(fn, [claim(law, route=route)])
+    (p,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     # route derive takes no sampled holds: a gap the fast attempt leaves
     # stays open, and is never falsified
     allowed = ("proven", "unknown") if route == "derive" else ("proven", "holds")
@@ -69,7 +69,7 @@ _EXP_IDENTITIES = [
 
 @pytest.mark.parametrize("fn,law", _EXP_IDENTITIES)
 def test_the_exp_identity_is_proven_on_best(fn, law):
-    (p,) = check_conjectures(fn, [claim(law, route="best")])
+    (p,) = check_conjectures(fn, [claim(law, route="best")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 

@@ -157,7 +157,7 @@ ORDER_MODULE = '''
 def test_a_schema_language_field_lift_proves_a_sign_fact(tmp_path, dataclass_adaptor):
     mod = _load(tmp_path, ORDER_MODULE, name="schema_orders")
     (p,) = check_conjectures(mod.total, [claim("for o in L[schema_orders.Order], f(o) >= 0",
-                                               route="derive")])
+                                               route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note, p.sketch)
     assert p.meta["mathema.language"]["o"][0]["source"] == "adaptor rows"
 
@@ -172,7 +172,7 @@ def test_a_schema_language_disproof_is_an_executed_instance(tmp_path, dataclass_
 def test_a_claim_level_field_binding_narrows_the_language(tmp_path, dataclass_adaptor):
     mod = _load(tmp_path, ORDER_MODULE, name="schema_orders3")
     (p,) = check_conjectures(mod.total, [claim(
-        "for o in L[schema_orders3.Order], o.price in [0, 1], f(o) <= 10")])
+        "for o in L[schema_orders3.Order], o.price in [0, 1], f(o) <= 10")], float_companions=False)
     assert p.verdict in ("holds", "proven"), (p.verdict, p.note, p.counterexample)
 
 

@@ -102,7 +102,7 @@ def _raises_in(fn) -> list:
 
 
 def _one(fn, text, route="derive"):
-    (p,) = check_conjectures(fn, [claim(text, route=route)])
+    (p,) = check_conjectures(fn, [claim(text, route=route)], float_companions=False)
     return p
 
 

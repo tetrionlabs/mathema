@@ -234,7 +234,7 @@ class Squared:
                          ids=["refusing", "post_init", "transforming"])
 @pytest.mark.parametrize("route", ["best", "derive"])
 def test_a_derive_witness_no_constructor_builds_is_not_a_falsification(fn, route):
-    (p,) = check_conjectures(fn, [claim("f(self) >= 0", route=route)])
+    (p,) = check_conjectures(fn, [claim("f(self) >= 0", route=route)], float_companions=False)
     assert p.verdict in ("holds", "proven", "unknown"), (p.verdict,
                                                          p.counterexample)
     if p.verdict == "unknown":
@@ -262,7 +262,7 @@ def test_derive_reads_the_constructor_refusals_as_guards():
     assert constructor_premises(PositiveRecord, "self") == [("self.k", ">", "0")]
     assert constructor_premises(Squared, "self") is None
     for fn in (Positive.root, PositiveRecord.root):
-        (p,) = check_conjectures(fn, [claim("f(self) >= 0", route="derive")])
+        (p,) = check_conjectures(fn, [claim("f(self) >= 0", route="derive")], float_companions=False)
         assert p.verdict == "proven", (p.verdict, p.note)
         assert "derive reads self over the instances its class builds" in p.note
 

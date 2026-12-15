@@ -43,8 +43,8 @@ def test_each_spelling_is_the_same_claim(written, canonical):
 @pytest.mark.parametrize("written, canonical", _SPELLINGS)
 @pytest.mark.parametrize("fn", [none_plain, zero])
 def test_each_spelling_gets_the_same_verdict(fn, written, canonical):
-    (a,) = check_conjectures(fn, [claim(written)])
-    (b,) = check_conjectures(fn, [claim(canonical)])
+    (a,) = check_conjectures(fn, [claim(written)], float_companions=False)
+    (b,) = check_conjectures(fn, [claim(canonical)], float_companions=False)
     assert a.verdict == b.verdict, (a.verdict, b.verdict)
     assert a.verdict == ("falsified" if fn is zero else a.verdict)
     if fn is none_plain:

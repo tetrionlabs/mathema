@@ -29,7 +29,7 @@ def test_one_claim_builds_the_hazards_once():
                                                   pool="ab"))
     BUILDS.clear()
     try:
-        (p,) = check_conjectures(letters, [claim("for s in L[counted_letters], f(s) >= 0")])
+        (p,) = check_conjectures(letters, [claim("for s in L[counted_letters], f(s) >= 0")], float_companions=False)
     finally:
         unregister_language("counted_letters")
     assert p.verdict == "holds", (p.verdict, p.note)
@@ -42,11 +42,11 @@ def test_a_language_registered_again_is_seen_by_the_next_draw():
     register_language("swapped_letters", StringLanguage("swapped_letters", char_ok=str.isalpha,
                                                         pool="ab"))
     try:
-        (first,) = check_conjectures(letters, [cj])
+        (first,) = check_conjectures(letters, [cj], float_companions=False)
         unregister_language("swapped_letters")
         register_language("swapped_letters", StringLanguage(
             "swapped_letters", level="predicate", accepts=lambda s: s.isalpha(), pool="ab"))
-        (second,) = check_conjectures(letters, [cj])
+        (second,) = check_conjectures(letters, [cj], float_companions=False)
     finally:
         unregister_language("swapped_letters")
     assert first.verdict == "falsified", (first.verdict, first.note)

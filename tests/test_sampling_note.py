@@ -17,7 +17,7 @@ def total(xs: list) -> float:
 
 
 def _note(law):
-    (p,) = check_conjectures(total, [claim(law, route="probe")])
+    (p,) = check_conjectures(total, [claim(law, route="probe")], float_companions=False)
     assert p.verdict in ("holds", "falsified"), (p.verdict, p.note)
     return p.meta["mathema.sampling"]
 

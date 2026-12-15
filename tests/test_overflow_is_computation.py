@@ -115,7 +115,7 @@ def test_a_float_power_overflow_is_a_computation_failure():
 
 def test_an_integer_power_never_overflows():
     (p,) = check_conjectures(cubed_int, [claim("for n in [-10**6, 10**6] ⊂ Z, f(-n) == -f(n)",
-                                               route="derive")])
+                                               route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 

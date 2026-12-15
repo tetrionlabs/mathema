@@ -58,7 +58,7 @@ def test_a_container_holding_two_members_is_drawn_and_each_member_is_read(monkey
     with batch() as made:
         rows = check_conjectures(mean_pl, [
             claim("for xs in [0, 1]^n, f(xs) <= 1", name="c"),
-            claim("assuming count(xs) >= 1, missing(f, xs, null) drops", name="nulls")])
+            claim("assuming count(xs) >= 1, missing(f, xs, null) drops", name="nulls")], float_companions=False)
     by_name = {r.name: r for r in rows}
     assert by_name["c"].verdict == "holds", by_name["c"].note
     # the null in [null, nan, v] drops, read with the nan filled

@@ -77,7 +77,7 @@ def test_the_record_keeps_the_first_outcome_per_member():
 
 
 def test_a_listed_raise_is_said_and_its_claim_is_on_the_policy_row():
-    (row,) = check_conjectures(doubled, [claim("for x in {1.0, None, nan}, f(x) == 2*x")])
+    (row,) = check_conjectures(doubled, [claim("for x in {1.0, None, nan}, f(x) == 2*x")], float_companions=False)
     assert row.verdict == "proven", (row.verdict, row.note)
     assert _executed(row) == {"x": {"None": "raised TypeError",
                                     "nan": "nan in, nan out (propagates)"}}
@@ -98,7 +98,7 @@ def test_a_listed_raise_is_said_and_its_claim_is_on_the_policy_row():
 
 
 def test_a_value_returned_at_a_missing_input_is_stated():
-    (row,) = check_conjectures(zero_for_none, [claim("for x in {1.0, None}, f(x) >= 0")])
+    (row,) = check_conjectures(zero_for_none, [claim("for x in {1.0, None}, f(x) >= 0")], float_companions=False)
     assert _executed(row) == {"x": {"None": "None in, 0.0 out (drops)"}}
     assert "at x = None f returned 0.0, so it drops the absence" in row.note
 
@@ -122,14 +122,14 @@ def test_a_silent_drop_is_said_once_as_a_fact():
 
 
 def test_a_propagated_hole_is_stated_on_the_proven_row():
-    (row,) = check_conjectures(plus_one, [claim("for x in {1.0, nan}, f(x) == x + 1")])
+    (row,) = check_conjectures(plus_one, [claim("for x in {1.0, nan}, f(x) == x + 1")], float_companions=False)
     assert row.verdict == "proven"
     assert _executed(row) == {"x": {"nan": "nan in, nan out (propagates)"}}
     assert "at x = nan f gave nan back" in row.note
 
 
 def test_a_row_that_executed_no_missing_input_states_none():
-    (row,) = check_conjectures(plus_one, [claim("for x in {1.0, 2.0}, f(x) == x + 1")])
+    (row,) = check_conjectures(plus_one, [claim("for x in {1.0, 2.0}, f(x) == x + 1")], float_companions=False)
     assert _executed(row) is None
 
 

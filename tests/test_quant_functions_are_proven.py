@@ -24,7 +24,7 @@ from tests.fixtures.quant import quantlib as q  # noqa: E402
 
 def _one(fn, law, route="best", extensive=False):
     (p,) = check_conjectures(fn, [claim(law, route=route)],
-                             extensive=extensive)
+                             extensive=extensive, float_companions=False)
     return p
 
 

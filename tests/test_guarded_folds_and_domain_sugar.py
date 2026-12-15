@@ -14,7 +14,7 @@ from mathema.symbolic._fold import lift_fold, try_prove_fold
 
 
 def _v(fn, law):
-    return check_conjectures(fn, [claim(law, route="derive")])[0]
+    return check_conjectures(fn, [claim(law, route="derive")], float_companions=False)[0]
 
 
 def guarded_ema(x: list, alpha: float) -> float:
@@ -97,7 +97,7 @@ def test_holds_rescued_derive_gap_carries_a_reason_code():
     def dbl(x):
         return 2 * x
     (q,) = check_conjectures(dbl, [claim("for x in [0,5], f(x) >= x",
-                                         route="derive")])
+                                         route="derive")], float_companions=False)
     assert q.verdict == "proven" and claim_reason_code(q) is None
 
 

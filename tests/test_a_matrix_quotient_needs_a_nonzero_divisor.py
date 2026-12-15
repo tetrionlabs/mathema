@@ -39,7 +39,7 @@ def tr(A: np.ndarray) -> float:
 
 
 def _derive(fn, law):
-    (p,) = check_conjectures(fn, [claim(law, route="derive")])
+    (p,) = check_conjectures(fn, [claim(law, route="derive")], float_companions=False)
     return p
 
 

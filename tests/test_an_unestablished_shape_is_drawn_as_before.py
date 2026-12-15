@@ -167,7 +167,7 @@ def mod(tmp_path_factory):
 
 def _row(fn, text, route="probe"):
     made = claim(text) if route is None else claim(text, route=route)
-    (p,) = check_conjectures(fn, [made])
+    (p,) = check_conjectures(fn, [made], float_companions=False)
     return p
 
 

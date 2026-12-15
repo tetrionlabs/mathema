@@ -27,7 +27,7 @@ def test_a_long_literal_is_falsified_at_an_executed_point(route):
 def test_a_long_literal_the_claim_meets_holds_or_is_proven(route):
     # every x in [0, 1] is below 1.0000000000000000001
     (p,) = check_conjectures(ident, [claim(
-        "for x in [0, 1], f(x) <= 1.0000000000000000001", route=route)])
+        "for x in [0, 1], f(x) <= 1.0000000000000000001", route=route)], float_companions=False)
     assert p.verdict in ("proven", "holds"), (route, p.verdict, p.note)
 
 
@@ -40,7 +40,7 @@ def test_a_long_literal_the_claim_meets_holds_or_is_proven(route):
 ])
 def test_a_fail_resting_on_the_rounding_of_a_long_literal_is_no_witness(
         route, law):
-    (p,) = check_conjectures(ident, [claim(law, route=route)])
+    (p,) = check_conjectures(ident, [claim(law, route=route)], float_companions=False)
     assert p.verdict in ("proven", "holds"), (route, p.verdict,
                                               p.counterexample)
 
@@ -80,7 +80,7 @@ def test_a_rounded_literal_far_from_the_float_side_is_still_read_as_written(
     "for x in [0, 1], f(x) <= 1/(1.0000000000000000001 - 1)",
 ])
 def test_a_true_claim_on_a_rounded_literal_is_not_falsified(route, law):
-    (p,) = check_conjectures(ident, [claim(law, route=route)])
+    (p,) = check_conjectures(ident, [claim(law, route=route)], float_companions=False)
     assert p.verdict in ("proven", "holds"), (route, p.verdict,
                                               p.counterexample)
 

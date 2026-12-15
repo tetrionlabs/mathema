@@ -35,7 +35,7 @@ def template_or_none(template) -> bool:
 
 
 def _check(fn, law):
-    (p,) = check_conjectures(fn, [claim(law)])
+    (p,) = check_conjectures(fn, [claim(law)], float_companions=False)
     return p
 
 

@@ -1071,5 +1071,5 @@ def test_a_wrapper_claim_on_the_debt_list_is_true_and_never_falsified(fn, text, 
                                                                       reason):
     claimed = text.split("], ", 1)[1]
     assert all(eval(claimed, {"f": fn, "x": x}) for x in points), text
-    (row,) = check_conjectures(fn, [claim(text, route="derive")])
+    (row,) = check_conjectures(fn, [claim(text, route="derive")], float_companions=False)
     assert row.verdict != "falsified", (row.verdict, row.sketch, row.note)

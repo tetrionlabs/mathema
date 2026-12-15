@@ -35,7 +35,7 @@ def test_a_complex_matrix_or_vector_is_refused(law, route):
 @pytest.mark.parametrize("route", ["derive", "best"])
 def test_a_complex_scalar_claim_still_adjudicates(route):
     (p,) = check_conjectures(square, [claim("for z in C, f(z) == z*z",
-                                            route=route)])
+                                            route=route)], float_companions=False)
     assert p.verdict in ("proven", "holds"), (p.verdict, p.note)
     (p,) = check_conjectures(square, [claim("for z in C, f(z) == 2*z",
                                             route=route)])

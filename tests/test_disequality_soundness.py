@@ -39,7 +39,7 @@ def test_a_zero_at_a_closed_endpoint_is_never_proven_nonzero(fn, law):
     (product, "for x in [1, 2], y in [1, 2], f(x, y) != 0"),
 ])
 def test_a_difference_bounded_away_from_zero_is_proven(fn, law):
-    (p,) = check_conjectures(fn, [claim(law, route="derive")])
+    (p,) = check_conjectures(fn, [claim(law, route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 

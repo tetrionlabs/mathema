@@ -83,7 +83,7 @@ def mod(tmp_path_factory):
 
 def _verdict(fn, law, route="derive"):
     (p,) = mathema.claims.check_conjectures(
-        fn, [mathema.claim(law, route=route)])
+        fn, [mathema.claim(law, route=route)], float_companions=False)
     return p
 
 

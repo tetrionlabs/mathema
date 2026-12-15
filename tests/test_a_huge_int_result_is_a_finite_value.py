@@ -98,7 +98,7 @@ def test_a_literal_beyond_float_is_not_compared_as_an_infinity():
     # 1e400 is 10**400 exactly, decided on the number as written
     (p,) = check_conjectures(constant, [claim("f(2) == 1e400", route="probe")])
     assert p.verdict == "holds", (p.verdict, p.counterexample)
-    (p,) = check_conjectures(constant, [claim("f(2) == 1e400")])
+    (p,) = check_conjectures(constant, [claim("f(2) == 1e400")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 

@@ -110,7 +110,7 @@ def mod(tmp_path_factory):
 
 
 def _row(fn, text):
-    (p,) = check_conjectures(fn, [claim(text, route="probe")])
+    (p,) = check_conjectures(fn, [claim(text, route="probe")], float_companions=False)
     return p
 
 

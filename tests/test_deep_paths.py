@@ -179,15 +179,15 @@ def test_a_path_through_a_missing_field_reads_the_missing_value(rows):
 @pytest.mark.needs_full_proof_budget
 def test_the_lift_reads_a_leaf_at_any_depth(rows):
     (p,) = check_conjectures(rows.first_qty, [claim(
-        "for o in L[deep_rows.Order], f(o) >= 1", route="derive")])
+        "for o in L[deep_rows.Order], f(o) >= 1", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note, p.sketch)
     (q,) = check_conjectures(rows.zip_width, [claim(
-        "for o in L[deep_rows.Order], f(o) <= 5", route="derive")])
+        "for o in L[deep_rows.Order], f(o) <= 5", route="derive")], float_companions=False)
     assert q.verdict == "proven", (q.verdict, q.note, q.sketch)
 
 
 @pytest.mark.needs_full_proof_budget
 def test_a_path_binding_overrides_the_language_s_bound_in_the_lift(rows):
     (p,) = check_conjectures(rows.first_qty, [claim(
-        "for o in L[deep_rows.Order], o.lines[*].qty in [1, 3], f(o) <= 3", route="derive")])
+        "for o in L[deep_rows.Order], o.lines[*].qty in [1, 3], f(o) <= 3", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note, p.sketch)

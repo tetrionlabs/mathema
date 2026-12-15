@@ -89,7 +89,7 @@ def test_a_core_fault_surfacing_through_a_library_raises(register):
 @pytest.mark.parametrize("fn", [raises_itself, core_refuses],
                          ids=["raises-itself", "core-refuses-its-input"])
 def test_the_function_raising_in_a_package_probe_is_the_functions(register, fn):
-    (alone,) = check_conjectures(fn, [_ordinary()])
+    (alone,) = check_conjectures(fn, [_ordinary()], float_companions=False)
     register("is_pkg_safe", SafetyFamily("is_pkg_safe", derive=_undecided,
                                          probe=_probe_runs_f))
     rows = {p.name: p for p in check_conjectures(fn, [_safe(), _ordinary()])}

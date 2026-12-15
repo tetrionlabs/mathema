@@ -27,7 +27,7 @@ def _through_check(statement, route="best"):
 
 
 def _through_conjectures(statement, route="best"):
-    (p,) = check_conjectures(unit_root, [claim(statement, route=route)])
+    (p,) = check_conjectures(unit_root, [claim(statement, route=route)], float_companions=False)
     return p
 
 
@@ -80,7 +80,7 @@ def test_a_parameter_the_claim_leaves_unbound_ranges_over_the_guard(adjudicate):
         p = {q.name: q for q in check(blend_toward_one, claims=[
             claim(statement, name="row")]).probes}["row"]
     else:
-        (p,) = check_conjectures(blend_toward_one, [claim(statement)])
+        (p,) = check_conjectures(blend_toward_one, [claim(statement)], float_companions=False)
     assert (p.verdict, p.route) == ("proven", "derive"), (p.verdict, p.note)
 
 

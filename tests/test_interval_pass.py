@@ -30,7 +30,7 @@ def parabola(x: float) -> float:
 
 
 def _one(fn, law):
-    (p,) = check_conjectures(fn, [claim(law, route="derive")])
+    (p,) = check_conjectures(fn, [claim(law, route="derive")], float_companions=False)
     return p
 
 

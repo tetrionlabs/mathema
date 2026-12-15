@@ -112,7 +112,7 @@ def test_sum_over_raise_guarded_function_returns_promptly(tmp_path):
         from hangmod import combinations_count
         from mathema.conjecture import check_conjectures, claim
         (p,) = check_conjectures(combinations_count, [claim(
-            "Sum(f(5,k), k, 0, 5) == 32", route="derive")])
+            "Sum(f(5,k), k, 0, 5) == 32", route="derive")], float_companions=False)
         assert p.verdict == "proven", (p.verdict, p.note)
         (q,) = check_conjectures(combinations_count, [claim(
             "for n in [1,8] subset Z, Sum(f(n,k), k, 0, n) == 2**n",

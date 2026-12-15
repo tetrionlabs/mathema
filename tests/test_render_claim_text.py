@@ -409,10 +409,10 @@ def test_the_canonical_form_reaches_the_same_verdict():
 
     law = "for alpha in [0, 1], min(x) <= f(x, alpha)"
     (original,) = check_conjectures(weighted_average,
-                                    [claim(law, route="derive")])
+                                    [claim(law, route="derive")], float_companions=False)
     (restored,) = check_conjectures(
         weighted_average,
-        [claim(canonical_claim_text(claim(law)), route="derive")])
+        [claim(canonical_claim_text(claim(law)), route="derive")], float_companions=False)
     assert original.verdict == restored.verdict, (
         original.verdict, restored.verdict)
 

@@ -60,7 +60,7 @@ def test_one_unresolvable_annotation_leaves_the_others_resolved(fn):
 
 
 def test_a_claim_over_the_resolved_alias_holds():
-    (p,) = check_conjectures(n_items_tc, [claim("f(xs) >= 0")])
+    (p,) = check_conjectures(n_items_tc, [claim("f(xs) >= 0")], float_companions=False)
     assert p.verdict in ("proven", "holds"), (p.verdict, p.counterexample)
 
 

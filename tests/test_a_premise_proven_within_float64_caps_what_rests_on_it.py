@@ -29,7 +29,7 @@ def _rest_on(route):
                           "provenance": "other/sq", "route": route}}
     (p,) = check_conjectures(zero_at_zero, [claim(
         "assuming other.sq is proven, for x in {0}, f(x) == 0")],
-        known_premises=known)
+        known_premises=known, float_companions=False)
     return p
 
 

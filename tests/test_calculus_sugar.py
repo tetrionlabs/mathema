@@ -326,7 +326,7 @@ def test_pv_as_an_ordinary_parameter_name_never_collides():
 
     (p,) = check_conjectures(present_value, [claim(
         "for PV in [100, 1000], r in [0.01, 0.2], n in [1, 10], "
-        "f(PV, r, n) <= PV", route="derive")])
+        "f(PV, r, n) <= PV", route="derive")], float_companions=False)
     assert p.verdict == "proven"
 
 
@@ -363,7 +363,7 @@ def test_a_shadowed_constant_names_its_own_remedy():
     def turn(pi: float) -> float:
         return pi + 1.0
 
-    (p,) = check_conjectures(turn, [claim("for pi in [0, 1], f(pi) >= pi")])
+    (p,) = check_conjectures(turn, [claim("for pi in [0, 1], f(pi) >= pi")], float_companions=False)
     assert "'pi' read as the parameter" in p.note or "pi read as the parameter" in p.note
     assert "acos(-1)" in p.note, p.note
     assert "exp(1)" not in p.note, p.note

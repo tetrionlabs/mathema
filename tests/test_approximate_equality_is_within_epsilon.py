@@ -71,7 +71,7 @@ def test_a_premise_reads_approximate_equality_within_epsilon():
 def test_a_premise_within_epsilon_admits_the_points_it_names():
     from mathema.lexicon import double
     (p,) = mathema.claims.check(double, [claim(
-        "for x in [0, 2], assuming x ~= 1, f(x) >= 1.99")])
+        "for x in [0, 2], assuming x ~= 1, f(x) >= 1.99")], float_companions=False)
     assert p.verdict in ("proven", "holds"), p.note
     (q,) = mathema.claims.check(double, [claim(
         "for x in [0, 2], assuming x ~= 1, f(x) ~= 2")])

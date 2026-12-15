@@ -32,7 +32,7 @@ def logpoly(x: float) -> float:
 
 def _one(fn, law, extensive=False, route="derive"):
     (p,) = check_conjectures(fn, [claim(law, route=route)],
-                             extensive=extensive)
+                             extensive=extensive, float_companions=False)
     return p
 
 

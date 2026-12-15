@@ -97,6 +97,6 @@ def test_empirical_record_calls_out_the_approximation_derive_does_not():
     # the derive route never sees the rewrite: its proof covers the
     # actual infinity and its record carries no approximation note
     (derived,) = check_conjectures(doubled, [claim(law, route="derive")],
-                                   facts=facts)
+                                   facts=facts, float_companions=False)
     assert derived.verdict == "proven"
     assert "pseudo-infinity" not in (derived.note or "")

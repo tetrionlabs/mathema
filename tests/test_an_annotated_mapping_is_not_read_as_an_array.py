@@ -75,7 +75,7 @@ def test_an_annotated_list_calling_index_is_drawn_as_a_list():
     facts = analyze_source(orders_numpy.first_position)
     assert facts.runtime_types["xs"][0].adapter == "list"
     (p,) = check_conjectures(orders_numpy.first_position,
-                             [claim("f(xs) == 0")])
+                             [claim("f(xs) == 0")], float_companions=False)
     assert p.verdict in ("proven", "holds"), (p.verdict, p.counterexample,
                                               p.note)
 

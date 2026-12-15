@@ -43,5 +43,5 @@ def test_a_wide_union_is_sampled_without_crashing():
 def test_a_vector_claim_near_the_float_limit_holds():
     for law in ("for xs in [1e307, 1.7e308]^n, f(xs) <= 1.7e308",
                 "for xs in [-1e308, 1e308]^n, f(xs) <= 1e308"):
-        (p,) = check_conjectures(largest, [claim(law, route="probe")])
+        (p,) = check_conjectures(largest, [claim(law, route="probe")], float_companions=False)
         assert p.verdict == "holds", (law, p.verdict, p.counterexample)

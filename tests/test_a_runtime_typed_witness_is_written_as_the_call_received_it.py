@@ -78,7 +78,7 @@ def first_of_array(a: np.ndarray) -> float:
 ])
 @pytest.mark.parametrize("route", [{}, {"route": "probe"}])
 def test_a_runtime_typed_witness_replays_as_written(fn, text, kind, route):
-    (p,) = check_conjectures(fn, [claim(text, **route)])
+    (p,) = check_conjectures(fn, [claim(text, **route)], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     args, value, printed = replay(fn, p.counterexample, _namespace())
     assert all(isinstance(v, kind) for v in args.values()), (p.counterexample, args)
@@ -91,7 +91,7 @@ def test_a_polars_witness_replays_as_written():
     def last_of_polars(xs: pl.Series) -> float:
         return float(xs[-1])
     (p,) = check_conjectures(last_of_polars, [claim("for xs in R^n, f(xs) >= 0",
-                                                    route="probe")])
+                                                    route="probe")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     args, value, printed = replay(last_of_polars, p.counterexample, _namespace())
     assert all(isinstance(v, pl.Series) for v in args.values()), p.counterexample

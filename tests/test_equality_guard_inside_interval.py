@@ -37,7 +37,7 @@ def test_a_point_guard_inside_the_interval_is_not_pruned(fn):
 @pytest.mark.parametrize("fn", [spike, spike_ne])
 def test_a_point_guard_outside_the_interval_is_still_decided(fn):
     (p,) = check_conjectures(fn, [claim("for x in [2, 3], f(x) == x",
-                                        route="derive")])
+                                        route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 

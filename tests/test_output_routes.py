@@ -38,7 +38,7 @@ def test_validation_skip_carries_no_route_at_all():
 
 def test_auto_claim_that_proves_reports_derive():
     (probe,) = check_conjectures(
-        add, [claim("f(a, b) == f(b, a)", name="commutative", route="best")])
+        add, [claim("f(a, b) == f(b, a)", name="commutative", route="best")], float_companions=False)
     assert probe.verdict == "proven"
     assert probe.route == "derive"
 
@@ -55,7 +55,7 @@ def test_best_route_cascades_and_reports_the_winning_mechanism():
 
     # ladder-provable: the fast attempt can't settle it, refinement can
     (p,) = check_conjectures(
-        straddler, [claim("for x in [-1, 1], f(x) >= 0", route="best")])
+        straddler, [claim("for x in [-1, 1], f(x) >= 0", route="best")], float_companions=False)
     assert p.verdict == "proven"
     assert p.route == "derive:extensive"
 

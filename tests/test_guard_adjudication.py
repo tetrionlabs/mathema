@@ -89,7 +89,7 @@ def soft_guard(x: float) -> float:
     return x ** 0.5
 """, "gw_d")
     (p,) = check_conjectures(mod.soft_guard, [claim(
-        "for x in [-1,1], f(x) >= 0", route="derive")])
+        "for x in [-1,1], f(x) >= 0", route="derive")], float_companions=False)
     assert p.verdict != "falsified", (p.verdict, p.note)
 
 
@@ -106,7 +106,7 @@ def stepper(n: int, rate: float) -> float:
     return total
 """, "gw_e")
     (p,) = check_conjectures(mod.stepper, [claim(
-        "for n in [1,5], rate in [0,5], f(n,rate) >= 0", route="derive")])
+        "for n in [1,5], rate in [0,5], f(n,rate) >= 0", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
     (p,) = check_conjectures(mod.stepper, [claim(
         "for n in [1,5], rate in [-2,5], f(n,rate) >= 0", route="derive")])
@@ -152,7 +152,7 @@ def test_computed_guard_quantity_resolves_past_lead_guards(tmp_path):
         "for rho in [500,2000], v in [10,50], diameter in [0.5,2], "
         "mu in [1e-6,1e-5], f(rho,v,diameter,mu) == "
         "0.316*(rho*v*diameter/mu)**-0.25 * rho*v**2/(2*diameter)",
-        route="derive")])
+        route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 
@@ -175,11 +175,11 @@ def lorentz_time(t: float, x: float, beta: float) -> float:
 """, "gw_g")
     (p,) = check_conjectures(mod.gap, [claim(
         "for x in [0,2], offset in [3,10], let k be [1,5], "
-        "f(k*x, k*offset) == k*f(x, offset)", route="derive")])
+        "f(k*x, k*offset) == k*f(x, offset)", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
     (p,) = check_conjectures(mod.lorentz_time, [claim(
         "for t in [-20,20], x in [-20,20], let b2 be [-0.6,0.6], "
-        "f(t, x, b2) == (t - b2*x)/sqrt(1 - b2**2)", route="derive")])
+        "f(t, x, b2) == (t - b2*x)/sqrt(1 - b2**2)", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 

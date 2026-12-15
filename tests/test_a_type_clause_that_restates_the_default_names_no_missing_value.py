@@ -46,7 +46,7 @@ def minus_one_when_nan(x: float) -> float:
 
 
 def _row(fn, cj):
-    (row,) = check_conjectures(fn, [cj])
+    (row,) = check_conjectures(fn, [cj], float_companions=False)
     return row
 
 

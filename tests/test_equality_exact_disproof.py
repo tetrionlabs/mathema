@@ -35,7 +35,7 @@ def scaled_by_a_hair(x: float) -> float:
 
 
 def _v(fn, law, route, **kw):
-    (p,) = check_conjectures(fn, [claim(law, route=route, **kw)])
+    (p,) = check_conjectures(fn, [claim(law, route=route, **kw)], float_companions=False)
     return p
 
 

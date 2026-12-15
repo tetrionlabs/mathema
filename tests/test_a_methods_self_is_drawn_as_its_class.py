@@ -22,6 +22,6 @@ def test_a_series_method_is_never_falsified_by_its_own_self():
     (p,) = check_conjectures(pd.Series.corr, [claim(
         "for self in R^n, other in R^n, assuming dim(self) == dim(other) "
         "and dim(self) >= 3, abs(f(self, other)) <= 1 + 1e-9",
-        route="probe")])
+        route="probe")], float_companions=False)
     assert "AttributeError" not in (p.counterexample or ""), p.counterexample
     assert "AttributeError" not in (p.note or ""), p.note

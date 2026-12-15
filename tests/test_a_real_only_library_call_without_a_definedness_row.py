@@ -56,7 +56,7 @@ def arcsine(x: float) -> float:
 
 def _verdict(fn, law):
     from mathema.conjecture import check_conjectures, claim
-    (p,) = check_conjectures(fn, [claim(law, route="derive")])
+    (p,) = check_conjectures(fn, [claim(law, route="derive")], float_companions=False)
     return p
 
 

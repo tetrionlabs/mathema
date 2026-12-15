@@ -134,7 +134,7 @@ def test_a_proof_through_a_row_respelled_after_acceptance_holds(project):
     try:
         (p,) = check_conjectures(doubled_mean, [claim(
             "let s = mathema.f.scale_seq, let c be [0.1, 10], "
-            "for x in [-1, 1]^n, f(s(x, c)) ~= c * f(x)", route="derive")])
+            "for x in [-1, 1]^n, f(s(x, c)) ~= c * f(x)", route="derive")], float_companions=False)
     finally:
         compendium.uninstall()
     assert p.verdict == "holds", (p.verdict, p.sketch, p.note)

@@ -70,7 +70,7 @@ _SHIFT = ("for returns in [-0.1, 0.1]^n, let s = mathema.f.shift_seq, "
 
 
 def _one(fn, law, route="best"):
-    (p,) = check_conjectures(fn, [claim(law, route=route)])
+    (p,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     return p
 
 

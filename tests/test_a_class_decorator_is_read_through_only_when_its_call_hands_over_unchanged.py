@@ -63,7 +63,7 @@ NONNEG = "for x in [0, 1], f(x) >= 0"
 
 @pytest.mark.needs_full_proof_budget
 def test_a_pass_through_class_decorator_is_adjudicated_as_the_wrapped_function():
-    (p,) = mathema.check_conjectures(logged_double, [mathema.claim(NONNEG)])
+    (p,) = mathema.check_conjectures(logged_double, [mathema.claim(NONNEG)], float_companions=False)
     assert p.verdict == "proven"
 
 
@@ -83,7 +83,7 @@ def test_a_decorator_that_changes_the_result_is_declined_with_a_reason():
 
 @pytest.mark.needs_full_proof_budget
 def test_a_class_decorator_that_sets_wrapped_is_adjudicated_as_the_wrapped_function():
-    (p,) = mathema.check_conjectures(updated_double, [mathema.claim(NONNEG)])
+    (p,) = mathema.check_conjectures(updated_double, [mathema.claim(NONNEG)], float_companions=False)
     assert p.verdict == "proven"
 
 

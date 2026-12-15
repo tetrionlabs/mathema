@@ -44,7 +44,7 @@ def g(tmp_path):
 
 def _verdict(fn, law):
     from mathema.conjecture import check_conjectures, claim
-    (p,) = check_conjectures(fn, [claim(law, route="best")])
+    (p,) = check_conjectures(fn, [claim(law, route="best")], float_companions=False)
     return p
 
 

@@ -1394,7 +1394,7 @@ def test_each_case_keeps_its_verdict(modules, module, function, text, verdict):
     if sys.version_info < (3, 11):
         verdict = BEFORE_3_11.get((module, function, text), verdict)
     fn = eval(function, vars(modules[module]))
-    (p,) = check_conjectures(fn, [claim(text, route="probe")])
+    (p,) = check_conjectures(fn, [claim(text, route="probe")], float_companions=False)
     assert p.verdict == verdict, (p.verdict, p.note, p.counterexample)
 
 

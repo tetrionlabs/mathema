@@ -29,7 +29,7 @@ _PINNED = "let alpha be 2, for x in [-1e6, 1e6]^n, f(x) == 2 * x[0]"
 
 
 def test_a_pinned_parameter_the_call_omits_is_passed():
-    (p,) = check_conjectures(guarded_head, [claim(_PINNED)])
+    (p,) = check_conjectures(guarded_head, [claim(_PINNED)], float_companions=False)
     assert p.verdict in ("holds", "proven"), (p.verdict, p.counterexample,
                                               p.note)
 

@@ -149,7 +149,7 @@ def zero_price(x: float) -> float:
 
 
 def test_a_value_claim_reads_minus_zero_as_zero():
-    (p,) = check_conjectures(zero_price, [claim("f(x) == 0")])
+    (p,) = check_conjectures(zero_price, [claim("f(x) == 0")], float_companions=False)
     assert (p.verdict, p.route) == ("proven", "derive"), (p.verdict, p.note)
     (p,) = check_conjectures(zero_price, [claim("f(x) == 0", route="probe")])
     assert p.verdict == "holds", (p.verdict, p.counterexample)

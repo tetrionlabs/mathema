@@ -60,7 +60,7 @@ def builds(xs: list) -> list:
 
 
 def _run(fn, law, **kw):
-    (p,) = check_conjectures(fn, [claim(law, route="derive", **kw)])
+    (p,) = check_conjectures(fn, [claim(law, route="derive", **kw)], float_companions=False)
     return p
 
 

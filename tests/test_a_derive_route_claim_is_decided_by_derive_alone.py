@@ -65,14 +65,14 @@ def test_a_false_claim_derive_cannot_settle_is_falsified_by_the_probe(fn, text):
 
 @pytest.mark.parametrize("fn, text", _TRUE_UNREAD)
 def test_a_true_claim_derive_cannot_settle_is_unknown_never_holds(fn, text):
-    (p,) = check_conjectures(fn, [claim(text, name="c", route="derive")])
+    (p,) = check_conjectures(fn, [claim(text, name="c", route="derive")], float_companions=False)
     assert (p.verdict, p.route) == ("unknown", "derive"), p
     assert "the probe decided it" not in p.note
 
 
 def test_the_note_carries_derives_reason_and_the_draws():
     (p,) = check_conjectures(head, [claim("f(xs) == xs[0]", name="c",
-                                          route="derive")])
+                                          route="derive")], float_companions=False)
     assert "derive could not decide it (" in p.note
     assert "draws found no counterexample" in p.note
     assert _NO_VERDICT in p.note
@@ -83,7 +83,7 @@ def test_the_note_carries_derives_reason_and_the_draws():
 
 @pytest.mark.parametrize("fn, text", _TRUE_UNREAD[:2])
 def test_the_default_route_still_takes_the_probes_holds(fn, text):
-    (p,) = check_conjectures(fn, [claim(text, name="c")])
+    (p,) = check_conjectures(fn, [claim(text, name="c")], float_companions=False)
     assert p.verdict == "holds", p
     assert (p.route or "").startswith("probe"), p
     assert _NO_VERDICT not in (p.note or "")
@@ -122,7 +122,7 @@ def test_an_equivalence_on_derive_samples_as_a_falsifier_only():
 
 def test_a_decided_derive_claim_is_unchanged():
     (p,) = check_conjectures(double, [claim("for x in [-10, 10], f(x) == 2*x",
-                                            name="c", route="derive")])
+                                            name="c", route="derive")], float_companions=False)
     assert (p.verdict, p.route) == ("proven", "derive")
     assert _NO_VERDICT not in (p.note or "")
 
@@ -180,13 +180,13 @@ def test_a_float_overflow_where_the_claim_holds_exactly_is_no_counterexample():
     # a counterexample to the mathematics derive was asked for
     text = "for x in [0, 2000], f(x) >= 1"
     (p,) = check_conjectures(doubled_until, [claim(text, name="c",
-                                                   route="derive")])
+                                                   route="derive")], float_companions=False)
     assert (p.verdict, p.route) == ("unknown", "derive"), p
     assert "where the claim holds in exact arithmetic" in p.note
     assert p.meta["mathema.computation_finding"]
     # on the default route the probe is the computation line, and the
     # overflow falsifies it
-    (q,) = check_conjectures(doubled_until, [claim(text, name="c")])
+    (q,) = check_conjectures(doubled_until, [claim(text, name="c")], float_companions=False)
     assert q.verdict == "falsified"
 
 
@@ -218,6 +218,6 @@ def test_an_infinity_numpy_reports_as_an_overflow_is_a_computation_finding():
     # overflows to inf, and numpy's overflow flag says so
     with np.errstate(over="ignore", invalid="ignore"):
         (p,) = check_conjectures(numpy_scaled, [
-            claim("for x in [0, 10], f(x) - f(x) == 0", route="derive")])
+            claim("for x in [0, 10], f(x) - f(x) == 0", route="derive")], float_companions=False)
     assert p.verdict == "unknown", (p.verdict, p.route, p.counterexample)
     assert "overflow" in (p.note or ""), p.note

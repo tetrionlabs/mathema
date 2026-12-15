@@ -54,7 +54,7 @@ def test_a_decorated_function_s_module_names_are_resolved():
 
 
 def test_a_claim_on_an_enforced_function_binds_names_from_its_module():
-    (p,) = check_conjectures(twice, [claim("for x in [0, 1], twice(x) == double(x)")])
+    (p,) = check_conjectures(twice, [claim("for x in [0, 1], twice(x) == double(x)")], float_companions=False)
     assert p.verdict in ("proven", "holds"), p.note
 
 

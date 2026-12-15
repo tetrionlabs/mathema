@@ -457,7 +457,7 @@ def max_row_sum(A: np.ndarray) -> float:
 
 
 def _adjudicate(fn, law):
-    (p,) = check_conjectures(fn, [claim(law)])
+    (p,) = check_conjectures(fn, [claim(law)], float_companions=False)
     return p
 
 

@@ -25,7 +25,7 @@ def rotate_plane(z: complex) -> complex:
 
 
 def _v(fn, law, route):
-    (p,) = check_conjectures(fn, [claim(law, route=route)])
+    (p,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     return p
 
 

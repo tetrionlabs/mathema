@@ -55,7 +55,7 @@ def test_fibonacci_pair_proves_binet(tmp_path):
     (p,) = check_conjectures(mod.fib, [claim(
         "for n in [0,20], f(n) == "
         "(((1+sqrt(5))/2)^n - ((1-sqrt(5))/2)^n)/sqrt(5)",
-        route="derive")])
+        route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.sketch)
 
 
@@ -73,8 +73,8 @@ def test_nonlinear_coupling_stays_honestly_out(tmp_path):
 def test_sum_over_the_lifted_function_in_claim_text(tmp_path):
     mod = _mod(tmp_path, _BODY, "coup_c")
     (p,) = check_conjectures(mod.plain_fold, [claim(
-        "Sum(f(4, j), j, 0, 4) == 60", route="derive")])
+        "Sum(f(4, j), j, 0, 4) == 60", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
     (p,) = check_conjectures(mod.plain_fold, [claim(
-        "for n in [1,9], Sum(f(n, j), j, 0, 4) == 15*n", route="derive")])
+        "for n in [1,9], Sum(f(n, j), j, 0, 4) == 15*n", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)

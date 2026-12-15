@@ -43,7 +43,7 @@ ROUTES = ("derive", "best", "probe")
 
 
 def _one(fn, law, route):
-    (p,) = [p for p in check_conjectures(fn, [claim(law, route=route)])
+    (p,) = [p for p in check_conjectures(fn, [claim(law, route=route)], float_companions=False)
             if not p.name.startswith(("is_empty_safe", "is_missing_safe"))]
     return p
 

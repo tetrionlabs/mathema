@@ -135,7 +135,7 @@ def unpack_in_leaf(n: int, theta: float) -> float:
 
 def _run(mod_fn, law, extensive=False, route="derive"):
     (p,) = check_conjectures(mod_fn, [claim(law, route=route)],
-                             extensive=extensive)
+                             extensive=extensive, float_companions=False)
     return p
 
 

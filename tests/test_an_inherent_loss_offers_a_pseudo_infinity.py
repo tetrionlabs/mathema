@@ -70,7 +70,7 @@ def _offered_only_where_it_holds(line, fn, statement, **kw):
         return
     offer = _offer(line)
     (held,) = check_conjectures(fn, [claim(f"{offer}, {statement}",
-                                           name="law", **kw)])
+                                           name="law", **kw)], float_companions=False)
     assert held.verdict == "holds", (held.verdict, held.counterexample)
 
 
@@ -90,7 +90,7 @@ def test_a_probe_only_line_offers_a_pseudo_infinity_only_where_it_holds():
 
 def test_a_claim_on_the_probe_route_offers_it_only_where_it_holds():
     statement = f"for xs in R^n, y0 in [-10, 10], {_SHIFT}"
-    (p,) = check_conjectures(running_total, [claim(statement, route="probe")])
+    (p,) = check_conjectures(running_total, [claim(statement, route="probe")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     assert p.meta["mathema.conditioning"]["inherent"] is True
     _offered_only_where_it_holds(p, running_total, statement, route="probe")

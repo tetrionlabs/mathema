@@ -94,7 +94,7 @@ def test_the_declared_layer_rebuilds_the_same_claim(fname, text, name):
 def test_a_verified_row_rebuilds_a_claim_with_the_same_verdict(
         functions, fname, text, name):
     fn = getattr(functions, fname)
-    (p,) = check_conjectures(fn, [claim(text, name=name)])
+    (p,) = check_conjectures(fn, [claim(text, name=name)], float_companions=False)
     # the row as the store writes it: the evidence route and the meta
     # beside the statement; the claim is rebuilt with the route it was
     # authored with, as verify and sync rebuild it
@@ -104,7 +104,7 @@ def test_a_verified_row_rebuilds_a_claim_with_the_same_verdict(
     if p.domain is not None:
         row["domain"] = p.domain
     (rebuilt,) = entry_claims({"claims": [{**row, "route": authored_route(row)}]})
-    (p2,) = check_conjectures(fn, [rebuilt])
+    (p2,) = check_conjectures(fn, [rebuilt], float_companions=False)
     assert p2.verdict == p.verdict, (p.statement, p.verdict, p2.verdict)
 
 

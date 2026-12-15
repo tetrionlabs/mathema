@@ -56,7 +56,7 @@ def column_sample_std(A: np.ndarray):
 
 
 def _verdict(fn, law):
-    (p,) = check_conjectures(fn, [claim(law, route="probe")])
+    (p,) = check_conjectures(fn, [claim(law, route="probe")], float_companions=False)
     return p
 
 

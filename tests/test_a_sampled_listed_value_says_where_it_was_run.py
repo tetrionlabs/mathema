@@ -22,7 +22,7 @@ def none_or_nan_when_absent(x, y):
 
 
 def _row(fn, text):
-    (row,) = check_conjectures(fn, [claim(text)])
+    (row,) = check_conjectures(fn, [claim(text)], float_companions=False)
     return row
 
 

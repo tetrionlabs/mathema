@@ -44,17 +44,17 @@ square = lambda t: t * t
 def test_local_lambda_applies_by_substitution(tmp_path):
     mod = _mod(tmp_path, _BODY, "ll_a")
     (p,) = check_conjectures(mod.local_lambda, [claim(
-        "f(a) == a**2 + 1", route="derive")])
+        "f(a) == a**2 + 1", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
     (p,) = check_conjectures(mod.two_arg, [claim(
-        "f(a, b) == 0", route="derive")])
+        "f(a, b) == 0", route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 
 def test_funcs_bound_lambda_lifts(tmp_path):
     mod = _mod(tmp_path, _BODY, "ll_b")
     (p,) = check_conjectures(mod.local_lambda, [claim(
-        "f(a) == h(a) + 1", route="derive", funcs={"h": mod.square})])
+        "f(a) == h(a) + 1", route="derive", funcs={"h": mod.square})], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
     # inline at the call site too: the derive note names no source gap
     assert "could not retrieve" not in (p.note or "")

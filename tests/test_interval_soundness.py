@@ -113,7 +113,7 @@ def test_a_false_bound_on_an_unbounded_sum_is_not_proven(tmp_path, monkeypatch):
     import mathema
     fn = _manhattan(tmp_path, monkeypatch)
     (p,) = mathema.claims.check_conjectures(
-        fn, [mathema.claim("f(x, y) <= 5", route="derive")])
+        fn, [mathema.claim("f(x, y) <= 5", route="derive")], float_companions=False)
     assert p.verdict != "proven", p.sketch
 
 
@@ -125,7 +125,7 @@ def test_the_true_claim_on_the_same_function_still_proves(tmp_path, monkeypatch)
     fn = _manhattan(tmp_path, monkeypatch)
     (p,) = mathema.claims.check_conjectures(
         fn, [mathema.claim("assuming len(x) == len(y), f(x, y) >= 0",
-                           route="derive")])
+                           route="derive")], float_companions=False)
     assert p.verdict == "proven", p.sketch
 
 
@@ -163,7 +163,7 @@ def test_the_cauchy_schwarz_trio_resolves_the_way_the_algebra_does(
     def verdict(law, route):
         (p,) = mathema.claims.check_conjectures(
             fn, [mathema.claim(f"assuming len(x) == len(y), {law}",
-                               route=route)])
+                               route=route)], float_companions=False)
         return p.verdict, p.note
 
     # derive alone gives up: unknown, never a false proven
@@ -208,7 +208,7 @@ def test_the_cauchy_schwarz_trio_resolves_the_way_the_algebra_does(
             assert true_v == "falsified", (route, true_v, note)
             (p,) = mathema.claims.check_conjectures(
                 fn, [mathema.claim("assuming len(x) == len(y), f(x, y) <= 0",
-                                   route=route)])
+                                   route=route)], float_companions=False)
             assert "e+300" in p.counterexample \
                 and "returned nan" in p.counterexample, p.counterexample
         for false_law in ("f(x, y) <= -1", "f(x, y) >= 1"):

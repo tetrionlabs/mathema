@@ -61,7 +61,7 @@ def unguarded(A: Mat("n", "n")):
 
 
 def _one(fn, law, route="probe"):
-    (p,) = check_conjectures(fn, [claim(law, route=route)])
+    (p,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     return p
 
 

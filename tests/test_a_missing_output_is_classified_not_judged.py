@@ -73,7 +73,7 @@ def test_s12_s13_propagation_is_classified_by_execution(text, member):
 @pytest.mark.parametrize("route, verdict", [("best", "proven"), ("probe", "holds")])
 def test_the_same_rows_hold_on_the_probe(route, verdict):
     (p,) = [p for p in check_conjectures(
-        ident, [claim("for x in {0.25, None, nan}, f(x) == x", route=route)])]
+        ident, [claim("for x in {0.25, None, nan}, f(x) == x", route=route)], float_companions=False)]
     assert p.verdict == verdict, (p.verdict, p.note)
     (q,) = [p for p in check_conjectures(
         sqrt_plain, [claim("for x in {0.25, None}, f(x) >= 0", route=route)])

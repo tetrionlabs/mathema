@@ -57,7 +57,7 @@ def _plain_miss(x: float) -> float:
 
 
 def _probe(fn, law):
-    (probe,) = check_conjectures(fn, [claim(law, name="c")])
+    (probe,) = check_conjectures(fn, [claim(law, name="c")], float_companions=False)
     return probe
 
 

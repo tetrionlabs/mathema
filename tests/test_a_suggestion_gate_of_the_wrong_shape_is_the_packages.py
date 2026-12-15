@@ -98,7 +98,7 @@ def test_a_member_gate_of_the_wrong_shape_skips_the_roll_up(register, shape):
     register("is_recursion_safe", _plain_family(SHAPES[shape]))
     rows = {p.name: p for p in check_conjectures(gain, [
         claim("is_computation_safe(f)"),
-        claim("for x in [1, 5], f(x) >= 2", name="ordinary")])}
+        claim("for x in [1, 5], f(x) >= 2", name="ordinary")], float_companions=False)}
     (broken,) = [p for n, p in rows.items() if n != "ordinary"]
     assert broken.verdict == "skipped", broken.note
     assert "brokenpkg" in broken.note, broken.note

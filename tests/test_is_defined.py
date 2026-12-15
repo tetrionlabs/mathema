@@ -27,7 +27,7 @@ _LAW = ("assuming is_defined(f), for F0 in [0.1,10], k in [0.1,100], "
 @pytest.mark.needs_full_proof_budget
 def test_symmetry_proves_under_is_defined_with_the_exact_region_rendered():
     (p,) = check_conjectures(oscillator_amplitude,
-                             [claim(_LAW, route="derive")])
+                             [claim(_LAW, route="derive")], float_companions=False)
     assert p.verdict == "proven"
     assert "assuming f is defined" in p.statement
     assert "!= 0" in p.statement   # the computed region, spelled out
@@ -53,7 +53,7 @@ def test_probe_route_rejects_raising_samples_as_outside_the_quantifier():
 def test_postfix_natural_language_form_is_equivalent():
     (p,) = check_conjectures(
         oscillator_amplitude,
-        [claim(_LAW.replace("is_defined(f)", "f is defined"), route="derive")])
+        [claim(_LAW.replace("is_defined(f)", "f is defined"), route="derive")], float_companions=False)
     assert p.verdict == "proven"
     assert "f is defined" in p.statement
 
@@ -73,12 +73,12 @@ def test_rendered_statement_round_trips_with_the_pinned_region():
     # reparsing consumes that region VERBATIM, never recomputing from
     # the (possibly changed) body, and reaches the same verdict
     (p,) = check_conjectures(oscillator_amplitude,
-                             [claim(_LAW, route="derive")])
+                             [claim(_LAW, route="derive")], float_companions=False)
     assert p.verdict == "proven"
     assert "f is defined -->" in p.statement
 
     (rp,) = check_conjectures(oscillator_amplitude,
-                              [claim(p.statement, route="derive")])
+                              [claim(p.statement, route="derive")], float_companions=False)
     assert rp.verdict == "proven"
     assert "f is defined -->" in rp.statement
 
@@ -102,7 +102,7 @@ def test_conjunction_assumptions_thread_through_both_routes():
 
     law = ("assuming k != 0 and j > 0, for x in [1, 5], k in [-10, 10], "
            "j in [-10, 10], f(x, k, j) * k * j == x")
-    (p,) = check_conjectures(scaled, [claim(law, route="derive")])
+    (p,) = check_conjectures(scaled, [claim(law, route="derive")], float_companions=False)
     assert p.verdict == "proven"
     (p,) = check_conjectures(scaled, [claim(law, route="probe")])
     assert p.verdict == "holds"

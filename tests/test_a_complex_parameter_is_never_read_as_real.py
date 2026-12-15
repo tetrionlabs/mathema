@@ -164,7 +164,7 @@ def test_an_ordering_of_a_real_part_false_off_the_real_line_is_not_proven():
 @pytest.mark.parametrize("law", ["abs(f(z)) >= 0", "for z in C, abs(f(z)) >= 0"],
                          ids=["inferred", "written"])
 def test_an_ordering_of_a_magnitude_is_adjudicated(law):
-    (p,) = check_conjectures(squared, [claim(law)])
+    (p,) = check_conjectures(squared, [claim(law)], float_companions=False)
     assert p.verdict in ("proven", "holds"), (p.verdict, p.note)
 
 
@@ -175,7 +175,7 @@ def real_part(z: complex) -> float:
 @pytest.mark.parametrize("law", ["f(z) >= 0", "for z in C, f(z) >= 0"],
                          ids=["inferred", "written"])
 def test_an_ordering_of_a_real_result_is_adjudicated(law):
-    (p,) = check_conjectures(magnitude, [claim(law)])
+    (p,) = check_conjectures(magnitude, [claim(law)], float_companions=False)
     assert p.verdict in ("proven", "holds"), (p.verdict, p.note)
     (p,) = check_conjectures(real_part, [claim(law)])
     assert p.verdict == "falsified", (p.verdict, p.note)

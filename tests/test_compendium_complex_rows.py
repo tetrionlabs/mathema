@@ -84,7 +84,7 @@ def test_the_complex_row_guards_a_complex_argument():
 
 
 def test_the_log_round_trip_over_c():
-    (p,) = check_conjectures(cl, [claim("for z in C \\ {0}, exp(f(z)) ~= z")])
+    (p,) = check_conjectures(cl, [claim("for z in C \\ {0}, exp(f(z)) ~= z")], float_companions=False)
     assert p.verdict in ("proven", "holds"), (p.note, p.counterexample)
     (p,) = check_conjectures(cl, [claim("for z in C, exp(f(z)) ~= z")])
     assert p.verdict == "falsified", (p.note, p.counterexample)

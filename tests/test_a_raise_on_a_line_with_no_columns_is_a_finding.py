@@ -117,7 +117,7 @@ def mod(tmp_path_factory):
     ("q6", "f(xs) == 0", "TypeError"),
 ])
 def test_another_operations_raise_on_the_line_falsifies(mod, name, text, raised):
-    (p,) = check_conjectures(getattr(mod, name), [claim(text, route="probe")])
+    (p,) = check_conjectures(getattr(mod, name), [claim(text, route="probe")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note, p.counterexample)
     assert f"raised {raised}" in str(p.counterexample), p.counterexample
     assert "mathema.draw_defect" not in (p.meta or {}), p.meta

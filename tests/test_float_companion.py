@@ -173,7 +173,7 @@ def test_the_companion_is_recorded_but_never_membership():
 
 def test_check_conjectures_keeps_one_probe_per_claim_by_default():
     (p,) = check_conjectures(doubled, [claim("for x in [-10, 10], f(x) == 2*x",
-                                             route="derive")])
+                                             route="derive")], float_companions=False)
     assert p.verdict == "proven"
     both = check_conjectures(doubled, [claim("for x in [-10, 10], f(x) == 2*x",
                                              name="law", route="derive")],

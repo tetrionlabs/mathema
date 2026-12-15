@@ -158,7 +158,7 @@ def test_a_working_gate_still_suggests(register):
 
 def test_a_safety_family_whose_package_derive_raises_is_unknown(register):
     register("is_cyber_safe", SafetyFamily("is_cyber_safe", derive=_raiser("derive")))
-    rows = check_conjectures(gain, [claim("is_cyber_safe(x)"), claim(ORDINARY, name="ordinary")])
+    rows = check_conjectures(gain, [claim("is_cyber_safe(x)"), claim(ORDINARY, name="ordinary")], float_companions=False)
     (p,) = [r for r in rows if r.name != "ordinary"]
     assert p.verdict == "unknown", p.note
     assert _names_the_package(p), p.note
@@ -185,7 +185,7 @@ def test_a_member_rule_that_raises_skips_the_roll_up(register):
     child = _Hooked("is_recursion_safe", "suggest_targets")
     register("is_recursion_safe", child)
     rows = check_conjectures(gain, [claim("is_computation_safe(f)"),
-                                    claim(ORDINARY, name="ordinary")])
+                                    claim(ORDINARY, name="ordinary")], float_companions=False)
     (p,) = [r for r in rows if r.name != "ordinary"]
     assert p.verdict == "skipped", p.note
     assert _names_the_package(p), p.note

@@ -45,7 +45,7 @@ def test_check_conjectures_runs_the_computation_line_of_a_written_end(law):
 
 
 def test_a_claim_with_ends_a_double_holds_keeps_one_row():
-    assert len(check_conjectures(ident, [claim("for x in [0, 0.5], f(x) < 1")])) == 1
+    assert len(check_conjectures(ident, [claim("for x in [0, 0.5], f(x) < 1")], float_companions=False)) == 1
 
 
 

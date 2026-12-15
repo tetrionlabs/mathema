@@ -32,5 +32,5 @@ def test_a_point_where_the_claim_has_no_real_value_falsifies_it(law):
 
 
 def test_a_claim_real_everywhere_on_its_domain_still_holds():
-    (p,) = check_conjectures(zero, [claim("for x in [0, 1], f(x) <= (sqrt(x) - 1)^2")])
+    (p,) = check_conjectures(zero, [claim("for x in [0, 1], f(x) <= (sqrt(x) - 1)^2")], float_companions=False)
     assert p.verdict in ("holds", "proven")

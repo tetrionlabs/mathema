@@ -56,7 +56,7 @@ def ratio_total(df: pd.DataFrame):
 
 def _one(fn, law, route="best", extensive=False):
     (p,) = check_conjectures(fn, [claim(law, route=route)],
-                             extensive=extensive)
+                             extensive=extensive, float_companions=False)
     return p
 
 

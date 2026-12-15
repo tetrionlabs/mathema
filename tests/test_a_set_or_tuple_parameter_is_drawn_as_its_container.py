@@ -29,7 +29,7 @@ def add_to(items: set) -> int:
 @pytest.mark.parametrize("law", ["f(items) >= 1",
                                  "for items in R^n, f(items) >= 1"])
 def test_a_value_claim_over_a_set_is_not_falsified_by_a_list(law):
-    (p,) = check_conjectures(add_to, [claim(law)])
+    (p,) = check_conjectures(add_to, [claim(law)], float_companions=False)
     assert "AttributeError" not in (p.counterexample or ""), p.counterexample
     assert p.verdict in ("holds", "proven"), (p.verdict, p.counterexample)
 
@@ -39,7 +39,7 @@ def as_key(items: tuple) -> int:
 
 
 def test_a_tuple_parameter_is_hashable_on_every_draw():
-    (p,) = check_conjectures(as_key, [claim("f(items) == 1")])
+    (p,) = check_conjectures(as_key, [claim("f(items) == 1")], float_companions=False)
     assert "TypeError" not in (p.counterexample or ""), p.counterexample
     assert p.verdict in ("holds", "proven"), (p.verdict, p.counterexample)
 
@@ -101,7 +101,7 @@ CONTAINERS = [
 def test_every_call_is_made_with_the_annotated_container(fn, container,
                                                          optional, law):
     _SEEN.clear()
-    (p,) = check_conjectures(fn, [claim(law)])
+    (p,) = check_conjectures(fn, [claim(law)], float_companions=False)
     assert p.verdict in ("holds", "proven"), (p.verdict, p.counterexample)
     assert _SEEN, fn.__name__
     outside = [v for v in _SEEN
@@ -121,7 +121,7 @@ def largest_is_small(items: set) -> int:
 
 
 def test_a_witness_for_a_set_parameter_is_a_set():
-    (p,) = check_conjectures(largest_is_small, [claim("f(items) == 1")])
+    (p,) = check_conjectures(largest_is_small, [claim("f(items) == 1")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     witness = _witness_value(p.counterexample, "items")
     assert isinstance(witness, set), p.counterexample
@@ -138,7 +138,7 @@ def list_total(items: list) -> float:
 @pytest.mark.parametrize("fn", [set_total, list_total],
                          ids=lambda fn: fn.__name__)
 def test_a_set_meets_the_same_sign_corner_a_list_meets(fn):
-    (p,) = check_conjectures(fn, [claim("f(items) == sum(items)")])
+    (p,) = check_conjectures(fn, [claim("f(items) == sum(items)")], float_companions=False)
     assert p.verdict == "falsified", (fn.__name__, p.verdict, p.note)
     assert "returned inf" in p.counterexample, p.counterexample
     witness = _witness_value(p.counterexample, "items")
@@ -198,8 +198,8 @@ def sum_of_list(items: list[Optional[float]]) -> float:
 
 
 def test_a_set_and_its_list_twin_read_their_holes_alike():
-    (s,) = check_conjectures(sum_of_set, [claim("f(items) == f(items)")])
-    (t,) = check_conjectures(sum_of_list, [claim("f(items) == f(items)")])
+    (s,) = check_conjectures(sum_of_set, [claim("f(items) == f(items)")], float_companions=False)
+    (t,) = check_conjectures(sum_of_list, [claim("f(items) == f(items)")], float_companions=False)
     assert s.verdict == t.verdict, (s.verdict, s.counterexample,
                                     t.verdict, t.counterexample)
     missing_s = (s.meta or {}).get("mathema.missing") or {}

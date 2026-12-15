@@ -25,7 +25,7 @@ def scaled(x: float) -> float:
 
 
 def _one(fn, text, route="best"):
-    (p,) = check_conjectures(fn, [claim(text, route=route)])
+    (p,) = check_conjectures(fn, [claim(text, route=route)], float_companions=False)
     return p
 
 

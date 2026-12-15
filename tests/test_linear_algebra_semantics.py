@@ -51,7 +51,7 @@ def doubled(x: Vec("n")):
 
 
 def _one(fn, law, route="best"):
-    (p,) = check_conjectures(fn, [claim(law, route=route)])
+    (p,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     return p
 
 

@@ -18,7 +18,7 @@ def zero_everywhere(x, y):
 
 def test_the_lowered_row_counts_distinct_corners_and_draws():
     (row,) = check_conjectures(
-        zero_everywhere, [claim("for x in {1, None}, y in [0, 1], f(x, y) == 0")])
+        zero_everywhere, [claim("for x in {1, None}, y in [0, 1], f(x, y) == 0")], float_companions=False)
     assert row.verdict == "holds", (row.verdict, row.route, row.note)
     assert row.route == "derive:listed_value_sampled", row.route
     found = re.search(r"x = None was run at (\d+) corners? and (\d+) drawn points? "

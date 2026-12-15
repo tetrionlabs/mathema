@@ -65,19 +65,19 @@ def test_imaginary_literal_spellings_normalize_identically():
 
 def test_derive_route_proves_complex_identities():
     (p,) = check_conjectures(rotate, [claim("for z in C, f(f(z)) == -z",
-                                            route="derive")])
+                                            route="derive")], float_companions=False)
     assert p.verdict == "proven"
     (p,) = check_conjectures(rotate, [claim("for z in C, re(f(z)) == -im(z)",
-                                            route="derive")])
+                                            route="derive")], float_companions=False)
     assert p.verdict == "proven"
     (p,) = check_conjectures(linear, [claim(
-        "for z in C, w in C, f(z, w) - f(w, z) == z - w", route="derive")])
+        "for z in C, w in C, f(z, w) - f(w, z) == z - w", route="derive")], float_companions=False)
     assert p.verdict == "proven"
 
 
 def test_modulus_identity_proves_via_the_conjugate_rewrite():
     (p,) = check_conjectures(modsq, [claim("for z in C, f(z) == z*conjugate(z)",
-                                           route="derive")], extensive=True)
+                                           route="derive")], extensive=True, float_companions=False)
     assert p.verdict == "proven"
     assert "conjugate" in p.sketch
 
@@ -91,7 +91,7 @@ def test_an_ordering_of_a_complex_value_is_refused_on_both_routes():
 
 
 def test_an_ordering_of_a_real_result_over_c_is_adjudicated():
-    (p,) = check_conjectures(modsq, [claim("for z in C, f(z) >= 0")])
+    (p,) = check_conjectures(modsq, [claim("for z in C, f(z) >= 0")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note)
 
 
@@ -166,7 +166,7 @@ def test_rectangle_round_trips_the_codec():
 
 def test_rectangle_claims_adjudicate_on_both_routes():
     (p,) = check_conjectures(rotate, [claim(
-        "for z in [-1-1j, 1+1j], f(f(z)) == -z", route="derive")])
+        "for z in [-1-1j, 1+1j], f(f(z)) == -z", route="derive")], float_companions=False)
     assert p.verdict == "proven"
     (p,) = check_conjectures(rotate, [claim("for z in [-1-1j, 1+1j], f(z) == z")])
     assert p.verdict == "falsified"

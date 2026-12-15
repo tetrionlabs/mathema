@@ -112,7 +112,7 @@ def test_a_corner_where_the_claim_holds_exactly_is_a_computation_finding(
     # the slow machine, no computation line asked for: the probe judges
     # the mathematics by its draws, and f returning nan at the float
     # limit (where the claim holds exactly) is noted, not a witness
-    (p,) = check_conjectures(ema, [_law(ema, "translation_equivariant")])
+    (p,) = check_conjectures(ema, [_law(ema, "translation_equivariant")], float_companions=False)
     assert p.verdict == "holds", (p.verdict, p.counterexample, p.note)
     assert p.route == "probe"
     assert p.counterexample is None
@@ -166,7 +166,7 @@ def test_a_float_miss_where_the_claim_holds_exactly_is_not_the_mathematics_line_
     # while the claim holds exactly) before any corner: the mathematics
     # line is untouched by it, and with no computation line asked for the
     # miss is noted with its condition number
-    (p,) = check_conjectures(ema, [_law(ema, "scale_equivariant")])
+    (p,) = check_conjectures(ema, [_law(ema, "scale_equivariant")], float_companions=False)
     assert p.verdict == "holds", (p.verdict, p.counterexample, p.note)
     finding = p.meta["mathema.computation_finding"]
     assert "exact arithmetic" in finding, finding
@@ -189,7 +189,7 @@ def test_a_stand_in_whose_computation_is_clean_shows_one_line(
 
 def test_a_probe_route_claim_is_the_computation_and_the_corner_falsifies_it(ema):
     law = _law(ema, "translation_equivariant")
-    (p,) = check_conjectures(ema, [claim(law.raw, route="probe", funcs=law.funcs)])
+    (p,) = check_conjectures(ema, [claim(law.raw, route="probe", funcs=law.funcs)], float_companions=False)
     assert p.verdict == "falsified"
     assert "returned nan" in p.counterexample, p.counterexample
 
@@ -199,7 +199,7 @@ def test_where_derive_does_not_apply_the_probe_is_the_computation_line(
     # an unliftable or unsupported claim has no mathematics line to stand
     # in for: the probe's verdict is the computation's, and the corner
     # falsifies it as before
-    (p,) = check_conjectures(ema, [_law(ema, "translation_equivariant")])
+    (p,) = check_conjectures(ema, [_law(ema, "translation_equivariant")], float_companions=False)
     assert p.verdict == "falsified"
     assert "returned nan" in p.counterexample, p.counterexample
     assert "mathema.computation_finding" not in p.meta

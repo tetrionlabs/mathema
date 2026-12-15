@@ -38,7 +38,7 @@ def rules(tmp_path_factory):
 
 def _one(fn, law, route):
     from mathema.conjecture import check_conjectures, claim
-    (p,) = check_conjectures(fn, [claim(law, route=route)])
+    (p,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     return p
 
 

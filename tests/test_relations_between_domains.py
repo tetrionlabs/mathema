@@ -287,6 +287,6 @@ def test_two_finite_sets_of_any_values_are_decided_member_by_member(text, verdic
 
 def test_the_row_states_the_canonical_text_and_sits_beside_value_claims():
     rows = check_conjectures(_f, [claim("for x in [0, 1], f(x) == x"),
-                                  claim("R supset Z")])
+                                  claim("R supset Z")], float_companions=False)
     assert [r.statement for r in rows][-1] == "Z subset R"
     assert len(rows) == 2

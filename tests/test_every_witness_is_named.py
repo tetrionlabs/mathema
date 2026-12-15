@@ -29,7 +29,7 @@ def ema(x: list, alpha: float) -> float:
 
 
 def _cx(fn, text, **kw):
-    (row,) = check_conjectures(fn, [claim(text, **kw)])
+    (row,) = check_conjectures(fn, [claim(text, **kw)], float_companions=False)
     assert row.verdict == "falsified", (row.verdict, row.note)
     return row.counterexample
 

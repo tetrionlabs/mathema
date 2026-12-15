@@ -17,7 +17,7 @@ from tests._equivalence_rows import claim_row
 
 
 def _verdict(fn, cj):
-    probe = claim_row(check_conjectures(fn, [cj], extensive=False))
+    probe = claim_row(check_conjectures(fn, [cj], extensive=False, float_companions=False))
     return probe.verdict
 
 

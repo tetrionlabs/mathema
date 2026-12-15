@@ -28,7 +28,7 @@ def test_the_statement_keeps_the_keyword_as_written():
 
 
 def test_the_derive_route_binds_a_keyword_to_its_parameter():
-    (p,) = check_conjectures(scaled, [claim("for x in [0, 1], scaled(x, k=2) == 2 * x")])
+    (p,) = check_conjectures(scaled, [claim("for x in [0, 1], scaled(x, k=2) == 2 * x")], float_companions=False)
     assert p.verdict == "proven", p.note
     (q,) = check_conjectures(scaled, [claim("for x in [0, 1], f(x, k=3) == 2 * x")])
     assert q.verdict == "falsified", q.note
@@ -44,7 +44,7 @@ def test_the_probe_calls_with_the_keyword():
 
 
 def test_a_quantified_parameter_can_be_the_keyword_s_value():
-    (p,) = check_conjectures(scaled, [claim("for x in [0, 1], k in {2, 3}, scaled(x, k=k) == k * x")])
+    (p,) = check_conjectures(scaled, [claim("for x in [0, 1], k in {2, 3}, scaled(x, k=k) == k * x")], float_companions=False)
     assert p.verdict in ("proven", "holds"), p.note
 
 
@@ -59,7 +59,7 @@ def test_what_stays_refused(law):
 
 
 def test_the_record_s_statement_keeps_the_keyword():
-    (p,) = check_conjectures(scaled, [claim("for x in [0, 1], scaled(x, k=2) == 2 * x")])
+    (p,) = check_conjectures(scaled, [claim("for x in [0, 1], scaled(x, k=2) == 2 * x")], float_companions=False)
     assert "scaled(x, k=2)" in p.statement, p.statement
     (q,) = check_conjectures(tagged, [claim('for s in {"a", "b"}, tagged(s, upper=True) == s')])
     assert "tagged(s, upper=True)" in q.statement, q.statement

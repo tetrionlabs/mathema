@@ -86,7 +86,7 @@ def zero_of_one(x):
 
 
 def _row(fn, text):
-    (row,) = check_conjectures(fn, [claim(text)])
+    (row,) = check_conjectures(fn, [claim(text)], float_companions=False)
     return row
 
 

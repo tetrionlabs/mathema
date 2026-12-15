@@ -29,7 +29,7 @@ def scale(x: float) -> float:
 
 def _one(fn, law, **kw):
     (probe,) = check_conjectures(fn, [claim(law, **kw)],
-                                 facts=analyze_source(fn))
+                                 facts=analyze_source(fn), float_companions=False)
     return probe
 
 

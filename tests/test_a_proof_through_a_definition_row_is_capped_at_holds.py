@@ -57,7 +57,7 @@ def _check(root, fn, law=_SCALE):
     if root is not None:
         compendium.install(str(root))
     try:
-        (p,) = check_conjectures(fn, [claim(law, route="derive")])
+        (p,) = check_conjectures(fn, [claim(law, route="derive")], float_companions=False)
     finally:
         compendium.uninstall()
     return p

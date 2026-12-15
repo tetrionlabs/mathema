@@ -228,7 +228,7 @@ def test_domain_restricted_proof_records_per_branch_lines(tmp_path):
     start = inspect.getsourcelines(mod.f)[1]
 
     (pr,) = check_conjectures(mod.f,
-                              [_claim("for x in [0, 100], f(x) == x", route="derive")])
+                              [_claim("for x in [0, 100], f(x) == x", route="derive")], float_companions=False)
     assert pr.verdict == "proven"
     lines = pr.meta.get("mathema.derive_lines")
     assert lines is not None
@@ -236,7 +236,7 @@ def test_domain_restricted_proof_records_per_branch_lines(tmp_path):
     assert (start + 3) in lines              # the `return x` branch is covered
 
     # a full-domain proof prunes nothing, so no per-branch attribution
-    (pr2,) = check_conjectures(mod.f, [_claim("f(x) == abs(x)")])
+    (pr2,) = check_conjectures(mod.f, [_claim("f(x) == abs(x)")], float_companions=False)
     assert pr2.meta.get("mathema.derive_lines") is None
 
 
@@ -264,7 +264,7 @@ def test_a_vec_under_matmul_declines_instead_of_crashing(tmp_path, monkeypatch):
     fn = __import__("quadfix").quad_form
     # the assertion is simply that this returns rather than raising
     (p,) = mathema.claims.check_conjectures(
-        fn, [mathema.claim("f(A, x) >= 0", route="derive")])
+        fn, [mathema.claim("f(A, x) >= 0", route="derive")], float_companions=False)
     assert p.verdict
 
 

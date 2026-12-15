@@ -23,7 +23,7 @@ def no_smt(monkeypatch):
 
 
 def _probe(law, **kw):
-    (probe,) = check_conjectures(clip, [claim(law, **kw)])
+    (probe,) = check_conjectures(clip, [claim(law, **kw)], float_companions=False)
     return probe
 
 
@@ -92,7 +92,7 @@ _CLAMP_BOX = "for x in [-5, 5], lo in [-1, 0], hi in [0, 1]"
 
 
 def _decide(fn, law, route="derive"):
-    (probe,) = check_conjectures(fn, [claim(law, route=route)])
+    (probe,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     return probe
 
 

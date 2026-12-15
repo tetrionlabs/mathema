@@ -58,7 +58,7 @@ def test_each_spelling_survives_the_declared_layer(eps):
                                              ("probe", "holds")])
 def test_with_no_declared_tolerance_epsilon_is_the_default(eps, route, supported):
     for fn in (exact, tiny_gap):
-        (p,) = check_conjectures(fn, [claim(_law(eps), route=route)])
+        (p,) = check_conjectures(fn, [claim(_law(eps), route=route)], float_companions=False)
         assert p.verdict == supported, (fn.__name__, p.verdict, p.counterexample)
     (p,) = check_conjectures(small_gap, [claim(_law(eps), route=route)])
     assert p.verdict == "falsified", (p.verdict, p.note)
@@ -69,7 +69,7 @@ def test_with_no_declared_tolerance_epsilon_is_the_default(eps, route, supported
                                              ("probe", "holds")])
 def test_a_declared_tolerance_is_what_epsilon_means(route, supported):
     (p,) = check_conjectures(small_gap, [claim(_law("ε"), route=route,
-                                               tolerance=1e-6)])
+                                               tolerance=1e-6)], float_companions=False)
     assert p.verdict == supported, (p.verdict, p.counterexample)
 
 
@@ -80,7 +80,7 @@ def test_the_lexicon_entries_prove_against_their_example(key):
     from mathema.lexicon import EXAMPLE_FUNCTIONS, LEXICON
     fn, keys = EXAMPLE_FUNCTIONS["nearly_identity"]
     assert key in keys
-    (p,) = check_conjectures(fn, [claim(LEXICON[key], route="derive")])
+    (p,) = check_conjectures(fn, [claim(LEXICON[key], route="derive")], float_companions=False)
     assert p.verdict == "proven", (key, p.verdict, p.note)
 
 
@@ -103,7 +103,7 @@ def shift_greek(x: float, ε: float) -> float:
 def test_a_parameter_named_like_the_tolerance_stays_a_parameter(fn, name, route):
     domain = f"for x in [0, 1], {name} in [0, 0.5], "
     (p,) = check_conjectures(fn, [claim(domain + f"f(x, {name}) - x == {name}",
-                                        route=route)])
+                                        route=route)], float_companions=False)
     assert p.verdict in ("proven", "holds"), (p.verdict, p.counterexample)
     (q,) = check_conjectures(fn, [claim(domain + f"f(x, {name}) - x == 2 * {name}",
                                         route=route)])

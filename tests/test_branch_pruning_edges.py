@@ -55,7 +55,7 @@ def combine(a: float, b: float) -> float:
 
 
 def _prove(fn, law):
-    (p,) = check_conjectures(fn, [claim(law, route="derive")])
+    (p,) = check_conjectures(fn, [claim(law, route="derive")], float_companions=False)
     assert p.verdict == "proven", (p.verdict, p.note, p.sketch)
     return p
 

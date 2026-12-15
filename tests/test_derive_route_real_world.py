@@ -250,7 +250,7 @@ def test_sample_variance_two_pass_proves():
     # pass's Sum inside its summand, which plain sympy.simplify() can't
     # handle without raising, see symbolic.py's own _safe_simplify.
     results = check_conjectures(
-        sample_variance_two_pass, [claim("f(xs) == f(xs)", route="derive")])
+        sample_variance_two_pass, [claim("f(xs) == f(xs)", route="derive")], float_companions=False)
     assert results[0].verdict == "proven"
 
 
@@ -271,7 +271,7 @@ def test_sample_second_moment_single_pass_is_not_identically_zero():
     # sum(x^2)/n - (sum(x)/n)^2, zero only on a constant list, so
     # `f(xs) == 0.0` is false at any list holding two different values
     (p,) = check_conjectures(
-        sample_second_moment_single_pass, [claim("f(xs) == 0.0", route="derive")])
+        sample_second_moment_single_pass, [claim("f(xs) == 0.0", route="derive")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     xs = _witness_list(p.counterexample, "xs")
     n = len(xs)
@@ -307,7 +307,7 @@ def test_rms_proves():
     # lift_fold() always declined it, but the accumulator's own
     # coefficient is still exactly 1 (pure addition), which is all
     # lift_sum() needs: no telescoping required, just Sum(v**2, ...).
-    results = check_conjectures(rms, [claim("f(signal) == f(signal)", route="derive")])
+    results = check_conjectures(rms, [claim("f(signal) == f(signal)", route="derive")], float_companions=False)
     assert results[0].verdict == "proven"
 
 
@@ -386,7 +386,7 @@ def test_normalize_by_max_is_not_the_identity():
     # [vector-valued] f(xs) is xs / max(xs): no value where max(xs) is 0,
     # and different from xs wherever max(xs) is not 1 and some x is not 0
     (p,) = check_conjectures(
-        normalize_by_max, [claim("f(xs) == xs", route="derive")])
+        normalize_by_max, [claim("f(xs) == xs", route="derive")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     xs = _witness_list(p.counterexample, "xs")
     top = max(xs)
@@ -441,7 +441,7 @@ def test_polygon_area_shoelace_raises_on_lists_of_different_lengths():
     # claim admits a ys shorter than xs, where ys[j] is past the end and
     # the call raises IndexError inside the claim's domain
     (p,) = check_conjectures(
-        polygon_area_shoelace, [claim("f(xs, ys) >= 0", route="derive")])
+        polygon_area_shoelace, [claim("f(xs, ys) >= 0", route="derive")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
     assert "IndexError" in p.counterexample, p.counterexample
     xs = _witness_list(p.counterexample, "xs")

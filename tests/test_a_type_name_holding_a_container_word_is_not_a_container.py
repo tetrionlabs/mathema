@@ -48,8 +48,8 @@ def test_a_container_named_by_its_type_is_a_sequence(text):
 
 def test_a_float_alias_named_with_a_container_word_is_derived_as_a_float():
     law = "for x in [0, 1], for by in [0, 1], f(x, by) >= x"
-    (plain,) = check_conjectures(shift_plain, [claim(law)])
-    (alias,) = check_conjectures(shift, [claim(law)])
+    (plain,) = check_conjectures(shift_plain, [claim(law)], float_companions=False)
+    (alias,) = check_conjectures(shift, [claim(law)], float_companions=False)
     assert plain.verdict == "proven", (plain.verdict, plain.note)
     assert alias.verdict == plain.verdict, (alias.verdict, alias.note)
     assert "as a sequence" not in (alias.note or ""), alias.note

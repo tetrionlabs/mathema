@@ -31,7 +31,7 @@ def test_bounded_and_shifted_ranges_stay_as_declared():
 
 def test_collapse_is_rendered_explicitly_in_the_record():
     (p,) = check_conjectures(
-        double, [claim("for n in [0, oo]:int, f(n) >= 0", route="derive")])
+        double, [claim("for n in [0, oo]:int, f(n) >= 0", route="derive")], float_companions=False)
     assert p.verdict == "proven"
     assert "canonically N" in p.note
     assert "declared" in p.note

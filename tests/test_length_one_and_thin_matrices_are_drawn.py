@@ -45,7 +45,7 @@ def needs_two_by_two(A: np.ndarray) -> float:
 
 
 def _probe(fn, law):
-    (p,) = check_conjectures(fn, [claim(law, route="probe")])
+    (p,) = check_conjectures(fn, [claim(law, route="probe")], float_companions=False)
     return p
 
 

@@ -97,7 +97,7 @@ STUMBLES = [
 @pytest.mark.parametrize("fn, law, seq", STUMBLES,
                          ids=[f"{fn.__name__}: {law}" for fn, law, _ in STUMBLES])
 def test_the_mathematics_stands_over_non_empty_lists(fn, law, seq):
-    (p,) = check_conjectures(fn, [claim(law, route="derive")])
+    (p,) = check_conjectures(fn, [claim(law, route="derive")], float_companions=False)
     assert p.verdict == "proven", (law, p.verdict, p.sketch)
 
 

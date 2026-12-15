@@ -15,7 +15,7 @@ def zero_everywhere(x, y):
 
 def test_the_note_and_the_record_name_the_listed_parameter():
     (row,) = check_conjectures(
-        zero_everywhere, [claim("for x in {1, None}, y in {0, 0.5, 1}, f(x, y) == 0")])
+        zero_everywhere, [claim("for x in {1, None}, y in {0, 0.5, 1}, f(x, y) == 0")], float_companions=False)
     assert row.verdict == "proven", (row.verdict, row.route, row.note)
     assert "at x = None" in row.note, row.note
     assert "at y = None" not in row.note, row.note

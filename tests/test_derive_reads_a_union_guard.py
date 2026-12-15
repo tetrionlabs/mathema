@@ -17,7 +17,7 @@ def union_guard(x: float) -> float:
 
 
 def _row(text):
-    (p,) = check_conjectures(union_guard, [claim(text)])
+    (p,) = check_conjectures(union_guard, [claim(text)], float_companions=False)
     return p
 
 

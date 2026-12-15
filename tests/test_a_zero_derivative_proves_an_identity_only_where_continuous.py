@@ -29,7 +29,7 @@ def atan_and_reciprocal(x: float) -> float:
 
 
 def _one(fn, law):
-    (p,) = check_conjectures(fn, [claim(law)])
+    (p,) = check_conjectures(fn, [claim(law)], float_companions=False)
     return p
 
 

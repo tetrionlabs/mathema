@@ -167,7 +167,7 @@ def test_every_row_of_the_section_is_pinned():
 
 @pytest.mark.parametrize("key", sorted(VERDICTS))
 def test_the_row_reaches_its_verdict_on_its_function(key):
-    (row,) = check_conjectures(_function_for(key), [claim(lexicon.LEXICON[key])])
+    (row,) = check_conjectures(_function_for(key), [claim(lexicon.LEXICON[key])], float_companions=False)
     assert row.verdict == VERDICTS[key], (key, row.verdict, row.note)
 
 

@@ -33,9 +33,9 @@ def headline(s):
 
 
 def test_the_member_at_the_bound_is_always_tried(letters):
-    (p,) = check_conjectures(headline, [claim("for s in L[any_text, len <= 81], f(s) == s")])
+    (p,) = check_conjectures(headline, [claim("for s in L[any_text, len <= 81], f(s) == s")], float_companions=False)
     assert p.verdict == "falsified", (p.verdict, p.note)
-    (q,) = check_conjectures(headline, [claim("for s in L[any_text, len <= 80], f(s) == s")])
+    (q,) = check_conjectures(headline, [claim("for s in L[any_text, len <= 80], f(s) == s")], float_companions=False)
     assert q.verdict == "holds", (q.verdict, q.note)
 
 
@@ -111,6 +111,6 @@ def test_the_members_at_a_bound_come_first_and_plain(letters):
     bound = parse_binding("s in L[any_text, len in [3, 81]]")[1]
     lap = _language_lap(random.Random(0), bound)
     assert [lap.next(), lap.next()] == ["a" * 3, "a" * 81]
-    (p,) = check_conjectures(headline, [claim("for s in L[any_text, len <= 81], f(s) == s")])
+    (p,) = check_conjectures(headline, [claim("for s in L[any_text, len <= 81], f(s) == s")], float_companions=False)
     assert p.verdict == "falsified"
     assert p.counterexample.startswith("s = '" + "a" * 81 + "':"), p.counterexample

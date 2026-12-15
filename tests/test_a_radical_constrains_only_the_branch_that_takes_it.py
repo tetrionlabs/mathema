@@ -47,7 +47,7 @@ def test_a_branch_safe_square_root_claim_is_still_proven():
     (p,) = check_conjectures(
         root_or_reversed_gap,
         [claim("for x in [-1, 1], y in [-1, 1], f(x, y) >= 0")],
-        extensive=True)
+        extensive=True, float_companions=False)
     assert p.verdict == "proven"
 
 

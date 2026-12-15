@@ -26,7 +26,7 @@ def scaled_gram_rank(A: np.ndarray, t: float) -> int:
 
 
 def _one(fn, law, route="derive"):
-    (p,) = check_conjectures(fn, [claim(law, route=route)])
+    (p,) = check_conjectures(fn, [claim(law, route=route)], float_companions=False)
     return p
 
 

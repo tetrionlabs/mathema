@@ -32,7 +32,7 @@ wrapped_summed = _wrap(summed)
 def _row_verdict(p):
     (rebuilt,) = entry_claims({"claims": [{"name": p.name,
                                            "statement": p.statement}]})
-    (again,) = check_conjectures(doubled, [rebuilt])
+    (again,) = check_conjectures(doubled, [rebuilt], float_companions=False)
     return again.verdict
 
 
@@ -41,7 +41,7 @@ def test_an_importable_function_is_stored_as_a_let_binding():
     assert ref is not None and ref.endswith(".summed")
     cj = claim("f(x) == g(x)", funcs={"g": summed})
     assert canonical_claim_text(cj) == f"let g = {ref}, f(x) = g(x)"
-    (p,) = check_conjectures(doubled, [cj])
+    (p,) = check_conjectures(doubled, [cj], float_companions=False)
     assert p.verdict == "proven"
     assert p.statement.startswith(f"let g = {ref}, ")
     assert _row_verdict(p) == "proven"
@@ -72,7 +72,7 @@ def test_a_wrapper_whose_name_points_elsewhere_is_not_bound_by_that_name():
 def test_a_name_resolved_from_f_s_module_keeps_its_bare_spelling():
     # a bare call name resolves from f's module again when the claim is
     # rebuilt, so its stored text stays exactly what the author wrote
-    (p,) = check_conjectures(doubled, [claim("f(x) == summed(x)")])
+    (p,) = check_conjectures(doubled, [claim("f(x) == summed(x)")], float_companions=False)
     assert p.verdict == "proven"
     assert p.statement == "f(x) = summed(x)"
     assert _row_verdict(p) == "proven"
