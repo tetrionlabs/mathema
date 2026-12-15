@@ -11,6 +11,7 @@ contexts live in this module, apart from the bodies that compute in the
 current context only."""
 import decimal
 import functools
+import re
 from decimal import Decimal
 
 import pytest
@@ -41,19 +42,51 @@ def context_by_default(x: int, ctx=_PREC10):
     return ctx.divide(Decimal(x), Decimal(3)) * 3
 
 
-@pytest.mark.parametrize("fn,law", [
-    # 1/3 in 10 digits, times 3: 0.9999999999 against 1, a miss rounding
-    # to 10 digits accounts for; it is no witness
-    (module_context, "for x in {1, 4}, f(x) == x"),
-    (context_by_default, "for x in {1, 4}, f(x) == x"),
-    (context_by_default, "for x in {1, 4}, f(x) < x"),
+def _falsified_at_its_computed_value(p, computed):
+    """Falsified on the computation in Decimal at a point of the claim,
+    the witness the value the code computed there, one of `computed(x)`:
+    the context's own precision shows in it."""
+    assert p.verdict == "falsified", (p.verdict, p.route, p.counterexample)
+    found = re.match(r"x = (\d+): (Decimal\('[^']*'\)) vs (\d+), where a "
+                     r"Decimal operation rounded", p.counterexample or "")
+    assert found and found.group(1) == found.group(3), p.counterexample
+    assert found.group(2) in {repr(v) for v in computed(int(found.group(1)))}, \
+        p.counterexample
+
+
+def _divided_in_ten_digits(x):
+    return [_PREC10.divide(Decimal(x), Decimal(3)) * 3]
+
+
+def _root_in_ten_digits(x):
+    return [Decimal(x).sqrt(context=_PREC10) ** 2]
+
+
+def _root_in_four_digits(x):
+    return [Decimal(x).sqrt(context=decimal.Context(prec=4)) ** 2]
+
+
+@pytest.mark.parametrize("fn,law,computed", [
+    # 1/3 in 10 digits, times 3: 0.9999999999 against 1, a value the
+    # computation in Decimal gives, so its witness
+    (module_context, "for x in {1, 4}, f(x) == x", _divided_in_ten_digits),
+    (context_by_default, "for x in {1, 4}, f(x) == x", _divided_in_ten_digits),
     # sqrt(n) in 10 digits, squared: n up to rounding at 10 digits
-    (root_in_context, "for x in {2, 3}, f(x) == x"),
+    (root_in_context, "for x in {2, 3}, f(x) == x", _root_in_ten_digits),
 ])
 @pytest.mark.parametrize("route", ["derive", "best", "probe"])
 def test_a_context_objects_own_arithmetic_rounds_at_its_precision(
-        fn, law, route):
+        fn, law, computed, route):
     (p,) = check_conjectures(fn, [claim(law, route=route)])
+    _falsified_at_its_computed_value(p, computed)
+
+
+@pytest.mark.parametrize("route", ["derive", "best", "probe"])
+def test_a_context_objects_rounding_the_claim_holds_on_is_not_counted(route):
+    # 1/3 in 10 digits, times 3: 0.9999999999 below 1, so f(x) < x holds
+    # only on the rounding
+    (p,) = check_conjectures(context_by_default,
+                             [claim("for x in {1, 4}, f(x) < x", route=route)])
     assert p.verdict == "unknown", (p.verdict, p.route, p.counterexample)
 
 
@@ -87,13 +120,18 @@ def counted_sqrt(x: int):
 
 @pytest.mark.parametrize("fn", [root_squared_ctx, counted_sqrt])
 @pytest.mark.parametrize("route", ["derive", "best", "probe"])
-def test_a_true_claim_rounded_in_a_context_not_watched_is_not_falsified(
+def test_a_true_claim_rounded_in_an_unwatched_context_falsifies_on_computation(
         fn, route):
-    # sqrt(n) ** 2 == n is true; the code's 1.999396 at x = 2 is the
-    # rounding of a context the call reaches, not a witness
+    # sqrt(n) ** 2 == n is true in exact arithmetic; the code's 1.999396
+    # at x = 2 is the rounding of a 4-digit context the call reaches, and
+    # the computation in Decimal gives it (counted_sqrt also computes in
+    # 28 digits on alternate calls)
     (p,) = check_conjectures(fn, [claim("for x in {2, 3}, f(x) == x",
                                         route=route)])
-    assert p.verdict == "unknown", (p.verdict, p.route, p.counterexample)
+    _falsified_at_its_computed_value(
+        p, lambda x: [*_root_in_four_digits(x),
+                      *([Decimal(x).sqrt(context=decimal.Context(prec=28)) ** 2]
+                        if fn is counted_sqrt else [])])
 
 
 HIGH = decimal.Context(prec=50)
@@ -121,11 +159,12 @@ def root_given_positionally(x: int):
 @pytest.mark.parametrize("route", ["derive", "best", "probe"])
 def test_a_context_given_positionally_or_unbound_is_read(route):
     # sqrt in 4 digits through the class's own method, the context passed
-    # by position: sqrt(n) ** 2 == n is true, 1.999396 is its rounding
+    # by position: sqrt(n) ** 2 == n is true, 1.999396 is its rounding,
+    # which the computation in Decimal gives
     (p,) = check_conjectures(root_given_positionally,
                              [claim("for x in {2, 3}, f(x) == x",
                                     route=route)])
-    assert p.verdict == "unknown", (p.verdict, p.route, p.counterexample)
+    _falsified_at_its_computed_value(p, _root_in_four_digits)
 
 
 _SQRT4 = functools.partial(Decimal.sqrt, context=_CTX4)
@@ -167,7 +206,8 @@ def via_map(x: int):
 def test_a_context_handed_over_any_way_is_read(fn, route):
     # each takes sqrt(x) in 4 digits and squares it, by an alias, a
     # spread, a partial, a looked-up method, a call over several lines or
-    # map: sqrt(n) ** 2 == n is true, and 2.999824 at x = 3 is rounding
+    # map: sqrt(n) ** 2 == n is true, and 2.999824 at x = 3 is rounding,
+    # which the computation in Decimal gives
     (p,) = check_conjectures(fn, [claim("for x in {2, 3}, f(x) == x",
                                         route=route)])
-    assert p.verdict == "unknown", (p.verdict, p.route, p.counterexample)
+    _falsified_at_its_computed_value(p, _root_in_four_digits)

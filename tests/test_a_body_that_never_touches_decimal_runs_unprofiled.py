@@ -7,6 +7,7 @@ reaches names it) runs with the profiler it had: the watch costs it
 nothing. A Decimal such a body returns anyway (from a module it calls
 into, an object's method) came from a run nobody read, and is not
 counted. This module imports no decimal itself."""
+import re
 import sys
 import time
 
@@ -52,12 +53,16 @@ def via_object(x: int):
 
 @pytest.mark.parametrize("fn", [via_module_attr, via_object])
 @pytest.mark.parametrize("route", ["derive", "best", "probe"])
-def test_a_decimal_from_a_run_not_read_is_not_counted(fn, route):
-    # sqrt(n) ** 2 == n is true; 1.999396 at x = 2 is a 4-digit context's
-    # rounding inside the helper, which the run did not watch
+def test_a_decimal_from_a_run_not_read_falsifies_by_its_computation(fn, route):
+    # sqrt(n) ** 2 == n is true in exact arithmetic; the helper computes
+    # sqrt in a 4-digit context, so the computation in Decimal gives
+    # 1.999396 at x = 2 and 2.999824 at x = 3
     (p,) = check_conjectures(fn, [claim("for x in {2, 3}, f(x) == x",
                                         route=route)])
-    assert p.verdict == "unknown", (p.verdict, p.route, p.counterexample)
+    assert p.verdict == "falsified", (p.verdict, p.route, p.counterexample)
+    assert re.match(r"x = 2: Decimal\('1\.999396'\) vs 2, |"
+                    r"x = 3: Decimal\('2\.999824'\) vs 3, ",
+                    p.counterexample or ""), p.counterexample
 
 
 def test_the_reach_of_a_wide_dispatcher_is_answered_quickly():

@@ -95,7 +95,7 @@ _C_READINGS = {
     'lowered_then_restored(1)': ['0.33333333', True, _ROUNDED, 8, [], False],
     'lowered_then_restored(2)': ['0.66666667', True, _ROUNDED, 8, [], False],
     "mathema's own context": [False, None, 28, [], False],
-    "a context's own method as the function": "unknown",
+    "a context's own method as the function": ["falsified", True],
     'method_given_a_context(1)': ['1', True, _UNBOUND, 1, [], True],
     'method_given_a_context(2)': ['1.4142', True, _UNBOUND, 1, [], True],
     'method_in_the_current_context(1)': ['1', False, None, 28, [], False],
@@ -144,15 +144,22 @@ out["readings"]["mathema's own context"] = [
     watch.rounded, watch.reason, watch.precision, watch.called, watch.unbound]
 
 # a context's own method checked as the claim's function, which mathema
-# calls itself: its context rounds to 2 digits, so 456 read as 4.6E+2 is
-# no witness against f(a) == a
+# calls itself: its context rounds to 2 digits, so 123 computes as
+# 1.2E+2 and 456 as 4.6E+2, the computation in Decimal falsifying
+# f(a) == a at either; the witness is the point's value in 2 digits
 import inspect
+import re
 from mathema.conjecture import check_conjectures, claim
 plus = decimal.Context(prec=2).plus
 name = list(inspect.signature(plus).parameters)[0]
 (probe,) = check_conjectures(plus, [claim(
     f"for {name} in {{123, 456}}, f({name}) == {name}", route="probe")])
-out["readings"]["a context's own method as the function"] = probe.verdict
+computed = re.match(r"[A-Za-z_]+ = ([0-9]+): Decimal[(]'([^']*)'[)] vs ([0-9]+)",
+                    probe.counterexample or "")
+out["readings"]["a context's own method as the function"] = [
+    probe.verdict, bool(computed) and computed.group(1) == computed.group(3)
+    and decimal.Decimal(computed.group(2))
+    == decimal.Context(prec=2).plus(decimal.Decimal(computed.group(1)))]
 
 calls = []
 

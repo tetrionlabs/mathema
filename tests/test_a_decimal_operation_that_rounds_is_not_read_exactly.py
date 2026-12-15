@@ -9,6 +9,7 @@ rounds is neither read exactly nor credited within float64's precision.
 It is not counted, and a claim resting on such points alone is
 unknown."""
 import decimal
+import re
 from decimal import Decimal
 
 import pytest
@@ -62,14 +63,29 @@ def test_a_false_claim_on_a_rounded_square_root_is_unknown():
     _unknown_for_rounding(_v(root_squared, "for x in {2, 3, 5}, f(x) != x"))
 
 
-def test_a_true_claim_on_a_rounded_division_is_unknown():
-    # 1/3 * 3 == 1 is true, but the rounded value 0.999... is no reading
-    # of it, exact or within float64
-    _unknown_for_rounding(_v(third_back, "for x in {1, 4}, f(x) == x"))
+def _falsified_by_the_computation(p, computed):
+    """Falsified on the computation in Decimal, at a point of the claim
+    whose computed value `computed(x)` names its Decimal witness."""
+    assert p.verdict == "falsified", (p.verdict, p.route, p.note, p.sketch)
+    found = re.match(r"x = (\d+): (Decimal\('[^']*'\)) vs (\d+), where a "
+                     r"Decimal operation rounded", p.counterexample or "")
+    assert found and found.group(1) == found.group(3), p.counterexample
+    assert found.group(2) == repr(computed(int(found.group(1)))), \
+        p.counterexample
 
 
-def test_a_true_claim_on_a_rounded_square_root_is_unknown():
-    _unknown_for_rounding(_v(root_squared, "for x in {2, 3, 5}, f(x) == x"))
+def test_a_true_claim_on_a_rounded_division_is_falsified_by_its_computation():
+    # 1/3 * 3 == 1 is true in exact arithmetic, but the computation in
+    # Decimal gives 0.999...: the probe's row is the computation's line
+    _falsified_by_the_computation(
+        _v(third_back, "for x in {1, 4}, f(x) == x"),
+        lambda x: Decimal(x) / Decimal(3) * 3)
+
+
+def test_a_true_claim_on_a_rounded_square_root_is_falsified_by_its_computation():
+    _falsified_by_the_computation(
+        _v(root_squared, "for x in {2, 3, 5}, f(x) == x"),
+        lambda x: Decimal(x).sqrt() ** 2)
 
 
 def test_exact_decimal_arithmetic_is_still_proven_exactly():
