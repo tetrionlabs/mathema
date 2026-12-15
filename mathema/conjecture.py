@@ -6374,7 +6374,7 @@ def check_conjectures(fn, conjectures: list[Conjecture],
                       trials_downscale: float | None = None, facts=None,
                       extensive: bool = False,
                       known_premises: dict | None = None,
-                      float_companions: bool = False,
+                      float_companions: bool = True,
                       pseudo_infinity=None,
                       trials_scale: float | None = None) -> list[Probe]:
     """Adjudicate proposed claims against the live function.
@@ -6412,17 +6412,19 @@ def check_conjectures(fn, conjectures: list[Conjecture],
     `probing._prepare_sampling`). Default `False`, same as `probe()`'s
     own `extensive`.
 
-    `float_companions=True` makes every claim the derive route proves
-    (route "derive" or "best") spawn its computation claim,
+    `float_companions` (default `True`) makes every claim the derive
+    route proves (route "derive" or "best") spawn its computation claim,
     `<name>[float]`, emitted directly after it: a derive `proven` is
     the mathematics in exact arithmetic, and the companion is the same
     relation executed against the real code in float (see
     `gates._float_companion`). A claim authored with route
     `derive:math_only` adjudicates as a derive claim and reports the
     mathematics line only: no companion (which its proof's meta states)
-    and no policy row, the computation being outside its remit. `check()`, and so every CLI and
-    store path, asks for companions; the default here keeps the
-    adjudicator at one probe per claim.
+    and no policy row, the computation being outside its remit.
+    `check()`, the CLI and the store read the same rows.
+    `float_companions=False` returns one probe per claim, the
+    mathematics line alone, for an adjudication that folds its own
+    claims' rows.
 
     An object with `__call__` that wraps a function (a decorator written
     as a class) is adjudicated as the wrapped function only when its
@@ -7244,7 +7246,7 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                        trials_scale: float = 1.0, facts=None,
                        extensive: bool = False,
                        known_premises: dict | None = None,
-                       float_companions: bool = False,
+                       float_companions: bool = True,
                        pseudo_infinity=None) -> list[Probe]:
     """Intent:
         `check_conjectures`' adjudication, under the bar reading it
@@ -7882,7 +7884,7 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                 try:
                     rows = _check_conjectures(fn, [offered], domain=domain,
                                               trials=trials, trials_scale=trials_scale,
-                                              facts=facts)
+                                              facts=facts, float_companions=False)
                 finally:
                     if holder is not None:
                         holder["cj"] = in_hand
@@ -8878,7 +8880,7 @@ def _adjudicate_function_wide_safety(cj, fn, facts, domain, trials,
                for p in numeric]
     probes = check_conjectures(fn, sub_cjs, domain=domain, trials=trials,
                                trials_downscale=trials_scale, facts=facts,
-                               extensive=extensive)
+                               extensive=extensive, float_companions=False)
     combined = _combine_conjunction(probes, cj.name, statement, numeric,
                                     what=f"function-wide {cj.relation}",
                                     unit="parameter")
@@ -15841,7 +15843,8 @@ def _through_a_wrapper_that_only_catches(ctx: "_ClaimContext", fn) -> "Probe | N
     if any(_lists_a_missing_value(bound) for bound in (ctx.cj_domain or {}).values()):
         return None
     try:
-        (row,) = check_conjectures(inner, [_dc_replace(cj, route="derive")])
+        (row,) = check_conjectures(inner, [_dc_replace(cj, route="derive")],
+                                   float_companions=False)
     except Exception:
         return None
     if row.verdict == "falsified":

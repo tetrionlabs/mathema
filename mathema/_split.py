@@ -76,7 +76,7 @@ def split_offer(fn, facts, cj, probe, text: str) -> "dict | None":
             narrowed, region = check_conjectures(fn, [
                 claim(f"assuming {premise}, {text}", route=cj.route,
                       funcs=cj.funcs),
-                claim(premise, name="is_defined")])
+                claim(premise, name="is_defined")], float_companions=False)
         except Exception:
             return None
         if region.verdict.startswith(("holds", "proven")) and \

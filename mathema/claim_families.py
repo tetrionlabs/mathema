@@ -7186,7 +7186,8 @@ def _is_repeatable_derive(fn, facts, lhs_src: str, rhs_src: str,
     from .conjecture import check_conjectures
     from .symbolic import ProofResult
     children = _repeatable_children(fn, facts, None, domain or {})
-    probes = check_conjectures(fn, children, facts=facts)
+    probes = check_conjectures(fn, children, facts=facts,
+                               float_companions=False)
     meta = {"mathema.children": {p.name: p.verdict for p in probes}}
     for p in probes:
         if p.verdict == "falsified":
@@ -7217,7 +7218,7 @@ def _roll_up(fn, facts, children: list, trials: int):
     if not children:
         return None
     probes = check_conjectures(unguarded(fn), children, facts=facts,
-                               trials=trials)
+                               trials=trials, float_companions=False)
     verdicts = {p.name: p.verdict for p in probes}
     checked = sum(p.n or 0 for p in probes)
     meta = {"mathema.children": verdicts,
