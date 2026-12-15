@@ -54,17 +54,22 @@ category, digits and letters beyond ASCII among them), the scalars of
 confused with, and fractions no small step divides), one character of
 each class the terms' character sets cut the texts into, each repeated
 to every length a term bounds, each scalar and literal a term states,
-every probe text and literal with its case changed, and the boundary
-values of the JSON Schema keywords the persisted form states
+every probe text and literal with its case changed and with a final
+newline, each literal with the case of one character changed, and the
+boundary values of the JSON Schema keywords the persisted form states
 (`schema_probes`: each `const`, `enum` and `not` value, objects and
 lists among them, the lengths and number bounds and their neighbours,
 values `multipleOf` does and does not divide, a member of each `format`
 and a text just outside it, and the texts each `pattern`'s literals
-make); and, for a proof, a text of every length from zero, at each
+make and the lengths its repeats bound); the values a form's `const`
+and `enum` keywords name under property names, all at their places
+together; and, for a proof, a text of every length from zero, at each
 place that holds a text, for as long as its share of the budget lasts
-(`LENGTH_SHARE`). A pattern in the persisted form that sets an inline
-flag (`(?i)`) leaves a relation the terms prove `unknown`, since a term
-states no flag.
+(`LENGTH_SHARE`). No probe text is longer than `LONGEST_PROBE` code
+points. A relation the terms prove is `unknown` when the persisted form
+names a length past that, holds a pattern that sets an inline flag
+(`(?i)`), which a term does not state, or holds a pattern that ends a
+match at `$`, which also matches before a final newline.
 
 Texts are read by a text reading (`TEXT_READINGS`). `PYTHON`, the
 default, reads a text as Python's decoded string: a surrogate pair
@@ -150,6 +155,9 @@ DEFAULT_BUDGET = 400_000  # :draft
 SAMPLING_BUDGET = 48  # :draft
 #: the part of a decision's budget the length check may spend
 LENGTH_SHARE = 0.25  # :draft
+#: the longest text, in code points, a probe is built as; a length the
+#: persisted form names past it is not probed
+LONGEST_PROBE = 65_536  # :draft
 
 #: the texts the definition check puts at each place: lone surrogates,
 #: and members of the Unicode general categories, beyond ASCII among them
@@ -216,6 +224,9 @@ class Side:  # :draft
     obols: tuple = (0, 0)
     #: the patterns its persisted form states
     patterns: tuple = ()
+    #: each `const` and `enum` value its persisted form states, with the
+    #: property names that lead to it
+    placed: tuple = ()
 
     def holds(self, value) -> bool:
         try:
@@ -358,32 +369,48 @@ def _term_boundaries(node, lengths: set, scalars: list, chars: list) -> None:
             _term_boundaries(value, lengths, scalars, chars)
 
 
+def _computed(*steps) -> list:
+    """The values the steps compute, each step that overflows or has no
+    value left out."""
+    out: list = []
+    for step in steps:
+        try:
+            out.append(step())
+        except (ArithmeticError, ValueError):
+            continue
+    return out
+
+
 def _number_neighbours(value) -> list:
-    return [value - 1, value - 0.5, value, value + 0.5, value + 1]
+    return _computed(lambda: value - 1, lambda: value - 0.5, lambda: value,
+                     lambda: value + 0.5, lambda: value + 1)
 
 
 def schema_probes(form) -> tuple:  # :draft
     """Intent:
-        `(values, lengths, patterns)` the JSON Schema keywords of a
-        persisted form name, at any depth and outside its `term` and
-        `name`: each `const` and `enum` value, objects and lists among
+        `(values, lengths, patterns, placed)` the JSON Schema keywords of
+        a persisted form name, at any depth and outside its `term` and
+        `name`, `placed` holding each `const` and `enum` value with the
+        property names that lead to it: each `const` and `enum` value, objects and lists among
         them, and those inside a `not`; `maxLength` and one past it,
         `minLength` and one short of it; each number bound and its
         neighbours a half and one away; `multipleOf`, twice it, their
         neighbours one away, and one and a half times it and a third of
         it, which it does not divide; a member of each `format` and a
         text just outside it (`FORMAT_PROBES`); and each `pattern`, with
-        the texts its literals make (`pattern_texts`). Each value is kept once, in
+        the texts its literals make (`pattern_texts`) and the lengths its
+        repeats bound. Each value is kept once, in
         the order the form is read (its keys sorted).
     """
     values: list = []
     lengths: set = set()
     patterns: list = []
+    placed: list = []
 
-    def walk(node) -> None:
+    def walk(node, path: tuple) -> None:
         if isinstance(node, list):
             for item in node:
-                walk(item)
+                walk(item, path)
             return
         if not isinstance(node, dict):
             return
@@ -391,10 +418,17 @@ def schema_probes(form) -> tuple:  # :draft
             item = node[key]
             if key in ("term", DECLINED, "name") and node is form:
                 continue
+            if key == "properties" and isinstance(item, dict):
+                for name in sorted(item, key=str):
+                    if isinstance(name, str):
+                        walk(item[name], (*path, name))
+                continue
             if key == "const":
                 values.append(item)
+                placed.append((path, item))
             elif key == "enum" and isinstance(item, list):
                 values.extend(item)
+                placed.extend((path, v) for v in item)
             elif key in ("maxLength", "minLength") and isinstance(item, int) \
                     and not isinstance(item, bool):
                 lengths.update(n for n in (item - 1, item, item + 1) if n >= 0)
@@ -403,23 +437,28 @@ def schema_probes(form) -> tuple:  # :draft
                 values.extend(_number_neighbours(item))
             elif key == "multipleOf" and isinstance(item, (int, float)) \
                     and not isinstance(item, bool):
-                values.extend([item - 1, item, item + 1, 2 * item - 1, 2 * item, 2 * item + 1,
-                               1.5 * item, item / 3])
+                values.extend(_computed(lambda: item - 1, lambda: item, lambda: item + 1,
+                                        lambda: 2 * item - 1, lambda: 2 * item,
+                                        lambda: 2 * item + 1, lambda: 1.5 * item,
+                                        lambda: item / 3))
             elif key == "format" and isinstance(item, str):
                 values.extend(FORMAT_PROBES.get(item, ()))
             elif key == "pattern" and isinstance(item, str):
                 patterns.append(item)
-                values.extend(pattern_texts(item))
-            walk(item)
+                read = _read_pattern(item)
+                values.extend(read["texts"])
+                lengths.update(read["lengths"])
+            walk(item, path)
     try:
-        walk(form)
+        walk(form, ())
     except RecursionError:
         pass
     kept: list = []
     for value in values:
         if is_value(value) and not any(same(value, k) and type(value) is type(k) for k in kept):
             kept.append(value)
-    return tuple(kept), tuple(sorted(lengths)), tuple(dict.fromkeys(patterns))
+    joint = tuple((path, v) for path, v in placed if is_value(v))
+    return tuple(kept), tuple(sorted(lengths)), tuple(dict.fromkeys(patterns)), joint
 
 
 def _cased(text: str) -> list:
@@ -427,51 +466,148 @@ def _cased(text: str) -> list:
     return [text.swapcase(), text.upper(), text.lower()]
 
 
-def pattern_texts(pattern: str) -> list:  # :draft
-    """Intent:
-        The texts a pattern's literals make, to probe a term with: each
-        run of literal characters `re` reads in the pattern, alone, with
-        a character before and after it, twice over, short of its last
-        or first character, and each of those with its case changed.
-        Empty when `re` does not read the pattern.
-    """
+def _flips(text: str) -> list:
+    """`text` with the case of each one of its characters changed."""
+    return [text[:i] + c.swapcase() + text[i + 1:] for i, c in enumerate(text) if c.swapcase() != c]
+
+
+def _parser():
     try:
         from re import _parser as parser  # type: ignore[attr-defined]
     except ImportError:  # pragma: no cover - Python before 3.11
         import sre_parse as parser  # type: ignore[no-redef]
+    return parser
+
+
+def _one_of(op, arg) -> "str | None":
+    """A character one item of a pattern matches on its own, or None for
+    an item that matches no one character."""
+    name = str(op)
+    if name == "LITERAL":
+        return chr(arg)
+    if name == "ANY":
+        return "a"
+    if name == "IN":
+        for inner_op, inner in arg:
+            inner_name = str(inner_op)
+            if inner_name == "NEGATE":
+                return None
+            if inner_name == "LITERAL":
+                return chr(inner)
+            if inner_name == "RANGE":
+                return chr(inner[0])
+            if inner_name == "CATEGORY":
+                return {"CATEGORY_DIGIT": "0", "CATEGORY_SPACE": " "}.get(str(inner), "a")
+    return None
+
+
+def _read_pattern(pattern: str) -> dict:
+    """Intent:
+        What a pattern names for probes, as `re` reads it: `texts`, the
+        texts its literals make (`pattern_texts`); `lengths`, each bounded
+        repeat's least count and one short of it, its greatest and one
+        past it; and `dollar`, whether it ends a match at `$`, which also
+        matches before a final newline. Nothing when `re` does not read
+        the pattern.
+    """
+    parser = _parser()
+    out: dict = {"texts": [], "lengths": set(), "dollar": False}
     try:
         tree = parser.parse(pattern)
     except Exception:
-        return []
+        return out
     runs: list = []
+    joined: list = []
 
     def walk(items) -> None:
         run: list = []
-        for op, arg in items:
-            if str(op) == "LITERAL":
-                run.append(chr(arg))
-                continue
+        joint: list = []
+
+        def close() -> None:
             if run:
                 runs.append("".join(run))
-                run = []
-            for inner in (arg if isinstance(arg, (list, tuple)) else (arg,)):
-                if isinstance(inner, parser.SubPattern):
-                    walk(inner)
-                elif isinstance(inner, (list, tuple)):
-                    for part in inner:
-                        if isinstance(part, parser.SubPattern):
-                            walk(part)
-        if run:
-            runs.append("".join(run))
+            if joint and any(joint) and "".join(joint) not in runs:
+                joined.append("".join(joint))
+            run.clear()
+            joint.clear()
+        for op, arg in items:
+            name = str(op)
+            if name == "LITERAL":
+                run.append(chr(arg))
+                joint.append(chr(arg))
+                continue
+            if name == "AT":
+                if str(arg) == "AT_END":
+                    out["dollar"] = True
+                continue
+            one = _one_of(op, arg)
+            if one is not None:
+                if run:
+                    runs.append("".join(run))
+                    run.clear()
+                joint.append(one)
+                continue
+            if name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
+                lo, hi, inner = arg
+                out["lengths"].update(n for n in (lo - 1, lo) if n >= 0)
+                if hi != parser.MAXREPEAT:
+                    out["lengths"].update((hi, hi + 1))
+                items_ = list(inner)
+                if len(items_) == 1 and _one_of(*items_[0]) is not None:
+                    if run:
+                        runs.append("".join(run))
+                        run.clear()
+                    joint.append(_one_of(*items_[0]) * max(lo, 1))
+                    continue
+                close()
+                walk(inner)
+                continue
+            close()
+            for part in (arg if isinstance(arg, (list, tuple)) else (arg,)):
+                if isinstance(part, parser.SubPattern):
+                    walk(part)
+                elif isinstance(part, (list, tuple)):
+                    for piece in part:
+                        if isinstance(piece, parser.SubPattern):
+                            walk(piece)
+        close()
     try:
         walk(tree)
     except Exception:
-        return []
-    out: list = []
-    for run in dict.fromkeys(runs):
+        return out
+    texts: list = []
+    for run in dict.fromkeys([*runs, *joined]):
+        if len(run) > LONGEST_PROBE // 2:
+            continue
         for text in (run, "a" + run, run + "a", " " + run, run + run, run[:-1], run[1:]):
-            out.extend([text, *_cased(text)])
-    return list(dict.fromkeys(t for t in out if t))
+            texts.extend([text, *_cased(text)])
+        # one flipped text for each character: their length together is
+        # the square of the run's
+        if len(run) ** 2 <= LONGEST_PROBE:
+            texts.extend(_flips(run))
+    out["texts"] = list(dict.fromkeys(t for t in texts if t and len(t) <= LONGEST_PROBE))
+    return out
+
+
+def pattern_texts(pattern: str) -> list:  # :draft
+    """Intent:
+        The texts a pattern's literals make, to probe a term with: each
+        run of literal characters `re` reads in the pattern, and each run
+        joined through the one-character items between them (any
+        character, a class, a repeat of one), each alone, with a
+        character before and after it, twice over, short of its last or
+        first character, with its case changed, and, while their length
+        together is within `LONGEST_PROBE`, with the case of each one
+        character changed. A run longer than half of `LONGEST_PROBE` makes
+        none. Empty when `re` does not read the pattern.
+    """
+    return list(_read_pattern(pattern)["texts"])
+
+
+def pattern_ends_at_dollar(pattern: str) -> bool:  # :draft
+    """Whether a pattern ends a match at `$`, which matches at the end
+    of a text and before a final newline."""
+    return bool(_read_pattern(pattern)["dollar"])
 
 
 _INLINE_FLAG = re.compile(r"\(\?[aiLmsux]+[:)]|\(\?[aiLmsux]*-[imsx]+:")
@@ -585,6 +721,19 @@ def _place_text(path: tuple) -> str:
     return "value" + "".join(f"[{key!r}]" for key in path)
 
 
+def _set(value, path: tuple, probe):
+    """`value` with `probe` at the place the keys `path` lead to, each map
+    on the way made where it is missing; `value` itself where it is no
+    map and a key leads on."""
+    if not path:
+        return probe
+    if not isinstance(value, dict):
+        return value
+    out = copy.copy(value)
+    out[path[0]] = _set(value.get(path[0], {}), path[1:], probe)
+    return out
+
+
 def _put(value, path: tuple, probe):
     """`value` with the value the keys `path` lead to replaced by
     `probe`, or `_NO_PLACE` when `value` holds no such place."""
@@ -675,8 +824,7 @@ class _Decision:
                                         time.monotonic() - (self.deadline - self.backstop)))
 
     def decision(self, verdict: str, reason: str, witness=None, assumptions=None) -> Decision:
-        record = {"unit": "z3 resource units", "budget": self.budget, "spent": self.spent,
-                  "backstop seconds": self.backstop, "backstop guaranteed": _hard_stop(),
+        record = {**_record(self.budget, self.backstop, self.spent),
                   "sampling": {"unit": "obols", "budget": SAMPLING_BUDGET,
                                "spent": {self.left.name: self.left.obols[0],
                                          self.right.name: self.right.obols[0]},
@@ -715,18 +863,25 @@ def _hard_stop() -> bool:
     return hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
 
 
+def _record(budget: int, backstop: float, spent: int = 0) -> dict:
+    """The budget record of a decision that spent nothing of its sampling
+    or its length share."""
+    return {"unit": "z3 resource units", "budget": budget, "spent": spent,
+            "backstop seconds": backstop, "backstop guaranteed": _hard_stop()}
+
+
 def _backstop_reason(backstop: float, spent: int, budget: int, ran: "float | None" = None) -> str:
     import warnings
     warnings.warn(f"mathema.relate: the wall-clock backstop of {backstop} s stopped the "
                   f"decision after {spent} of a budget of {budget} resource units; the budget "
                   f"is too large for the backstop, or a step did not keep to it",
                   RuntimeWarning, stacklevel=3)
-    said = f"the wall-clock backstop of {backstop} s stopped the decision before it was made"
-    if not _hard_stop():
-        said += "; it is not a hard stop off the main thread"
-        if ran is not None:
-            said += f", and the decision ran {ran:.1f} s"
-    return said + "; where it stops depends on the machine"
+    if _hard_stop():
+        return (f"the wall-clock backstop of {backstop} s stopped the decision before it was "
+                f"made; where it stops depends on the machine")
+    ran_for = f"ran {ran:.1f} s, " if ran is not None else "ran "
+    return (f"the decision {ran_for}past its wall-clock backstop of {backstop} s, which is not "
+            f"a hard stop off the main thread; where it ends depends on the machine")
 
 
 def _membership_of(document, value) -> "bool | None":
@@ -779,12 +934,16 @@ def _check_language_values(check: _SideCheck) -> "str | None":
     return None
 
 
-def _check_term_values(check: _SideCheck, truths: dict, places: list, probes: list) -> "str | None":
+def _check_term_values(check: _SideCheck, truths: dict, places: list, probes: list,
+                       joint: "dict | None" = None) -> "str | None":
     """Intent:
         Hold a term to its language at values the solver gives of its
         `at_most` and of outside its `at_least`, one of each kind at each
         place, and at each of those values with the value at its place
-        replaced by each probe. Returns the first disagreement, or None.
+        replaced by each probe, and at each value of the whole with every
+        place `joint` names set together to its values, the first of each,
+        then the second, as far as the longest list goes. Returns the
+        first disagreement, or None.
 
     Raises:
         _Unknown: the solver stops.
@@ -816,6 +975,19 @@ def _check_term_values(check: _SideCheck, truths: dict, places: list, probes: li
                     probed = _put(base, path, probe)
                     if probed is _NO_PLACE:
                         continue
+                    check.probes += 1
+                    check.found.append(probed)
+                    why = check.compare(probed)
+                    if why is not None:
+                        return why
+            if path or not joint:
+                continue
+            rounds = max(len(values) for values in joint.values())
+            for base in bases[:1] + bases[-1:]:
+                for i in range(rounds):
+                    probed = base
+                    for at, values in joint.items():
+                        probed = _set(probed, at, values[i % len(values)])
                     check.probes += 1
                     check.found.append(probed)
                     why = check.compare(probed)
@@ -951,7 +1123,8 @@ def _bounded(func, backstop: float, budget: int, started: float):
 
     def stopped() -> Decision:
         return Decision("unknown", _backstop_reason(backstop, 0, budget,
-                                                    time.monotonic() - started), route=ROUTE)
+                                                    time.monotonic() - started), route=ROUTE,
+                        budget=_record(budget, backstop))
     left = backstop - (time.monotonic() - started)
     if left <= 0:
         return stopped()
@@ -1005,7 +1178,7 @@ def _decide_from(question: Question, left: Side, right: Side, spend: int, backst
         except _Unknown as e:
             return d.decision("unknown", e.reason)
     decided = _bounded(run, backstop, spend, started)
-    if decided.budget is None:
+    if decided.verdict == "unknown" and decided.definitions is None and d.hashes:
         return d.decision("unknown", decided.reason)
     return decided
 
@@ -1039,11 +1212,20 @@ def _decide(d: _Decision) -> Decision:
                 if node.get("op") == "literal" and isinstance(node.get("codes"), list)
                 and all(isinstance(c, int) and 0 <= c <= regular.MAX_CODE_POINT
                         for c in node["codes"])]
+    too_long = sorted(n for n in lengths if n > LONGEST_PROBE)
+    lengths = {n for n in lengths if n <= LONGEST_PROBE}
     written = [*PROBE_TEXTS, *literals, *(v for v in scalars if isinstance(v, str))]
+    written = [*written, *(t + "\n" for t in written)]
     texts = list(dict.fromkeys([*written, *(c for t in written for c in _cased(t)),
+                                *(c for t in literals for c in _flips(t)),
                                 *representatives,
                                 *(c * n for c in representatives for n in sorted(lengths))]))
     probes = [*texts, *PROBE_SCALARS, *(v for v in scalars if not isinstance(v, str))]
+    joint: dict = {}
+    for _, side in sides:
+        for at, value in side.placed:
+            if isinstance(at, tuple) and not any(same(value, v) for v in joint.get(at, [])):
+                joint.setdefault(at, []).append(value)
     documents = [doc for _, pair in read for doc in pair]
     unique = list({id(doc): doc for doc in documents}.values())
     ctx = z3.Context()
@@ -1111,7 +1293,7 @@ def _decide(d: _Decision) -> Decision:
     disagreement = None
     for check in checks:
         disagreement = (disagreement or _check_language_values(check)
-                        or _check_term_values(check, truths, places, probes))
+                        or _check_term_values(check, truths, places, probes, joint))
         witness = d.value_breaking(found)
         if witness is not None:
             return d.broken(witness)
@@ -1132,6 +1314,19 @@ def _decide(d: _Decision) -> Decision:
                    for v in [*side.draws, *(side.members or ())]):
             return d.decision("unknown", f"no member of {side.name} was drawn to try the "
                                          f"terms' answer against, so it is not confirmed")
+    if too_long:
+        named = ", ".join(str(n) for n in too_long)
+        return d.decision("unknown", f"the persisted form names the text lengths {named}, "
+                                     f"past the longest probe text of {LONGEST_PROBE} code "
+                                     f"points, so the term is not probed there and the terms' "
+                                     f"answer is not taken as a proof")
+    dollars = [(side.name, pattern) for _, side in sides for pattern in side.patterns
+               if pattern_ends_at_dollar(pattern)]
+    if dollars:
+        name, pattern = dollars[0]
+        return d.decision("unknown", f"the pattern {pattern!r} of {name} ends a match at $, "
+                                     f"which also matches before a final newline, so the terms' "
+                                     f"answer is not taken as a proof")
     flagged = [(side.name, pattern) for _, side in sides for pattern in side.patterns
                if pattern_flags(pattern)]
     if flagged:
@@ -1181,12 +1376,13 @@ def side_of(language, name: "str | None" = None) -> tuple:  # :draft
     probes: tuple = ()
     lengths: tuple = ()
     patterns: tuple = ()
+    placed: tuple = ()
     if isinstance(form, dict):
         if isinstance(form.get(DECLINED), dict):
             definition = {"kind": DECLINED, **form[DECLINED]}
         elif "term" in form:
             definition = form["term"]
-        probes, lengths, patterns = schema_probes(form)
+        probes, lengths, patterns, placed = schema_probes(form)
     seed = _guard_seed(shown)
     rng = random.Random(seed)
     draws: list = []
@@ -1212,7 +1408,7 @@ def side_of(language, name: "str | None" = None) -> tuple:  # :draft
         pass
     unique = list({_key(v): v for v in draws}.values())
     return definition, Side(shown, language.contains, tuple(unique), _listed(language), seed,
-                            probes, lengths, (sampled, offered), patterns)
+                            probes, lengths, (sampled, offered), patterns, placed)
 
 
 def _key(value) -> str:
@@ -1276,9 +1472,10 @@ def standard_assumptions(text: str = PYTHON) -> dict:  # :draft
                              "version": text, "status": "assumed"}}
 
 
-__all__ = ["DECLINED", "DEFAULT_BUDGET", "FORMAT_PROBES", "NO_Z3", "ONLY_PAIRS", "PROBE_SCALARS", "PROBE_TEXTS",
+__all__ = ["DECLINED", "DEFAULT_BUDGET", "FORMAT_PROBES", "LONGEST_PROBE", "NO_Z3", "ONLY_PAIRS", "PROBE_SCALARS", "PROBE_TEXTS",
            "PYTHON",
            "LENGTH_SHARE", "Question", "ROUTE", "SAMPLING_BUDGET", "Side", "TEXT_READINGS", "TextReading", "WORDS",
-           "decide", "is_value", "pattern_flags", "pattern_texts", "relate", "same",
+           "decide", "is_value", "pattern_ends_at_dollar", "pattern_flags", "pattern_texts",
+           "relate", "same",
            "schema_probes", "side_of",
            "standard_assumptions"]
