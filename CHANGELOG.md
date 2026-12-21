@@ -14,8 +14,9 @@ Notable changes to mathema are recorded here from its first public release onwar
 - A local copy of a parameter (`t = y0`, `a, t = x, y0`, `(t := y0)`) is read as the parameter only in the function's own scope and where no other binding of the local may come first; a binding anywhere in a loop around the read stops it.
 - Lambdas, `functools.partial` objects and callable instances are read from their source: two lambdas on one line are told apart by position, and when they cannot be the message says so. A wrapper that calls the function it wraps with a value it makes from its own arguments leaves the parameter's shape unread.
 - `x.shape[0]`, on the parameter or on a copy of it, is not read as indexing the parameter.
-- A claim that calls the function by its own name beside an `assuming` premise is read with its premises, as the same claim written with `f(...)` is.
-- A claim in a dialect of the grammar (`mathema/language`, `mathema/linalg`) has the identity of the same claim with no grammar named, so its record reads as written under the rules in force and a change of rules is reported as one. A record whose claim names its dialect in the claims file is checked again once, as a change of rules.
+- A claim that calls the function by its own name, in the claim or in its `assuming` premise, is read with its premises as the same claim written with `f(...)` is. A function a premise calls is found in f's module or the calling scope, as one the claim calls is.
+- A point where a part of a premise names nothing bound is never counted as outside the premise: such a premise, `or` alternatives included, leaves the claim `unknown` and names the call it could not read. A claim false at a point its premise admits is falsified, never proven over the points that remain.
+- A claim in a dialect of the grammar (`mathema/language`, `mathema/linalg`) has the identity of the same claim with no grammar named, so its record reads as written under the rules in force and a change of rules is reported as one. A record whose claim names its dialect in the claims file is checked again once, as a change of rules. A null `grammar` reads as none given.
 
 ## 0.6.6.4
 
