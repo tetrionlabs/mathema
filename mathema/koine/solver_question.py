@@ -63,14 +63,14 @@ class _Place:
     """One value of the question as solver variables, and the places
     under the keys the documents name there."""
 
-    def __init__(self, z3, path: str) -> None:
-        self.z3, self.path = z3, path
-        self.kind = z3.Int(f"{path} kind")
-        self.boolean = z3.Bool(f"{path} boolean")
-        self.number = z3.Int(f"{path} number")
-        self.whole = z3.Bool(f"{path} whole")
-        self.text = z3.String(f"{path} text")
-        self.other_key = z3.Bool(f"{path} other key")
+    def __init__(self, z3, path: str, ctx=None) -> None:
+        self.z3, self.path, self.ctx = z3, path, ctx
+        self.kind = z3.Int(f"{path} kind", ctx)
+        self.boolean = z3.Bool(f"{path} boolean", ctx)
+        self.number = z3.Int(f"{path} number", ctx)
+        self.whole = z3.Bool(f"{path} whole", ctx)
+        self.text = z3.String(f"{path} text", ctx)
+        self.other_key = z3.Bool(f"{path} other key", ctx)
         self.keys: dict = {}
 
     def is_(self, kind: str):
@@ -82,8 +82,8 @@ class _Place:
     def key(self, name: str) -> tuple:
         """`(is set, place)` of the key `name`, made on first use."""
         if name not in self.keys:
-            self.keys[name] = (self.z3.Bool(f"{self.path}.{name!r} set"),
-                               _Place(self.z3, f"{self.path}.{name!r}"))
+            self.keys[name] = (self.z3.Bool(f"{self.path}.{name!r} set", self.ctx),
+                               _Place(self.z3, f"{self.path}.{name!r}", self.ctx))
         return self.keys[name]
 
     def every(self):
@@ -201,10 +201,13 @@ class _Reading:
     names at that place, whichever document names it, and the keys are
     all known only once every document is read. So each such term is
     read as a truth variable of its own, and `shape` states what the
-    variable is equal to over the keys known by then."""
+    variable is equal to over the keys known by then.
 
-    def __init__(self, z3, documents: list, values: "list | tuple" = ()) -> None:
-        self.z3 = z3
+    `ctx` is the z3 context every formula is built in, z3's default
+    context when None."""
+
+    def __init__(self, z3, documents: list, values: "list | tuple" = (), ctx=None) -> None:
+        self.z3, self.ctx = z3, ctx
         bodies = [_body_expression(d) for d in documents]
         texts: list = []
         for _, expression in bodies:
@@ -213,8 +216,8 @@ class _Reading:
             _texts_in(value, texts)
         # the surrogate ranges are always told apart, so that a text
         # holding a pair can be asked about
-        self.texts = regular._lower_into([*texts, _PAIR], z3, _EVERY_CODE_POINT)
-        self.root = _Place(z3, "value")
+        self.texts = regular._lower_into([*texts, _PAIR], z3, _EVERY_CODE_POINT, ctx=ctx)
+        self.root = _Place(z3, "value", ctx)
         #: each "no key other than" read: its variable, place and names
         self._closed: list = []
         #: what each term object was read as, kept with the term, so
@@ -258,11 +261,11 @@ class _Reading:
     def _read_once(self, node, parameter: str):
         z3 = self.z3
         if isinstance(node, Bool):
-            return _Truth(z3.BoolVal(node.value), z3.BoolVal(True))
+            return _Truth(z3.BoolVal(node.value, self.ctx), z3.BoolVal(True, self.ctx))
         if isinstance(node, Name):
             if node.id != parameter:
                 raise NoReading(f"the name {node.id} is not the parameter")
-            return _Operand(self.root, z3.BoolVal(False), z3.BoolVal(True))
+            return _Operand(self.root, z3.BoolVal(False, self.ctx), z3.BoolVal(True, self.ctx))
         if not isinstance(node, Term):
             raise NoReading(f"{node!r} is read only as the constant of an equality")
         head, args = node.head, node.args
@@ -280,7 +283,7 @@ class _Reading:
             return _Truth(self._absent(e), e.defined)
         if head == T.VALUE_OF_PRESENT:
             e = self._operand(args[0], parameter)
-            return _Operand(e.place, z3.BoolVal(False),
+            return _Operand(e.place, z3.BoolVal(False, self.ctx),
                             z3.And(e.defined, z3.Not(self._absent(e))), present=True)
         if head == T.IS_OF_KIND:
             e = self._operand(args[0], parameter)
@@ -292,7 +295,8 @@ class _Reading:
                 listed = frozenset(x.value for x in args[1].items)
                 for name in sorted(listed):
                     m.place.key(name)
-                variable = z3.Bool(f"{m.place.path} no key other than {len(self._closed)}")
+                variable = z3.Bool(f"{m.place.path} no key other than {len(self._closed)}",
+                                   self.ctx)
                 self._closed.append((variable, m.place, listed))
                 return _Truth(variable, defined)
             is_set, inner = m.place.key(args[1].value)
@@ -328,7 +332,7 @@ class _Reading:
         """A conjunction or disjunction evaluated in order: a part has
         to have a value only where no earlier part settles the whole."""
         z3 = self.z3
-        defined, unsettled = [], z3.BoolVal(True)
+        defined, unsettled = [], z3.BoolVal(True, self.ctx)
         for part in parts:
             defined.append(z3.Implies(unsettled, part.defined))
             carries_on = part.formula if head == AND else z3.Not(part.formula)
