@@ -677,11 +677,13 @@ def claims_fingerprint(raw_claims: list, grammar: str = "mathema",
     which glyphs spelled it, and which internal shape a bound landed in
     are all spelling, and spelling never changes identity. A dialect of
     the grammar (`mathema/linalg`, `mathema/language`) is the same
-    parser, its name a stamp the parse itself gives a claim, so a claim
-    in a dialect is read and named as `mathema` here. A statement in a
-    foreign grammar (a per-claim or per-set `grammar` that is neither
-    "mathema" nor one of its dialects) cannot be parsed here and is
-    hashed as its verbatim bytes instead: opaque, but stable.
+    parser: its name is a stamp the parse gives a claim, or one a
+    claims file writes, and either way a claim in a dialect is read and
+    named as `mathema` here. A null grammar reads as none given. A
+    statement in a foreign grammar (a per-claim or per-set `grammar`
+    that is neither "mathema" nor one of its dialects) cannot be parsed
+    here and is hashed as its verbatim bytes under its own name instead:
+    opaque, but stable.
 
     A mathema-grammar statement that does not parse cannot be
     fingerprinted: that raises, loudly, at the caller. A claim set
@@ -697,10 +699,10 @@ def claims_fingerprint(raw_claims: list, grammar: str = "mathema",
     def sort_key(c):
         return c.get("name") or c.get("statement") or c.get("law") or ""
 
-    grammar = _identity_grammar(grammar)
+    grammar = _identity_grammar(grammar or "mathema")
     parts = [f"grammar={grammar}"]
     for c in sorted(raw_claims or [], key=sort_key):
-        cgrammar = _identity_grammar(c.get("grammar", grammar))
+        cgrammar = _identity_grammar(c.get("grammar") or grammar)
         statement = (c.get("statement") or c.get("law") or "").strip()
         if cgrammar == "mathema":
             from ._annotation_text import complex_parameters
@@ -832,7 +834,7 @@ def _declared_conjecture(c: dict, default_grammar: str = "mathema"):
     cj = _claim(c.get("statement") or c.get("law"), name=c.get("name"),
                 source=c.get("source", c.get("family", "declared")),
                 route=c.get("route", "best"),
-                grammar=c.get("grammar", default_grammar),
+                grammar=c.get("grammar") or default_grammar or "mathema",
                 funcs=c.get("funcs"),
                 tolerance=c.get("tolerance"),
                 pseudo_infinity=c.get("pseudo_infinity"),
