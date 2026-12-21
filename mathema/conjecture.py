@@ -5158,6 +5158,25 @@ def _calling_scope() -> dict:
     return merged
 
 
+def _premise_call_names(cj, existing: set) -> list[str]:
+    """Intent:
+        The call names in the claim's `assuming` clause that
+        `_unbound_call_names` lists for a law's sides, read conjunct by
+        conjunct (`_split_top_and`), each as Python reads it once
+        normalized; a conjunct that does not read as Python lists none.
+    """
+    raw = (getattr(cj, "assuming", None) or "").strip()
+    if not raw:
+        return []
+    text = re.sub(r"^assuming\s+", "", raw).strip()
+    found: list[str] = []
+    for part in _split_top_and(text):
+        for name in _unbound_call_names(normalize(part.strip()), "", existing):
+            if name not in found:
+                found.append(name)
+    return found
+
+
 def _bind_scope_functions(cj, fn) -> str:
     """Intent:
         Resolve a claim's unbound call names (`budget_line(...)` with
@@ -5183,6 +5202,8 @@ def _bind_scope_functions(cj, fn) -> str:
                                      if v != n and _is_under_test(v, fn)}
     wanted = [n for n, v in cj.funcs.items() if v == n]
     wanted += [n for n in _unbound_call_names(cj.lhs, cj.rhs, really_bound)
+               if n not in wanted]
+    wanted += [n for n in _premise_call_names(cj, really_bound)
                if n not in wanted]
     if not wanted:
         return ""

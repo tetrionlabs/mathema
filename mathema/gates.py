@@ -128,6 +128,57 @@ def _whole_tuples(bound) -> bool:
     return bool(values) and all(isinstance(v, tuple) for v in values)
 
 
+def _premise_names_unbound(assum, known) -> list:
+    """Intent:
+        The names the premise links `assum` (`(lhs, relation, rhs)`
+        triples) read that `known` does not bind, in the order they are
+        first read. A link joined by `or` reads the names of each of its
+        alternatives; a name a comprehension or a lambda inside the link
+        binds is bound there. The text of a link that does not read as
+        an expression is listed whole.
+    """
+    import ast
+
+    from .conjecture import _disjunction_alternatives
+    found: list = []
+
+    def visit(text: str) -> None:
+        try:
+            tree = ast.parse(str(text), mode="eval")
+        except SyntaxError:
+            found.append(str(text))
+            return
+        local = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.comprehension):
+                local |= {n.id for n in ast.walk(node.target)
+                          if isinstance(n, ast.Name)}
+            elif isinstance(node, ast.Lambda):
+                local |= {a.arg for a in node.args.args}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id not in known \
+                    and node.id not in local and node.id not in found:
+                found.append(node.id)
+
+    def link(lhs, relation, rhs) -> None:
+        if relation != "or":
+            for side in (lhs, rhs):
+                if side:
+                    visit(side)
+            return
+        alternatives = _disjunction_alternatives(lhs)
+        if alternatives is None:
+            found.append(str(lhs))
+            return
+        for alternative in alternatives:
+            for inner in alternative:
+                link(*inner)
+
+    for lhs, relation, rhs in assum or ():
+        link(lhs, relation, rhs)
+    return found
+
+
 def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                      cap=None, reach=None, sequences=False,
                      exact=False, holes=None, exact_premises=False):
@@ -1070,6 +1121,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # a premise is a question about the domain, so its reductions are
     # computed exactly; the law itself stays in float
     premise_words = premise_functions(_VECTOR_FUNCS)
+    if _premise_names_unbound(assum, {*base_env, *premise_words, *names}):
+        # a premise part naming what no point binds has no value
+        # anywhere, so no point can be judged inside or outside it
+        return None
 
     def column_bound(name, column):
         # the element domain a path binding (`for df.w in [0, 1]^n`)
