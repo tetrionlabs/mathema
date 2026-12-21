@@ -675,10 +675,13 @@ def claims_fingerprint(raw_claims: list, grammar: str = "mathema",
     and emitting the one canonical ascii form. Where the quantifier
     was written (inline `for ...` text, or a split-out `domain` field),
     which glyphs spelled it, and which internal shape a bound landed in
-    are all spelling, and spelling never changes identity. A statement
-    in a foreign grammar (a per-claim or per-set `grammar` other than
-    "mathema") cannot be parsed here and is hashed as its verbatim
-    bytes instead: opaque, but stable.
+    are all spelling, and spelling never changes identity. A dialect of
+    the grammar (`mathema/linalg`, `mathema/language`) is the same
+    parser, its name a stamp the parse itself gives a claim, so a claim
+    in a dialect is read and named as `mathema` here. A statement in a
+    foreign grammar (a per-claim or per-set `grammar` that is neither
+    "mathema" nor one of its dialects) cannot be parsed here and is
+    hashed as its verbatim bytes instead: opaque, but stable.
 
     A mathema-grammar statement that does not parse cannot be
     fingerprinted: that raises, loudly, at the caller. A claim set
@@ -694,9 +697,10 @@ def claims_fingerprint(raw_claims: list, grammar: str = "mathema",
     def sort_key(c):
         return c.get("name") or c.get("statement") or c.get("law") or ""
 
+    grammar = _identity_grammar(grammar)
     parts = [f"grammar={grammar}"]
     for c in sorted(raw_claims or [], key=sort_key):
-        cgrammar = c.get("grammar", grammar)
+        cgrammar = _identity_grammar(c.get("grammar", grammar))
         statement = (c.get("statement") or c.get("law") or "").strip()
         if cgrammar == "mathema":
             from ._annotation_text import complex_parameters
@@ -708,6 +712,16 @@ def claims_fingerprint(raw_claims: list, grammar: str = "mathema",
         parts.append(f"{c.get('name', '')}|{statement}|{c.get('route', 'best')}"
                      f"|{cgrammar}|{c.get('tolerance')}")
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:12]
+
+
+def _identity_grammar(grammar: str) -> str:
+    """Intent:
+        The grammar a claim's identity is taken under: "mathema" for
+        "mathema" and each of its dialects (`mathema/<dialect>`), any
+        other grammar as it is named.
+    """
+    from .conjecture import GRAMMAR
+    return GRAMMAR if grammar.startswith(GRAMMAR + "/") else grammar
 
 
 def stored_claims_fingerprint(raw_claims: list, grammar: str = "mathema",

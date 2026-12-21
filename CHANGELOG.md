@@ -15,6 +15,7 @@ Notable changes to mathema are recorded here from its first public release onwar
 - Lambdas, `functools.partial` objects and callable instances are read from their source: two lambdas on one line are told apart by position, and when they cannot be the message says so. A wrapper that calls the function it wraps with a value it makes from its own arguments leaves the parameter's shape unread.
 - `x.shape[0]`, on the parameter or on a copy of it, is not read as indexing the parameter.
 - A claim that calls the function by its own name beside an `assuming` premise is read with its premises, as the same claim written with `f(...)` is.
+- A claim in a dialect of the grammar (`mathema/language`, `mathema/linalg`) has the identity of the same claim with no grammar named, so its record reads as written under the rules in force and a change of rules is reported as one. A record whose claim names its dialect in the claims file is checked again once, as a change of rules.
 
 ## 0.6.6.4
 
