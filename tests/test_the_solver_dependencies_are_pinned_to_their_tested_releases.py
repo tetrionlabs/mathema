@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
-"""sympy and z3-solver are admitted only at the releases the test suite
-and the verdict families have been run on: sympy 1.12 to 1.14, and
-z3-solver 4.12 to 5.4 through the `smt` extra. A later release is
-admitted by raising the bound here and in `pyproject.toml` together."""
+"""sympy and z3-solver are each admitted at exactly one release, the one
+the test suite and the verdict families are run on: sympy 1.13.3, and
+z3-solver 5.4.1.0 through the `smt` extra. Every other release, earlier
+or later, is excluded. A new release is admitted by changing the pin
+here and in `pyproject.toml` together."""
 import pathlib
 
 try:
@@ -16,12 +17,13 @@ from packaging.requirements import Requirement
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# (where the requirement is stated, package, admitted, excluded)
-_BOUNDS = [
-    ("dependencies", "sympy", ["1.12", "1.13.3", "1.14.0"],
-     ["1.11.1", "1.15.0", "2.0"]),
-    ("smt", "z3-solver", ["4.12.1.0", "5.4.1.0", "5.4.2.0"],
-     ["4.11.2.0", "5.5.0.0", "6.0.0.0"]),
+# (where the requirement is stated, package, the one admitted release,
+#  excluded releases)
+_PINS = [
+    ("dependencies", "sympy", "1.13.3",
+     ["1.12", "1.13.2", "1.14.0", "1.15.0"]),
+    ("smt", "z3-solver", "5.4.1.0",
+     ["4.12.1.0", "5.4.2.0", "5.5.0.0"]),
 ]
 
 
@@ -36,11 +38,10 @@ def _requirement(section: str, package: str) -> Requirement:
     return found[0]
 
 
-@pytest.mark.parametrize("section, package, admitted, excluded", _BOUNDS)
-def test_a_solver_dependency_admits_only_its_tested_releases(
-        section, package, admitted, excluded):
+@pytest.mark.parametrize("section, package, pinned, excluded", _PINS)
+def test_a_solver_dependency_admits_only_its_pinned_release(
+        section, package, pinned, excluded):
     specifier = _requirement(section, package).specifier
-    for version in admitted:
-        assert specifier.contains(version), (package, version, specifier)
+    assert specifier.contains(pinned), (package, pinned, specifier)
     for version in excluded:
         assert not specifier.contains(version), (package, version, specifier)
