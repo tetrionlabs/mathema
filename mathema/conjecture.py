@@ -434,11 +434,29 @@ def _with_own_name_as_f(ctx: "_ClaimContext", fn) -> "_ClaimContext":
                           under_test=frozenset(cj.under_test or ()) - own,
                           scope_bound=frozenset(cj.scope_bound or ()) - own)
     premises = None if ctx.assumption is None else [
-        _dc_replace(a, lhs=_spelled_as_f(a.lhs, own),
-                    rhs=_spelled_as_f(a.rhs, own))
-        for a in ctx.assumption]
+        _premise_link_as_f(a, own) for a in ctx.assumption]
     return _dc_replace(ctx, cj=spelled, extra=frozenset(ctx.extra) - own,
                        assumption=premises)
+
+
+def _premise_link_as_f(link, names: frozenset):
+    """Intent:
+        A premise link (`_parse_assuming_relation`, `_disjunction_link`)
+        as a new link with every call by one of `names` written as a
+        call to `f` (`_spelled_as_f`), in its sides and, for a link
+        joined by `or`, in each link of every alternative. Every other
+        attribute is carried over unchanged, so the link states the
+        same relation over the same terms.
+    """
+    from types import SimpleNamespace
+    fields = dict(vars(link))
+    for side in ("lhs", "rhs"):
+        if isinstance(fields.get(side), str):
+            fields[side] = _spelled_as_f(fields[side], names)
+    if fields.get("disjuncts") is not None:
+        fields["disjuncts"] = [[_premise_link_as_f(d, names) for d in alt]
+                               for alt in fields["disjuncts"]]
+    return SimpleNamespace(**fields)
 
 
 def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,

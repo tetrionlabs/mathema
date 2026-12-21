@@ -14,6 +14,7 @@ Notable changes to mathema are recorded here from its first public release onwar
 - A local copy of a parameter (`t = y0`, `a, t = x, y0`, `(t := y0)`) is read as the parameter only in the function's own scope and where no other binding of the local may come first; a binding anywhere in a loop around the read stops it.
 - Lambdas, `functools.partial` objects and callable instances are read from their source: two lambdas on one line are told apart by position, and when they cannot be the message says so. A wrapper that calls the function it wraps with a value it makes from its own arguments leaves the parameter's shape unread.
 - `x.shape[0]`, on the parameter or on a copy of it, is not read as indexing the parameter.
+- A claim that calls the function by its own name beside an `assuming` premise is read with its premises, as the same claim written with `f(...)` is.
 
 ## 0.6.6.4
 
