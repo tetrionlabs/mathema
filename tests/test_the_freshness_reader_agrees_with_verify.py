@@ -323,3 +323,62 @@ def test_reading_leaves_the_installed_compendium_and_key_cache_as_they_were(
     read_freshness(str(project))
     assert comp._INSTALLED["root"] == installed
     assert _CANONICAL == cached
+
+
+def _keyed_project(tmp_path, monkeypatch):
+    """A recorded project where `rfpkg.mod.h` calls the library function
+    `extlib.g`, which reads the module-level constant `SCALE`, and
+    `rfpkg.mod.q` rests on a claim of `h` as a premise without calling
+    it."""
+    site, proj = tmp_path / "site", tmp_path / "proj"
+    _write(site / "extlib" / "__init__.py", _SCALE.format(s="2.0"))
+    _write(proj / "rfpkg" / "__init__.py", "")
+    _write(proj / "rfpkg" / "mod.py", """
+        import extlib
+
+
+        def h(x: float) -> float:
+            return extlib.g(x) + 1.0
+
+
+        def q(x: float) -> float:
+            return x
+    """)
+    _write(proj / "claims" / "extlib.claims.yaml", """
+        compendium: extlib
+        versions: ">=1.0"
+        extlib.g:
+          claims:
+            - name: definition
+              statement: 'for x in [-5.0, 5.0] : float|missing, f(x) = 2*x'
+    """)
+    _write(proj / "claims" / "rfpkg.claims.yaml", """
+        rfpkg.mod.h:
+          claims:
+            - name: bounded
+              statement: 'for x in [0, 5], f(x) <= 12'
+        rfpkg.mod.q:
+          claims:
+            - name: nonneg
+              statement: 'assuming rfpkg.mod.h.bounded holds, for x in [0, 5], f(x) >= 0'
+    """)
+    monkeypatch.syspath_prepend(str(site))
+    monkeypatch.syspath_prepend(str(proj))
+    verify(proj)
+    return site, proj
+
+
+@pytest.mark.parametrize("key", ["rfpkg.mod.h", "rfpkg.mod.q"])
+def test_reading_named_keys_after_a_constant_edit_agrees_with_verify(
+        tmp_path, extlib_version, monkeypatch, key):
+    site, proj = _keyed_project(tmp_path, monkeypatch)
+    _write(site / "extlib" / "__init__.py", _SCALE.format(s="3.25"))
+    _forget()
+    found = read_freshness(str(proj), [key])
+    whole = read(proj)
+    whys = verify(proj)
+    assert set(found) == {key}
+    assert whys[key] != "fresh"
+    assert (found[key].state, found[key].why, found[key].triggers) == (
+        whole[key].state, whole[key].why, whole[key].triggers)
+    assert_reads_as_verify_does(proj, found, whys, key)

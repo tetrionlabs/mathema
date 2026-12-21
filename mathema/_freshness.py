@@ -348,6 +348,9 @@ def read_freshness(root: str = ".",
     Notes:
         A callee's record is read as it stands, as verify reads it at
         the start of its run.
+        Every claimed key is read whether or not `keys` names it, since
+        a named key can rest on one it does not name; `keys` only
+        selects which of them are returned.
         A key that rests on a key verify checks and writes in the same
         run (one not current or unrecorded) is not current: through a
         premise its claims name (trigger `premises`, why "claims
@@ -443,9 +446,6 @@ def _read_freshness(root: str, keys: "list | None") -> dict:
             continue
         verified = {k: v for k, v in verified.items() if k != key}
     population = sorted(set(verified) | set(declared) | set(broken))
-    if keys is not None:
-        wanted = set(keys)
-        population = [k for k in population if k in wanted]
     _CANONICAL.clear()
     moved = find_moved(root, {k: v for k, v in verified.items()
                               if k not in broken}, declared,
@@ -510,7 +510,11 @@ def _read_freshness(root: str, keys: "list | None") -> dict:
                                       premises),
             "definition-rows": set((signals.definitions_now if signals
                                     else None) or {})}
-    return _with_prerequisites_written_first(out, rests_on)
+    found = _with_prerequisites_written_first(out, rests_on)
+    if keys is None:
+        return found
+    wanted = set(keys)
+    return {k: r for k, r in found.items() if k in wanted}
 
 
 def _premise_keys(names, premises: dict) -> set:
