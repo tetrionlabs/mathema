@@ -6,7 +6,10 @@ stores. That holds for a claim stamped with a dialect of the grammar (a
 language claim is `mathema/language`, a matrix claim `mathema/linalg`),
 and for a claim that calls the function by its own name beside a
 premise. A record written under an earlier rules number reads as that,
-not as claims changed, and the next sweep finds it fresh."""
+not as claims changed, and the next sweep finds it fresh. A claim that
+names its dialect is read under the base grammar too, so a record whose
+stored fingerprint took the dialect by name is checked again once, as
+a change of rules."""
 import importlib
 import subprocess
 import sys
@@ -136,3 +139,21 @@ def test_an_own_name_claim_with_a_premise_is_written_and_reads_current(
                                            _fn("rwpkg.mod.g"))
     again = verify_project(root=str(root))
     assert _why(again) == {"rwpkg.mod.g": "fresh"}, _why(again)
+
+
+def test_a_record_naming_its_dialect_by_name_is_checked_again_once(
+        tmp_path, monkeypatch, cleanup):
+    from mathema import spec
+    from mathema.verify import verify_project
+    named = {"rwpkg.mod.size": {"claims": [
+        {**_LANGUAGE["rwpkg.mod.size"]["claims"][0],
+         "grammar": "mathema/language"}]}}
+    root = _project(tmp_path, monkeypatch, named)
+    with monkeypatch.context() as m:
+        m.setattr(spec, "_identity_grammar", lambda grammar: grammar)
+        verify_project(root=str(root))
+    out = verify_project(root=str(root))
+    assert _why(out) == {"rwpkg.mod.size": "mathema's claim rules changed"}, \
+        _why(out)
+    again = verify_project(root=str(root))
+    assert _why(again) == {"rwpkg.mod.size": "fresh"}, _why(again)
