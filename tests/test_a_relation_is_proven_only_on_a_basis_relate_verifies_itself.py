@@ -365,3 +365,118 @@ def test_a_per_character_test_beside_a_term_not_written_as_its_characters_is_sta
     snowless = StringLanguage("snowu", char_ok=_snowless, pool="ab", schema={"term": written})
     decided = relate.relate("subset", _built("evu", REG_TEXT, ["", "a"]), snowless)
     assert decided.verdict != "proven", decided.reason
+
+
+# ---- the definition checked is the one decided on ------------------------
+
+class _Flipping(CorpusLanguage):
+    """A language whose persisted form states every text for its first
+    `k` reads and texts of at most 12 characters after."""
+
+    def to_json(self):
+        self.reads = getattr(self, "reads", 0) + 1
+        return {"name": self.name, "term": REG_TEXT if self.reads <= self.k else REG_12}
+
+
+@pytest.mark.parametrize("k", [1, 2, 3, 4, 5, 6])
+def test_a_basis_is_checked_on_the_definition_the_solver_was_given(k):
+    pytest.importorskip("z3")
+    flipping = _Flipping(f"flip{k}", None, None, pool=("", "a"))
+    flipping.k = k
+    flipping.contains = relate.term_contains(REG_12)
+    every = StringLanguage(f"evflip{k}", char_ok=lambda c: True, pool="ab",
+                           schema={"term": REG_TEXT})
+    probe = _probe(f"L[evflip{k}] subset L[flip{k}]", every, flipping)
+    assert probe.verdict != "proven", (probe.note, probe.sketch)
+
+
+def test_a_membership_test_patched_on_the_class_is_not_a_basis(monkeypatch):
+    pytest.importorskip("z3")
+    from mathema.languages import StringLanguage as Core
+    original = Core.contains
+
+    def narrower(self, value):
+        return original(self, value) and value != SECRET
+    monkeypatch.setattr(Core, "contains", narrower)
+    every = StringLanguage("evcp", char_ok=lambda c: True, pool="ab", schema={"term": REG_TEXT})
+    decided = relate.relate("subset", _built("tcp", REG_TEXT, ["", "a"]), every)
+    assert decided.verdict != "proven", decided.reason
+
+
+def test_a_per_character_alphabet_narrower_than_its_characters_is_stated():
+    pytest.importorskip("z3")
+    # the term's alphabet leaves out U+2603, so the term holds no text with it
+    without = [[0, 0x2602], [0x2604, 0x10FFFF]]
+    term = {**REG_TEXT, "alphabet": without}
+    every = StringLanguage("evna", char_ok=lambda c: True, pool="ab", schema={"term": term})
+    decided = relate.relate("subset", every, _built("tna", _regular(without), ["", "a"]))
+    assert decided.verdict != "proven", decided.reason
+
+
+# ---- what a basis takes on trust is recorded -----------------------------
+
+def test_a_per_character_basis_records_what_it_assumes():
+    pytest.importorskip("z3")
+    every = StringLanguage("evas", char_ok=lambda c: True, pool="ab", schema={"term": REG_TEXT})
+    decided = relate.relate("subset", every, _built("tas", REG_TEXT, ["", "a"]))
+    assert decided.verdict == "proven", decided.reason
+    entry = next(a for a in decided.assumptions if a["language"] == "L[evas]")
+    assert entry["artefact"]["by construction"] == "code points"
+    assert "same answer" in entry["artefact"]["assumed"]
+
+
+def test_a_lift_records_what_it_assumes(a3_word):
+    pytest.importorskip("z3")
+    side = StringLanguage("a3as", accepts=a3, pool="a", schema={"term": A3_TERM})
+    decided = relate.relate("subset", side, _built("evas2", REG_TEXT, ["", "b"]))
+    assert decided.verdict == "proven", decided.reason
+    entry = next(a for a in decided.assumptions if a["language"] == "L[a3as]")
+    assert A3_WORD.word in entry["artefact"]["assumed"]
+
+
+# ---- sides sharing a name -------------------------------------------------
+
+def test_two_sides_sharing_a_name_show_both_definitions():
+    pytest.importorskip("z3")
+    question = relate.Question("subset", REG_12, REG_TEXT)
+    decided = relate.decide(question, relate.Side("L[X]", relate.term_contains(REG_12), ("", "a")),
+                            relate.Side("L[X]", relate.term_contains(REG_TEXT), ("", "a")))
+    assert decided.verdict == "proven", decided.reason
+    assert len(set(decided.definitions.values())) == 2
+
+
+def test_a_same_name_side_stated_past_the_length_check_holds():
+    pytest.importorskip("z3")
+    stated = _lang("Y", lambda v: isinstance(v, str) and v != SECRET, REG_TEXT, ["", "a"])
+    assert relate.relate("subset", _built("Y", REG_TEXT, ["", "a"]), stated).verdict == "holds"
+
+
+# ---- a lift that does not agree --------------------------------------------
+
+MISREAD_WORD = PredicateWord(
+    "verify misread a3",
+    refine=lambda language, arguments, negated: StringLanguage("a3 misread", accepts=a3z,
+                                                               schema={"term": A3Z_TERM}),
+    reads_call=lambda called: ("a{0,3}",) if called == A3.fullmatch else None)
+
+
+@pytest.fixture
+def misread_word():
+    register_predicate(MISREAD_WORD)
+    yield
+    unregister_predicate(MISREAD_WORD.word)
+
+
+def test_a_lift_apart_from_the_stated_term_is_no_basis_through_claim_text(misread_word):
+    pytest.importorskip("z3")
+    side = StringLanguage("a3mc", accepts=a3, pool="a", schema={"term": A3_TERM})
+    every = StringLanguage("evmc", char_ok=lambda c: True, pool="ab", schema={"term": REG_TEXT})
+    probe = _probe("L[a3mc] subset L[evmc]", side, every)
+    assert probe.verdict == "holds", (probe.note, probe.sketch)
+
+
+def test_a_lift_apart_from_the_stated_term_is_no_basis(misread_word):
+    pytest.importorskip("z3")
+    side = StringLanguage("a3mr", accepts=a3, pool="a", schema={"term": A3_TERM})
+    decided = relate.relate("subset", side, _built("evmr", REG_TEXT, ["", "b"]))
+    assert decided.verdict == "holds", decided.reason
