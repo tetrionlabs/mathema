@@ -660,30 +660,27 @@ def negative_settled_share_search(seed=2026, cases=5000):
     return None
 
 
-def test_the_seeded_search_finds_a_negative_settled_share():
-    found = negative_settled_share_search()
-    assert found is not None
-    _, _, _, shares = found
-    assert min(f.settled for f in shares.values()) < 0.0
-    assert _sum(shares).settled >= -ROUND
+def test_the_seeded_search_finds_no_negative_settled_share():
+    assert negative_settled_share_search() is None
 
 
-def test_a_negative_settled_share_when_the_settled_question_has_more_answers():
+def test_the_settled_question_with_more_answers_shares_its_relative_entropy():
     # The domain question has two answers, the mapping question four,
     # and the domain answer 1 allows only one mapping answer. Evidence
     # leaves (0, 0) and (1, 0) equally likely: the mapping question is
-    # settled and the domain question is wholly open. The domain posed
-    # share is (1 + log2 5 - 2) / 2 = 0.66 bits, its open share is 1 bit,
-    # so its settled share is -0.34 bits; the group's settled total,
-    # log2 5 - 1, is not negative.
+    # settled and the domain question is wholly open. The domain
+    # marginal (1/2, 1/2) against its prior (4/5, 1/5) holds
+    # log2 5 - 2 bits of relative entropy, the mapping marginal
+    # log2 5 - 1, and the pair log2 5 - 1, so the domain settled share
+    # is (log2 5 - 2) / 2 = 0.16 bits; its open share is 1 bit, all of
+    # the open domain question.
     g = Group("j", ("likeness", "shape"),
               (("0", "0"), ("0", "1"), ("0", "2"), ("0", "3"), ("1", "0")))
     shares = shapley_shares(g, ASPECT_OF, (0.5, 0.0, 0.0, 0.0, 0.5))
-    assert shares["domain"].posed == pytest.approx(
-        (1 + math.log2(5) - 2) / 2)
     assert shares["domain"].open == pytest.approx(1.0)
-    assert shares["domain"].settled == pytest.approx(
-        (math.log2(5) - 3) / 2)
+    assert shares["domain"].settled == pytest.approx((math.log2(5) - 2) / 2)
+    assert shares["domain"].posed == pytest.approx(1.0 + (math.log2(5) - 2) / 2)
+    assert shares["mapping"].open == pytest.approx(0.0, abs=ROUND)
     assert _sum(shares).settled == pytest.approx(math.log2(5) - 1)
 
 
