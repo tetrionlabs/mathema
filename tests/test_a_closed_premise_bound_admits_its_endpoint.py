@@ -113,34 +113,38 @@ _FOUND_BY_NLSAT = {
 }
 
 
-def _needs_nlsat(fn, statement):
-    if (fn.__name__, statement) in _FOUND_BY_NLSAT:
-        pytest.importorskip("z3")
+def _cases(rows, fn=None):
+    """Each row as a test case, marked `needs_smt` where nlsat finds its
+    failing point; `fn` names the function for rows that do not."""
+    out = []
+    for row in rows:
+        key = ((fn or row[0]).__name__, row[0] if fn else row[1])
+        marks = [pytest.mark.needs_smt] if key in _FOUND_BY_NLSAT else []
+        out.append(pytest.param(*row, marks=marks))
+    return out
 
 
-@pytest.mark.parametrize("fn, statement, witness", _MET_AT_THE_ENDPOINT,
+@pytest.mark.parametrize("fn, statement, witness", _cases(_MET_AT_THE_ENDPOINT),
                          ids=[f"{f.__name__}: {s}"
                               for f, s, _w in _MET_AT_THE_ENDPOINT])
 def test_a_disequality_met_at_the_premise_endpoint_is_falsified_there(
         fn, statement, witness):
-    _needs_nlsat(fn, statement)
     p = _one(fn, statement)
     assert p.verdict == "falsified", (statement, p.verdict, p.route,
                                       p.sketch)
     assert p.counterexample == witness, (statement, p.counterexample)
 
 
-@pytest.mark.parametrize("fn, statement", _MET_ON_A_LINE,
+@pytest.mark.parametrize("fn, statement", _cases(_MET_ON_A_LINE),
                          ids=[f"{f.__name__}: {s}" for f, s in _MET_ON_A_LINE])
 def test_a_disequality_met_on_a_premise_boundary_line_is_falsified(
         fn, statement):
-    _needs_nlsat(fn, statement)
     p = _one(fn, statement)
     assert p.verdict == "falsified", (statement, p.verdict, p.route,
                                       p.sketch)
 
 
-@pytest.mark.parametrize("fn, statement", [
+@pytest.mark.parametrize("fn, statement", _cases([
     (ident, "for x in [0, 3], assuming x <= 2, f(x) < 2"),
     (ident, "for x in [0, 3], assuming x <= 2, 2 > f(x)"),
     (ident, "for x in [0, 3], assuming x >= 1, f(x) > 1"),
@@ -158,23 +162,21 @@ def test_a_disequality_met_on_a_premise_boundary_line_is_falsified(
           "f(x, y) < 2"),
     (add, "for x in [0, 3], for y in [0, 3], assuming x <= y, "
           "f(x, y) != 0"),
-])
+]))
 def test_a_strict_claim_met_at_the_premise_endpoint_is_not_proven(
         fn, statement):
-    _needs_nlsat(fn, statement)
     p = _one(fn, statement)
     assert p.verdict == "falsified", (statement, p.verdict, p.route,
                                       p.sketch)
 
 
-@pytest.mark.parametrize("premised, as_domain", [
+@pytest.mark.parametrize("premised, as_domain", _cases([
     ("for x in [0, 3], assuming x <= 2, f(x) != 2", "for x in [0, 2], f(x) != 2"),
     ("for x in [0, 3], assuming x >= 1, f(x) != 1", "for x in [1, 3], f(x) != 1"),
     ("for x in [0, 3], assuming x <= 2, f(x) < 2", "for x in [0, 2], f(x) < 2"),
-])
+], fn=ident))
 def test_a_premise_bound_reads_as_the_same_bound_written_as_the_domain(
         premised, as_domain):
-    _needs_nlsat(ident, premised)
     assert _one(ident, premised).verdict == _one(ident, as_domain).verdict
 
 
