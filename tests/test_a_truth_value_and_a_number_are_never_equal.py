@@ -1730,3 +1730,23 @@ def test_a_sympy_subclass_whose_metaclass_claims_a_sympy_module_is_not_run():
         with pytest.raises(InterpretError):
             _equal(left, right)
     assert ran == []
+
+
+def test_a_dataclass_is_compared_by_the_fields_its_own_namespace_holds():
+    renamed = dataclasses.field(default=0)
+    renamed.name, renamed._field_type, renamed.type = "y", dataclasses._FIELD, object
+
+    class Answering(type):
+        def __getattribute__(cls, name):
+            if name == "__dataclass_fields__":
+                return {"y": renamed}
+            return type.__getattribute__(cls, name)
+
+    class Held(metaclass=Answering):
+        __annotations__ = {"x": object}
+
+    Held = dataclasses.dataclass(Held)
+    left, right = Held(True), Held(1)
+    left.y = right.y = 0
+    assert _equal(left, right) is False
+    assert _equal(Held(1), Held(1)) is True
