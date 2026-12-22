@@ -303,6 +303,48 @@ def test_a_removed_function_takes_its_claims_with_it_and_is_not_a_finding():
     assert v.exit == 0
 
 
+def test_a_claim_removed_from_an_affected_function_fails_unless_an_acceptance_retires_it():
+    base = measurement({"m.f": row(A, depends=[reads("K", 1)],
+                                   claims=[claim("c", "proven"), claim("d", "proven")])})
+    gone = measurement({"m.f": row(A, depends=[reads("K", 2)],
+                                   claims=[claim("d", "proven")])})
+    v = _compare(base, gone)
+    (r,) = v.functions
+    assert (r.kind, r.claims_removed, v.exit) == ("affected", ("c",), 1)
+    retired_now = measurement({"m.f": row(A, depends=[reads("K", 2)],
+                                          claims=[claim("d", "proven")],
+                                          retirements=[retired("historical", "c")])})
+    v = _compare(base, retired_now)
+    (r,) = v.functions
+    assert (r.kind, r.claims_removed, v.exit) == ("affected", (), 0)
+
+
+def test_a_moved_function_keeps_its_claims_under_its_new_key_and_removes_none():
+    claims = [claim("c", "proven"), claim("d", "unknown")]
+    base = measurement({"m.f": row(A, claims=claims)})
+    head = measurement({"pkg.util.f": row(A, claims=claims)})
+    v = _compare(base, head)
+    (r,) = v.functions
+    assert (r.key, r.kind, r.base_key) == ("pkg.util.f", "moved", "m.f")
+    assert (r.claims_removed, r.retirements_dropped, r.claims) == ((), (), ())
+    assert v.debt.carried == 1
+    assert (v.result, v.exit, v.reasons) == ("passes", 0, ())
+
+
+def test_a_deleted_function_is_listed_with_its_claim_count_and_does_not_fail():
+    base = measurement({"m.f": row(A, claims=[claim("c", "proven"),
+                                              claim("d", "falsified")]),
+                        "m.g": row(B),
+                        "m.h": row(C)})
+    head = measurement({"m.h": row(C)})
+    v = _compare(base, head)
+    got = {r.key: (r.kind, r.claim_count, r.fails) for r in v.functions}
+    assert got == {"m.f": ("removed", 2, False), "m.g": ("removed", 0, False)}
+    assert (v.result, v.exit, v.reasons) == ("passes", 0, ())
+    doc = json.loads(json.dumps(v.to_dict()))
+    assert {f["key"]: f["claim_count"] for f in doc["functions"]} == {"m.f": 2, "m.g": 0}
+
+
 def test_a_verdict_that_moved_under_an_unchanged_claim_and_unchanged_code_is_debt():
     base = measurement({"m.f": row(A, claims=[claim("c", "proven"), claim("d", "proven")])})
     head = measurement({"m.f": row(A, claims=[
@@ -416,11 +458,12 @@ def test_overall_falling_below_the_base_is_reported_and_does_not_fail():
         assert got.scores["overall"].grade == grade and got.exit == 0
 
 
-def test_overall_under_its_own_changed_definition_is_not_compared():
+def test_an_overall_tag_in_a_measurement_is_not_read():
     base = measurement({}, scores={"overall": 0.3})
     head = measurement({}, definitions={"overall": "2"}, scores={"overall": 0.1})
     v = _compare(base, head)
-    assert v.not_compared == ("overall",) and v.exit == 0
+    assert v.not_compared == () and v.rescore == () and v.exit == 0
+    assert v.scores["overall"].grade == "lower"
 
 
 def test_a_score_not_measured_on_the_base_is_not_compared_and_says_why():

@@ -2,7 +2,7 @@
 # Copyright 2026 Tetrion Ltd
 """Measurements built by hand for the compare tests: a function row, a
 claim, and a whole measurement with every score measured and every
-definition at version 1 unless a test says otherwise."""
+input's definition at version 1 unless a test says otherwise."""
 from __future__ import annotations
 
 from mathema.scores.measurement import (
@@ -19,7 +19,7 @@ from mathema.scores.measurement import (
     Transition,
 )
 
-DEFINITIONS = {"coverage": "1", "intent": "1", "clarity": "1", "overall": "1"}
+DEFINITIONS = {"coverage": "1", "intent": "1", "clarity": "1"}
 
 SCORES = {"coverage": 0.6, "intent": 0.5, "clarity": 0.25, "overall": 0.2}
 

@@ -153,7 +153,7 @@ def test_an_unchanged_project_measures_the_same_and_compares_with_itself(project
         "smpkg.mod.double": "current", "smpkg.mod.scaled": "current"}
     ident = first.identity
     assert (ident.root, ident.commit, ident.evidence) == ("shop", "c0ffee", None)
-    assert set(ident.definitions) == {"coverage", "intent", "clarity", "overall"}
+    assert set(ident.definitions) == {"coverage", "intent", "clarity"}
     assert ident.settings_of("intent").said() == "defaults"
     assert first.population.count == 4
     again = measured(project)
