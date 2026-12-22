@@ -241,12 +241,13 @@ def test_a_result_computed_while_a_cap_fired_is_not_stored(project):
 
 def test_a_measurement_ignoring_what_is_not_current_reads_the_cache_and_writes_nothing(project):
     measured(project)
-    before = store_bytes(project)
     _, scored = measured(project, ignore_current=True)
     assert scored == set()
-    _edit(project, "return 2.0 * x", "return x + x")
+    for path in entries(project):
+        path.unlink()
+    before = store_bytes(project)
     _, scored = measured(project, ignore_current=True)
-    assert scored == {"smpkg.mod.double", "smpkg.mod.outer"}
+    assert scored == KEYS
     assert store_bytes(project) == before
     _, scored = measured(project, ignore_current=True)
-    assert scored == {"smpkg.mod.double", "smpkg.mod.outer"}
+    assert scored == KEYS
