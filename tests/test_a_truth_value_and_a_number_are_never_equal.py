@@ -947,3 +947,103 @@ def test_an_error_raised_by_a_listed_type_s_equality_is_an_interpret_error():
                         (Decimal("sNaN"), Decimal("sNaN")), ([Decimal("sNaN")], [1])):
         with pytest.raises(InterpretError, match="InvalidOperation"):
             _equal(left, right)
+
+
+def _replaced_equalities():
+    """Dataclasses whose `__eq__` is a function `dataclasses` did not
+    write for them, each made to look like a generated one."""
+
+    @dataclasses.dataclass
+    class FromCreateFn:
+        x: object
+
+    made: dict = {}
+    exec("def __create_fn__():\n def __eq__(self, other):\n  return True\n return __eq__", made)
+    FromCreateFn.__eq__ = made["__create_fn__"]()
+
+    @dataclasses.dataclass
+    class CopiedCode:
+        x: object
+
+    generated = CopiedCode.__eq__.__code__
+
+    def anything(self, other):
+        return True
+
+    names = {"co_name": "__eq__", "co_filename": generated.co_filename}
+    if hasattr(generated, "co_qualname"):
+        names["co_qualname"] = generated.co_qualname
+    anything.__code__ = anything.__code__.replace(**names)
+    CopiedCode.__eq__ = anything
+
+    @dataclasses.dataclass
+    class Wider:
+        x: object
+        y: object = 0
+
+    @dataclasses.dataclass
+    class Borrowed:
+        x: object
+
+    Borrowed.__eq__ = Wider.__eq__
+
+    @dataclasses.dataclass(eq=False)
+    class Unflagged:
+        x: object
+
+        def __eq__(self, other):
+            return self.x == other.x
+
+    return [FromCreateFn, CopiedCode, Borrowed, Unflagged]
+
+
+@pytest.mark.parametrize("row", range(4))
+def test_a_dataclass_equality_dataclasses_did_not_write_is_not_run(row):
+    kind = _replaced_equalities()[row]
+    for left, right in ((kind(True), kind(1)), (kind(1), kind(1)), ([kind(True)], [kind(1)])):
+        with pytest.raises(InterpretError, match="defines its own equality"):
+            _equal(left, right)
+
+
+def _generated_kinds():
+    """Dataclasses of several shapes, each keeping the `__eq__`
+    `dataclasses` wrote for it, or inheriting one."""
+
+    @dataclasses.dataclass(frozen=True, order=True)
+    class Ordered:
+        x: object
+
+    @dataclasses.dataclass(slots=True, kw_only=True)
+    class Slotted:
+        x: object
+
+    @dataclasses.dataclass(init=False)
+    class Named:
+        other: object
+        self: object
+
+        def __init__(self, x):
+            self.other, self.self = x, 0
+
+    @dataclasses.dataclass
+    class Partly:
+        x: object
+        note: object = dataclasses.field(default=None, compare=False)
+
+    @dataclasses.dataclass
+    class Child(Partly):
+        y: object = 0
+
+    class Inheriting(Partly):
+        pass
+
+    return [Ordered, lambda x: Slotted(x=x), Named, Partly, Child, Inheriting]
+
+
+@pytest.mark.parametrize("row", range(6))
+def test_dataclasses_keeping_their_generated_equality_compare_field_by_field(row):
+    make = _generated_kinds()[row]
+    assert _equal(make(True), make(1)) is False
+    assert _equal(make(1), make(1)) is True
+    assert _equal(make(True), make(True)) is True
+    assert _equal([make(0)], [make(False)]) is False
