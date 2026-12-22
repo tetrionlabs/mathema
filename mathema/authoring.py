@@ -576,6 +576,12 @@ _COERCIONS: frozenset = frozenset()
 #: what a for_each number parameter takes, as a refusal names it
 _FOR_EACH_WORDS = "a number, or numbers for each"
 
+#: the collections a for_each number parameter takes, each element
+#: judged as a number (`_collection_elements`), as the likeness row's
+#: `each_of` names them
+_FOR_EACH_COLLECTIONS = ("list", "tuple", "AbstractVec", "0-d or 1-d array",
+                         "Series")
+
 #: the missing values the likeness guard lets through whatever likeness
 #: a parameter takes (`_missing_marker`): nan (a float, a complex, a
 #: Decimal or a numpy floating or complex scalar holding nan), NA (pandas
@@ -1033,9 +1039,10 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     function accepts, never widens it, so composing it with the
     function's own existing guards (if any) is always safe.
 
-    Each parameter is also held to a likeness, a number, a flag
+    Each named parameter is also held to a likeness, a number, a flag
     (`bool`), text, a sequence or a mapping, before the body runs
-    (`enforce_likeness=False` turns this off). The declared domain
+    (`enforce_likeness=False` turns this off); `*args` and `**kwargs`
+    are not checked. The declared domain
     decides it, with or without an annotation: an interval, a number
     set or an integer domain is a number, a space (`[0, 1]^3`) a sequence, a string
     language text, a finite set the
@@ -1047,29 +1054,36 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     domain on a sequence parameter bounds its elements. A number
     parameter takes one number and refuses an array, a list or a
     Series, unless `for_each` names it (True names every number
-    parameter): it then also takes a list, a tuple, an array or a
-    Series of numbers, each element judged against the domain. A bool
-    is not a number, and a number is not a flag.
+    parameter): it then also takes a list, a tuple, an `AbstractVec`,
+    a 0-d or 1-d array or a Series whose every element is a number,
+    each element judged against the domain; a set, a generator, a
+    range or a 2-D array is refused. A bool is not a number, and a
+    number is not a flag; a numpy `datetime64` or `timedelta64` is
+    neither.
     None and absence are refused unless the annotation is `Optional[X]`
     or `X | None`, the default is None, or the domain lists None; a
     parameter whose annotation declares no likeness leaves None to its
     domain's own rule. A parameter with neither a domain nor an
     annotation of a guarded likeness (`Any`, `object`, a union of two
     types, `bytes`, a `Literal`) is not checked, nor is one whose domain
-    is a language of records. A missing value (a NaN, pandas NA, pandas
+    is a language of records. A missing value (a float, a complex, a
+    Decimal or a numpy floating scalar holding nan, pandas NA, pandas
     NaT, a hole sentinel) passes the likeness guard whatever the
     likeness, `x: str` included, and is judged by the domain alone,
     which refuses it only where it excludes the missing values
-    (`[0, 1] \\ {missing}`). A refusal is a `DomainError` naming the
-    parameter, the likeness given and the likeness it takes
-    (`ema(): alpha='a' is text; alpha takes a number`). A value of
+    (`[0, 1] \\ {missing}`). Any other value is judged by its likeness,
+    also one unequal to itself or an array holding nan. A refusal is a
+    `DomainError` naming the parameter, the likeness given and the
+    likeness it takes (`ema(): alpha='a' is text; alpha takes a
+    number`). A value of
     another type is refused by its type, even one that converts to the
     likeness: a `pd.Timestamp`, or an object with `__float__`, passed
     for `x: float` (`f(): x=Timestamp('2026-01-01 00:00:00') is
     Timestamp; x takes a number`). Each parameter the guard holds gets
     an `excluded_outside_likeness(p)` claim, proven by construction,
     whose `mathema.likeness` meta lists the missing values it lets
-    through (`exempt`), and each for_each parameter a `for_each(p)`
+    through (`exempt`) and, for a for_each parameter, the collections
+    it takes (`each_of`), and each for_each parameter a `for_each(p)`
     claim, which the probe decides; a for_each parameter's
     `excluded_outside_domain(p)` claim says each element outside the
     domain is refused.

@@ -2200,7 +2200,8 @@ def _for_each_probe(fn, facts, cj, domain: dict, rng: random.Random,
         collection gives, at each position, what f gives called on that
         element alone, the other arguments unchanged. Collections are
         drawn with their elements from the parameter's declared domain,
-        as a list and, where numpy is installed, as an array: the empty
+        as a list, a tuple and, where numpy and pandas are installed, an
+        array and a Series: the empty
         and the one-element collection first (forced), then the lengths
         `_FOR_EACH_LENGTHS` (generated). Each position is compared
         with `_missing_policy._same_output` (a missing value matches the
@@ -2219,11 +2220,18 @@ def _for_each_probe(fn, facts, cj, domain: dict, rng: random.Random,
     target = cj.lhs
     if target not in facts.params:
         return None
+    containers = [("list", list), ("tuple", tuple)]
     try:
         import numpy
-        containers = [("list", list), ("array", numpy.asarray)]
+        containers.append(("array", numpy.asarray))
     except ImportError:
-        containers = [("list", list)]
+        pass
+    try:
+        import pandas
+        containers.append(("Series", lambda elements: pandas.Series(
+            elements, dtype=float)))
+    except ImportError:
+        pass
     bound = (domain or {}).get(target)
     plan = [("forced", name, make, n) for n in _FOR_EACH_FORCED_LENGTHS
             for name, make in containers]
@@ -2278,19 +2286,22 @@ def _for_each_probe(fn, facts, cj, domain: dict, rng: random.Random,
 def _likeness_record(likeness, for_each: bool) -> dict:
     """Intent:
         What the likeness guard admits for one parameter, as data: the
-        likenesses it takes (`"sequence"` added for a for_each
-        number parameter, which takes a collection of numbers), sorted,
-        each coercion of `authoring._COERCIONS` it takes, as
-        `[given, taken]` pairs, sorted, and the missing values it lets
-        through to the domain whatever the likeness
-        (`authoring._LIKENESS_EXEMPT`), sorted.
+        likenesses it takes, sorted; for a for_each parameter the
+        collections whose every element it judges as a number
+        (`authoring._FOR_EACH_COLLECTIONS`, `each_of`), sorted; each
+        coercion of `authoring._COERCIONS` it takes, as `[given, taken]`
+        pairs, sorted; and the missing values it lets through to the
+        domain whatever the likeness (`authoring._LIKENESS_EXEMPT`),
+        sorted.
     """
-    from .authoring import _COERCIONS, _LIKENESS_EXEMPT
-    admits = set(likeness) | ({"sequence"} if for_each else set())
-    return {"admits": sorted(admits),
-            "coercions": sorted([given, taken] for given, taken in _COERCIONS
-                                if taken in admits),
-            "exempt": sorted(_LIKENESS_EXEMPT)}
+    from .authoring import _COERCIONS, _FOR_EACH_COLLECTIONS, _LIKENESS_EXEMPT
+    record = {"admits": sorted(likeness)}
+    if for_each:
+        record["each_of"] = sorted(_FOR_EACH_COLLECTIONS)
+    record["coercions"] = sorted([given, taken] for given, taken in _COERCIONS
+                                 if taken in likeness)
+    record["exempt"] = sorted(_LIKENESS_EXEMPT)
+    return record
 
 
 def _enforced_inside(enforced, stated) -> bool:
