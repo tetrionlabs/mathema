@@ -3152,6 +3152,23 @@ def _exact(v):
     return exact_number(v)
 
 
+def _excluded_points_of_one_interval(bound) -> "list | None":
+    """The real points a domain of one real interval minus points
+    excludes (`[0, 4]` with `x != 2`), or None for any other bound."""
+    from ..domain import Domain
+    if not isinstance(bound, Domain) or bound.base_type != "R" or bound.dims:
+        return None
+    if bound.absent or bound.members or bound.clause or bound.named or bound.listed:
+        return None
+    if len(bound.pieces) != 1 or not isinstance(bound.pieces[0], Interval):
+        return None
+    points = [p for p in bound.excluded
+              if isinstance(p, (int, float)) and not isinstance(p, bool)]
+    if not points or len(points) != len(bound.excluded):
+        return None
+    return sorted(points)
+
+
 def _split_domain_pieces(lo, hi, closed_lo: bool, closed_hi: bool, split_points):
     """Intent:
         Sub-intervals of (lo, hi) split at every interior point.
@@ -3183,22 +3200,32 @@ def _prove_relation_case_split(lhs, rhs, relation: str, domain: dict, bound_cont
         including one lingering undecided piece, keeps the combined
         result undecided. A pole is excluded from both pieces and
         never separately checked; the function is undefined there.
-        None when there is nothing to split (no plain interval domain
-        for split_param).
+        A domain of one interval minus points (`[0, 4]` with `x != 2`)
+        is split at those points as well, each piece proven over its
+        own interval, and an excluded point is never checked. None when
+        there is nothing to split (no interval domain for split_param).
     """
     sym = params.get(split_param)
     lo_hi = domain.get(split_param)
+    excluded = _excluded_points_of_one_interval(lo_hi)
+    if excluded is not None:
+        # one real interval minus points: split at those points too, and
+        # prove each piece over its own interval
+        lo_hi = lo_hi.pieces[0]
+        split_points = [*split_points, *excluded]
     if sym is None or not isinstance(lo_hi, tuple):
         return None
     lo, hi = lo_hi
-    closed_lo = getattr(lo_hi, "closed_lo", True)
-    closed_hi = getattr(lo_hi, "closed_hi", True)
+    closed_lo = getattr(lo_hi, "closed_lo", True) and lo not in (excluded or ())
+    closed_hi = getattr(lo_hi, "closed_hi", True) and hi not in (excluded or ())
     pieces = _split_domain_pieces(lo, hi, closed_lo, closed_hi, split_points)
     if pieces is None:
         return None
     exact_pieces = [(_exact(p[0]), _exact(p[1]), p[2], p[3]) for p in pieces]
     sketches = []
-    for piece_lo, piece_hi, p_closed_lo, p_closed_hi in exact_pieces:
+    for (piece_lo, piece_hi, p_closed_lo, p_closed_hi), raw in zip(exact_pieces, pieces):
+        piece_domain = domain if excluded is None else {
+            **domain, split_param: Interval(raw[0], raw[1], raw[2], raw[3])}
         # the piece predicate alone, not ANDed with the original
         # bound_context: a piece is already a full, tighter restatement
         # of the domain, and the original bound_context carries the
@@ -3206,7 +3233,7 @@ def _prove_relation_case_split(lhs, rhs, relation: str, domain: dict, bound_cont
         # reintroduce the exact Float-mixing problem _exact() exists
         # to avoid (confirmed directly by testing both ways).
         ctx = _interval_predicate(sym, Interval(piece_lo, piece_hi, p_closed_lo, p_closed_hi))
-        result = _prove_relation(lhs, rhs, relation, domain, ctx, params,
+        result = _prove_relation(lhs, rhs, relation, piece_domain, ctx, params,
                                  opaque=opaque, extensive=extensive)
         if result.status == "disproven":
             return result
@@ -3215,15 +3242,28 @@ def _prove_relation_case_split(lhs, rhs, relation: str, domain: dict, bound_cont
         sketches.append(result.sketch)
     interior = sorted({_exact(p) for p in split_points if lo < p < hi})
     points_str = ', '.join(str(p) for p in interior)
+    outside = sorted({_exact(p) for p in (excluded or ()) if lo < p < hi})
+    # the interior points that belong to the domain
+    inside = [p for p in interior if p not in outside]
     case_split_meta = {"mathema.derive_route": "case_split"}
-    if kind == "pole":
-        note = (f"split at {split_param} = {points_str} "
-               f"({sym} is undefined at {split_param} = {points_str}, excluded)")
+    if kind == "pole" or not inside:
+        reasons = []
+        if kind == "pole" and inside:
+            reasons.append(f"{sym} is undefined at {split_param} = "
+                           f"{', '.join(str(p) for p in inside)}")
+        if outside:
+            reasons.append(f"the domain excludes {split_param} = "
+                           f"{', '.join(str(p) for p in outside)}")
+        if kind == "pole" and not outside:
+            note = (f"split at {split_param} = {points_str} "
+                    f"({sym} is undefined at {split_param} = {points_str}, excluded)")
+        else:
+            note = f"split at {split_param} = {points_str} ({'; '.join(reasons)}, excluded)"
         return ProofResult("proven", sketch=f"proven piecewise, {note}: " + "; ".join(sketches),
                            meta=case_split_meta)
-    if len(interior) != 1:
+    if len(inside) != 1:
         return None   # multiple interior points, non-pole kind: at-point check not attempted for V1
-    at = interior[0]
+    at = inside[0]
     at_result = _prove_relation(lhs.subs(sym, at), rhs.subs(sym, at), relation, domain,
                                 None, params, opaque=opaque, extensive=extensive)
     if at_result.status != "proven":
