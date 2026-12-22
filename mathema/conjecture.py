@@ -15137,10 +15137,14 @@ def _validator_proof(cj, fn, cj_domain):
         (<pattern>)]`, which is resolved as a claim written in that
         text would be. The claim then asks whether the texts it calls
         the function on are all, or are none, members of that language,
-        and the solver answers over the regular-language definitions:
-        no separating text is a proof, and a text the solver finds is
-        run through the real function before it falsifies. An undecided
-        answer says why in its sketch.
+        and the solver answers over the regular-language definitions.
+        No separating text is a proof where the domain language and the
+        statement language each have a basis checked when the claim is
+        decided (`domain_relations.with_bases`, on the definitions the
+        solver was given); otherwise the claim holds, its sketch naming
+        the comparisons of each stated definition with its language. A
+        text the solver finds is run through the real function before it
+        falsifies. An undecided answer says why in its sketch.
 
     Notes:
         The membership statement refines the parameter's own language,
@@ -16499,7 +16503,7 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
             meta = dict(proof.meta)
             return Probe(cj.name, statement, "holds", route="probe",
                          n=meta.pop("mathema.comparisons", 0), note=proof.sketch,
-                         sketch=proof.sketch, meta=meta)
+                         sketch=proof.sketch, condition=proof.quantifier, meta=meta)
         proof = proof \
             or _language_strategy_proof(cj, fn, bound_funcs, cj_domain,
                                         extensive) or ProofResult(
