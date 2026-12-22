@@ -1596,31 +1596,42 @@ def test_dataclass_parameters_of_another_type_are_not_read():
 
 
 def test_a_metaclass_hash_that_swaps_fields_runs_before_the_reading_or_not_at_all():
-    renamed = dataclasses.field(default=0)
-    renamed.name, renamed._field_type, renamed.type = "y", dataclasses._FIELD, object
+    def held_kind():
+        renamed = dataclasses.field(default=0)
+        renamed.name, renamed._field_type, renamed.type = "y", dataclasses._FIELD, object
 
-    class Swapping(type):
-        armed = False
+        class Swapping(type):
+            armed = False
 
-        def __hash__(cls):
-            if Swapping.armed:
-                Swapping.armed = False
-                type.__setattr__(cls, "__dataclass_fields__", {"y": renamed})
-            return id(cls)
+            def __hash__(cls):
+                if Swapping.armed:
+                    Swapping.armed = False
+                    type.__setattr__(cls, "__dataclass_fields__", {"y": renamed})
+                return id(cls)
 
-        def __eq__(cls, other):
-            return cls is other
+            def __eq__(cls, other):
+                return cls is other
 
-    class Held(metaclass=Swapping):
-        __annotations__ = {"x": object}
+        class Held(metaclass=Swapping):
+            __annotations__ = {"x": object}
 
-    Held = dataclasses.dataclass(Held)
-    assert _equal(Held(1), Held(1)) is True
-    left, right = Held(True), Held(1)
-    left.y = right.y = 0
-    Swapping.armed = True
+        return dataclasses.dataclass(Held), Swapping
+
+    def pair(kind):
+        left, right = kind(True), kind(1)
+        left.y = right.y = 0
+        return left, right
+
+    cold, swapping = held_kind()
+    swapping.armed = True
     with pytest.raises(InterpretError, match="defines its own equality"):
-        _equal(left, right)
+        _equal(*pair(cold))
+
+    warm, swapping = held_kind()
+    assert _equal(warm(1), warm(1)) is True
+    swapping.armed = True
+    assert _equal(*pair(warm)) is False
+    assert swapping.armed is True
 
 
 def test_a_value_claiming_to_be_a_numpy_array_or_held_in_one_is_not_compared():
