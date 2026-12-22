@@ -5,8 +5,8 @@
 Coverage, intent and clarity each have a tag, coverage's naming the
 release that last changed its definition. Overall has no tag of its
 own: it is computed from the three, so it is compared exactly when
-their tags and settings match, and its base needs re-scoring exactly
-when one of theirs does.
+their tags and settings match, and re-scoring the base's inputs under
+the head's definitions re-scores its overall.
 """
 from __future__ import annotations
 
@@ -41,11 +41,11 @@ def test_overall_is_compared_when_the_three_tags_match():
     assert "overall" not in v.not_compared and v.rescore == ()
 
 
-def test_overall_follows_each_input_s_tag_into_not_compared_and_rescore():
+def test_overall_follows_each_input_s_tag_into_not_compared():
     for name in ("coverage", "intent", "clarity"):
         head = measurement({}, definitions={name: "2"})
         v = _compare(measurement({}), head)
         assert v.not_compared == (name, "overall")
-        assert v.rescore == (name, "overall")
+        assert v.rescore == (name,)
         assert v.scores["overall"].why == (
             f"an input's definition or settings changed: {name}")

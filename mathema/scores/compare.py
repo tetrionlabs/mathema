@@ -66,10 +66,10 @@ Notes:
     its own: it is compared only when coverage, intent and clarity have
     the same tags and settings on both sides, and an `overall` entry in a
     measurement's tags is not read. A score whose definition or settings
-    differ is listed in `rescore` (overall with any of its inputs): the
-    base needs re-scoring under the head's definition before it can be
-    compared. Scores, floors and the goal are reported and never change
-    the result or the exit code.
+    differ is listed in `rescore`: the base needs re-scoring under the
+    head's definition before it can be compared; overall is compared
+    again once its inputs are. Scores, floors and the goal are reported
+    and never change the result or the exit code.
 """
 from __future__ import annotations
 
@@ -692,8 +692,6 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
             if policy.goal is not None else None)
     rescore = tuple(n for n in INPUTS
                     if unlike[n] is not None and unlike[n] != "no definition version recorded")
-    if rescore:
-        rescore += ("overall",)
 
     reasons: list[str] = []
     for r in rows_out:
