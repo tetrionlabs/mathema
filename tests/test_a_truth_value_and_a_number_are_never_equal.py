@@ -1342,3 +1342,45 @@ def test_a_value_whose_attribute_lookup_claims_another_class_is_not_compared():
         for a, b in ((left, right), (right, left)):
             with pytest.raises(InterpretError, match="__class__"):
                 _equal(a, b)
+
+
+def test_a_dataclass_whose_compare_flag_is_not_a_bool_is_not_run():
+    @dataclasses.dataclass
+    class Flagged:
+        x: object
+
+    Flagged.__dataclass_fields__["x"].compare = 1
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Flagged(True), Flagged(1))
+
+
+def test_a_dataclass_reading_follows_a_later_change_to_a_field_s_flag_kind_or_key():
+    @dataclasses.dataclass
+    class Unflagged:
+        x: object
+        y: object = 0
+
+    assert _equal(Unflagged(1), Unflagged(1)) is True
+    Unflagged.__dataclass_fields__["y"].compare = False
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Unflagged(1, True), Unflagged(1, 1))
+
+    @dataclasses.dataclass
+    class Reclassed:
+        x: object
+        y: object = 0
+
+    assert _equal(Reclassed(1), Reclassed(1)) is True
+    Reclassed.__dataclass_fields__["y"]._field_type = dataclasses._FIELD_CLASSVAR
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Reclassed(1, True), Reclassed(1, 1))
+
+    @dataclasses.dataclass
+    class Rekeyed:
+        x: object
+
+    assert _equal(Rekeyed(1), Rekeyed(1)) is True
+    fields = Rekeyed.__dataclass_fields__
+    fields["z"] = fields.pop("x")
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Rekeyed(True), Rekeyed(1))
