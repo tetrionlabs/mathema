@@ -1384,3 +1384,63 @@ def test_a_dataclass_reading_follows_a_later_change_to_a_field_s_flag_kind_or_ke
     fields["z"] = fields.pop("x")
     with pytest.raises(InterpretError, match="defines its own equality"):
         _equal(Rekeyed(True), Rekeyed(1))
+
+
+def _fields_read_another_way():
+    """Dataclasses whose `__eq__` was written for field `x`, with
+    `dataclasses.fields` made to give a field named `_Formatted("y")`,
+    which formats as `x` and reads as `y`: under a plain key, through a
+    `dict` subclass that hides it from `items()`, and through a
+    metaclass that answers for `__dataclass_fields__`."""
+
+    @dataclasses.dataclass
+    class Rekeyed:
+        x: object = 0
+
+    field = Rekeyed.__dataclass_fields__.pop("x")
+    field.name = _Formatted("y")
+    Rekeyed.__dataclass_fields__["y"] = field
+
+    class Hiding(dict):
+        def items(self):
+            return iter(())
+
+    @dataclasses.dataclass
+    class Hidden:
+        x: object = 0
+
+    field = Hidden.__dataclass_fields__["x"]
+    field.name = _Formatted("y")
+    Hidden.__dataclass_fields__ = Hiding({"x": field})
+
+    @dataclasses.dataclass
+    class Source:
+        x: object = 0
+
+    renamed = dataclasses.field(default=0)
+    renamed.name, renamed._field_type = _Formatted("y"), dataclasses._FIELD
+
+    class Answering(type):
+        @property
+        def __dataclass_fields__(cls):
+            return {"y": renamed}
+
+    class Answered(metaclass=Answering):
+        __dataclass_fields__ = dict(Source.__dataclass_fields__)
+        __dataclass_params__ = Source.__dataclass_params__
+        __eq__ = Source.__eq__
+
+        def __init__(self):
+            self.x = 0
+
+    return [Rekeyed, Hidden, Answered]
+
+
+@pytest.mark.parametrize("row", range(3))
+def test_a_dataclass_whose_fields_read_one_way_and_compare_another_is_not_run(row):
+    kind = _fields_read_another_way()[row]
+    left, right = kind(), kind()
+    left.x, right.x = True, 1
+    left.y = right.y = 0
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(left, right)
