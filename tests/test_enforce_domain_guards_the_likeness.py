@@ -279,7 +279,7 @@ def test_a_keyword_argument_is_checked():
 
 @pytest.mark.parametrize("annotation", [typing.Any, object, bytes,
                                         typing.Union[int, typing.Any],
-                                        typing.Union[list, bytes],
+                                        typing.Union[list, typing.Literal["a"]],
                                         typing.Literal["a", "b"]])
 def test_an_annotation_of_no_guarded_likeness_is_unchecked(annotation):
     def free(x):

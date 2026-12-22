@@ -5,9 +5,11 @@ likenesses of its members: `x: float | str` takes a number or text and
 refuses a sequence, a mapping or a flag, written as `typing.Union`, with
 `|`, as a string, or inside `Optional`. A None member keeps its meaning
 (None is admitted), and the likeness row's `admits` lists each member's
-likeness. A union with `Any`, or with a member of no likeness the guard
-names (a class of the user's own, `bytes`, a `Literal`), leaves the
-parameter unchecked, as a bare `Any` or such a type does."""
+likeness. A class in a union (`float | Unset`, `float | bytes`) takes
+an instance of the class, a subclass included, and the row names it
+(`instance of Unset`). A union with `Any`, `object` or a `Literal`, or
+with a class a string annotation names that cannot be resolved, leaves
+the parameter unchecked, as does a class alone."""
 import typing
 import warnings
 
@@ -21,6 +23,10 @@ from mathema.authoring import DomainError
 
 class Unset:
     """A user's own marker class."""
+
+
+class _LaterUnset(Unset):
+    """A subclass of the marker class."""
 
 
 def _guarded(annotation):
@@ -113,10 +119,12 @@ def test_any_in_a_union_leaves_the_parameter_unchecked(annotation):
 
 
 @pytest.mark.parametrize("annotation", [
-    pytest.param(float | Unset, id="user class"),
-    pytest.param(float | bytes, id="bytes"),
     pytest.param(float | typing.Literal["a"], id="Literal"),
     pytest.param(float | object, id="object"),
+    pytest.param(typing.Union[float, object], id="typing.Union object"),
+    pytest.param("float | NoSuchClass", id="unresolvable string"),
+    pytest.param(Unset, id="class alone"),
+    pytest.param(typing.Optional[Unset], id="Optional class alone"),
 ])
 def test_a_member_of_no_guarded_likeness_leaves_the_parameter_unchecked(annotation):
     f = _guarded(annotation)
@@ -157,3 +165,54 @@ def test_a_domain_holding_no_member_likeness_warns():
         "enforce_domain(): f()'s parameter x is annotated as a flag or text, "
         "but its declared domain holds a number; the guard takes what the "
         "domain holds")
+
+
+# a class in a union is checked by isinstance
+
+_NUMBER_OR_UNSET = [
+    pytest.param(float | Unset, id="pep 604"),
+    pytest.param(typing.Union[float, Unset], id="typing.Union"),
+    pytest.param("float | Unset", id="string"),
+    pytest.param(typing.Optional[float | Unset], id="Optional"),
+]
+
+
+@pytest.mark.parametrize("annotation", _NUMBER_OR_UNSET)
+def test_a_class_in_a_union_takes_its_instances(annotation):
+    f = _guarded(annotation)
+    marker, later = Unset(), _LaterUnset()
+    assert f(marker) is marker
+    assert f(later) is later
+    assert f(0.5) == 0.5
+
+
+@pytest.mark.parametrize("annotation", _NUMBER_OR_UNSET)
+@pytest.mark.parametrize("value", [[1], "a", True, {"a": 1}])
+def test_a_class_in_a_union_refuses_the_rest(annotation, value):
+    with pytest.raises(DomainError, match=r" takes a number or an instance of "
+                                          r"Unset$"):
+        _guarded(annotation)(value)
+
+
+def test_the_class_refusal_names_the_class():
+    assert _refusal(_guarded(float | Unset), [1]) == (
+        "f(): x=[1] is a sequence; x takes a number or an instance of Unset")
+
+
+def test_a_builtin_class_in_a_union_is_checked_by_isinstance():
+    f = _guarded(float | bytes)
+    assert f(b"a") == b"a"
+    assert f(0.5) == 0.5
+    with pytest.raises(DomainError, match=r" takes a number or an instance of "
+                                          r"bytes$"):
+        f("a")
+
+
+def test_the_likeness_row_names_the_class():
+    @enforce_domain()
+    def f(x: float | Unset):
+        return x
+    rows = {p.name: p for p in mathema.check(f, claims=[]).probes}
+    row = rows["excluded_outside_likeness[x]"]
+    assert row.verdict == "proven", row
+    assert row.meta["mathema.likeness"]["admits"] == ["instance of Unset", "number"]

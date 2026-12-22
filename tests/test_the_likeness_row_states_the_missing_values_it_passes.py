@@ -386,3 +386,17 @@ def test_a_none_default_does_not_declare_a_none_element():
     assert f() is None
     with pytest.raises(DomainError, match="To take a None element"):
         f([0.5, None])
+
+
+@pytest.mark.parametrize("annotation, written", [(int, "int"), ("float", "float")],
+                         ids=["int", "string"])
+def test_the_none_element_refusal_names_the_annotation(annotation, written):
+    def f(x):
+        return x
+    f.__annotations__ = {"x": annotation}
+    guarded = enforce_domain(for_each=True)(f)
+    with pytest.raises(DomainError) as e:
+        guarded([1, None])
+    assert str(e.value).endswith(
+        f"To take a None element, annotate x: {written} | None or list null "
+        f"in x's domain")

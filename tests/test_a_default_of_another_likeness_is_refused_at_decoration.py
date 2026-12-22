@@ -45,6 +45,18 @@ def test_a_union_with_a_user_class_admits_its_marker_default():
     assert f(0.5) == 0.5
 
 
+def test_the_widened_class_union_is_checked():
+    @enforce_domain()
+    def f(x: float | Unset = _UNSET):
+        return x
+    assert f() is _UNSET
+    assert f(0.5) == 0.5
+    for value in ([1], "a"):
+        with pytest.raises(DomainError, match=r" takes a number or an instance "
+                                              r"of Unset$"):
+            f(value)
+
+
 # a default of another likeness is refused at decoration
 
 def _refusal(make):
@@ -184,11 +196,29 @@ def test_a_default_the_domain_refuses_is_refused_at_decoration():
         @claims_decorator("for x in [0, 1], f(x) >= 0")
         def f(x: float = "auto"):  # type: ignore[assignment]
             return x
-    message = _refusal(make)
-    assert message.startswith(
-        "enforce_domain(): f(): x's default 'auto' is text; the domain [0.0, 1.0]")
-    assert message.endswith(
-        " takes a number. Add it to the domain or change the default")
+    assert _refusal(make) == (
+        "enforce_domain(): f(): x's default 'auto' is text; the domain "
+        "[0.0, 1.0] takes a number. Add it to the domain or change the default")
+
+
+@pytest.mark.parametrize("bound", ["[0, 1]", (0, 1)], ids=["text", "tuple"])
+def test_an_explicit_domain_reads_as_written(bound):
+    def make():
+        @enforce_domain({"x": bound})
+        def f(x: float = "auto"):  # type: ignore[assignment]
+            return x
+    assert _refusal(make) == (
+        "enforce_domain(): f(): x's default 'auto' is text; the domain "
+        "[0, 1] takes a number. Add it to the domain or change the default")
+
+
+def test_the_domain_reads_without_its_missing_values():
+    def make():
+        @enforce_domain()
+        @claims_decorator("for x in [0, 1] \\ {missing}, f(x) >= 0")
+        def f(x: float = "auto"):  # type: ignore[assignment]
+            return x
+    assert "the domain [0.0, 1.0] takes a number" in _refusal(make)
 
 
 def test_a_widened_annotation_does_not_lift_a_domain_refusal():
