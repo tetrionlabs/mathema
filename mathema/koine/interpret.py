@@ -365,8 +365,8 @@ def _held(v):
     in one another; any other value as it is.
 
     Raises:
-        InterpretError: `v` is a numpy masked value, which has no single
-            truth value, or an array of no axes that holds itself.
+        InterpretError: `v` is a numpy masked array, masked or not, or
+            an array of no axes that holds itself.
     """
     if not _is_array(v):
         return v
@@ -374,13 +374,13 @@ def _held(v):
     seen = set()
     while _is_array(v) and v.ndim == 0:
         if masked is not None and isinstance(v, masked.MaskedArray):
-            raise InterpretError("a numpy masked value has no single truth value")
+            raise InterpretError("a numpy masked array is not compared, masked or not")
         if id(v) in seen:
             raise InterpretError("a numpy array of no axes that holds itself is not compared")
         seen.add(id(v))
         v = v[()]
     if masked is not None and isinstance(v, masked.MaskedArray):
-        raise InterpretError("a numpy masked value has no single truth value")
+        raise InterpretError("a numpy masked array is not compared, masked or not")
     return v
 
 
@@ -441,15 +441,17 @@ _PLAIN_EQUALITY = (
 """The scalar types, each named by its module and its name there, whose
 own equality the interpreter runs as it is: text and bytes, Python's
 numbers, `None`, dates and times, UUIDs, pure paths, IP addresses,
-networks and interfaces, `UserString`, and pandas' timestamps, time
-deltas and periods. None of them holds items of a caller's choosing. A
-value compares by one of these equalities when its type's equality is
-the very one a listed type has, as for a subclass that adds attributes
-of its own and keeps the equality, which reads none of them. Beside
-these, numpy's scalar types other than its truth values and structured
-scalars compare by numpy's equality, and sympy's expressions and
-logical values that are not matrices by sympy's. A type is looked up
-only once its module is loaded, so no library is imported for this."""
+networks and interfaces, `UserString` whose `.data` is text, and
+pandas' timestamps, time deltas and periods. None of them holds items
+of a caller's choosing. A value compares by one of these equalities when
+its type's equality is the very one a listed type has, as for a subclass
+that adds attributes of its own and keeps the equality, which reads none
+of them. Beside these, numpy's scalar types other than its truth values
+and structured scalars compare by numpy's equality, and sympy's
+expressions and logical values that are not matrices by sympy's, where
+every node of their argument tree is a sympy value whose equality sympy
+defines. A type is looked up only once its module is loaded, so no
+library is imported for this."""
 
 
 _plain_owners_by_module: dict = {}
@@ -480,22 +482,58 @@ def _numpy_scalar_owners(numpy) -> frozenset:
     return owners
 
 
-def _is_plain(v, owner: type) -> bool:
-    """Whether `v`'s equality, owned by `owner`, is one the interpreter
-    runs as it is: see `_PLAIN_EQUALITY`."""
+def _plain_form(v, owner: type) -> str:
+    """`plain` when `v`'s equality, owned by `owner`, is one the
+    interpreter runs as it is (see `_PLAIN_EQUALITY`); `holding` when it
+    is of such a kind but holds a value that equality would compare and
+    the interpreter does not, a `UserString` whose `.data` is not text
+    or a sympy value with an argument that is not a sympy value; `own`
+    for any other."""
     if any(owner in _plain_owners(m, names) for m, names in _PLAIN_EQUALITY):
-        return True
+        if isinstance(v, UserString) and not _is_text(getattr(v, "data", None)):
+            return "holding"
+        return "plain"
     numpy = sys.modules.get("numpy")
     if numpy is not None and isinstance(v, numpy.generic) \
             and owner in _numpy_scalar_owners(numpy):
-        return True
+        return "plain"
     sympy = sys.modules.get("sympy")
-    if sympy is None:
-        return False
-    return isinstance(v, (sympy.Expr, sympy.logic.boolalg.Boolean)) \
-        and not isinstance(v, (sympy.MatrixBase, sympy.MatrixExpr)) \
-        and issubclass(owner, sympy.Basic) \
-        and (getattr(owner, "__module__", None) or "").partition(".")[0] == "sympy"
+    if sympy is None or not isinstance(v, (sympy.Expr, sympy.logic.boolalg.Boolean)) \
+            or isinstance(v, (sympy.MatrixBase, sympy.MatrixExpr)) \
+            or not _is_sympy_owned(owner):
+        return "own"
+    return "plain" if _is_sympy_tree(v, sympy) else "holding"
+
+
+def _is_sympy_owned(owner: type) -> bool:
+    """Whether `owner` is a class of sympy's own."""
+    return (getattr(owner, "__module__", None) or "").partition(".")[0] == "sympy"
+
+
+def _is_text(v) -> bool:
+    """Whether `v` is a `str` compared by `str`'s own equality."""
+    return isinstance(v, str) and _equality_owner(v) is str
+
+
+def _is_sympy_tree(v, sympy) -> bool:
+    """Whether every node of `v`'s argument tree, `v` included, is a
+    sympy value whose equality a class of sympy's own defines. Sympy's
+    equality compares the arguments of two values with Python's `==`,
+    and a value built without sympy reading its arguments
+    (`sympy.Expr(True)`) holds them as given. Each node is read once,
+    from a stack, so a deep tree or one that shares its subtrees is read
+    in time and space bounded by its count of distinct nodes."""
+    seen: set = set()
+    stack = [v]
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if not isinstance(node, sympy.Basic) or not _is_sympy_owned(_equality_owner(node)):
+            return False
+        stack.extend(node.args)
+    return True
 
 
 def _type_equality_owner(kind: type) -> type:
@@ -534,6 +572,8 @@ def _object_form(v) -> str:
     - `namespace`: `types.SimpleNamespace`'s, attribute by attribute;
     - `structured`: a numpy structured scalar, field by field;
     - `plain`: one `_PLAIN_EQUALITY` lists, run as it is;
+    - `holding`: one it lists, on a value holding one it does not read,
+      which is not run;
     - `own`: any other, which is not run."""
     owner = _equality_owner(v)
     if owner is object:
@@ -544,7 +584,7 @@ def _object_form(v) -> str:
         return "namespace"
     if _is_structured(v):
         return "structured"
-    return "plain" if _is_plain(v, owner) else "own"
+    return _plain_form(v, owner)
 
 
 def _same(a, b) -> bool:
@@ -553,8 +593,9 @@ def _same(a, b) -> bool:
         value equals only a truth value, as in JSON, so `True` is not
         `1` and `False` is not `0`, at any depth of a tuple, a list, a
         set or a record; numpy's and sympy's truth values are truth
-        values. A numpy array of no axes is read as the value it holds. Numbers compare by value (`1 == 1.0`), and a NaN
-        equals nothing. Collections are equal when they are of one
+        values. A numpy array of no axes is read as the value it holds.
+        Numbers compare by value (`1 == 1.0`), and a NaN equals
+        nothing. Collections are equal when they are of one
         kind and their items are equal: a namedtuple or a range is a
         tuple, a deque a list, a mapping proxy a record.
         Two `OrderedDict`s also need their keys in one order, and two
@@ -574,10 +615,11 @@ def _same(a, b) -> bool:
 
     Raises:
         InterpretError: the comparison has to compare a numpy array of
-            one or more axes, a numpy masked value, or a value of any
+            one or more axes, a numpy masked array, or a value of any
             other type, whose equality is not run; or has no single
-            truth value; or the two values hold themselves, or are
-            nested deeper than the interpreter's stack.
+            truth value; or the equality of a listed type raises; or
+            the two values hold themselves, or are nested deeper than
+            the interpreter's stack.
     """
     try:
         return _same_on(a, b, set())
@@ -602,6 +644,10 @@ def _same_on(a, b, path: set) -> bool:
             owned = a if forms[0] == "own" else b
             raise InterpretError(f"the {type(owned).__name__} class defines its own "
                                  "equality, which is not read kind first")
+        if "holding" in forms:
+            held = a if forms[0] == "holding" else b
+            raise InterpretError(f"the {type(held).__name__} holds a value whose equality "
+                                 "is not read kind first")
         if kind is None and other is None:
             return _objects_same(a, b, forms, path)
         return False
@@ -627,7 +673,13 @@ def _objects_same(a, b, forms: tuple, path: set) -> bool:
     """`_same_on` for two values that are neither truth values nor
     collections, their forms read by `_object_form`."""
     if forms == ("plain", "plain"):
-        result = a == b
+        try:
+            result = a == b
+        except RecursionError:
+            raise
+        except Exception as e:
+            raise InterpretError(f"the equality of a {type(a).__name__} and a "
+                                 f"{type(b).__name__} raised {type(e).__name__}") from None
         if _is_truth(result):
             return bool(result)
         raise InterpretError(f"the equality of a {type(a).__name__} and a "
