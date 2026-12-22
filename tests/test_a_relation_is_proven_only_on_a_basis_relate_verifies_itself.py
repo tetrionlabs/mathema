@@ -495,3 +495,9 @@ def test_a_per_character_test_wider_than_its_terms_alphabet_has_no_basis():
     every = StringLanguage("evnb", char_ok=lambda c: True, pool="ab", schema={"term": term})
     assert relate._basis_of(every.contains, term) is None
     assert relate._basis_of(every.contains, REG_TEXT) == "code points"
+
+
+def test_a_per_character_language_over_one_character_has_its_basis():
+    term = _regular([[99, 99]])
+    only = StringLanguage("onlyc1", char_ok=lambda c: c == "c", pool="c", schema={"term": term})
+    assert relate._basis_of(only.contains, term) == "code points"
