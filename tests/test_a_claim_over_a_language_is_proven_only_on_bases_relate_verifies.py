@@ -163,3 +163,76 @@ def test_a_validator_claim_is_decided_on_the_statement_definition_its_basis_was_
     row = _row(P.is_slug, "for text in L[slugsb], f(text) == False", _flipping_begins(),
                BUILT_SLUGS)
     assert row.verdict != "proven", (row.verdict, row.sketch, row.note)
+
+
+# ---- how a proof on checked bases prints ----------------------------------
+
+def _per_character(name, letters):
+    from mathema.languages import StringLanguage
+    term = {"kind": "regular_language", "version": 1, "alphabet": [[0, 0x10FFFF]], "exact": True,
+            "language": {"op": "repeat", "arg": {"op": "chars",
+                                                 "ranges": [[ord(c), ord(c)] for c in letters]},
+                         "min": 0, "max": None}}
+    return StringLanguage(name, char_ok=lambda c: c in letters, pool=letters,
+                          schema={"term": term})
+
+
+def test_a_relation_proven_on_checked_bases_prints_no_assumed_definition():
+    cab, cabc = _per_character("cab", "ab"), _per_character("cabc", "abc")
+    for language in (cab, cabc):
+        register_language(language.name, language)
+    try:
+        record = mathema.check(_same, claims=["L[cab] subset L[cabc]"])
+    finally:
+        for language in (cab, cabc):
+            unregister_language(language.name)
+    assert str(record).split("\n")[1:] == ["  proven    L_cab_subset_L_cabc: L[cab] subset L[cabc]"]
+
+
+def test_a_held_validator_claim_prints_its_quantifier():
+    register_predicate(P.BEGINS_AS)
+    register_language(P.SLUGS.name, P.SLUGS)
+    try:
+        record = mathema.check(P.is_slug, claims=["for text in L[slugs], f(text) == True"])
+    finally:
+        unregister_language(P.SLUGS.name)
+        unregister_predicate(P.BEGINS_AS.word)
+    lines = str(record).split("\n")[1:]
+    assert lines[0].startswith("  holds     f_text_eq_true: for text in L[slugs], f(text) = True (")
+    assert lines[1] == "           for text in L[slugs]", lines
+
+
+# ---- a statement language lifted through the word --------------------------
+
+_SLUG_FIXED = P._SLUG_FIXED
+
+
+def slug_match(text):
+    return _SLUG_FIXED.match(text) is not None
+
+
+def _lifted_begins(language, arguments, negated):
+    """The members of `language` a pattern's `match` accepts, as a core
+    language of that one match, which lifts through this same word."""
+    from mathema.languages import StringLanguage
+    pattern = P._COMPILED[json.loads(arguments[0])]
+    node = P._DEFINITIONS[(pattern.pattern, "match")]
+    base = language.to_json()["term"]
+    return StringLanguage(f"{language.name}, begins as lifted ({arguments[0]})",
+                          accepts=slug_match, pool="ab1",
+                          schema={"term": P._exact({"op": "inter",
+                                                     "args": [base["language"], node]})})
+
+
+LIFTED_BEGINS = PredicateWord("begins as lifted", _lifted_begins, reads_call=P._reads_match)
+
+
+def test_a_validator_proof_records_the_words_reading_of_its_statement_language():
+    every = _built("slugsl", P._exact(P.SLUG), ("a", "b1", "c-d"))
+    row = _row(P.is_slug, "for text in L[slugsl], f(text) == True", LIFTED_BEGINS, every)
+    assert row.verdict == "proven", (row.verdict, row.sketch, row.note)
+    lifted = [a for a in row.meta["mathema.assumptions"]["definitions"]
+              if a.get("status") == "lifted"]
+    assert len(lifted) == 1, row.meta["mathema.assumptions"]["definitions"]
+    assert lifted[0]["artefact"]["read by"] == LIFTED_BEGINS.word
+    assert LIFTED_BEGINS.word in lifted[0]["artefact"]["assumed"]
