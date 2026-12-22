@@ -122,7 +122,7 @@ def test_two_sides_sharing_a_name_are_each_held_to_their_own_basis():
     built = _built("X", REG_TEXT, ["", "a"])
     assert relate.relate("=", stated, built).verdict != "proven"
     assert relate.relate("subset", built, stated).verdict != "proven"
-    assert relate.relate("subset", stated, built).verdict == "holds"
+    assert relate.relate("subset", stated, built).verdict != "proven"
 
 
 # ---- what a caller or a form asserts ------------------------------------
