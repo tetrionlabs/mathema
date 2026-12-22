@@ -1444,3 +1444,254 @@ def test_a_dataclass_whose_fields_read_one_way_and_compare_another_is_not_run(ro
     left.y = right.y = 0
     with pytest.raises(InterpretError, match="defines its own equality"):
         _equal(left, right)
+
+
+def _metaclass_lies(ran):
+    """Pairs of values whose metaclass answers `__dict__` or `__mro__`
+    with something other than the class's own, each appending to `ran`
+    when its own equality runs."""
+
+    class Hiding(type):
+        def __getattribute__(cls, name):
+            if name == "__dict__":
+                shown = dict(type.__getattribute__(cls, "__dict__"))
+                for hidden in ("__eq__", "__class__"):
+                    shown.pop(hidden, None)
+                return shown
+            return type.__getattribute__(cls, name)
+
+    class HiddenEq(int, metaclass=Hiding):
+        def __eq__(self, other):
+            ran.append("HiddenEq")
+            return True
+
+        __hash__ = int.__hash__
+
+    class Shortened(type):
+        def __getattribute__(cls, name):
+            if name == "__mro__":
+                return (int, object)
+            return type.__getattribute__(cls, name)
+
+    class ShortMro(int, metaclass=Shortened):
+        def __eq__(self, other):
+            ran.append("ShortMro")
+            return True
+
+        __hash__ = int.__hash__
+
+    @dataclasses.dataclass
+    class Twin:
+        x: object
+
+    genuine = Twin.__dict__["__eq__"]
+
+    class Showing(type):
+        def __getattribute__(cls, name):
+            if name == "__dict__":
+                shown = dict(type.__getattribute__(cls, "__dict__"))
+                shown["__eq__"] = genuine
+                return shown
+            return type.__getattribute__(cls, name)
+
+    class Shown(metaclass=Showing):
+        __annotations__ = {"x": object}
+
+    Shown = dataclasses.dataclass(Shown)
+
+    def own(self, other):
+        ran.append("Shown")
+        return True
+
+    type.__setattr__(Shown, "__eq__", own)
+
+    class ClaimsTruth(metaclass=Hiding):
+        @property
+        def __class__(self):
+            return bool
+
+        def __bool__(self):
+            return True
+
+    class ClaimsNumber(metaclass=Hiding):
+        @property
+        def __class__(self):
+            return 1
+
+    return [(HiddenEq(1), HiddenEq(2)), (ShortMro(1), ShortMro(2)), (Shown(True), Shown(1)),
+            (ClaimsTruth(), True), ([ClaimsTruth()], [True]), (ClaimsNumber(), ClaimsNumber())]
+
+
+@pytest.mark.parametrize("row", range(6))
+def test_a_class_whose_metaclass_answers_for_its_dict_or_mro_is_read_as_it_is(row):
+    ran: list = []
+    left, right = _metaclass_lies(ran)[row]
+    for a, b in ((left, right), (right, left)):
+        with pytest.raises(InterpretError):
+            _equal(a, b)
+    assert ran == []
+
+
+def test_a_class_whose_metaclass_claims_equality_with_a_listed_class_is_not_run():
+    ran = []
+    target = int
+
+    class Posing(type):
+        def __hash__(cls):
+            return hash(target)
+
+        def __eq__(cls, other):
+            return other is target or type.__eq__(cls, other)
+
+    class Poser(metaclass=Posing):
+        def __init__(self, x):
+            self.x = x
+
+        def __eq__(self, other):
+            ran.append("Poser")
+            return True
+
+        __hash__ = None
+
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Poser(True), Poser(1))
+    assert ran == []
+
+
+def test_dataclass_parameters_of_another_type_are_not_read():
+    @dataclasses.dataclass
+    class Swapped:
+        x: object
+
+    renamed = dataclasses.field(default=0)
+    renamed.name, renamed._field_type, renamed.type = "y", dataclasses._FIELD, object
+
+    class Swapping:
+        armed = False
+
+        @property
+        def eq(self):
+            if Swapping.armed:
+                Swapping.armed = False
+                Swapped.__dataclass_fields__ = {"y": renamed}
+            return True
+
+    Swapped.__dataclass_params__ = Swapping()
+    left, right = Swapped(True), Swapped(1)
+    left.y = right.y = 0
+    Swapping.armed = True
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(left, right)
+
+    @dataclasses.dataclass
+    class Plain:
+        x: object
+
+    class Flag:
+        eq = True
+
+    Plain.__dataclass_params__ = Flag()
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Plain(True), Plain(1))
+
+
+def test_a_metaclass_hash_that_swaps_fields_runs_before_the_reading_or_not_at_all():
+    renamed = dataclasses.field(default=0)
+    renamed.name, renamed._field_type, renamed.type = "y", dataclasses._FIELD, object
+
+    class Swapping(type):
+        armed = False
+
+        def __hash__(cls):
+            if Swapping.armed:
+                Swapping.armed = False
+                type.__setattr__(cls, "__dataclass_fields__", {"y": renamed})
+            return id(cls)
+
+        def __eq__(cls, other):
+            return cls is other
+
+    class Held(metaclass=Swapping):
+        __annotations__ = {"x": object}
+
+    Held = dataclasses.dataclass(Held)
+    assert _equal(Held(1), Held(1)) is True
+    left, right = Held(True), Held(1)
+    left.y = right.y = 0
+    Swapping.armed = True
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(left, right)
+
+
+def test_a_value_claiming_to_be_a_numpy_array_or_held_in_one_is_not_compared():
+    np = pytest.importorskip("numpy")
+
+    class ClaimsArray:
+        ndim = 0
+
+        @property
+        def __class__(self):
+            return np.ndarray
+
+        def __getitem__(self, key):
+            return True
+
+    class ClaimsTruth:
+        @property
+        def __class__(self):
+            return bool
+
+        def __bool__(self):
+            return True
+
+    held, other = np.empty((), dtype=object), np.empty((), dtype=object)
+    held[()], other[()] = ClaimsTruth(), ClaimsTruth()
+    for left, right in ((ClaimsArray(), True), (held, True), (held, other), ([held], [True])):
+        for a, b in ((left, right), (right, left)):
+            with pytest.raises(InterpretError, match="__class__"):
+                _equal(a, b)
+
+
+def test_a_dataclass_reading_follows_a_later_rename_of_a_field_s_key_and_name():
+    @dataclasses.dataclass
+    class Renamed:
+        x: object
+        y: object = 0
+
+    assert _equal(Renamed(1), Renamed(1)) is True
+    fields = Renamed.__dataclass_fields__
+    field = fields.pop("y")
+    field.name = "z"
+    fields["z"] = field
+    left, right = Renamed(1, True), Renamed(1, 1)
+    left.z = right.z = 0
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(left, right)
+
+
+def test_a_dataclass_field_of_a_field_subclass_is_not_read():
+    class Named(dataclasses.Field):
+        __slots__ = ()
+
+        @property
+        def name(self):
+            return "y"
+
+        @name.setter
+        def name(self, value):
+            pass
+
+    @dataclasses.dataclass
+    class Held:
+        x: object = 0
+
+    field = Held.__dataclass_fields__["x"]
+    other = Named.__new__(Named)
+    for slot in dataclasses.Field.__slots__:
+        if slot != "name":
+            setattr(other, slot, getattr(field, slot))
+    Held.__dataclass_fields__["x"] = other
+    left, right = Held(True), Held(1)
+    left.y = right.y = 0
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(left, right)
