@@ -20,8 +20,7 @@ with a function that poses nothing left out of the pooled figure.
 The figure of each aspect is the sum over groups of the group's weight
 times the aspect's Shapley share of the group (`shapley_shares`); the
 shares of a group sum to its figure, so the aspect figures sum to the
-function's. A settled share can be negative; each one is named in the
-notes.
+function's. No share is negative (`shapley_shares`).
 
 `score_posed` and `pool` are pure given the evidence; `score_function`
 and `score_many` read the evidence through `evidence.engine_reading`.

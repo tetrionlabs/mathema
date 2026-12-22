@@ -500,41 +500,69 @@ def _projection(group: Group, aspect_of: Mapping[str, str],
             if aspect_of[q] in aspects]
 
 
-def projected_posed(group: Group, aspect_of: Mapping[str, str],
-                    aspects: frozenset[str]) -> float:
-    """log2 of the number of distinct allowed tuples projected onto the
-    questions whose aspect is in `aspects`; 0 for no question."""
+def _marginals(group: Group, aspect_of: Mapping[str, str],
+               aspects: frozenset[str], post: Sequence[float]
+               ) -> list[tuple[float, float]]:
+    """Intent:
+        The marginals of `post` and of the uniform prior on the allowed
+        tuples, projected onto the questions whose aspect is in
+        `aspects`: one `(p, q)` pair per projected tuple. With no
+        question the projection is a single point, `(1, 1)`.
+    """
     at = _projection(group, aspect_of, aspects)
-    return math.log2(len({tuple(a[i] for i in at) for a in group.allowed}))
+    p: dict[tuple[str, ...], list[float]] = {}
+    count: dict[tuple[str, ...], int] = {}
+    for a, x in zip(group.allowed, post):
+        key = tuple(a[i] for i in at)
+        p.setdefault(key, []).append(x)
+        count[key] = count.get(key, 0) + 1
+    return [(min(1.0, math.fsum(p[k])), count[k] / group.size) for k in p]
 
 
 def projected_open(group: Group, aspect_of: Mapping[str, str],
                    aspects: frozenset[str],
                    post: Sequence[float]) -> float:
-    """The entropy of the posterior's marginal on the questions whose
-    aspect is in `aspects`; 0 for no question."""
-    at = _projection(group, aspect_of, aspects)
-    marginal: dict[tuple[str, ...], list[float]] = {}
-    for a, p in zip(group.allowed, post):
-        marginal.setdefault(tuple(a[i] for i in at), []).append(p)
-    return entropy_bits([min(1.0, math.fsum(ps))
-                         for ps in marginal.values()])
+    """h(S) = H(P_S): the entropy of the posterior's marginal on the
+    questions whose aspect is in `aspects`; 0 for no question."""
+    return entropy_bits([p for p, _ in _marginals(group, aspect_of, aspects,
+                                                   post)])
+
+
+def projected_settled(group: Group, aspect_of: Mapping[str, str],
+                      aspects: frozenset[str],
+                      post: Sequence[float]) -> float:
+    """d(S) = D(P_S || Q_S): the relative entropy, in bits, of the
+    posterior's marginal on the questions whose aspect is in `aspects`
+    from the uniform prior's marginal there; 0 for no question. Every
+    projected tuple has prior mass at least 1 / |A(G)|, so the sum is
+    finite."""
+    return math.fsum(p * math.log2(p / q)
+                     for p, q in _marginals(group, aspect_of, aspects, post)
+                     if p > 0.0)
 
 
 def shapley_shares(group: Group, aspects_of_question: Mapping[str, str],
                    posterior: Sequence[float] | None = None
                    ) -> dict[str, Figure]:
-    """Each aspect's share of a group's posed and open bits, by Shapley
-    over the aspects the group's questions belong to, exact over every
-    subset of aspects.
+    """Each aspect's share of a group's posed, open and settled bits, by
+    Shapley over the aspects the group's questions belong to, exact
+    over every subset of aspects.
 
-    For a set S of aspects, v_posed(S) is log2 of the number of distinct
-    allowed tuples projected onto the questions of aspects in S, and
-    v_open(S) the entropy of `posterior`'s marginal on that projection
-    (the uniform prior when `posterior` is None). Both games grow with
-    S, so every posed and open share is >= 0, and the shares sum to
-    posed(G) and to H(posterior). A settled share, posed share minus
-    open share, can be negative.
+    With P the group's `posterior` (the uniform prior when None), Q the
+    uniform prior on the allowed tuples, and P_S, Q_S their marginals on
+    the questions of the aspects in S, the games are
+
+        open    h(S) = H(P_S)
+        settled d(S) = D(P_S || Q_S)
+        posed   c(S) = H(P_S, Q_S) = h(S) + d(S)
+
+    An aspect's figure is (posed phi(c), open phi(h)), so its settled
+    share is phi(d). Each game is 0 on the empty set and grows with S
+    (the chain rule for entropy and for relative entropy), so no share
+    is negative; the shares sum to posed(G), H(P) and their difference;
+    and with no evidence P = Q, d is 0 on every S and every settled
+    share is 0. A group whose questions all belong to one aspect gives
+    it posed(G) and h(all) - h(empty), which is H(P).
 
     `aspects_of_question` maps each question id of the group to its
     aspect.
@@ -549,8 +577,10 @@ def shapley_shares(group: Group, aspects_of_question: Mapping[str, str],
         raise ValueError("one posterior entry per allowed tuple")
     players = list(dict.fromkeys(aspects_of_question[q]
                                  for q in group.question_ids))
-    posed = shapley(players, lambda s: projected_posed(
-        group, aspects_of_question, s))
     open_ = shapley(players, lambda s: projected_open(
         group, aspects_of_question, s, post))
-    return {p: Figure(posed[p], open_[p]) for p in players}
+    if len(players) == 1:
+        return {players[0]: Figure(posed_bits(group), open_[players[0]])}
+    settled = shapley(players, lambda s: projected_settled(
+        group, aspects_of_question, s, post))
+    return {p: Figure(open_[p] + settled[p], open_[p]) for p in players}
