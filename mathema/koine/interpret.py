@@ -27,6 +27,7 @@ import functools
 import math
 import sys
 import types
+import weakref
 from collections import Counter, OrderedDict, UserString
 from collections.abc import Mapping, MutableSequence, Sequence
 from collections.abc import Set as AbstractSet
@@ -549,28 +550,62 @@ def _equality_owner(v) -> type:
 
 
 def _generated_by_dataclass(owner: type) -> bool:
-    """Whether `owner`'s own `__eq__` is the one `dataclasses` writes
-    for it: the class carries dataclass parameters with `eq` set, and
-    the `__eq__` is a function with the code `dataclasses` writes for a
-    class whose compared fields are `owner`'s, in their order. Code is
-    matched on its instructions, constants, names, variables, flags,
-    name, qualified name and file, not on its line numbers, which
-    depend on the other methods written beside it."""
-    params = owner.__dict__.get("__dataclass_params__")
-    if params is None or not params.eq:
+    """Whether `owner`'s own `__eq__` matches, part by part, the code
+    `dataclasses` writes for a class whose compared fields are
+    `owner`'s, in their order (see `_CODE_PARTS`): `owner` carries
+    dataclass parameters with `eq` set to `True`, the `__eq__` is a
+    function, and every field is a `dataclasses.Field` named by plain
+    text under its own name, with `compare` a `bool`. The reading is
+    kept per class beside the function and code it was made from and
+    the fields it read, and made again when any of them changes. A class whose parameters, fields or metaclass fail to
+    read reads as not generated."""
+    try:
+        return _reads_as_generated(owner)
+    except Exception:
         return False
-    names = tuple(f.name for f in dataclasses.fields(owner) if f.compare)
-    model = _generated_eq_shape(names)
-    return model is not None and _function_shape(owner.__dict__["__eq__"]) == model
+
+
+_dataclass_readings: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+"""Per class, the reading `_reads_as_generated` made of it: weak
+references to the `__eq__` and its code, each field's identity, name,
+`compare` flag and kind, and whether the code matched. No class is kept
+alive by its entry."""
+
+
+def _reads_as_generated(owner: type) -> bool:
+    """`_generated_by_dataclass`, raising whatever reading the class
+    raises."""
+    params = owner.__dict__.get("__dataclass_params__")
+    fields = owner.__dict__.get("__dataclass_fields__")
+    eq = owner.__dict__["__eq__"]
+    if params is None or params.eq is not True or type(fields) is not dict \
+            or not isinstance(eq, types.FunctionType) \
+            or any("__dataclass_fields__" in m.__dict__ for m in type(owner).__mro__):
+        return False
+    state = []
+    for key, f in fields.items():
+        if type(f) is not dataclasses.Field or type(key) is not str \
+                or type(f.name) is not str or f.name != key or type(f.compare) is not bool:
+            return False
+        state.append((id(f), key, f.compare, id(f._field_type)))
+    kept = _dataclass_readings.get(owner)
+    if kept is not None and kept[0]() is eq and kept[1]() is eq.__code__ \
+            and kept[2] == state:
+        return kept[3]
+    compared = tuple(f.name for f in dataclasses.fields(owner) if f.compare)
+    reading = _function_shape(eq) == _generated_eq_shape(compared)
+    _dataclass_readings[owner] = (weakref.ref(eq), weakref.ref(eq.__code__), state, reading)
+    return reading
 
 
 _CODE_PARTS = ("co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals",
-               "co_flags", "co_code", "co_consts", "co_names", "co_varnames",
-               "co_freevars", "co_cellvars", "co_name", "co_qualname", "co_filename",
-               "co_exceptiontable")
-"""The parts of a code object two functions must share to be the same
-function, line numbers apart; a part a Python version does not have
-reads as None."""
+               "co_stacksize", "co_flags", "co_code", "co_consts", "co_names",
+               "co_varnames", "co_freevars", "co_cellvars", "co_name", "co_qualname",
+               "co_filename", "co_exceptiontable")
+"""The parts of a code object compared to match one function's code to
+another's: every part but its line numbers, which depend on the other
+methods written beside it. A part a Python version does not have reads
+as None."""
 
 
 def _function_shape(fn) -> tuple | None:
@@ -658,11 +693,31 @@ def _same(a, b) -> bool:
         raise InterpretError("the values are nested too deeply to compare") from None
 
 
+def _refuse_claimed_class(v) -> None:
+    """Raises InterpretError when `v`'s type, or a class it inherits
+    from other than `object`, defines `__class__`, or a
+    `__getattribute__` that is not one of a built-in type's own: such a
+    value can give a class other than its type to `isinstance` and to
+    the equality `dataclasses` writes."""
+    for c in type(v).__mro__:
+        if c is object:
+            continue
+        lookup = c.__dict__.get("__getattribute__")
+        if "__class__" in c.__dict__ or (
+                lookup is not None and not isinstance(lookup, types.WrapperDescriptorType)):
+            raise InterpretError(f"the {type(v).__name__} class defines its own __class__ "
+                                 "or attribute lookup, which is not read kind first")
+
+
 def _same_on(a, b, path: set) -> bool:
     """`_same`, with `path` the pairs of collections and objects being
     compared around this one: meeting a pair again means both values
     contain themselves."""
+    for v in (a, b):
+        _refuse_claimed_class(v)
     a, b = _held(a), _held(b)
+    for v in (a, b):
+        _refuse_claimed_class(v)
     if _is_array(a) or _is_array(b):
         raise InterpretError("an equality with a numpy array of one or more axes "
                              "has no single truth value")
@@ -670,7 +725,9 @@ def _same_on(a, b, path: set) -> bool:
         return _is_truth(a) and _is_truth(b) and bool(a) == bool(b)
     kind, other = _collection_kind(a), _collection_kind(b)
     if kind is None or other is None:
-        forms = (None if kind else _object_form(a), None if other else _object_form(b))
+        first = None if kind else _object_form(a)
+        same_class = first == "dataclass" and type(b) is type(a)
+        forms = (first, "dataclass" if same_class else None if other else _object_form(b))
         if "own" in forms:
             owned = a if forms[0] == "own" else b
             raise InterpretError(f"the {type(owned).__name__} class defines its own "
