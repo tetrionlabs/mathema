@@ -12,10 +12,11 @@ an array or a list is refused unless the parameter is declared
 `for_each`. None and absence are refused unless the annotation or a
 default of None admits them; a parameter with no annotation follows
 its domain's own rule for them. A bool is not a number and a number is
-not a flag. Anything else is left unchecked, a missing value such as
-NaN is judged by the domain as before, and `enforce_likeness=False`
-turns the guard off. The
-`excluded_outside_likeness[p]` row is proven from the guard itself."""
+not a flag. Anything else is left unchecked, `*args` and `**kwargs`
+included; a missing value such as NaN is judged by the domain alone, as
+it is with the guard off, and `enforce_likeness=False` turns the guard
+off. The `excluded_outside_likeness[p]` row is proven from the guard
+itself."""
 import importlib.util
 import math
 import typing
@@ -289,6 +290,16 @@ def test_an_annotation_of_no_guarded_likeness_is_unchecked(annotation):
         assert guarded(value) is value
 
 
+def test_star_args_and_star_kwargs_are_unchecked():
+    @enforce_domain()
+    def spread(*xs: float, **named: float):
+        return xs, named
+    assert spread("a", None, k="b") == (("a", None), {"k": "b"})
+    rows = {p.name for p in mathema.check(spread, claims=[]).probes}
+    assert not {"excluded_outside_likeness[xs]",
+                "excluded_outside_likeness[named]"} & rows
+
+
 def test_an_unannotated_parameter_is_unchecked():
     @enforce_domain()
     def free(x):
@@ -342,6 +353,29 @@ def test_a_timestamp_is_refused_by_its_type():
         "x takes a number")
 
 
+@pytest.mark.parametrize("fn", [number, count, flag, text, series, table])
+@pytest.mark.parametrize("value", [np.timedelta64(1, "s"), np.timedelta64(3, "D"),
+                                   np.timedelta64("NaT")],
+                         ids=["1s", "3D", "NaT"])
+def test_a_numpy_timedelta_is_refused_by_its_type(fn, value):
+    assert _refusal(fn, value).split("; ")[0].endswith(" is timedelta64")
+
+
+def test_a_numpy_timedelta_element_is_refused_under_for_each():
+    assert _refusal(squared, [0.5, np.timedelta64(1, "s")]).startswith(
+        "squared(): x=[0.5, np.timedelta64(1,'s')] has element 1 "
+        "(np.timedelta64(1,'s')), which is timedelta64; ")
+
+
+@pytest.mark.parametrize("value, named", [
+    (np.datetime64("2026-01-01"), "datetime64"),
+    (np.ma.masked, "MaskedConstant"),
+    (np.str_("a"), "text"),
+])
+def test_a_numpy_scalar_or_the_masked_constant_is_no_0_d_array(value, named):
+    assert _refusal(number, value).endswith(f" is {named}; x takes a number")
+
+
 def test_a_range_is_still_enforced_beside_the_likeness():
     assert ranged(0.5) == 0.5
     with pytest.raises(DomainError):
@@ -364,7 +398,7 @@ def test_nan_is_judged_as_it_was_without_the_guard():
     assert math.isnan(number(_NAN))
 
 
-def test_without_the_guard_every_likeness_passes_as_before():
+def test_without_the_guard_every_likeness_passes():
     assert ranged_unguarded("a") == "a"
     assert ranged_unguarded(None) is None
 
@@ -486,6 +520,19 @@ def test_a_for_each_parameter_takes_a_number_or_a_collection_of_numbers(value):
 def test_a_for_each_parameter_refuses_anything_else_or_outside_the_range(value):
     with pytest.raises(DomainError):
         squared(value)
+
+
+@pytest.mark.parametrize("value", [{0.2, 0.4}, frozenset({0.2}),
+                                   np.array([[0.2, 0.4]]), range(2)],
+                         ids=["set", "frozenset", "2-D array", "range"])
+def test_a_for_each_parameter_refuses_a_set_a_2_d_array_or_a_range(value):
+    with pytest.raises(DomainError):
+        squared(value)
+
+
+def test_a_for_each_parameter_refuses_a_generator():
+    with pytest.raises(DomainError):
+        squared(v for v in (0.2, 0.4))
 
 
 def test_a_series_is_taken_by_a_for_each_parameter():

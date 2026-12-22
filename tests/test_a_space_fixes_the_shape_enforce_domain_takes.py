@@ -4,7 +4,7 @@
 the shape `@enforce_domain` takes: a value of another length, or another
 number of rows or columns, is refused before the body runs, so
 `excluded_outside_domain` is proven and true. A space with a free length
-(`R^n`) takes any length, as before. For a `for_each` parameter the
+(`R^n`) takes any length. For a `for_each` parameter the
 exclusion's sketch says it checks each element."""
 import warnings
 

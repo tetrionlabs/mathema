@@ -7,8 +7,11 @@ collections from the parameter's declared domain (the empty and the
 one-element collection always, then longer ones) and falsifies with the
 collection where the two differ, where the result is not a collection
 of the same length, or where the call raises on the collection and not
-on its elements. The `excluded_outside_likeness[p]` row records, as
-data, the likenesses the guard admits for p and the coercions it takes."""
+on its elements. Collections are drawn as a list, a tuple, a numpy array
+and a pandas Series, each where its library is installed. The
+`excluded_outside_likeness[p]` row records, as data, the likenesses the
+guard admits for p, the collections a for_each parameter takes and the
+coercions it takes."""
 import math
 
 import pytest
@@ -91,6 +94,28 @@ def test_a_raise_on_the_collection_falsifies():
     assert "raised" in str(row.counterexample)
 
 
+@enforce_domain({"x": (0.0, 1.0)}, for_each=True)
+def repeats_a_tuple(x: float):
+    return x * 2 if isinstance(x, tuple) else 2 * np.asarray(x)
+
+
+def test_a_tuple_is_drawn():
+    row = _rows(repeats_a_tuple)["for_each[x]"]
+    assert row.verdict == "falsified", (row.verdict, row.note)
+    assert "x = (" in str(row.counterexample), row.counterexample
+
+
+def test_a_series_is_drawn():
+    pd = pytest.importorskip("pandas")
+
+    @enforce_domain({"x": (0.0, 1.0)}, for_each=True)
+    def sums_a_series(x: float):
+        return x.sum() if isinstance(x, pd.Series) else 2 * np.asarray(x)
+    row = _rows(sums_a_series)["for_each[x]"]
+    assert row.verdict == "falsified", (row.verdict, row.note)
+    assert "dtype" in str(row.counterexample), row.counterexample
+
+
 def test_the_check_is_not_declared_for_a_parameter_that_is_not_for_each():
     assert "for_each[x]" not in _rows(plain)
 
@@ -110,7 +135,9 @@ def test_the_likeness_row_records_a_number_parameter():
 
 
 def test_the_likeness_row_records_a_for_each_parameter():
-    assert _held(scale) == {"admits": ["number", "sequence"],
+    assert _held(scale) == {"admits": ["number"],
+                            "each_of": ["0-d or 1-d array", "AbstractVec",
+                                        "Series", "list", "tuple"],
                             "coercions": [],
                             "exempt": ["NA", "NaT", "missing", "nan"]}
 
