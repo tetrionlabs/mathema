@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import array
 import dataclasses
+import functools
 import math
 import sys
 import types
@@ -548,19 +549,49 @@ def _equality_owner(v) -> type:
 
 
 def _generated_by_dataclass(owner: type) -> bool:
-    """Whether `owner`'s own `__eq__` reads as the one `dataclasses`
-    generated: the class carries dataclass parameters with `eq` set, and
-    the function was compiled from a string as the `__eq__` inside
-    `__create_fn__` (on Python 3.10, which records no qualified name,
-    only that it was compiled from a string)."""
+    """Whether `owner`'s own `__eq__` is the one `dataclasses` writes
+    for it: the class carries dataclass parameters with `eq` set, and
+    the `__eq__` is a function with the code `dataclasses` writes for a
+    class whose compared fields are `owner`'s, in their order. Code is
+    matched on its instructions, constants, names, variables, flags,
+    name, qualified name and file, not on its line numbers, which
+    depend on the other methods written beside it."""
     params = owner.__dict__.get("__dataclass_params__")
-    code = getattr(owner.__dict__["__eq__"], "__code__", None)
-    return params is not None and params.eq and code is not None \
-        and code.co_filename == "<string>" \
-        and getattr(code, "co_qualname", _GENERATED_EQ) == _GENERATED_EQ
+    if params is None or not params.eq:
+        return False
+    names = tuple(f.name for f in dataclasses.fields(owner) if f.compare)
+    model = _generated_eq_shape(names)
+    return model is not None and _function_shape(owner.__dict__["__eq__"]) == model
 
 
-_GENERATED_EQ = "__create_fn__.<locals>.__eq__"
+_CODE_PARTS = ("co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals",
+               "co_flags", "co_code", "co_consts", "co_names", "co_varnames",
+               "co_freevars", "co_cellvars", "co_name", "co_qualname", "co_filename",
+               "co_exceptiontable")
+"""The parts of a code object two functions must share to be the same
+function, line numbers apart; a part a Python version does not have
+reads as None."""
+
+
+def _function_shape(fn) -> tuple | None:
+    """`fn`'s code read as `_CODE_PARTS`, or None when `fn` is not a
+    plain function."""
+    if not isinstance(fn, types.FunctionType):
+        return None
+    return tuple(getattr(fn.__code__, part, None) for part in _CODE_PARTS)
+
+
+@functools.lru_cache(maxsize=256)
+def _generated_eq_shape(names: tuple) -> tuple | None:
+    """The shape of the `__eq__` `dataclasses` writes for a class whose
+    compared fields are `names`, in order, or None when `dataclasses`
+    makes no such class."""
+    try:
+        model = dataclasses.make_dataclass(
+            "_Model", [(n, object) for n in names], init=False, repr=False, eq=True)
+    except Exception:
+        return None
+    return _function_shape(model.__dict__["__eq__"])
 
 
 def _object_form(v) -> str:
