@@ -47,6 +47,8 @@ Notes:
     A function's clarity is read from the per-function clarity cache
     (`clarity_cache`) when nothing it is computed from moved, and is the
     engine's otherwise; a cached clarity is the one the engine gives.
+    With `ignore_current` the cache is read and never written, so
+    nothing under `.mathema` is written.
 
     `budget`, when given, is the seconds the measurement may take from
     its start: a function reached after it has run out keeps its row,
@@ -474,11 +476,13 @@ class _ClarityCache:
     """Intent:
         The clarity cache of one measurement: the project `root` it is
         stored under, the environment digest every entry shares, and the
-        reach of the measurement's functions (`_badges_cache.Reach`).
+        reach of the measurement's functions (`_badges_cache.Reach`),
+        and whether results the engine gives are stored (`write`).
     """
     root: str
     env: str
     reach: Any
+    write: bool = True
 
 
 def _cached_clarity(key: str, fn, rows, cache: _ClarityCache | None
@@ -486,8 +490,9 @@ def _cached_clarity(key: str, fn, rows, cache: _ClarityCache | None
     """Intent:
         A function's clarity score and profile: the cached ones when an
         entry is stored under its digest (`clarity_cache`), else the
-        engine's, stored when the engine returned without raising and no
-        wall-clock cap fired meanwhile. With no cache, the engine's.
+        engine's, stored when the cache is written, the engine returned
+        without raising and no wall-clock cap fired meanwhile. With no
+        cache, the engine's.
     """
     if cache is None:
         return _clarity(fn, rows)[:2]
@@ -503,7 +508,7 @@ def _cached_clarity(key: str, fn, rows, cache: _ClarityCache | None
         return hit
     fired = _WallClockExpired.fired
     score, profile, ok = _clarity(fn, rows)
-    if ok and _WallClockExpired.fired == fired:
+    if cache.write and ok and _WallClockExpired.fired == fired:
         clarity_cache.write(cache.root, digest, score, profile)
     return score, profile
 
@@ -565,14 +570,17 @@ def measure(root: str = ".", evidence: RunEvidence | None = None, *,
         with run_scope():
             return _measure(root, evidence, targets, budget, clean_commit,
                             population, found, start, __version__,
-                            date.today().isoformat(), cache)
+                            date.today().isoformat(), cache,
+                            write_cache=not ignore_current)
 
 
 def _measure(root, evidence, targets, budget, clean_commit, population, found,
-             start, version, today, cache=True) -> Measurement:
+             start, version, today, cache=True, *,
+             write_cache=True) -> Measurement:
     """Intent:
         `measure` once the population and its freshness are read, inside
-        its run scope.
+        its run scope; `write_cache` False reads the clarity cache
+        without writing it.
     """
     from .. import analyze
     from ..identity import sig_hash
@@ -616,7 +624,7 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
         from .clarity_cache import environment
         clarity_cache = _ClarityCache(
             root, environment(root, frozenset(load_library_claims(root))),
-            Reach(root, verified, declared))
+            Reach(root, verified, declared), write=write_cache)
     deadline = start + budget if budget is not None else None
     out_of_time = (f"the measurement budget of {budget:g} s ran out"  # :draft
                    if budget is not None else None)
