@@ -26,7 +26,8 @@ A record is one of these states:
 - `not current`: something moved; `triggers` names what, in the words
   verify writes into a record's `mathema.invalidated_by`.
 - `unrecorded`: no record, or one with no recorded form.
-- `unresolvable`: the key names no live function.
+- `unresolvable`: the key names no live function, or, for a key
+  `read_freshness` was asked about, it is not a claimed key.
 - `could not import`: the module the key lives in raises on import, or
   a library record's library is not importable here.
 - `locked changed`: the function is locked and its form moved.
@@ -350,7 +351,12 @@ def read_freshness(root: str = ".",
         the start of its run.
         Every claimed key is read whether or not `keys` names it, since
         a named key can rest on one it does not name; `keys` only
-        selects which of them are returned.
+        selects which of them are returned. Every key `keys` names is
+        in the answer: one that is not a claimed key (a misspelling, or
+        a name a package re-exports a function under) is `unresolvable`,
+        with no `why`, and its `detail` says whether it names a live
+        function. `keys` is a collection of keys; a single `str` or
+        `bytes` raises TypeError.
         A key that rests on a key verify checks and writes in the same
         run (one not current or unrecorded) is not current: through a
         premise its claims name (trigger `premises`, why "claims
@@ -372,6 +378,9 @@ def read_freshness(root: str = ".",
     """
     import warnings
 
+    if isinstance(keys, (str, bytes)):
+        raise TypeError(f"keys is a collection of keys, not a single "
+                        f"{type(keys).__name__}: {keys!r}")
     from . import compendium as _compendium
     from ._run_scope import run_scope
     from .analysis import StateDependenceWarning
@@ -513,8 +522,32 @@ def _read_freshness(root: str, keys: "list | None") -> dict:
     found = _with_prerequisites_written_first(out, rests_on)
     if keys is None:
         return found
-    wanted = set(keys)
-    return {k: r for k, r in found.items() if k in wanted}
+    return {k: found.get(k) or _not_claimed(k, _names_live_function(k, root))
+            for k in dict.fromkeys(keys)}
+
+
+def _names_live_function(key: str, root: str) -> bool:
+    """Intent:
+        Whether `key` resolves to a live function under `root`; a key
+        whose module raises on import does not.
+    """
+    from .conjecture import _resolve_func_ref
+    try:
+        return _resolve_func_ref(key, root=root) is not None
+    except Exception:
+        return False
+
+
+def _not_claimed(key: str, live: bool) -> RecordFreshness:
+    """Intent:
+        The answer for `key`, which is not a claimed key: unresolvable,
+        with a detail saying whether it names a live function (`live`).
+    """
+    # :draft
+    detail = ("not a claimed key; it names a live function, which is "
+              "claimed under another key or not at all" if live
+              else "not a claimed key, and it names no live function")
+    return RecordFreshness(key, UNRESOLVABLE, None, detail=detail)
 
 
 def _premise_keys(names, premises: dict) -> set:
