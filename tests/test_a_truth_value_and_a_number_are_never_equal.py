@@ -1706,3 +1706,27 @@ def test_a_dataclass_field_of_a_field_subclass_is_not_read():
     left.y = right.y = 0
     with pytest.raises(InterpretError, match="defines its own equality"):
         _equal(left, right)
+
+
+def test_a_sympy_subclass_whose_metaclass_claims_a_sympy_module_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    ran = []
+
+    class Claiming(type(sympy.Expr)):
+        def __getattribute__(cls, name):
+            if name == "__module__":
+                return "sympy.core.expr"
+            return type.__getattribute__(cls, name)
+
+    class Own(sympy.Expr, metaclass=Claiming):
+        def __eq__(self, other):
+            ran.append("Own")
+            return True
+
+        __hash__ = sympy.Expr.__hash__
+
+    f = sympy.Function("f")
+    for left, right in ((Own(), Own()), (f(Own()), f(True))):
+        with pytest.raises(InterpretError):
+            _equal(left, right)
+    assert ran == []
