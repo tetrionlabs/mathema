@@ -504,3 +504,157 @@ def test_collections_python_compares_by_their_own_rule_keep_it(left, right, equa
 def test_a_truth_value_and_a_number_differ_in_counters_and_ordered_records(left, right):
     assert _equal(left, right) is False
     assert _not_equal(left, right) is True
+
+
+class _Slotted:
+    __slots__ = ("x",)
+
+    def __init__(self, x):
+        self.x = x
+
+    def __eq__(self, other):
+        return isinstance(other, _Slotted) and self.x == other.x
+
+    __hash__ = None
+
+
+class _CountedInt(int):
+    def __new__(cls, value, x):
+        made = int.__new__(cls, value)
+        made.x = x
+        return made
+
+    def __eq__(self, other):
+        return int(self) == int(other) and self.x == getattr(other, "x", None)
+
+    __hash__ = int.__hash__
+
+
+class _TaggedStr(str):
+    def __new__(cls, value, x):
+        made = str.__new__(cls, value)
+        made.x = x
+        return made
+
+    def __eq__(self, other):
+        return str(self) == str(other) and self.x == getattr(other, "x", None)
+
+    __hash__ = str.__hash__
+
+
+@dataclasses.dataclass
+class _Replaced:
+    x: object
+
+
+_replacement: dict = {}
+exec("def eq(self, other):\n    return self.x == other.x", _replacement)
+_Replaced.__eq__ = _replacement["eq"]
+
+
+@pytest.mark.parametrize("left, right", [
+    (_Slotted(True), _Slotted(1)), (_Slotted(1), _Slotted(1)),
+    (_CountedInt(1, True), _CountedInt(1, 1)), (_CountedInt(1, 1), 1),
+    (_TaggedStr("a", True), _TaggedStr("a", 1)), ([_TaggedStr("a", 1)], ["a"]),
+    (_Replaced(True), _Replaced(1)),
+])
+def test_a_class_that_defines_its_own_equality_is_not_compared(left, right):
+    for compare in (_equal, _not_equal):
+        with pytest.raises(InterpretError, match="defines its own equality"):
+            compare(left, right)
+
+
+def test_an_attrs_class_defines_its_own_equality():
+    attrs = pytest.importorskip("attrs")
+
+    @attrs.define
+    class Defined:
+        x: object
+
+    @attrs.frozen
+    class Frozen:
+        x: object
+
+    for kind in (Defined, Frozen):
+        for left, right in ((kind(True), kind(1)), (kind(1), kind(1))):
+            with pytest.raises(InterpretError, match="defines its own equality"):
+                _equal(left, right)
+
+
+@dataclasses.dataclass
+class _Base:
+    x: object
+
+
+@dataclasses.dataclass(eq=False)
+class _Extended(_Base):
+    y: object = 0
+
+
+def test_a_dataclass_compares_the_fields_of_the_class_whose_equality_it_inherits():
+    assert _equal(_Extended(1, 0), _Extended(1, 5)) is True
+    assert _equal(_Extended(1, 0), _Extended(1.0, 0)) is True
+    assert _equal(_Extended(True, 0), _Extended(1, 0)) is False
+    assert _equal(_Extended(1, 0), _Base(1)) is False
+
+
+def _voids(np):
+    truth = np.array([(True,)], dtype=[("x", "?")])[0]
+    number = np.array([(1,)], dtype=[("x", "i8")])[0]
+    return truth, number
+
+
+def test_a_numpy_structured_scalar_compares_field_by_field_kind_first():
+    np = pytest.importorskip("numpy")
+    truth, number = _voids(np)
+    assert _equal(truth, number) is False
+    assert _not_equal(truth, number) is True
+    assert _equal(truth, np.array([(True,)], dtype=[("x", "?")])[0]) is True
+    assert _equal(number, np.array([(1.0,)], dtype=[("x", "f8")])[0]) is True
+    assert _equal(number, np.array([(1,)], dtype=[("y", "i8")])[0]) is False
+    assert _equal(number, np.array([(1, 2)], dtype=[("x", "i8"), ("y", "i8")])[0]) is False
+    assert _equal(np.array((True,), dtype=[("x", "?")]), number) is False
+    assert _equal(np.array((True,), dtype=[("x", "?")]), truth) is True
+    assert _equal([truth], [number]) is False
+    for other in (1, True, (1,), {"x": 1}):
+        assert _equal(truth, other) is False
+        assert _not_equal(number, other) is True
+
+
+def test_values_whose_equality_a_library_defines_compare_as_that_library_does():
+    import datetime
+    import pathlib
+    import uuid
+
+    class Day(datetime.date):
+        pass
+
+    class Place(type(pathlib.PurePosixPath("x"))):
+        pass
+
+    day = Day(2020, 1, 1)
+    day.note = True
+    assert _equal(day, Day(2020, 1, 1)) is True
+    assert _equal(day, datetime.date(2020, 1, 1)) is True
+    assert _equal(Place("a"), Place("a")) is True
+    assert _equal(Place("a"), Place("b")) is False
+    one = uuid.uuid4()
+    assert _equal(one, uuid.UUID(str(one))) is True
+
+
+def test_pandas_timestamps_compare_as_pandas_does():
+    pd = pytest.importorskip("pandas")
+    assert _equal(pd.Timestamp(0), pd.Timestamp(0)) is True
+    assert _equal(pd.Timestamp(0), pd.Timestamp(1)) is False
+
+
+def test_a_numpy_array_of_no_axes_inside_one_is_read_as_the_value_it_holds():
+    np = pytest.importorskip("numpy")
+    outer = np.empty((), dtype=object)
+    outer[()] = np.array(True)
+    assert _equal(outer, True) is True
+    assert _equal(outer, 1) is False
+    holding = np.empty((), dtype=object)
+    holding[()] = np.array([1, 2])
+    with pytest.raises(InterpretError, match="one or more axes"):
+        _equal(holding, [1, 2])
