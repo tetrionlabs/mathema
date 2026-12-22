@@ -24,7 +24,6 @@ from __future__ import annotations
 import array
 import dataclasses
 import math
-import numbers
 import sys
 import types
 from collections import Counter, OrderedDict, UserString
@@ -362,10 +361,18 @@ def _is_array(v) -> bool:
 
 def _held(v):
     """The value a numpy array of no axes holds, read as that value
-    (`array(True)` is numpy's `True`); any other value as it is."""
-    if _is_array(v) and v.ndim == 0:
-        return v[()]
+    (`array(True)` is numpy's `True`), through any such arrays nested
+    in one another; any other value as it is."""
+    while _is_array(v) and v.ndim == 0:
+        v = v[()]
     return v
+
+
+def _is_structured(v) -> bool:
+    """Whether `v` is a numpy structured scalar: an `np.void` with named
+    fields."""
+    numpy = sys.modules.get("numpy")
+    return numpy is not None and isinstance(v, numpy.void) and v.dtype.names is not None
 
 
 def _is_truth(v) -> bool:
@@ -397,35 +404,57 @@ def _collection_kind(v) -> str | None:
     return None
 
 
-def _object_form(v) -> str | None:
-    """How an object that `value::field` reads as a record is compared:
-    `dataclass` for an instance of a dataclass whose equality is the one
-    the dataclass generated, field by field; `namespace` for a
-    `types.SimpleNamespace` whose equality is its own, attribute by
-    attribute; `identity` for an object with an instance `__dict__`, or
-    a dataclass instance, whose type keeps `object`'s equality, so it is
-    equal only to itself; `unread` for any other object with an
-    instance `__dict__` or dataclass fields, whose equality is its
-    type's own code. None for a value that is none of these: a number,
-    text, bytes, or a value without an instance `__dict__`."""
-    if isinstance(v, (numbers.Number, str, bytes, bytearray, UserString, type)):
-        return None
-    kind = type(v)
-    if dataclasses.is_dataclass(v):
-        owner = next(c for c in kind.__mro__ if "__eq__" in c.__dict__)
-        if owner is object:
-            return "identity"
-        params = owner.__dict__.get("__dataclass_params__")
-        code = getattr(owner.__dict__["__eq__"], "__code__", None)
-        if params is not None and params.eq and code is not None \
-                and code.co_filename == "<string>":
-            return "dataclass"
-        return "unread"
-    if isinstance(v, types.SimpleNamespace) and kind.__eq__ is types.SimpleNamespace.__eq__:
+_EQUALITY_LIBRARIES = frozenset({"numpy", "pandas", "sympy"})
+"""The top-level packages, beside Python's standard library, whose
+classes' own equality the interpreter runs as it is: numpy scalars,
+pandas timestamps and sympy expressions compare as their library
+defines."""
+
+
+def _equality_owner(v) -> type:
+    """The class whose `__eq__` is in force for `v`: the first in its
+    type's method resolution order that defines one."""
+    return next(c for c in type(v).__mro__ if "__eq__" in c.__dict__)
+
+
+def _generated_by_dataclass(owner: type) -> bool:
+    """Whether `owner`'s own `__eq__` is the one `dataclasses` generated
+    for it, rather than one written in or assigned to the class."""
+    params = owner.__dict__.get("__dataclass_params__")
+    code = getattr(owner.__dict__["__eq__"], "__code__", None)
+    return params is not None and params.eq and code is not None \
+        and code.co_filename == "<string>" \
+        and getattr(code, "co_qualname", _GENERATED_EQ) == _GENERATED_EQ
+
+
+_GENERATED_EQ = "__create_fn__.<locals>.__eq__"
+
+
+def _object_form(v) -> str:
+    """How a value that is not a truth value or a collection is
+    compared, read from who wrote the equality in force for its type:
+
+    - `identity`: `object`'s own, so the value equals only itself;
+    - `dataclass`: the one `dataclasses` generated, field by field;
+    - `namespace`: `types.SimpleNamespace`'s, attribute by attribute;
+    - `structured`: a numpy structured scalar, field by field;
+    - `plain`: one defined in Python's standard library (the builtin
+      numbers, text and bytes included) or in a package of
+      `_EQUALITY_LIBRARIES`, run as it is;
+    - `own`: any other, which the class defines itself."""
+    owner = _equality_owner(v)
+    if owner is object:
+        return "identity"
+    if _generated_by_dataclass(owner):
+        return "dataclass"
+    if owner is types.SimpleNamespace:
         return "namespace"
-    if not hasattr(v, "__dict__"):
-        return None
-    return "identity" if kind.__eq__ is object.__eq__ else "unread"
+    if _is_structured(v):
+        return "structured"
+    top = (getattr(owner, "__module__", None) or "").partition(".")[0]
+    if top in sys.stdlib_module_names or top in _EQUALITY_LIBRARIES:
+        return "plain"
+    return "own"
 
 
 def _same(a, b) -> bool:
@@ -444,18 +473,22 @@ def _same(a, b) -> bool:
         that is the very same object as its partner is equal to it, as
         in Python's comparison of containers.
 
-        A record held as an object compares as `_object_form` reads
-        it: two instances of one dataclass by their compared fields,
-        two `SimpleNamespace`s by their attributes, each under this
-        same rule, and an object with `object`'s equality only to
-        itself. Such an object is unequal to a value of another type.
+        Any other value compares as `_object_form` reads it: two
+        instances of one dataclass by the fields its generated equality
+        compares, two `SimpleNamespace`s by their attributes, two numpy
+        structured scalars by their fields, of one name and order, each
+        under this same rule; an object with `object`'s equality only
+        to itself; and a value whose equality is the standard library's
+        or one of `_EQUALITY_LIBRARIES`' by that equality. Values of
+        different forms, or a collection and a value that is not one,
+        are unequal.
 
     Raises:
-        InterpretError: the comparison of `a` and `b` has no single
-            truth value, as for a numpy array with one or more axes;
-            one of them holds fields under an equality of its type's
-            own code; or the two values hold themselves, or are nested
-            deeper than the interpreter's stack.
+        InterpretError: the comparison has to compare a numpy array of
+            one or more axes, or a value whose class defines its own
+            equality, or has no single truth value; or the two values
+            hold themselves, or are nested deeper than the
+            interpreter's stack.
     """
     try:
         return _same_on(a, b, set())
@@ -474,19 +507,15 @@ def _same_on(a, b, path: set) -> bool:
     if _is_truth(a) or _is_truth(b):
         return _is_truth(a) and _is_truth(b) and bool(a) == bool(b)
     kind, other = _collection_kind(a), _collection_kind(b)
-    forms = (None if kind else _object_form(a), None if other else _object_form(b))
-    if "unread" in forms:
-        unread = a if forms[0] == "unread" else b
-        raise InterpretError(f"the equality of a {type(unread).__name__} is not "
-                             "read field by field")
-    if forms != (None, None):
-        return _objects_same(a, b, forms, path)
-    if kind is None and other is None:
-        result = a == b
-        if _is_truth(result):
-            return bool(result)
-        raise InterpretError(f"the equality of a {type(a).__name__} and a "
-                             f"{type(b).__name__} has no single truth value")
+    if kind is None or other is None:
+        forms = (None if kind else _object_form(a), None if other else _object_form(b))
+        if "own" in forms:
+            owned = a if forms[0] == "own" else b
+            raise InterpretError(f"the {type(owned).__name__} class defines its own "
+                                 "equality, which is not read kind first")
+        if kind is None and other is None:
+            return _objects_same(a, b, forms, path)
+        return False
     if kind != other:
         return False
     counts = isinstance(a, Counter) and isinstance(b, Counter)
@@ -506,16 +535,28 @@ def _same_on(a, b, path: set) -> bool:
 
 
 def _objects_same(a, b, forms: tuple, path: set) -> bool:
-    """`_same_on` for two values of which at least one is a record held
-    as an object, its form read by `_object_form`."""
+    """`_same_on` for two values that are neither truth values nor
+    collections, their forms read by `_object_form`."""
+    if forms == ("plain", "plain"):
+        result = a == b
+        if _is_truth(result):
+            return bool(result)
+        raise InterpretError(f"the equality of a {type(a).__name__} and a "
+                             f"{type(b).__name__} has no single truth value")
     if forms[0] != forms[1] or "identity" in forms:
         return a is b
     if forms[0] == "dataclass":
         if type(a) is not type(b):
             return False
+        names = [f.name for f in dataclasses.fields(_equality_owner(a)) if f.compare]
         with _entered(a, b, path):
-            return all(_items_same(getattr(a, f.name), getattr(b, f.name), path)
-                       for f in dataclasses.fields(a) if f.compare)
+            return all(_items_same(getattr(a, n), getattr(b, n), path) for n in names)
+    if forms[0] == "structured":
+        names = a.dtype.names
+        if names != b.dtype.names:
+            return False
+        with _entered(a, b, path):
+            return all(_items_same(a[n], b[n], path) for n in names)
     with _entered(a, b, path):
         return _same_on(vars(a), vars(b), path)
 
