@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""`@enforce_domain()` holds a parameter annotated with a union to the
+likenesses of its members: `x: float | str` takes a number or text and
+refuses a sequence, a mapping or a flag, written as `typing.Union`, with
+`|`, as a string, or inside `Optional`. A None member keeps its meaning
+(None is admitted), and the likeness row's `admits` lists each member's
+likeness. A union with `Any`, or with a member of no likeness the guard
+names (a class of the user's own, `bytes`, a `Literal`), leaves the
+parameter unchecked, as a bare `Any` or such a type does."""
+import typing
+import warnings
+
+import pytest
+
+import mathema
+from mathema import claims_decorator, enforce_domain
+from mathema.analysis import LikenessWarning
+from mathema.authoring import DomainError
+
+
+class Unset:
+    """A user's own marker class."""
+
+
+def _guarded(annotation):
+    def f(x):
+        return x
+    f.__annotations__ = {"x": annotation}
+    return enforce_domain()(f)
+
+
+def _refusal(fn, value):
+    with pytest.raises(DomainError) as e:
+        fn(value)
+    return str(e.value)
+
+
+_NUMBER_OR_TEXT = [
+    pytest.param(float | str, id="pep 604"),
+    pytest.param(typing.Union[float, str], id="typing.Union"),
+    pytest.param("float | str", id="string"),
+    pytest.param("typing.Union[float, str]", id="string typing.Union"),
+]
+
+_OPTIONAL_NUMBER_OR_TEXT = [
+    pytest.param(typing.Optional[float | str], id="Optional of pep 604"),
+    pytest.param(typing.Optional[typing.Union[float, str]],
+                 id="Optional of typing.Union"),
+    pytest.param(float | str | None, id="pep 604 with None"),
+    pytest.param("typing.Optional[float | str]", id="string Optional"),
+    pytest.param("float | None | str", id="string None between"),
+]
+
+
+@pytest.mark.parametrize("annotation", _NUMBER_OR_TEXT + _OPTIONAL_NUMBER_OR_TEXT)
+def test_a_union_takes_each_member_likeness(annotation):
+    f = _guarded(annotation)
+    assert f(0.5) == 0.5
+    assert f(3) == 3
+    assert f("auto") == "auto"
+
+
+@pytest.mark.parametrize("annotation", _NUMBER_OR_TEXT + _OPTIONAL_NUMBER_OR_TEXT)
+@pytest.mark.parametrize("value", [[1], (0.5,), {"a": 1}, True])
+def test_a_union_refuses_another_likeness(annotation, value):
+    with pytest.raises(DomainError, match=r" takes a number or text$"):
+        _guarded(annotation)(value)
+
+
+def test_the_union_refusal_names_both_likenesses():
+    assert _refusal(_guarded(float | str), [1]) == (
+        "f(): x=[1] is a sequence; x takes a number or text")
+
+
+@pytest.mark.parametrize("annotation", _NUMBER_OR_TEXT)
+def test_a_union_without_none_refuses_none(annotation):
+    with pytest.raises(DomainError):
+        _guarded(annotation)(None)
+
+
+@pytest.mark.parametrize("annotation", _OPTIONAL_NUMBER_OR_TEXT)
+def test_a_union_with_none_admits_none(annotation):
+    assert _guarded(annotation)(None) is None
+
+
+def test_a_union_of_two_number_types_takes_a_number():
+    f = _guarded(int | float)
+    assert f(2) == 2
+    with pytest.raises(DomainError, match=r" takes a number$"):
+        f("a")
+
+
+def test_a_union_of_a_sequence_and_a_mapping():
+    f = _guarded(typing.Union[list[float], dict])
+    assert f([0.5]) == [0.5]
+    assert f({"a": 1}) == {"a": 1}
+    with pytest.raises(DomainError, match=r" takes a sequence or a mapping$"):
+        f(0.5)
+
+
+@pytest.mark.parametrize("annotation", [
+    pytest.param(float | typing.Any, id="pep 604 Any"),
+    pytest.param(typing.Union[float, typing.Any], id="typing.Union Any"),
+    pytest.param("float | Any", id="string Any"),
+    pytest.param(typing.Optional[typing.Union[str, typing.Any]], id="Optional Any"),
+    pytest.param(typing.Any, id="bare Any"),
+])
+def test_any_in_a_union_leaves_the_parameter_unchecked(annotation):
+    f = _guarded(annotation)
+    for value in ("a", 3, None, [1], {"a": 1}, True):
+        assert f(value) is value
+
+
+@pytest.mark.parametrize("annotation", [
+    pytest.param(float | Unset, id="user class"),
+    pytest.param(float | bytes, id="bytes"),
+    pytest.param(float | typing.Literal["a"], id="Literal"),
+    pytest.param(float | object, id="object"),
+])
+def test_a_member_of_no_guarded_likeness_leaves_the_parameter_unchecked(annotation):
+    f = _guarded(annotation)
+    for value in ("a", 3, None, [1], {"a": 1}, True):
+        assert f(value) is value
+
+
+def test_the_likeness_row_lists_each_member():
+    @enforce_domain()
+    def f(x: float | str | None):
+        return x
+    rows = {p.name: p for p in mathema.check(f, claims=[]).probes}
+    row = rows["excluded_outside_likeness[x]"]
+    assert row.verdict == "proven", row
+    assert row.meta["mathema.likeness"]["admits"] == ["number", "text"]
+
+
+def test_a_domain_holding_one_member_likeness_raises_no_warning():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", LikenessWarning)
+
+        @enforce_domain()
+        @claims_decorator("for x in [0, 1], f(x) >= 0")
+        def f(x: float | str):
+            return x
+    assert f(0.5) == 0.5
+    with pytest.raises(DomainError, match=r" takes a number$"):
+        f("a")
+
+
+def test_a_domain_holding_no_member_likeness_warns():
+    with pytest.warns(LikenessWarning) as seen:
+        @enforce_domain()
+        @claims_decorator("for x in [0, 1], f(x) >= 0")
+        def f(x: str | bool):
+            return x
+    assert str(seen[0].message) == (
+        "enforce_domain(): f()'s parameter x is annotated as a flag or text, "
+        "but its declared domain holds a number; the guard takes what the "
+        "domain holds")

@@ -11,6 +11,7 @@ nan inside an array. The `excluded_outside_likeness[p]`
 row says so: its sketch names the exemption and its `mathema.likeness`
 meta lists the passed markers under `exempt`."""
 import importlib.util
+import typing
 from decimal import Decimal
 
 import pytest
@@ -316,3 +317,72 @@ def test_an_element_that_only_looks_missing_is_judged_by_its_likeness(make):
     with pytest.raises(DomainError, match=r"has element 0 .* takes a number, "
                                           r"or numbers for each$"):
         each([make()])
+
+
+# a None element under for_each passes only where the author declared
+# it, by an annotation that admits None or a domain that lists null;
+# it is then the null hole, which the domain judges
+
+@pytest.mark.parametrize("annotation", [
+    pytest.param(typing.Optional[float], id="Optional"),
+    pytest.param(float | None, id="pep 604"),
+    pytest.param(typing.Union[float, None], id="typing.Union"),
+    pytest.param("float | None", id="string"),
+])
+def test_an_annotation_admitting_none_declares_a_none_element(annotation):
+    def f(x):
+        return x
+    f.__annotations__ = {"x": annotation}
+    guarded = enforce_domain(for_each=True)(f)
+    value = [0.5, None]
+    assert guarded(value) is value
+
+
+@pytest.mark.parametrize("text", ["for x in {0.5, null}, f(x) != 2",
+                                  "for x in [0, 1] ∪ {null}, f(x) != 2",
+                                  "for x in [0, 1] | None, f(x) != 2"])
+def test_a_domain_listing_null_declares_a_none_element(text):
+    @enforce_domain(for_each=True)
+    @claims_decorator(text)
+    def f(x: float):
+        return x
+    value = [0.5, None]
+    assert f(value) is value
+
+
+def test_a_domain_listing_null_admits_a_none_argument():
+    @enforce_domain()
+    @claims_decorator("for x in [0, 1] ∪ {null}, f(x) != 2")
+    def f(x: float):
+        return x
+    assert f(None) is None
+
+
+@enforce_domain(for_each=True)
+@claims_decorator("for x in [0, 1] \\ {missing}, f(x) >= 0")
+def each_optional_no_holes(x: typing.Optional[float]):
+    return x
+
+
+def test_a_declared_none_element_is_the_null_hole_the_domain_judges():
+    with pytest.raises(DomainError) as e:
+        each_optional_no_holes([0.5, None])
+    assert "has element 1 (None) outside its declared domain" in str(e.value)
+
+
+def test_an_undeclared_none_element_is_refused_naming_both_declarations():
+    with pytest.raises(DomainError) as e:
+        each([0.5, None])
+    assert str(e.value) == (
+        "each(): x=[0.5, None] has element 1 (None), which is absent; x takes "
+        "a number, or numbers for each. To take a None element, annotate "
+        "x: float | None or list null in x's domain")
+
+
+def test_a_none_default_does_not_declare_a_none_element():
+    @enforce_domain(for_each=True)
+    def f(x: float = None):  # type: ignore[assignment]
+        return x
+    assert f() is None
+    with pytest.raises(DomainError, match="To take a None element"):
+        f([0.5, None])

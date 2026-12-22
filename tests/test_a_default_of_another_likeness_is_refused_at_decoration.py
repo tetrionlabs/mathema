@@ -165,11 +165,56 @@ def test_a_default_the_domain_holds_is_taken():
     assert f() == "auto"
 
 
-def test_a_default_a_numeric_domain_refuses_is_refused_at_the_call():
+def test_the_widened_union_is_checked():
     @enforce_domain()
-    @claims_decorator("for x in [0, 1], f(x) >= 0")
     def f(x: float | str = "auto"):
         return x
+    assert f() == "auto"
     with pytest.raises(DomainError) as e:
-        f()
-    assert str(e.value) == "f(): x='auto' is text; x takes a number"
+        f([1])
+    assert str(e.value) == "f(): x=[1] is a sequence; x takes a number or text"
+
+
+# a default the declared domain refuses by likeness is refused at
+# decoration, with the domain named
+
+def test_a_default_the_domain_refuses_is_refused_at_decoration():
+    def make():
+        @enforce_domain()
+        @claims_decorator("for x in [0, 1], f(x) >= 0")
+        def f(x: float = "auto"):  # type: ignore[assignment]
+            return x
+    message = _refusal(make)
+    assert message.startswith(
+        "enforce_domain(): f(): x's default 'auto' is text; the domain [0.0, 1.0]")
+    assert message.endswith(
+        " takes a number. Add it to the domain or change the default")
+
+
+def test_a_widened_annotation_does_not_lift_a_domain_refusal():
+    def make():
+        @enforce_domain()
+        @claims_decorator("for x in [0, 1], f(x) >= 0")
+        def f(x: float | str = "auto"):
+            return x
+    assert "x's default 'auto' is text; the domain " in _refusal(make)
+
+
+def test_an_unannotated_default_the_domain_refuses_is_refused_at_decoration():
+    def make():
+        @enforce_domain({"x": (0.0, 1.0)})
+        def f(x="auto"):
+            return x
+    message = _refusal(make)
+    assert message.startswith("enforce_domain(): f(): x's default 'auto' is text; "
+                              "the domain ")
+    assert message.endswith(" takes a number. Add it to the domain or change "
+                            "the default")
+
+
+def test_a_default_added_to_the_domain_is_taken():
+    @enforce_domain()
+    @claims_decorator('for x in [0, 1] ∪ {"auto"}, f(x) != 2')
+    def f(x: float = "auto"):  # type: ignore[assignment]
+        return x
+    assert f() == "auto"
