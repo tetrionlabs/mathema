@@ -583,14 +583,17 @@ _FOR_EACH_COLLECTIONS = ("list", "tuple", "AbstractVec", "0-d or 1-d array",
                          "Series")
 
 #: the missing values the likeness guard lets through whatever likeness
-#: a parameter takes (`_missing_marker`): nan (a float, a complex, a
-#: Decimal or a numpy floating or complex scalar holding nan), NA (pandas
-#: NA), NaT (pandas NaT) and missing (a hole sentinel). Each goes on to
-#: the domain, which refuses it only where it excludes the missing values
-_LIKENESS_EXEMPT = ("NA", "NaT", "missing", "nan")
+#: a parameter takes (`_missing_marker`), as a whole argument or as an
+#: element of a for_each collection: nan (a float, a complex, a Decimal
+#: or a numpy floating or complex scalar holding nan), NA (pandas NA),
+#: NaT (pandas NaT), numpy NaT (a numpy `datetime64` or `timedelta64`
+#: holding NaT) and missing (a hole sentinel). Each goes on to the
+#: domain, which refuses it only where it excludes the missing values
+_LIKENESS_EXEMPT = ("NA", "NaT", "missing", "nan", "numpy NaT")
 
 #: the exemption as the likeness row's sketch states it
-_LIKENESS_EXEMPT_WORDS = ("except a missing value (nan, NA, NaT or a hole), "
+_LIKENESS_EXEMPT_WORDS = ("except a missing value (nan, NA, NaT, numpy NaT "
+                          "or a hole), "
                           "which only a domain that excludes it refuses")
 
 
@@ -599,11 +602,13 @@ def _missing_marker(value) -> bool:
         Whether `value` is a missing value the likeness guard lets
         through (`_LIKENESS_EXEMPT`): a float, a complex or a Decimal
         holding nan, a subclass of one included and read by the value
-        it holds; a numpy floating or complex scalar holding nan; pandas NA
-        or pandas NaT, told by identity and only when pandas is
-        imported already; or a hole sentinel. A value unequal to itself
-        for any other reason, an array holding nan, and an object whose
-        type is only named like one of pandas' are not.
+        it holds; a numpy floating or complex scalar holding nan; a
+        numpy `datetime64` or `timedelta64` holding NaT, of any unit,
+        told only when numpy is imported already; pandas NA or pandas
+        NaT, told by identity and only when pandas is imported already;
+        or a hole sentinel. A value unequal to itself for any other
+        reason, an array holding nan, a numpy date that is not NaT, and
+        an object whose type is only named like one of pandas' are not.
     """
     import cmath
     import decimal
@@ -623,6 +628,8 @@ def _missing_marker(value) -> bool:
     if numpy is not None and isinstance(value, (numpy.floating,
                                                 numpy.complexfloating)):
         return bool(numpy.isnan(value))
+    if _dated(value):
+        return bool(numpy.isnat(value))
     pandas = sys.modules.get("pandas")
     if pandas is None:
         return False
@@ -896,9 +903,10 @@ def _likeness_violation(name: str, value, held: tuple) -> "str | None":
         through: an argument of a likeness the parameter takes, itself
         or through `_COERCIONS`; None or an absence where it is
         admitted; a missing value (`_missing_marker`), which the
-        domain judges as it does without the guard; and, for an
+        domain judges as it does without the guard; and, for a
         for_each parameter, a collection (`_collection_elements`)
-        whose every element is a number.
+        whose every element is a number or a missing value, each
+        missing element left to the domain in the same way.
     """
     from .domain import is_absent
     likeness, admits_none, for_each = held
@@ -913,6 +921,8 @@ def _likeness_violation(name: str, value, held: tuple) -> "str | None":
     elements = _collection_elements(value) if for_each else None
     if elements is not None:
         for i, element in enumerate(elements):
+            if _missing_marker(element):
+                continue
             each = _given_likeness(element)
             if not _takes(frozenset({"number"}), each):
                 return (f"={value!r} has element {i} ({element!r}), which is "
@@ -938,11 +948,14 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
         admitted by the annotation, a default of None, or a domain that
         lists it. A parameter whose domain holds "other" is left out.
         `for_each` (True, or names) marks number parameters that also
-        take a collection of numbers.
+        take a collection of numbers. A parameter whose annotation alone
+        fixes the likeness must have a default the guard takes
+        (`_default_violation`).
 
     Raises:
         DomainError: `for_each` names a parameter that is not a
-            number parameter of `fn`.
+            number parameter of `fn`, or a parameter's default is of a
+            likeness its annotation does not admit.
     """
     import inspect
     import typing
@@ -954,6 +967,7 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
     except Exception:
         hints = {}
     out: dict = {}
+    by_annotation: dict = {}
     for p, param in sig.parameters.items():
         if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
             continue
@@ -971,6 +985,7 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
             continue
         if read is None or not read[0]:
             likeness = frozenset({stated})
+            by_annotation[p] = hints.get(p, param.annotation)
         elif stated == "sequence" and read[0] == {"number"}:
             likeness = frozenset({"sequence"})
         else:
@@ -985,8 +1000,51 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
         if "other" in likeness:
             continue
         out[p] = (likeness, admits_none, False)
-    if for_each is False or for_each is None:
-        return out
+    if for_each is not False and for_each is not None:
+        _mark_for_each(fn, out, for_each)
+    for p, annotation in by_annotation.items():
+        problem = _default_violation(p, sig.parameters[p].default, annotation,
+                                     out[p])
+        if problem is not None:
+            raise DomainError(f"enforce_domain(): {fn.__name__}(): {problem}")
+    return out
+
+
+def _default_violation(name: str, default, annotation, held: tuple) -> "str | None":
+    """Intent:
+        Why the default of the parameter `name`, whose annotation alone
+        fixes the likeness `held` takes, is refused, as a sentence
+        naming the default, its likeness, what the parameter takes and
+        the annotation widened by the default's type that admits it
+        (`x's default 'auto' is text; x takes a number. Widen the
+        annotation: x: float | str`). None for no default, a default of
+        None or an absence, a missing value, and a default the guard
+        takes.
+    """
+    import inspect
+
+    from ._annotation_text import annotation_text
+    from .domain import is_absent
+    if default is inspect.Parameter.empty or is_absent(default):
+        return None
+    if _likeness_violation(name, default, held) is None:
+        return None
+    likeness, _, for_each = held
+    given = _given_likeness(default)
+    return (f"{name}'s default {default!r} is "
+            f"{_LIKENESS_WORDS.get(given, given)}; {name} takes "
+            f"{_taken_words(likeness, for_each)}. Widen the annotation: "
+            f"{name}: {annotation_text(annotation)} | {type(default).__name__}")
+
+
+def _mark_for_each(fn, out: dict, for_each) -> None:
+    """Marks in `out` the number parameters `for_each` names (True names
+    every one) as also taking a collection of numbers.
+
+    Raises:
+        DomainError: `for_each` names a parameter that is not a number
+            parameter of `fn`.
+    """
     numbers = [p for p, (likeness, _, _) in out.items() if likeness == {"number"}]
     named = numbers if for_each is True else list(
         (for_each,) if isinstance(for_each, str) else for_each)
@@ -997,7 +1055,6 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
                 f"number parameter of {fn.__name__!r}")
         likeness, admits_none, _ = out[p]
         out[p] = (likeness, admits_none, True)
-    return out
 
 
 def enforce_domain(domain: dict | None = None, key: str | None = None,
@@ -1058,8 +1115,8 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     a 0-d or 1-d array or a Series whose every element is a number,
     each element judged against the domain; a set, a generator, a
     range or a 2-D array is refused. A bool is not a number, and a
-    number is not a flag; a numpy `datetime64` or `timedelta64` is
-    neither.
+    number is not a flag; a numpy `datetime64` or `timedelta64` other
+    than NaT is neither.
     None and absence are refused unless the annotation is `Optional[X]`
     or `X | None`, the default is None, or the domain lists None; a
     parameter whose annotation declares no likeness leaves None to its
@@ -1068,10 +1125,12 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     types, `bytes`, a `Literal`) is not checked, nor is one whose domain
     is a language of records. A missing value (a float, a complex, a
     Decimal or a numpy floating scalar holding nan, pandas NA, pandas
-    NaT, a hole sentinel) passes the likeness guard whatever the
-    likeness, `x: str` included, and is judged by the domain alone,
-    which refuses it only where it excludes the missing values
-    (`[0, 1] \\ {missing}`). Any other value is judged by its likeness,
+    NaT, a numpy `datetime64` or `timedelta64` holding NaT, a hole
+    sentinel) passes the likeness guard whatever the likeness, `x: str`
+    included, and is judged by the domain alone, which refuses it only
+    where it excludes the missing values (`[0, 1] \\ {missing}`); so
+    does a missing element of a for_each collection, and a None element
+    is refused. Any other value is judged by its likeness,
     also one unequal to itself or an array holding nan. A refusal is a
     `DomainError` naming the parameter, the likeness given and the
     likeness it takes (`ema(): alpha='a' is text; alpha takes a
@@ -1090,7 +1149,10 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
 
     Raises:
         DomainError: at decoration, `for_each` names a parameter that
-            is not a number parameter."""
+            is not a number parameter, or a parameter whose annotation
+            alone fixes its likeness has a default of another likeness
+            (`f(x: float = 'auto')`: `f(): x's default 'auto' is text;
+            x takes a number. Widen the annotation: x: float | str`)."""
     def decorator(fn):
         import functools
 
