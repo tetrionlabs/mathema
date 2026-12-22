@@ -577,15 +577,71 @@ _COERCIONS: frozenset = frozenset()
 _FOR_EACH_WORDS = "a number, or numbers for each"
 
 #: the missing values the likeness guard lets through whatever likeness
-#: a parameter takes, by the word `domain.member_of` gives each: nan
-#: (any value unequal to itself, a Decimal NaN), NA (pandas NA), NaT
-#: (pandas NaT) and missing (a hole sentinel). Each goes on to the
-#: domain, which refuses it only where it excludes the missing values
+#: a parameter takes (`_missing_marker`): nan (a float, a complex, a
+#: Decimal or a numpy floating or complex scalar holding nan), NA (pandas
+#: NA), NaT (pandas NaT) and missing (a hole sentinel). Each goes on to
+#: the domain, which refuses it only where it excludes the missing values
 _LIKENESS_EXEMPT = ("NA", "NaT", "missing", "nan")
 
 #: the exemption as the likeness row's sketch states it
 _LIKENESS_EXEMPT_WORDS = ("except a missing value (nan, NA, NaT or a hole), "
                           "which only a domain that excludes it refuses")
+
+
+def _missing_marker(value) -> bool:
+    """Intent:
+        Whether `value` is a missing value the likeness guard lets
+        through (`_LIKENESS_EXEMPT`): a float, a complex or a Decimal
+        holding nan, a subclass of one included and read by the value
+        it holds; a numpy floating or complex scalar holding nan; pandas NA
+        or pandas NaT, told by identity and only when pandas is
+        imported already; or a hole sentinel. A value unequal to itself
+        for any other reason, an array holding nan, and an object whose
+        type is only named like one of pandas' are not.
+    """
+    import cmath
+    import decimal
+    import math
+    import sys
+
+    from .domain import is_hole_sentinel
+    if is_hole_sentinel(value):
+        return True
+    if isinstance(value, float):
+        return math.isnan(value)
+    if isinstance(value, complex):
+        return cmath.isnan(value)
+    if isinstance(value, decimal.Decimal):
+        return decimal.Decimal.is_nan(value)
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and isinstance(value, (numpy.floating,
+                                                numpy.complexfloating)):
+        return bool(numpy.isnan(value))
+    pandas = sys.modules.get("pandas")
+    if pandas is None:
+        return False
+    absent = object()
+    return any(value is getattr(pandas, name, absent) for name in ("NA", "NaT"))
+
+
+def _named_by_type(value) -> bool:
+    """Whether a refusal names `value` by its type although it has a
+    shape of no axes: a numpy scalar (`datetime64`, `timedelta64`) or
+    numpy's masked constant (`np.ma.masked`)."""
+    import sys
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and isinstance(value, numpy.generic):
+        return True
+    masked = sys.modules.get("numpy.ma.core")
+    return masked is not None and isinstance(value, masked.MaskedConstant)
+
+
+def _dated(value) -> bool:
+    """Whether `value` is a numpy `datetime64` or `timedelta64`."""
+    import sys
+    numpy = sys.modules.get("numpy")
+    return numpy is not None and isinstance(value, (numpy.datetime64,
+                                                    numpy.timedelta64))
 
 
 def _iterated(value) -> bool:
@@ -772,7 +828,10 @@ def _given_likeness(value) -> str:
         Fraction, a Decimal, a numpy scalar), "text" for a string,
         "mapping", "sequence" (what `_iterated` reads as one, and an
         `AbstractVec`); a 0-d array is named as one ("a 0-d array"),
-        and anything else by its type's name (`bytes`).
+        and anything else by its type's name (`bytes`, `timedelta64`,
+        `datetime64`, `MaskedConstant` for `np.ma.masked`). A numpy
+        `timedelta64` or `datetime64` is no number, and a value whose
+        conversion to a number raises is named by its type.
     """
     from collections.abc import Mapping
     from fractions import Fraction
@@ -781,7 +840,12 @@ def _given_likeness(value) -> str:
     from .runtime_types import AbstractVec
     if is_absent(value):
         return "absent"
-    number = plain_number(value)
+    if _dated(value):
+        return type(value).__name__
+    try:
+        number = plain_number(value)
+    except (TypeError, ValueError, OverflowError):
+        return type(value).__name__
     if isinstance(number, bool):
         return "flag"
     if isinstance(number, (int, float, complex, Fraction)):
@@ -790,6 +854,8 @@ def _given_likeness(value) -> str:
         return "text"
     if isinstance(value, Mapping):
         return "mapping"
+    if _named_by_type(value):
+        return type(value).__name__
     if getattr(value, "ndim", None) == 0 and hasattr(value, "shape"):
         return "a 0-d array"
     if isinstance(value, AbstractVec) or (
@@ -823,17 +889,17 @@ def _likeness_violation(name: str, value, held: tuple) -> "str | None":
         (`=3 is a number; t takes text`), or None when it is let
         through: an argument of a likeness the parameter takes, itself
         or through `_COERCIONS`; None or an absence where it is
-        admitted; a missing value (NaN, a hole sentinel), which the
+        admitted; a missing value (`_missing_marker`), which the
         domain judges as it does without the guard; and, for an
         for_each parameter, a collection (`_collection_elements`)
         whose every element is a number.
     """
-    from .domain import is_absent, is_missing
+    from .domain import is_absent
     likeness, admits_none, for_each = held
     if is_absent(value):
         if admits_none:
             return None
-    elif is_missing(value):
+    elif _missing_marker(value):
         return None
     given = _given_likeness(value)
     if _takes(likeness, given):
