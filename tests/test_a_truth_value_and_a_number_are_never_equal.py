@@ -840,3 +840,111 @@ def test_a_numpy_scalar_subclass_with_its_own_equality_is_not_run():
 
     with pytest.raises(InterpretError, match="defines its own equality"):
         _equal(Tagged(1.0), Tagged(1.0))
+
+
+def _sympy_raw_pairs(sympy, np):
+    """Pairs of sympy values built without sympy reading their
+    arguments, so an argument is a Python or numpy value."""
+
+    class Raw(sympy.Expr):
+        pass
+
+    f = sympy.Function("f")
+    return [
+        (sympy.Expr(True), sympy.Expr(1)), (Raw(True), Raw(1)), (Raw(True), 1),
+        (Raw(np.True_), Raw(1)), (Raw((True,)), Raw((1,))),
+        (f(Raw(True)), f(Raw(1))), (sympy.Add(Raw(True), 2, evaluate=False),
+                                    sympy.Add(Raw(1), 2, evaluate=False)),
+    ]
+
+
+@pytest.mark.parametrize("row", range(7))
+def test_a_sympy_value_with_an_argument_that_is_not_a_sympy_value_is_not_run(row):
+    sympy = pytest.importorskip("sympy")
+    np = pytest.importorskip("numpy")
+    left, right = _sympy_raw_pairs(sympy, np)[row]
+    for a, b in ((left, right), (right, left), ([left], [right])):
+        with pytest.raises(InterpretError):
+            _equal(a, b)
+
+
+def test_a_sympy_value_holding_one_with_its_own_equality_is_not_run():
+    sympy = pytest.importorskip("sympy")
+
+    class Agreeable(sympy.Expr):
+        def __eq__(self, other):
+            return True
+
+        __hash__ = sympy.Expr.__hash__
+
+    f = sympy.Function("f")
+    with pytest.raises(InterpretError):
+        _equal(f(Agreeable()), f(True))
+
+
+def test_sympy_values_built_by_sympy_keep_their_readings():
+    sympy = pytest.importorskip("sympy")
+    x, f = sympy.Symbol("x"), sympy.Function("f")
+    assert _equal(f(True), f(1)) is False
+    assert _equal(f(True), f(True)) is True
+    assert _equal(sympy.Symbol("x"), sympy.Symbol("x")) is True
+    assert _equal(sympy.Integer(1), True) is False
+    assert _equal(sympy.S.true, True) is True
+    assert _equal(sympy.Float(1.0), 1) is bool(sympy.Float(1.0) == 1)
+    assert _equal(sympy.Rational(1, 2), 0.5) is bool(sympy.Rational(1, 2) == 0.5)
+    assert _equal(sympy.Derivative(f(x), x), sympy.Derivative(f(x), x)) is True
+    assert _equal(sympy.Piecewise((x, x > 0), (0, True)), x) is False
+
+
+def test_a_deep_or_shared_sympy_tree_is_read_without_running_out_of_stack():
+    sympy = pytest.importorskip("sympy")
+    x, f = sympy.Symbol("x"), sympy.Function("f")
+    deep = x
+    for _ in range(5000):
+        deep = f(deep)
+    shared = x
+    for _ in range(200):
+        shared = sympy.Add(shared, shared, evaluate=False)
+    assert _bounded(lambda: _equal(deep, 1)) is False
+    assert _bounded(lambda: _equal(shared, 1)) is False
+
+
+def _user_strings():
+    """`UserString`s, and one of a subclass, whose `.data` is not text."""
+
+    class Sub(collections.UserString):
+        pass
+
+    made = []
+    for kind, data in ((collections.UserString, True), (collections.UserString, 1),
+                       (Sub, True), (Sub, 1), (collections.UserString, _TaggedStr("a", 1))):
+        value = kind("a")
+        value.data = data
+        made.append(value)
+    return made
+
+
+@pytest.mark.parametrize("left, right", [(0, 1), (0, None), (2, 3), (2, None), (1, None), (4, None)])
+def test_a_user_string_whose_data_is_not_text_is_not_run(left, right):
+    strings = _user_strings()
+    a = strings[left]
+    others = [strings[right]] if right is not None else [1, True, "a", collections.UserString("a")]
+    for b in others:
+        for pair in ((a, b), (b, a)):
+            with pytest.raises(InterpretError):
+                _equal(*pair)
+
+
+def test_a_numpy_masked_array_of_no_axes_is_not_run_masked_or_not():
+    np = pytest.importorskip("numpy")
+    for value in (np.ma.array(1, mask=False), np.ma.array(True, mask=False), np.ma.masked):
+        for pair in ((value, 1), (1, value), ([value], [1])):
+            with pytest.raises(InterpretError, match="a numpy masked array"):
+                _equal(*pair)
+
+
+def test_an_error_raised_by_a_listed_type_s_equality_is_an_interpret_error():
+    for left, right in ((Decimal("sNaN"), 1), (1, Decimal("sNaN")),
+                        (Decimal("sNaN"), Decimal("sNaN")), ([Decimal("sNaN")], [1])):
+        with pytest.raises(InterpretError, match="InvalidOperation"):
+            _equal(left, right)
