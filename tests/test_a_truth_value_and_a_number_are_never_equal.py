@@ -6,7 +6,9 @@ and `false` is not `0`, alone or inside a tuple, a list or a record.
 `not_equal`, `in` and `not_in` follow from `equal`, an ordering across
 the two kinds is not run, and the solver reading of a record document
 agrees with the interpreter."""
+import array
 import collections
+import dataclasses
 import types
 from decimal import Decimal
 from fractions import Fraction
@@ -315,3 +317,190 @@ def test_a_value_nested_past_the_stack_is_not_compared():
         left, right = [left], [right]
     with pytest.raises(InterpretError):
         _equal(left, right)
+
+
+def test_a_numpy_array_of_no_axes_is_read_as_the_value_it_holds():
+    np = pytest.importorskip("numpy")
+    assert _equal(np.array(True), 1) is False
+    assert _not_equal(np.array(True), 1) is True
+    assert _equal(np.array(True), True) is True
+    assert _equal(np.array(False), np.False_) is True
+    assert _equal([np.array(True)], [1]) is False
+    assert _equal({"k": np.array(False)}, {"k": 0}) is False
+    assert _equal(np.array(1), 1.0) is True
+    assert _equal(np.array(2.5), Fraction(5, 2)) is True
+    assert _equal(np.array("a"), "a") is True
+
+
+def test_a_called_function_returning_a_truth_in_an_array_of_no_axes_is_not_a_number():
+    np = pytest.importorskip("numpy")
+    calls = {"py:src/h.py#h": lambda a: np.where(a > 0, True, False)}
+    call = 'call::function("py:src/h.py#h", a)'
+    for expression, expected in (
+            (f"operator::comparison::equal({call}, 1)", False),
+            (f"operator::comparison::equal({call}, true)", True),
+            (f"operator::comparison::not_equal({call}, 1)", True),
+            (f"operator::membership::in({call}, [1])", False),
+            (f"operator::membership::in({call}, [0, true])", True)):
+        outcome = interpret(_returns(expression), {"a": 1, "b": 0}, calls)
+        assert outcome == Value(expected) and type(outcome.value) is bool
+
+
+@pytest.mark.parametrize("truth, wrap, taken", [
+    (True, "bool_", 10.0), (False, "bool_", 20.0), (True, "array", 10.0),
+    (False, "array", 20.0),
+])
+def test_a_numpy_truth_value_is_a_condition(truth, wrap, taken):
+    np = pytest.importorskip("numpy")
+    calls = {"py:src/g.py#g": lambda a: getattr(np, wrap)(truth)}
+    document = _returns('value::conditional(call::function("py:src/g.py#g", a), 10.0, 20.0)')
+    assert interpret(document, {"a": 1, "b": 0}, calls) == Value(taken)
+
+
+def test_a_number_in_a_numpy_array_of_no_axes_is_not_a_condition():
+    np = pytest.importorskip("numpy")
+    calls = {"py:src/g.py#g": lambda a: np.array(1)}
+    document = _returns('value::conditional(call::function("py:src/g.py#g", a), 10.0, 20.0)')
+    with pytest.raises(InterpretError):
+        interpret(document, {"a": 1, "b": 0}, calls)
+
+
+def _arrays(np):
+    return [
+        (np.array([1, 2]), [1, 2]), (np.array([1, 2]), (1, 2)), ([1, 2], np.array([1, 2])),
+        (np.array([True]), [1]), (np.array([1, 2]), 1), (np.array([1, 2]), np.array([1, 2])),
+        ([np.array([1])], [[1]]), ({"k": np.array([1])}, {"k": [1]}),
+    ]
+
+
+@pytest.mark.parametrize("pair", range(8))
+def test_an_equality_with_a_numpy_array_of_one_or_more_axes_is_not_run(pair):
+    np = pytest.importorskip("numpy")
+    left, right = _arrays(np)[pair]
+    for compare in (_equal, _not_equal):
+        with pytest.raises(InterpretError):
+            compare(left, right)
+
+
+@dataclasses.dataclass
+class _Held:
+    x: object
+
+
+@dataclasses.dataclass
+class _Other:
+    x: object
+
+
+@dataclasses.dataclass
+class _Ranked:
+    x: object
+    rank: int = dataclasses.field(default=0, compare=False)
+
+
+class _Plain:
+    def __init__(self, x):
+        self.x = x
+
+
+class _Judged:
+    def __init__(self, x):
+        self.x = x
+
+    def __eq__(self, other):
+        return isinstance(other, _Judged) and self.x == other.x
+
+    __hash__ = None
+
+
+@pytest.mark.parametrize("left, right", [
+    (_Held(True), _Held(1)), (_Held(False), _Held(0.0)), (_Held([True]), _Held([1])),
+    ([_Held(True)], [_Held(1)]), ({"k": _Held(True)}, {"k": _Held(1)}),
+    (_Held(_Held(True)), _Held(_Held(1))),
+    (types.SimpleNamespace(x=True), types.SimpleNamespace(x=1)),
+    (types.SimpleNamespace(x=[False]), types.SimpleNamespace(x=[0])),
+])
+def test_a_truth_value_and_a_number_differ_inside_a_record_held_as_an_object(left, right):
+    assert _equal(left, right) is False
+    assert _not_equal(left, right) is True
+
+
+@pytest.mark.parametrize("left, right", [
+    (_Held(1), _Held(1.0)), (_Held(True), _Held(True)), (_Held([1, True]), _Held([1.0, True])),
+    (_Ranked(1, rank=1), _Ranked(1.0, rank=2)),
+    (types.SimpleNamespace(x=1, y=True), types.SimpleNamespace(y=True, x=1.0)),
+])
+def test_records_held_as_objects_compare_field_by_field(left, right):
+    assert _equal(left, right) is True
+    assert _not_equal(left, right) is False
+
+
+@pytest.mark.parametrize("left, right", [
+    (_Held(1), _Other(1)), (_Held(1), 1), (_Held(1), {"x": 1}),
+    (types.SimpleNamespace(x=1), {"x": 1}), (_Held(1), types.SimpleNamespace(x=1)),
+])
+def test_a_record_held_as_an_object_is_unequal_to_a_value_of_another_type(left, right):
+    assert _equal(left, right) is False
+    assert _not_equal(left, right) is True
+
+
+def test_a_record_held_as_an_object_agrees_with_its_own_fields():
+    field_equal = _returns("operator::comparison::equal(value::field(a, x), 1)")
+    whole_equal = _returns("operator::comparison::equal(a, b)")
+    for value in (_Held(True), types.SimpleNamespace(x=True), _Plain(True)):
+        assert interpret(field_equal, {"a": value, "b": 0}) == Value(False)
+        twin = type(value).__new__(type(value))
+        twin.__dict__.update(x=1)
+        assert interpret(whole_equal, {"a": value, "b": twin}) == Value(False)
+
+
+def test_an_object_compared_by_identity_equals_only_itself():
+    one = _Plain(1)
+    assert _equal(one, one) is True
+    assert _equal(one, _Plain(1)) is False
+    assert _not_equal(one, _Plain(1)) is True
+
+
+@pytest.mark.parametrize("left, right", [
+    (_Judged(True), _Judged(1)), (_Judged(1), _Judged(1)), ([_Judged(1)], [_Judged(1)]),
+    (_Judged(1), 1),
+])
+def test_an_object_whose_equality_is_not_read_field_by_field_is_not_compared(left, right):
+    for compare in (_equal, _not_equal):
+        with pytest.raises(InterpretError):
+            compare(left, right)
+
+
+def test_a_record_object_that_holds_itself_is_not_compared():
+    left, right = _Held(None), _Held(None)
+    left.x, right.x = left, right
+    with pytest.raises(InterpretError):
+        _equal(left, right)
+
+
+@pytest.mark.parametrize("left, right, equal", [
+    (array.array("i", [1]), [1], False), (array.array("i", [1]), (1,), False),
+    (array.array("i", [1, 2]), array.array("d", [1.0, 2.0]), True),
+    (array.array("i", [1]), array.array("i", [2]), False),
+    (collections.OrderedDict(a=1, b=2), collections.OrderedDict(b=2, a=1), False),
+    (collections.OrderedDict(a=1, b=2), collections.OrderedDict(a=1.0, b=2), True),
+    (collections.OrderedDict(a=1, b=2), {"b": 2, "a": 1}, True),
+    (collections.Counter(a=0), collections.Counter(), True),
+    (collections.Counter(a=1, b=0), collections.Counter(a=1.0), True),
+    (collections.Counter(a=1), collections.Counter(), False),
+    (collections.Counter(a=0), {}, False),
+    (collections.UserString("a"), "a", True), (collections.UserString("a"), ["a"], False),
+])
+def test_collections_python_compares_by_their_own_rule_keep_it(left, right, equal):
+    assert _equal(left, right) is equal
+    assert _not_equal(left, right) is (not equal)
+
+
+@pytest.mark.parametrize("left, right", [
+    (collections.Counter(a=True), collections.Counter(a=1)),
+    (collections.Counter(a=False), collections.Counter()),
+    (collections.OrderedDict(a=True), collections.OrderedDict(a=1)),
+])
+def test_a_truth_value_and_a_number_differ_in_counters_and_ordered_records(left, right):
+    assert _equal(left, right) is False
+    assert _not_equal(left, right) is True
