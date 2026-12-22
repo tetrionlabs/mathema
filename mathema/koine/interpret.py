@@ -412,11 +412,23 @@ subclass's overrides do not answer for what the value holds."""
 def _slot_base(v) -> type | None:
     """The first of `_SLOT_BASES` in `v`'s method resolution order, or
     None."""
-    for c in _class_mro(type(v)):
+    kind = type(v)
+    exact = _EXACT_BASES.get(id(kind))
+    if exact is not None:
+        return exact[0]
+    for c in _class_mro(kind):
         for base in _SLOT_BASES:
             if c is base:
                 return base
     return None
+
+
+_EXACT_BASES = {id(k): (b,) for k, b in (
+    (int, None), (float, None), (complex, None), (str, None), (bytes, None), (bool, None),
+    (type(None), None), (dict, dict), (list, list), (tuple, tuple), (set, set),
+    (frozenset, frozenset))}
+"""For built-in types no one can change, by their `id`, the one-item
+tuple of the `_SLOT_BASES` member they are (None for a scalar)."""
 
 
 def _length(v) -> int:
@@ -506,6 +518,9 @@ def _collection_kind(v) -> str | None:
     a set, `list` for a mutable sequence and `tuple` for any other
     sequence; a typed `array.array` is a kind of its own. Text and
     bytes, and any value that is not a collection, have None."""
+    exact = _EXACT_BASES.get(id(type(v)))
+    if exact is not None:
+        return None if exact[0] is None else _BASE_KINDS[exact[0]]
     if _is_a(v, str, bytes, bytearray, memoryview, UserString):
         return None
     base = _slot_base(v)
