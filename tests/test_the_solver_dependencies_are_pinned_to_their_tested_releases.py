@@ -2,7 +2,7 @@
 # Copyright 2026 Tetrion Ltd
 """sympy and z3-solver are each admitted at exactly one release, the one
 the test suite and the verdict families are run on: sympy 1.13.3, and
-z3-solver 5.4.1.0 through the `smt` extra. Every other release, earlier
+z3-solver 5.5.0.0 through the `smt` extra. Every other release, earlier
 or later, is excluded. A new release is admitted by changing the pin
 here and in `pyproject.toml` together."""
 import pathlib
@@ -22,8 +22,8 @@ _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _PINS = [
     ("dependencies", "sympy", "1.13.3",
      ["1.12", "1.13.2", "1.14.0", "1.15.0"]),
-    ("smt", "z3-solver", "5.4.1.0",
-     ["4.12.1.0", "5.4.2.0", "5.5.0.0"]),
+    ("smt", "z3-solver", "5.5.0.0",
+     ["5.4.1.0", "5.4.2.0", "5.5.1.0", "6.0.0.0"]),
 ]
 
 
