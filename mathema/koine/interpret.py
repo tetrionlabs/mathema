@@ -21,7 +21,13 @@ value".
 """
 from __future__ import annotations
 
+import array
+import dataclasses
 import math
+import numbers
+import sys
+import types
+from collections import Counter, OrderedDict, UserString
 from collections.abc import Mapping, MutableSequence, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -311,7 +317,7 @@ class _Machine:
 
 def _truth(v) -> bool:
     if _is_truth(v):
-        return bool(v)
+        return bool(_held(v))
     raise InterpretError(f"a boolean was expected, got {type(v).__name__}")
 
 
@@ -348,9 +354,25 @@ def _field(value, name: str):
     raise InterpretError(f"no field {name!r}")
 
 
+def _is_array(v) -> bool:
+    """Whether `v` is a numpy array; numpy is not imported for this."""
+    numpy = sys.modules.get("numpy")
+    return numpy is not None and isinstance(v, numpy.ndarray)
+
+
+def _held(v):
+    """The value a numpy array of no axes holds, read as that value
+    (`array(True)` is numpy's `True`); any other value as it is."""
+    if _is_array(v) and v.ndim == 0:
+        return v[()]
+    return v
+
+
 def _is_truth(v) -> bool:
     """Whether `v` is a truth value: Python's `bool`, or numpy's, which
-    is not a subclass of `bool` and is not a number either."""
+    is not a subclass of `bool` and is not a number either, alone or in
+    a numpy array of no axes."""
+    v = _held(v)
     return isinstance(v, bool) or (type(v).__module__ == "numpy"
                                    and type(v).__name__ in ("bool", "bool_"))
 
@@ -358,14 +380,16 @@ def _is_truth(v) -> bool:
 def _collection_kind(v) -> str | None:
     """The JSON kind of a collection: `record` for a mapping, `set` for
     a set, `list` for a mutable sequence and `tuple` for any other
-    sequence, text and bytes apart; None for a value that is not a
-    collection."""
-    if isinstance(v, (str, bytes, bytearray, memoryview)):
+    sequence; a typed `array.array` is a kind of its own. Text and
+    bytes, and any value that is not a collection, have None."""
+    if isinstance(v, (str, bytes, bytearray, memoryview, UserString)):
         return None
     if isinstance(v, Mapping):
         return "record"
     if isinstance(v, AbstractSet):
         return "set"
+    if isinstance(v, array.array):
+        return "array"
     if isinstance(v, (list, MutableSequence)):
         return "list"
     if isinstance(v, Sequence):
@@ -373,23 +397,65 @@ def _collection_kind(v) -> str | None:
     return None
 
 
+def _object_form(v) -> str | None:
+    """How an object that `value::field` reads as a record is compared:
+    `dataclass` for an instance of a dataclass whose equality is the one
+    the dataclass generated, field by field; `namespace` for a
+    `types.SimpleNamespace` whose equality is its own, attribute by
+    attribute; `identity` for an object with an instance `__dict__`, or
+    a dataclass instance, whose type keeps `object`'s equality, so it is
+    equal only to itself; `unread` for any other object with an
+    instance `__dict__` or dataclass fields, whose equality is its
+    type's own code. None for a value that is none of these: a number,
+    text, bytes, or a value without an instance `__dict__`."""
+    if isinstance(v, (numbers.Number, str, bytes, bytearray, UserString, type)):
+        return None
+    kind = type(v)
+    if dataclasses.is_dataclass(v):
+        owner = next(c for c in kind.__mro__ if "__eq__" in c.__dict__)
+        if owner is object:
+            return "identity"
+        params = owner.__dict__.get("__dataclass_params__")
+        code = getattr(owner.__dict__["__eq__"], "__code__", None)
+        if params is not None and params.eq and code is not None \
+                and code.co_filename == "<string>":
+            return "dataclass"
+        return "unread"
+    if isinstance(v, types.SimpleNamespace) and kind.__eq__ is types.SimpleNamespace.__eq__:
+        return "namespace"
+    if not hasattr(v, "__dict__"):
+        return None
+    return "identity" if kind.__eq__ is object.__eq__ else "unread"
+
+
 def _same(a, b) -> bool:
     """Intent:
         Whether `a` and `b` are the same value, kind first: a truth
         value equals only a truth value, as in JSON, so `True` is not
         `1` and `False` is not `0`, at any depth of a tuple, a list, a
-        set or a record. Numbers compare by value (`1 == 1.0`), and a
-        NaN equals nothing. Collections are equal when they are of one
-        kind and their items are equal: a namedtuple is a tuple, a deque
-        a list, a mapping proxy a record. Inside a collection an item,
-        or a record's key, that is the very same object as its partner
-        is equal to it, as in Python's comparison of containers.
+        set or a record. A numpy array of no axes is read as the value
+        it holds. Numbers compare by value (`1 == 1.0`), and a NaN
+        equals nothing. Collections are equal when they are of one
+        kind and their items are equal: a namedtuple or a range is a
+        tuple, a deque a list, a mapping proxy a record.
+        Two `OrderedDict`s also need their keys in one order, and two
+        `Counter`s read a missing key as a count of 0, as Python
+        compares them. Inside a collection an item, or a record's key,
+        that is the very same object as its partner is equal to it, as
+        in Python's comparison of containers.
+
+        A record held as an object compares as `_object_form` reads
+        it: two instances of one dataclass by their compared fields,
+        two `SimpleNamespace`s by their attributes, each under this
+        same rule, and an object with `object`'s equality only to
+        itself. Such an object is unequal to a value of another type.
 
     Raises:
         InterpretError: the comparison of `a` and `b` has no single
-            truth value, as for two numpy arrays; or the two values hold
-            themselves, or are nested deeper than the interpreter's
-            stack.
+            truth value, as for a numpy array with one or more axes;
+            one of them holds fields under an equality of its type's
+            own code; or the two values hold themselves, or are nested
+            deeper than the interpreter's stack.
     """
     try:
         return _same_on(a, b, set())
@@ -398,43 +464,97 @@ def _same(a, b) -> bool:
 
 
 def _same_on(a, b, path: set) -> bool:
-    """`_same`, with `path` the pairs of collections being compared
-    around this one: meeting a pair again means both values contain
-    themselves."""
+    """`_same`, with `path` the pairs of collections and objects being
+    compared around this one: meeting a pair again means both values
+    contain themselves."""
+    a, b = _held(a), _held(b)
+    if _is_array(a) or _is_array(b):
+        raise InterpretError("an equality with a numpy array of one or more axes "
+                             "has no single truth value")
     if _is_truth(a) or _is_truth(b):
         return _is_truth(a) and _is_truth(b) and bool(a) == bool(b)
-    kind = _collection_kind(a)
-    if kind is None and _collection_kind(b) is None:
+    kind, other = _collection_kind(a), _collection_kind(b)
+    forms = (None if kind else _object_form(a), None if other else _object_form(b))
+    if "unread" in forms:
+        unread = a if forms[0] == "unread" else b
+        raise InterpretError(f"the equality of a {type(unread).__name__} is not "
+                             "read field by field")
+    if forms != (None, None):
+        return _objects_same(a, b, forms, path)
+    if kind is None and other is None:
         result = a == b
         if _is_truth(result):
             return bool(result)
         raise InterpretError(f"the equality of a {type(a).__name__} and a "
                              f"{type(b).__name__} has no single truth value")
-    if kind != _collection_kind(b) or len(a) != len(b):
+    if kind != other:
         return False
-    pair = (id(a), id(b))
-    if pair in path:
-        raise InterpretError("a value that contains itself is not compared")
-    path.add(pair)
-    try:
+    counts = isinstance(a, Counter) and isinstance(b, Counter)
+    if not counts and len(a) != len(b):
+        return False
+    with _entered(a, b, path):
+        if counts:
+            return _counts_same(a, b, path)
+        if isinstance(a, OrderedDict) and isinstance(b, OrderedDict):
+            return all(_items_same(k, j, path) and _items_same(a[k], b[j], path)
+                       for k, j in zip(a, b))
         if kind in ("record", "set"):
             pairs = _partners(a, b, path)
             return pairs is not None and (
                 kind == "set" or all(_items_same(a[k], b[j], path) for k, j in pairs))
         return all(_items_same(x, y, path) for x, y in zip(a, b))
-    finally:
-        path.discard(pair)
+
+
+def _objects_same(a, b, forms: tuple, path: set) -> bool:
+    """`_same_on` for two values of which at least one is a record held
+    as an object, its form read by `_object_form`."""
+    if forms[0] != forms[1] or "identity" in forms:
+        return a is b
+    if forms[0] == "dataclass":
+        if type(a) is not type(b):
+            return False
+        with _entered(a, b, path):
+            return all(_items_same(getattr(a, f.name), getattr(b, f.name), path)
+                       for f in dataclasses.fields(a) if f.compare)
+    with _entered(a, b, path):
+        return _same_on(vars(a), vars(b), path)
+
+
+class _entered:
+    """Holds the pair `(a, b)` on `path` while their items are
+    compared; entering a pair already on it raises InterpretError."""
+
+    def __init__(self, a, b, path: set):
+        self.pair, self.path = (id(a), id(b)), path
+
+    def __enter__(self):
+        if self.pair in self.path:
+            raise InterpretError("a value that contains itself is not compared")
+        self.path.add(self.pair)
+
+    def __exit__(self, *exc):
+        self.path.discard(self.pair)
 
 
 def _items_same(x, y, path: set) -> bool:
     return x is y or _same_on(x, y, path)
 
 
-def _partners(a, b, path: set) -> list | None:
-    """Each key or member of `a` paired with a different equal in `b`,
-    or None when one has no equal left. Python's own lookup finds the
-    usual partner; a key it does not pair is matched by a scan, since
-    values equal item by item need not hash alike (`range(1, 3)` and
+def _counts_same(a: Counter, b: Counter, path: set) -> bool:
+    """Two `Counter`s are equal when every key of either has an equal
+    count in the other, a missing key counting 0."""
+    pairs = _partners(a, b, path, every=False)
+    paired = {id(j) for _, j in pairs if j is not _MISSING}
+    return all(_items_same(a[k], 0 if j is _MISSING else b[j], path) for k, j in pairs) \
+        and all(_items_same(b[j], 0, path) for j in b if id(j) not in paired)
+
+
+def _partners(a, b, path: set, every: bool = True) -> list | None:
+    """Each key or member of `a` paired with a different equal in `b`.
+    With `every`, None when one has no equal left; without it, such a
+    key is paired with `_MISSING`. Python's own lookup finds the usual
+    partner; a key it does not pair is matched by a scan, since values
+    equal item by item need not hash alike (`range(1, 3)` and
     `(1, 2)`)."""
     try:
         index = {k: k for k in b}
@@ -455,9 +575,10 @@ def _partners(a, b, path: set) -> list | None:
         if partner is _MISSING:
             partner = next((j for j in b
                             if id(j) not in paired and _items_same(k, j, path)), _MISSING)
-        if partner is _MISSING:
+        if partner is _MISSING and every:
             return None
-        paired.add(id(partner))
+        if partner is not _MISSING:
+            paired.add(id(partner))
         pairs.append((k, partner))
     return pairs
 
