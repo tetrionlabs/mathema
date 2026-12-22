@@ -553,11 +553,12 @@ def _read_pattern(pattern: str) -> dict:
                 if hi != parser.MAXREPEAT:
                     out["lengths"].update((hi, hi + 1))
                 items_ = list(inner)
-                if len(items_) == 1 and _one_of(*items_[0]) is not None:
+                single = _one_of(*items_[0]) if len(items_) == 1 else None
+                if single is not None:
                     if run:
                         runs.append("".join(run))
                         run.clear()
-                    joint.append(_one_of(*items_[0]) * max(lo, 1))
+                    joint.append(single * max(lo, 1))
                     continue
                 close()
                 walk(inner)

@@ -10,7 +10,11 @@ Notable changes to mathema are recorded here from its first public release onwar
 - An annotation, or a number use in the body (an ordering against a number, arithmetic with one, a `math` or `cmath` argument), settles a disagreement with another use in the body: the parameter is drawn in that shape and a raise at the other use is a finding (`def first(x: float): return x[0]` is falsified).
 - A TypeError or AttributeError raised at an operation on a drawn value whose shape only the code suggested is reported as a draw defect (`unknown`, `the draw for x had the wrong shape`), not a falsification. It is one only when the raising frame holds the drawn value itself and no literal, default, held value or other local of another type named in the message explains the raise, nor, for a TypeError, another operand that is neither a literal nor a name (`min(x, get_limit())`, `x < CFG.limit`), and not when firm evidence fixes the shape and the attribute is missing from every value of it.
 
+### Upgrading
+- **Pinned solver releases.** mathema requires sympy 1.13.3 exactly (`sympy==1.13.3`) and, through the `smt` extra, z3-solver 5.5.0.0 exactly (`z3-solver==5.5.0.0`), the releases its test suite and verdict families are run on. An install that held another sympy or z3-solver release has it replaced by the pinned one on upgrade. A new release is admitted by changing the pin once the dependency canary and the verdict families pass on it.
+
 ### Fixes
+- A claim is not proven where a premise's closed bound admits a point at which it fails: `assuming x <= 2` admits `x = 2` exactly as the domain `[0, 2]` does, so `for x in [0, 3], assuming x <= 2, f(x) != 2` for `f(x) = x` is falsified at `x = 2`.
 - A tuple default, or a sum with a tuple literal (`(0,) + xs`), draws a tuple.
 - A local copy of a parameter (`t = y0`, `a, t = x, y0`, `(t := y0)`) is read as the parameter only in the function's own scope and where no other binding of the local may come first; a binding anywhere in a loop around the read stops it.
 - Lambdas, `functools.partial` objects and callable instances are read from their source: two lambdas on one line are told apart by position, and when they cannot be the message says so. A wrapper that calls the function it wraps with a value it makes from its own arguments leaves the parameter's shape unread.
