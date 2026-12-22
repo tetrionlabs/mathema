@@ -833,11 +833,8 @@ methods written beside it. A part a Python version does not have reads
 as None."""
 
 
-def _function_shape(fn) -> tuple | None:
-    """`fn`'s code read as `_CODE_PARTS`, or None when `fn` is not a
-    plain function."""
-    if type(fn) is not types.FunctionType:
-        return None
+def _function_shape(fn: types.FunctionType) -> tuple:
+    """The function `fn`'s code read as `_CODE_PARTS`."""
     return tuple(getattr(fn.__code__, part, None) for part in _CODE_PARTS)
 
 
