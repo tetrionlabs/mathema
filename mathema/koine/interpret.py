@@ -361,6 +361,13 @@ _TYPE_NAME = type.__dict__["__name__"]
 _TYPE_MODULE = type.__dict__["__module__"]
 
 
+_BUILT_IN_KINDS = frozenset(id(k) for k in (
+    int, float, complex, str, bytes, bool, type(None), tuple, list, dict, set, frozenset))
+"""The `id`s of built-in types whose namespace and order no one can
+change: none defines `__class__` or a `__getattribute__` of Python's,
+nor carries dataclass fields."""
+
+
 def _class_dict(c: type):
     """`c`'s own namespace, read through `type`'s descriptor, so a
     metaclass cannot answer for it."""
@@ -694,7 +701,7 @@ def _object_reading(v) -> tuple:
     owner = _equality_owner(v)
     if owner is object:
         return "identity", None
-    names = _dataclass_eq_fields(owner)
+    names = None if id(owner) in _BUILT_IN_KINDS else _dataclass_eq_fields(owner)
     if names is not None:
         return "dataclass", names
     if owner is types.SimpleNamespace:
@@ -752,6 +759,8 @@ def _refuse_claimed_class(v) -> None:
     `__getattribute__` that is not one of a built-in type's own: such a
     value can give a class other than its type to `isinstance` and to
     the equality `dataclasses` writes."""
+    if id(type(v)) in _BUILT_IN_KINDS:
+        return
     for c in _class_mro(type(v)):
         if c is object:
             continue
