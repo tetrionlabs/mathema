@@ -96,7 +96,7 @@ Security reports are handled per [SECURITY.md](https://github.com/tetrionlabs/ma
 |---|---|
 | Python | 3.10, 3.11, 3.12, 3.13, 3.14 (3.10 and 3.14 on every push, all five weekly and before each release) |
 | sympy | 1.13.3 exactly |
-| z3-solver (`smt` extra) | 5.4.1.0 exactly |
+| z3-solver (`smt` extra) | 5.5.0.0 exactly |
 | PyYAML | >= 6 |
 | Operating system | Linux, macOS, Windows (pure Python; CI runs Linux) |
 

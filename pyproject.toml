@@ -101,7 +101,7 @@ mcp = ["mcp>=1.2,<3"]
 # proves, and whether it stays inside its timeout and resource limit,
 # can change between releases. A new release is admitted by the same
 # rule as sympy above.
-smt = ["z3-solver==5.4.1.0"]
+smt = ["z3-solver==5.5.0.0"]
 # Reading a NATIVE `.coverage` report for the test source of `mathema
 # coverage` (Apache-2.0, no transitive deps). The pass itself needs no
 # third-party dependency: it traces with the stdlib `sys.settrace` and
