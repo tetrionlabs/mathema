@@ -118,4 +118,4 @@ def test_the_likeness_row_is_declared_for_an_unannotated_parameter():
     row = rows["excluded_outside_likeness[x]"]
     assert row.verdict == "proven", row
     assert row.meta["mathema.likeness"] == {"admits": ["number"], "coercions": [],
-                                            "exempt": ["NA", "NaT", "missing", "nan"]}
+                                            "exempt": ["NA", "NaT", "missing", "nan", "numpy NaT"]}

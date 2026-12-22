@@ -354,11 +354,17 @@ def test_a_timestamp_is_refused_by_its_type():
 
 
 @pytest.mark.parametrize("fn", [number, count, flag, text, series, table])
-@pytest.mark.parametrize("value", [np.timedelta64(1, "s"), np.timedelta64(3, "D"),
-                                   np.timedelta64("NaT")],
-                         ids=["1s", "3D", "NaT"])
+@pytest.mark.parametrize("value", [np.timedelta64(1, "s"), np.timedelta64(3, "D")],
+                         ids=["1s", "3D"])
 def test_a_numpy_timedelta_is_refused_by_its_type(fn, value):
     assert _refusal(fn, value).split("; ")[0].endswith(" is timedelta64")
+
+
+@pytest.mark.parametrize("fn", [number, count, flag, text, series, table])
+@pytest.mark.parametrize("value", [np.timedelta64("NaT"), np.datetime64("NaT")],
+                         ids=["timedelta64 NaT", "datetime64 NaT"])
+def test_a_numpy_nat_passes_as_a_missing_value(fn, value):
+    assert fn(value) is value
 
 
 def test_a_numpy_timedelta_element_is_refused_under_for_each():

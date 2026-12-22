@@ -131,7 +131,7 @@ def _held(fn, param="x"):
 def test_the_likeness_row_records_a_number_parameter():
     assert _held(plain) == {"admits": ["number"],
                             "coercions": [],
-                            "exempt": ["NA", "NaT", "missing", "nan"]}
+                            "exempt": ["NA", "NaT", "missing", "nan", "numpy NaT"]}
 
 
 def test_the_likeness_row_records_a_for_each_parameter():
@@ -139,7 +139,7 @@ def test_the_likeness_row_records_a_for_each_parameter():
                             "each_of": ["0-d or 1-d array", "AbstractVec",
                                         "Series", "list", "tuple"],
                             "coercions": [],
-                            "exempt": ["NA", "NaT", "missing", "nan"]}
+                            "exempt": ["NA", "NaT", "missing", "nan", "numpy NaT"]}
 
 
 def test_the_likeness_row_records_a_mixed_domain():
@@ -148,7 +148,7 @@ def test_the_likeness_row_records_a_mixed_domain():
         return x
     assert _held(step) == {"admits": ["number", "text"],
                            "coercions": [],
-                           "exempt": ["NA", "NaT", "missing", "nan"]}
+                           "exempt": ["NA", "NaT", "missing", "nan", "numpy NaT"]}
 
 
 def test_the_likeness_row_records_a_flag():
@@ -157,4 +157,4 @@ def test_the_likeness_row_records_a_flag():
         return b
     assert _held(switch, "b") == {"admits": ["flag"],
                                   "coercions": [],
-                                  "exempt": ["NA", "NaT", "missing", "nan"]}
+                                  "exempt": ["NA", "NaT", "missing", "nan", "numpy NaT"]}

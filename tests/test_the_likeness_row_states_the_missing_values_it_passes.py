@@ -2,8 +2,9 @@
 # Copyright 2026 Tetrion Ltd
 """The likeness guard of `@enforce_domain()` lets a missing value
 through whatever likeness the parameter takes: a NaN (a float, a complex,
-a Decimal or a numpy floating scalar holding nan), pandas NA, pandas NaT
-and a hole sentinel. Each goes on to the domain, and only a domain that
+a Decimal or a numpy floating scalar holding nan), pandas NA, pandas NaT,
+numpy NaT (a `datetime64` or `timedelta64` holding NaT) and a hole
+sentinel. Each goes on to the domain, and only a domain that
 excludes the missing values (`\\ {missing}`) refuses it. Anything else is
 judged by its own likeness, also when it is unequal to itself or holds
 nan inside an array. The `excluded_outside_likeness[p]`
@@ -23,7 +24,7 @@ needs_pandas = pytest.mark.skipif(
     importlib.util.find_spec("pandas") is None,
     reason="needs pandas")
 
-_EXEMPT = ["NA", "NaT", "missing", "nan"]
+_EXEMPT = ["NA", "NaT", "missing", "nan", "numpy NaT"]
 
 
 @enforce_domain()
@@ -69,6 +70,25 @@ def test_a_domain_that_excludes_missing_refuses_it(value):
         no_holes(value)
 
 
+@needs_numpy
+@pytest.mark.parametrize("unit", ["D", "ns"])
+def test_a_domain_that_excludes_missing_refuses_numpy_nat(unit):
+    np = _np()
+    for value in (np.datetime64("NaT", unit), np.timedelta64("NaT", unit)):
+        with pytest.raises(DomainError, match="outside its declared domain"):
+            no_holes(value)
+
+
+@needs_numpy
+def test_a_numpy_date_that_is_not_nat_is_refused_by_its_type():
+    np = _np()
+    for value, named in ((np.datetime64("2026-01-01"), "datetime64"),
+                         (np.timedelta64(1, "s"), "timedelta64")):
+        with pytest.raises(DomainError) as e:
+            number(value)
+        assert str(e.value).endswith(f" is {named}; x takes a number")
+
+
 @pytest.mark.parametrize("fn, param", [(echo, "s"), (number, "x")],
                          ids=["text", "number"])
 def test_the_likeness_meta_lists_the_exempt_markers(fn, param):
@@ -77,7 +97,7 @@ def test_the_likeness_meta_lists_the_exempt_markers(fn, param):
 
 def test_the_likeness_sketch_names_the_exemption():
     sketch = _row(echo, "s").sketch
-    assert "except a missing value (nan, NA, NaT or a hole)" in sketch, sketch
+    assert "except a missing value (nan, NA, NaT, numpy NaT or a hole)" in sketch, sketch
     assert "only a domain that excludes it refuses" in sketch, sketch
 
 
@@ -141,6 +161,12 @@ _MARKERS = [
     pytest.param(lambda: _np().float64("nan"), id="float64 nan", marks=needs_numpy),
     pytest.param(lambda: _np().float32("nan"), id="float32 nan", marks=needs_numpy),
     pytest.param(lambda: _np().longdouble("nan"), id="longdouble nan",
+                 marks=needs_numpy),
+    pytest.param(lambda: _np().datetime64("NaT"), id="datetime64 NaT",
+                 marks=needs_numpy),
+    pytest.param(lambda: _np().datetime64("NaT", "ns"), id="datetime64 NaT ns",
+                 marks=needs_numpy),
+    pytest.param(lambda: _np().timedelta64("NaT", "s"), id="timedelta64 NaT",
                  marks=needs_numpy),
 ]
 
@@ -230,3 +256,63 @@ def test_the_markers_are_told_without_importing_pandas():
     done = subprocess.run([sys.executable, "-c", script], capture_output=True,
                           text=True)
     assert done.returncode == 0, done.stderr
+
+
+# under for_each a missing element is judged as a missing argument is:
+# it passes the likeness guard and only a domain that excludes the
+# missing values refuses it
+
+@enforce_domain(for_each=True)
+def each(x: float):
+    return x
+
+
+@enforce_domain(for_each=True)
+@claims_decorator("for x in [0, 1] \\ {missing}, f(x) >= 0")
+def each_no_holes(x: float):
+    return x
+
+
+@pytest.mark.parametrize("make", _MARKERS)
+def test_a_missing_element_passes_under_for_each(make):
+    value = [0.5, make()]
+    assert each(value) is value
+
+
+@needs_pandas
+def test_a_pandas_missing_element_passes_under_for_each():
+    import pandas as pd
+    for value in ([0.5, pd.NA], [pd.NaT, 0.5]):
+        assert each(value) is value
+
+
+@needs_pandas
+def test_a_float64_series_holding_na_passes_under_for_each():
+    import pandas as pd
+    value = pd.Series([0.5, None], dtype="Float64")
+    assert each(value) is value
+
+
+@pytest.mark.parametrize("make", _MARKERS)
+def test_a_domain_that_excludes_missing_refuses_a_missing_element(make):
+    element = make()
+    with pytest.raises(DomainError) as e:
+        each_no_holes([0.5, element])
+    assert "has element 1" in str(e.value)
+    assert "outside its declared domain" in str(e.value)
+
+
+def test_no_element_refusal_names_an_internal_type():
+    from mathema.domain import ABSENT_UNSET
+    for value in ([MISSING], [member("NA")], [ABSENT_UNSET], [object()]):
+        try:
+            each_no_holes(value)
+        except DomainError as e:
+            assert "_Sentinel" not in str(e), str(e)
+
+
+@pytest.mark.parametrize("make", _IMPOSTORS[:3])
+def test_an_element_that_only_looks_missing_is_judged_by_its_likeness(make):
+    with pytest.raises(DomainError, match=r"has element 0 .* takes a number, "
+                                          r"or numbers for each$"):
+        each([make()])
