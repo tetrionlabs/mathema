@@ -33,8 +33,9 @@ from dataclasses import dataclass
 
 from .measurement import Score
 
-#: the definition the score is computed under
-DEFINITION = "implementation@0.6.6.1"  # :draft
+#: the definition the score is computed under, tagged with the release
+#: that last changed it
+DEFINITION = "coverage@0.6.6.5"
 
 MEASURED = "measured"
 AT_LEAST = "at least"

@@ -155,7 +155,8 @@ class Identity:
         What a measurement measured: the project `root`'s name, the
         `commit` (None when the tree is not a clean commit), the `tree`
         digest over every measured source file, the `mathema` version,
-        each score's definition version (`definitions`), the settings
+        the definition tag of coverage, intent and clarity
+        (`definitions`; overall has none of its own), the settings
         each score was computed under (`settings`, a score not named
         reads as its defaults), and the digest of the run evidence used
         (`evidence`, None when none was).

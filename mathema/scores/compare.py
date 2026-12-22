@@ -62,10 +62,12 @@ Notes:
     the grade `new function`.
 
     Each score is compared only when both sides have the same definition
-    version and settings for it and both measured it; overall is also
-    not compared when an input's definition or settings changed. A score
-    whose definition or settings differ is listed in `rescore`: the base
-    needs re-scoring under the head's definition before it can be
+    tag and settings for it and both measured it. Overall has no tag of
+    its own: it is compared only when coverage, intent and clarity have
+    the same tags and settings on both sides, and an `overall` entry in a
+    measurement's tags is not read. A score whose definition or settings
+    differ is listed in `rescore` (overall with any of its inputs): the
+    base needs re-scoring under the head's definition before it can be
     compared. Scores, floors and the goal are reported and never change
     the result or the exit code.
 """
@@ -591,9 +593,11 @@ def _score_grade(name: str, base: Measurement, head: Measurement, policy: Policy
     """
     was = base.scores.get(name) or _absent("base")
     now = head.scores.get(name) or _absent("head")
-    why = _unlike(name, base, head)
-    if why is None and name == "overall" and changed_inputs:
-        why = f"an input's definition or settings changed: {', '.join(changed_inputs)}"
+    if name == "overall":
+        why = (f"an input's definition or settings changed: {', '.join(changed_inputs)}"
+               if changed_inputs else None)
+    else:
+        why = _unlike(name, base, head)
     if why is None and not was.measured:
         why = _unmeasured(was, "base")
     if why is None and not now.measured:
@@ -678,7 +682,7 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
                                       _clarity_grade(ch.kind, was, now, clarity_unlike),
                                       claims_removed=removed, retirements_dropped=dropped))
 
-    unlike = {n: _unlike(n, base, head) for n in SCORES}
+    unlike = {n: _unlike(n, base, head) for n in INPUTS}
     changed_inputs = tuple(n for n in INPUTS if unlike[n] is not None)
     scores = {name: _score_grade(name, base, head, policy, changed_inputs)
               for name in SCORES}
@@ -686,8 +690,10 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
     goal = (GoalGrade(policy.goal, overall.value,
                       None if overall.value is None else overall.value >= policy.goal)
             if policy.goal is not None else None)
-    rescore = tuple(n for n in SCORES
+    rescore = tuple(n for n in INPUTS
                     if unlike[n] is not None and unlike[n] != "no definition version recorded")
+    if rescore:
+        rescore += ("overall",)
 
     reasons: list[str] = []
     for r in rows_out:

@@ -90,12 +90,13 @@ _README_NAMES = ("README.md", "README.rst", "README.txt", "README")
 
 def definitions() -> dict[str, str]:
     """Intent:
-        The definition version of each score.
+        The definition tag of coverage, intent and clarity; overall has
+        none of its own, being defined by those three.
     """
     from . import intent
     from .clarity import score as clarity
     return {"coverage": _coverage.DEFINITION, "intent": intent.DEFINITION,
-            "clarity": clarity.DEFINITION, "overall": _overall.DEFINITION}
+            "clarity": clarity.DEFINITION}
 
 
 def tree_digest(files: Mapping[str, bytes]) -> str:

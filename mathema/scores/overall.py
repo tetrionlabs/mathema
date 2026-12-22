@@ -15,14 +15,14 @@ Notes:
     The figure grows with each input, so a lower bound on one input
     with the others measured gives a lower bound on overall.
 
+    Overall has no definition tag of its own: it is defined by the tags
+    of its three inputs.
+
     This module is the one place the combination is computed.
 """
 from __future__ import annotations
 
 from .measurement import Score
-
-#: the definition the score is computed under
-DEFINITION = "overall@draft-1"  # :draft
 
 INPUTS = ("coverage", "intent", "clarity")
 
