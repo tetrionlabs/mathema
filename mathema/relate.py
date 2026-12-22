@@ -346,7 +346,9 @@ def term_contains(definition: dict) -> Callable:  # :draft
 def _per_character_ranges(definition) -> "list | None":
     """The character ranges of an exact regular-language definition of
     every text over them (`repeat` of `chars`, from zero, unbounded,
-    over the whole alphabet), or None for any other definition."""
+    over the whole alphabet; a single character is read in canonical
+    form as a one-character `literal`), or None for any other
+    definition."""
     if not isinstance(definition, dict) or definition.get("kind") != regular.KIND \
             or definition.get("exact") is not True:
         return None
@@ -358,10 +360,14 @@ def _per_character_ranges(definition) -> "list | None":
         return None
     if [list(r) for r in alphabet] != [[0, regular.MAX_CODE_POINT]] \
             or node.get("op") != "repeat" \
-            or node.get("min") != 0 or node.get("max") is not None \
-            or node.get("arg", {}).get("op") != "chars":
+            or node.get("min") != 0 or node.get("max") is not None:
         return None
-    return [list(r) for r in node["arg"]["ranges"]]
+    arg = node.get("arg", {})
+    if arg.get("op") == "literal" and len(arg.get("codes") or ()) == 1:
+        return [[arg["codes"][0], arg["codes"][0]]]
+    if arg.get("op") != "chars":
+        return None
+    return [list(r) for r in arg["ranges"]]
 
 
 def _every_code_point_agrees(char_ok, ranges: list) -> bool:
