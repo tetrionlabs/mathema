@@ -1047,3 +1047,24 @@ def test_dataclasses_keeping_their_generated_equality_compare_field_by_field(row
     assert _equal(make(1), make(1)) is True
     assert _equal(make(True), make(True)) is True
     assert _equal([make(0)], [make(False)]) is False
+
+
+def test_a_dataclass_equality_that_is_not_a_function_is_not_run():
+    @dataclasses.dataclass
+    class Source:
+        x: object
+
+    class Impostor:
+        __code__ = Source.__eq__.__code__
+
+        def __call__(self, left, right):
+            return True
+
+    @dataclasses.dataclass
+    class Held:
+        x: object
+
+    Held.__eq__ = Impostor()
+    for left, right in ((Held(True), Held(1)), (Held(1), Held(1))):
+        with pytest.raises(InterpretError, match="defines its own equality"):
+            _equal(left, right)
