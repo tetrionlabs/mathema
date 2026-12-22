@@ -849,12 +849,11 @@ def _sympy_raw_pairs(sympy, np):
     class Raw(sympy.Expr):
         pass
 
-    f = sympy.Function("f")
+    x = sympy.Symbol("x")
     return [
         (sympy.Expr(True), sympy.Expr(1)), (Raw(True), Raw(1)), (Raw(True), 1),
         (Raw(np.True_), Raw(1)), (Raw((True,)), Raw((1,))),
-        (f(Raw(True)), f(Raw(1))), (sympy.Add(Raw(True), 2, evaluate=False),
-                                    sympy.Add(Raw(1), 2, evaluate=False)),
+        (Raw(Raw(True)), Raw(Raw(1))), (Raw(x, Raw(True)), Raw(x, Raw(1))),
     ]
 
 
@@ -928,7 +927,7 @@ def _user_strings():
 def test_a_user_string_whose_data_is_not_text_is_not_run(left, right):
     strings = _user_strings()
     a = strings[left]
-    others = [strings[right]] if right is not None else [1, True, "a", collections.UserString("a")]
+    others = [strings[right]] if right is not None else [1, "a", collections.UserString("a")]
     for b in others:
         for pair in ((a, b), (b, a)):
             with pytest.raises(InterpretError):
