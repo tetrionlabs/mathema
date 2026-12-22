@@ -26,8 +26,9 @@ A record is one of these states:
 - `not current`: something moved; `triggers` names what, in the words
   verify writes into a record's `mathema.invalidated_by`.
 - `unrecorded`: no record, or one with no recorded form.
-- `unresolvable`: the key names no live function, or, for a key
-  `read_freshness` was asked about, it is not a claimed key.
+- `unresolvable`: the key names no live function.
+- `not claimed`: a key `read_freshness` was asked about that is not a
+  claimed key under the root.
 - `could not import`: the module the key lives in raises on import, or
   a library record's library is not importable here.
 - `locked changed`: the function is locked and its form moved.
@@ -47,6 +48,7 @@ COULD_NOT_IMPORT = "could not import"
 LOCKED_CHANGED = "locked changed"
 LOCK_OUT_OF_STEP = "lock out of step"
 UNREADABLE = "unreadable"
+NOT_CLAIMED = "not claimed"
 
 #: the release-move kinds whose record differs from the claims only in
 #: how an earlier release spelled the stored text
@@ -353,7 +355,7 @@ def read_freshness(root: str = ".",
         a named key can rest on one it does not name; `keys` only
         selects which of them are returned. Every key `keys` names is
         in the answer: one that is not a claimed key (a misspelling, or
-        a name a package re-exports a function under) is `unresolvable`,
+        a name a package re-exports a function under) is `not claimed`,
         with no `why`, and its `detail` says whether it names a live
         function. `keys` is a collection of keys; a single `str` or
         `bytes` raises TypeError.
@@ -540,14 +542,14 @@ def _names_live_function(key: str, root: str) -> bool:
 
 def _not_claimed(key: str, live: bool) -> RecordFreshness:
     """Intent:
-        The answer for `key`, which is not a claimed key: unresolvable,
+        The answer for `key`, which is not a claimed key: not claimed,
         with a detail saying whether it names a live function (`live`).
     """
     # :draft
     detail = ("not a claimed key; it names a live function, which is "
               "claimed under another key or not at all" if live
               else "not a claimed key, and it names no live function")
-    return RecordFreshness(key, UNRESOLVABLE, None, detail=detail)
+    return RecordFreshness(key, NOT_CLAIMED, None, detail=detail)
 
 
 def _premise_keys(names, premises: dict) -> set:
