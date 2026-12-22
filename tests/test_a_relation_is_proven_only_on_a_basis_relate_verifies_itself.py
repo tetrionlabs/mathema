@@ -352,3 +352,16 @@ def test_a_pattern_rebound_after_the_lift_is_read_is_no_lift(a3_word, monkeypatc
     finally:
         A3 = re.compile("a{0,3}")
     assert decided.verdict != "proven", decided.reason
+
+
+def test_a_per_character_test_beside_a_term_not_written_as_its_characters_is_stated():
+    pytest.importorskip("z3")
+    # every text, written as a union, beside a test missing one code point
+    written = {"kind": "regular_language", "version": 1, "alphabet": ALL, "exact": True,
+               "language": {"op": "union", "args": [
+                   REG_TEXT["language"],
+                   {"op": "repeat", "arg": {"op": "chars", "ranges": [[97, 97]]},
+                    "min": 0, "max": None}]}}
+    snowless = StringLanguage("snowu", char_ok=_snowless, pool="ab", schema={"term": written})
+    decided = relate.relate("subset", _built("evu", REG_TEXT, ["", "a"]), snowless)
+    assert decided.verdict != "proven", decided.reason
