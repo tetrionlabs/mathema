@@ -676,9 +676,10 @@ def read_asked(posed: Posed, items: Iterable[Asked],
                 evidence.extend(on_question(posed, q.question_id, kind,
                                             inside, source, region=region))
             else:
+                passing = (tuple(x for x in question.answers
+                                 if x not in inside) if against else inside)
                 evidence.extend(on_question(
-                    posed, q.question_id, DRAWS,
-                    rest if against else inside, source,
+                    posed, q.question_id, DRAWS, passing, source,
                     n=p.n if n is None else n, property_id=prop,
                     region=region))
 
@@ -899,8 +900,13 @@ def evidence_stated(posed: Posed, premises: Sequence[Premise],
 def once(evidence: Iterable[Evidence]) -> tuple[Evidence, ...]:
     """The evidence with each premise's repeated items kept once: items
     from the same claim on the same group, region and likelihood, of the
-    same kind, are one fact read twice. Of repeated draws the largest
-    count is kept. Items not from a premise are kept as they are."""
+    same kind, are one fact read twice. The draws of one claim on one
+    group and region are one set of draws, however many of the group's
+    questions the claim bears on: they become one item holding on the
+    tuples every one of them holds on, with the largest count among
+    them and the property `premise <claim>`, so a tuple under which the
+    claim fails takes the draws factor once. Items not from a premise
+    are kept as they are."""
     out: list[Evidence] = []
     at: dict[tuple, int] = {}
     for e in evidence:
@@ -908,6 +914,18 @@ def once(evidence: Iterable[Evidence]) -> tuple[Evidence, ...]:
             out.append(e)
             continue
         claim_name = e.source.split("row ", 1)[1].split(" (", 1)[0]
+        if e.kind == DRAWS:
+            key: tuple = (claim_name, e.group_id, e.region, DRAWS)
+            if key not in at:
+                at[key] = len(out)
+                out.append(replace(e, property_id=f"premise {claim_name}"))
+                continue
+            first = out[at[key]]
+            out[at[key]] = replace(
+                first, n=max(first.n, e.n),
+                likelihood=tuple(min(a, b) for a, b in
+                                 zip(first.likelihood, e.likelihood)))
+            continue
         key = (claim_name, e.group_id, e.region, e.kind, e.likelihood)
         if key not in at:
             at[key] = len(out)
