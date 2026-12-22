@@ -2,7 +2,7 @@
 
 Notable changes to mathema are recorded here from its first public release onward.
 
-## Unreleased
+## 0.6.6.5
 
 ### Highlights
 - The probe draws a parameter in the shape something establishes: the claim's domain, a type marker, the annotation, the default, or how the body uses it (indexed, iterated, measured, read with a key or a mapping method, put under arithmetic with a number, joined with a string, passed whole to a function whose parameter has evidence other than a bool). A parameter whose shape nothing establishes is drawn as a float, as an unannotated parameter always was, and the row says so (`x was drawn as a float because nothing says what x is`, `mathema.assumed_shape`); a TypeError or AttributeError at an operation on that float is a draw defect (`unknown`), not a falsification, by the rule below and while f has returned on no draw. A string use with no domain or language to draw strings from is noted (`a string use of x was seen, ...; to draw strings, bind it (for x in L[...])`) and not acted on: the parameter is drawn as before. Evidence that disagrees and that nothing settles leaves the parameter undrawn, and the outcome `unknown` with `shape of parameter x is not established` and the fix.
@@ -10,7 +10,9 @@ Notable changes to mathema are recorded here from its first public release onwar
 - An annotation, or a number use in the body (an ordering against a number, arithmetic with one, a `math` or `cmath` argument), settles a disagreement with another use in the body: the parameter is drawn in that shape and a raise at the other use is a finding (`def first(x: float): return x[0]` is falsified).
 - A TypeError or AttributeError raised at an operation on a drawn value whose shape only the code suggested is reported as a draw defect (`unknown`, `the draw for x had the wrong shape`), not a falsification. It is one only when the raising frame holds the drawn value itself and no literal, default, held value or other local of another type named in the message explains the raise, nor, for a TypeError, another operand that is neither a literal nor a name (`min(x, get_limit())`, `x < CFG.limit`), and not when firm evidence fixes the shape and the attribute is missing from every value of it.
 
-### Upgrading
+- A domain that excludes a point (`for x in [0, 4], x != 2, f(x) != 0`) is split there by derive, each piece decided over its own interval. A split point the domain keeps is checked at the point itself, and a claim is proven piecewise only where every piece and every kept point is.
+
+### Upgrading from 0.6.6.4
 - **Pinned solver releases.** mathema requires sympy 1.13.3 exactly (`sympy==1.13.3`) and, through the `smt` extra, z3-solver 5.5.0.0 exactly (`z3-solver==5.5.0.0`), the releases its test suite and verdict families are run on. An install that held another sympy or z3-solver release has it replaced by the pinned one on upgrade. A new release is admitted by changing the pin once the dependency canary and the verdict families pass on it.
 
 ### Fixes
