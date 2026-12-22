@@ -827,3 +827,16 @@ def test_a_collection_against_a_value_that_is_not_one(collection, row):
                 _equal(left, right)
         else:
             assert _equal(left, right) is outcome
+
+
+def test_a_numpy_scalar_subclass_with_its_own_equality_is_not_run():
+    np = pytest.importorskip("numpy")
+
+    class Tagged(np.float64):
+        def __eq__(self, other):
+            return float(self) == float(other)
+
+        __hash__ = np.float64.__hash__
+
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Tagged(1.0), Tagged(1.0))
