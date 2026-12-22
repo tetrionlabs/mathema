@@ -53,6 +53,27 @@ BADGES_STEP_TIMEOUT_SECONDS = _seconds_from_env("MATHEMA_BADGES_STEP_TIMEOUT",
 
 _EXPIRED = "exceeded the wall-clock cap"
 
+#: Seconds until an expiry that fell due inside z3's own code is tried again.
+_REFIRE_SECONDS = 0.005
+
+
+def _inside_z3(frame, stop) -> bool:
+    """Intent:
+        Whether a frame from `frame` out to the guard's own frame `stop`
+        (not included) runs z3's Python code. z3 pairs each C call with
+        Python bookkeeping (a solver is made and then counted, a context
+        is freed and then marked freed), and an exception raised between
+        the two leaves an object freed or miscounted, which aborts the
+        process when z3 next touches it.
+    """
+    while frame is not None and frame is not stop:
+        module = frame.f_globals.get("__name__")
+        if isinstance(module, str) and (module == "z3" or module.startswith("z3.")):
+            return True
+        frame = frame.f_back
+    return False
+
+
 _LOWERING_CAP: contextvars.ContextVar = contextvars.ContextVar(
     "mathema_lowering_cap", default=None)
 
@@ -97,14 +118,23 @@ def _with_timeout(func, seconds: int = 5):
         TimeoutError. On the main thread of a POSIX process the cap is
         a SIGALRM interval timer; on any other thread, or without
         SIGALRM, a watchdog thread raises the expiry in the guarded
-        thread (see `_with_watchdog`). The default is a fallback only;
+        thread (see `_with_watchdog`). An expiry falling due while z3's
+        own Python code runs is raised once func is back outside it
+        (see `_inside_z3`), and a func that returns after one fell due
+        still raises TimeoutError. The default is a fallback only;
         real call sites pass their own value.
     """
     if (not hasattr(signal, "SIGALRM")
             or threading.current_thread() is not threading.main_thread()):
         return _with_watchdog(func, seconds)
+    guard_frame = sys._getframe()
+    fell_due: list = []
 
     def _handler(signum, frame):
+        if _inside_z3(frame, guard_frame):
+            fell_due.append(True)
+            signal.setitimer(signal.ITIMER_REAL, _REFIRE_SECONDS)
+            return
         # a BaseException, deliberately: the alarm fires inside
         # arbitrary library code (sympy's solve internals carry their
         # own broad `except Exception` blocks), and an Exception-class
@@ -151,12 +181,15 @@ def _with_timeout(func, seconds: int = 5):
     signal.setitimer(signal.ITIMER_REAL, effective)
     try:
         try:
-            return func()
+            out = func()
         finally:
             # an alarm already pending as the timer is disarmed is
             # delivered here, inside the boundary, so it too becomes
             # the TimeoutError below
             signal.setitimer(signal.ITIMER_REAL, 0)
+        if fell_due:
+            raise _WallClockExpired(_EXPIRED)
+        return out
     except _WallClockExpired as e:
         raise TimeoutError(str(e)) from None
     finally:
@@ -190,17 +223,19 @@ class _Guard:
     """Intent:
         One watchdog cap: the thread it guards, the monotonic deadline,
         whether it can still fire, whether an expiry has been raised
-        in its thread, and whether its bookkeeping (stack entry, hook
-        count) has been released.
+        in its thread, whether its bookkeeping (stack entry, hook
+        count) has been released, and the guarding call's own frame
+        while it is armed.
     """
-    __slots__ = ("thread_id", "deadline", "armed", "fired", "released")
+    __slots__ = ("thread_id", "deadline", "armed", "fired", "released", "frame")
 
-    def __init__(self, thread_id: int, deadline: float):
+    def __init__(self, thread_id: int, deadline: float, frame=None):
         self.thread_id = thread_id
         self.deadline = deadline
         self.armed = True
         self.fired = False
         self.released = False
+        self.frame = frame
 
 
 # Shared watchdog state, all of it guarded by _WATCH: the heap of
@@ -246,9 +281,15 @@ def _watchdog_available() -> bool:
 def _fire(guard: _Guard) -> None:
     """Intent:
         Raise the expiry in the guard's thread if the guard is still
-        armed. Called with _WATCH held.
+        armed; while that thread runs z3's own code (`_inside_z3`) the
+        guard is put back on the heap a moment later instead. Called
+        with _WATCH held.
     """
     if guard.armed:
+        if _inside_z3(sys._current_frames().get(guard.thread_id), guard.frame):
+            guard.deadline = time.monotonic() + _REFIRE_SECONDS
+            _schedule(guard)
+            return
         guard.fired = True
         _raise_in_thread(guard.thread_id, _WallClockExpired)
 
@@ -320,7 +361,7 @@ def _arm(seconds) -> _Guard:
         stack = _STACKS.setdefault(thread_id, [])
         if stack:
             deadline = min(deadline, stack[-1].deadline)
-        guard = _Guard(thread_id, deadline)
+        guard = _Guard(thread_id, deadline, sys._getframe(1))
         stack.append(guard)
         if sys.unraisablehook is not _refire_swallowed_expiry:
             _hook_prior = sys.unraisablehook
@@ -340,6 +381,7 @@ def _disarm(guard: _Guard) -> None:
     global _hook_users, _hook_prior
     with _WATCH:
         guard.armed = False
+        guard.frame = None
         if guard.released:
             return
         stack = _STACKS.get(guard.thread_id, [])
@@ -347,6 +389,7 @@ def _disarm(guard: _Guard) -> None:
         pending = any(g.fired for g in stack)
         for g in above:
             g.armed = False
+            g.frame = None
             if g in stack:
                 stack.remove(g)
             if not g.released:

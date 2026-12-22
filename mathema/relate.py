@@ -639,7 +639,9 @@ class _Solving:
 
     def check(self, *constraints) -> "object | None":
         """The model of a value meeting `constraints` beside the base
-        formulas, or None when no value does.
+        formulas, or None when no value does. A watchdog interrupts the
+        context one second past the time left, and none reaches it after
+        the check returns.
 
         Raises:
             _Spent: the budget runs out before the solver answers.
@@ -671,6 +673,7 @@ class _Solving:
                 outcome = self.solver.check()
             finally:
                 watchdog.cancel()
+                watchdog.join()
             d.spent += max(0, self._count() - before)
             if outcome == z3.sat:
                 return self.solver.model()
