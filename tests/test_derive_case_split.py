@@ -73,8 +73,8 @@ def test_case_split_pole_sketch_names_the_excluded_pole_explicitly():
     result = _prove_relation_case_split(expr, sympy.Integer(0), ">=", domain,
                                         bound_context, params, "x", [2.0], "pole")
     assert result.status == "proven"
-    assert "undefined" in result.sketch
-    assert "excluded" in result.sketch
+    assert "at x = 2" in result.sketch
+    assert "undefined" not in result.sketch
 
 
 def test_case_split_a_disproven_piece_falsifies_the_whole_claim():
