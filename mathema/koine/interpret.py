@@ -362,9 +362,25 @@ def _is_array(v) -> bool:
 def _held(v):
     """The value a numpy array of no axes holds, read as that value
     (`array(True)` is numpy's `True`), through any such arrays nested
-    in one another; any other value as it is."""
+    in one another; any other value as it is.
+
+    Raises:
+        InterpretError: `v` is a numpy masked value, which has no single
+            truth value, or an array of no axes that holds itself.
+    """
+    if not _is_array(v):
+        return v
+    masked = sys.modules.get("numpy.ma")
+    seen = set()
     while _is_array(v) and v.ndim == 0:
+        if masked is not None and isinstance(v, masked.MaskedArray):
+            raise InterpretError("a numpy masked value has no single truth value")
+        if id(v) in seen:
+            raise InterpretError("a numpy array of no axes that holds itself is not compared")
+        seen.add(id(v))
         v = v[()]
+    if masked is not None and isinstance(v, masked.MaskedArray):
+        raise InterpretError("a numpy masked value has no single truth value")
     return v
 
 
@@ -376,12 +392,17 @@ def _is_structured(v) -> bool:
 
 
 def _is_truth(v) -> bool:
-    """Whether `v` is a truth value: Python's `bool`, or numpy's, which
-    is not a subclass of `bool` and is not a number either, alone or in
-    a numpy array of no axes."""
+    """Whether `v` is a truth value: Python's `bool`, numpy's, alone or
+    in a numpy array of no axes, or sympy's `S.true` and `S.false`;
+    neither library's is a subclass of `bool`, nor a number."""
     v = _held(v)
-    return isinstance(v, bool) or (type(v).__module__ == "numpy"
-                                   and type(v).__name__ in ("bool", "bool_"))
+    if isinstance(v, bool):
+        return True
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and isinstance(v, numpy.bool_):
+        return True
+    boolalg = sys.modules.get("sympy.logic.boolalg")
+    return boolalg is not None and isinstance(v, boolalg.BooleanAtom)
 
 
 def _collection_kind(v) -> str | None:
@@ -404,22 +425,96 @@ def _collection_kind(v) -> str | None:
     return None
 
 
-_EQUALITY_LIBRARIES = frozenset({"numpy", "pandas", "sympy"})
-"""The top-level packages, beside Python's standard library, whose
-classes' own equality the interpreter runs as it is: numpy scalars,
-pandas timestamps and sympy expressions compare as their library
-defines."""
+_PLAIN_EQUALITY = (
+    ("builtins", ("str", "bytes", "bytearray", "int", "float", "complex")),
+    ("types", ("NoneType",)),
+    ("fractions", ("Fraction",)),
+    ("decimal", ("Decimal",)),
+    ("datetime", ("date", "datetime", "time", "timedelta", "timezone")),
+    ("uuid", ("UUID",)),
+    ("pathlib", ("PurePath",)),
+    ("ipaddress", ("IPv4Address", "IPv6Address", "IPv4Network", "IPv6Network",
+                   "IPv4Interface", "IPv6Interface")),
+    ("collections", ("UserString",)),
+    ("pandas", ("Timestamp", "Timedelta", "Period")),
+)
+"""The scalar types, each named by its module and its name there, whose
+own equality the interpreter runs as it is: text and bytes, Python's
+numbers, `None`, dates and times, UUIDs, pure paths, IP addresses,
+networks and interfaces, `UserString`, and pandas' timestamps, time
+deltas and periods. None of them holds items of a caller's choosing. A
+value compares by one of these equalities when its type's equality is
+the very one a listed type has, as for a subclass that adds attributes
+of its own and keeps the equality, which reads none of them. Beside
+these, numpy's scalar types other than its truth values and structured
+scalars compare by numpy's equality, and sympy's expressions and
+logical values that are not matrices by sympy's. A type is looked up
+only once its module is loaded, so no library is imported for this."""
+
+
+_plain_owners_by_module: dict = {}
+
+
+def _plain_owners(module_name: str, names: tuple) -> frozenset:
+    """The classes owning the equality of the types `names` of the
+    module `module_name`, or none while that module is not loaded."""
+    owners = _plain_owners_by_module.get(module_name)
+    if owners is None:
+        module = sys.modules.get(module_name)
+        if module is None:
+            return frozenset()
+        owners = frozenset(_type_equality_owner(getattr(module, n)) for n in names)
+        _plain_owners_by_module[module_name] = owners
+    return owners
+
+
+def _numpy_scalar_owners(numpy) -> frozenset:
+    """The classes owning the equality of numpy's scalar types, its truth
+    values, structured scalars and object scalars apart."""
+    owners = _plain_owners_by_module.get("numpy scalars")
+    if owners is None:
+        apart = {numpy.bool_, numpy.void, numpy.object_}
+        owners = frozenset(_type_equality_owner(k) for k in set(numpy.sctypeDict.values())
+                           if k not in apart)
+        _plain_owners_by_module["numpy scalars"] = owners
+    return owners
+
+
+def _is_plain(v, owner: type) -> bool:
+    """Whether `v`'s equality, owned by `owner`, is one the interpreter
+    runs as it is: see `_PLAIN_EQUALITY`."""
+    if any(owner in _plain_owners(m, names) for m, names in _PLAIN_EQUALITY):
+        return True
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and isinstance(v, numpy.generic) \
+            and owner in _numpy_scalar_owners(numpy):
+        return True
+    sympy = sys.modules.get("sympy")
+    if sympy is None:
+        return False
+    return isinstance(v, (sympy.Expr, sympy.logic.boolalg.Boolean)) \
+        and not isinstance(v, (sympy.MatrixBase, sympy.MatrixExpr)) \
+        and issubclass(owner, sympy.Basic) \
+        and (getattr(owner, "__module__", None) or "").partition(".")[0] == "sympy"
+
+
+def _type_equality_owner(kind: type) -> type:
+    """The class whose `__eq__` is in force for instances of `kind`."""
+    return next(c for c in kind.__mro__ if "__eq__" in c.__dict__)
 
 
 def _equality_owner(v) -> type:
     """The class whose `__eq__` is in force for `v`: the first in its
     type's method resolution order that defines one."""
-    return next(c for c in type(v).__mro__ if "__eq__" in c.__dict__)
+    return _type_equality_owner(type(v))
 
 
 def _generated_by_dataclass(owner: type) -> bool:
-    """Whether `owner`'s own `__eq__` is the one `dataclasses` generated
-    for it, rather than one written in or assigned to the class."""
+    """Whether `owner`'s own `__eq__` reads as the one `dataclasses`
+    generated: the class carries dataclass parameters with `eq` set, and
+    the function was compiled from a string as the `__eq__` inside
+    `__create_fn__` (on Python 3.10, which records no qualified name,
+    only that it was compiled from a string)."""
     params = owner.__dict__.get("__dataclass_params__")
     code = getattr(owner.__dict__["__eq__"], "__code__", None)
     return params is not None and params.eq and code is not None \
@@ -438,10 +533,8 @@ def _object_form(v) -> str:
     - `dataclass`: the one `dataclasses` generated, field by field;
     - `namespace`: `types.SimpleNamespace`'s, attribute by attribute;
     - `structured`: a numpy structured scalar, field by field;
-    - `plain`: one defined in Python's standard library (the builtin
-      numbers, text and bytes included) or in a package of
-      `_EQUALITY_LIBRARIES`, run as it is;
-    - `own`: any other, which the class defines itself."""
+    - `plain`: one `_PLAIN_EQUALITY` lists, run as it is;
+    - `own`: any other, which is not run."""
     owner = _equality_owner(v)
     if owner is object:
         return "identity"
@@ -451,10 +544,7 @@ def _object_form(v) -> str:
         return "namespace"
     if _is_structured(v):
         return "structured"
-    top = (getattr(owner, "__module__", None) or "").partition(".")[0]
-    if top in sys.stdlib_module_names or top in _EQUALITY_LIBRARIES:
-        return "plain"
-    return "own"
+    return "plain" if _is_plain(v, owner) else "own"
 
 
 def _same(a, b) -> bool:
@@ -462,8 +552,8 @@ def _same(a, b) -> bool:
         Whether `a` and `b` are the same value, kind first: a truth
         value equals only a truth value, as in JSON, so `True` is not
         `1` and `False` is not `0`, at any depth of a tuple, a list, a
-        set or a record. A numpy array of no axes is read as the value
-        it holds. Numbers compare by value (`1 == 1.0`), and a NaN
+        set or a record; numpy's and sympy's truth values are truth
+        values. A numpy array of no axes is read as the value it holds. Numbers compare by value (`1 == 1.0`), and a NaN
         equals nothing. Collections are equal when they are of one
         kind and their items are equal: a namedtuple or a range is a
         tuple, a deque a list, a mapping proxy a record.
@@ -478,17 +568,16 @@ def _same(a, b) -> bool:
         compares, two `SimpleNamespace`s by their attributes, two numpy
         structured scalars by their fields, of one name and order, each
         under this same rule; an object with `object`'s equality only
-        to itself; and a value whose equality is the standard library's
-        or one of `_EQUALITY_LIBRARIES`' by that equality. Values of
-        different forms, or a collection and a value that is not one,
-        are unequal.
+        to itself; and a value of a type `_PLAIN_EQUALITY` lists by that
+        type's equality. Values of different forms, or a collection and
+        a value that is not one, are unequal.
 
     Raises:
         InterpretError: the comparison has to compare a numpy array of
-            one or more axes, or a value whose class defines its own
-            equality, or has no single truth value; or the two values
-            hold themselves, or are nested deeper than the
-            interpreter's stack.
+            one or more axes, a numpy masked value, or a value of any
+            other type, whose equality is not run; or has no single
+            truth value; or the two values hold themselves, or are
+            nested deeper than the interpreter's stack.
     """
     try:
         return _same_on(a, b, set())
