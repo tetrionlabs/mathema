@@ -54,7 +54,9 @@ Notes:
     did not have: `accept --as historical`, `superseded` or
     `discovery`), and a retirement row the base has and the head does
     not fails, as `mathema review` and mathema-language's review gate
-    read them. A removed function's claims and rows go with it.
+    read them. A removed function's claims and rows go with it: it is
+    listed with the number of claims it had on the base and is never a
+    finding.
 
     Clarity of an edited function is reported against its base: `lower`,
     `same` or `higher` where both sides measured it under the same
@@ -183,9 +185,11 @@ class FunctionGrade:
         (`reasons`), the import error when it could not import
         (`error`), the claims the change made block, its clarity grade
         (None where clarity is not graded), the base's claims the head
-        neither has nor retires (`claims_removed`), and the base's
+        neither has nor retires (`claims_removed`), the base's
         retirement rows the head does not have, as `section:name`
-        (`retirements_dropped`).
+        (`retirements_dropped`), and for a removed function the number
+        of claims it had on the base (`claim_count`, None for any other
+        kind).
     """
     key: str
     kind: str
@@ -197,6 +201,7 @@ class FunctionGrade:
     error: str | None = None
     claims_removed: tuple[str, ...] = ()
     retirements_dropped: tuple[str, ...] = ()
+    claim_count: int | None = None
 
     @property
     def fails(self) -> bool:
@@ -214,6 +219,7 @@ class FunctionGrade:
                 "clarity": self.clarity.to_dict() if self.clarity else None,
                 "claims_removed": list(self.claims_removed),
                 "retirements_dropped": list(self.retirements_dropped),
+                "claim_count": self.claim_count,
                 "fails": self.fails}
 
 
@@ -654,7 +660,8 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
 
     for key, ch in sorted(changes.items()):
         if ch.kind == "removed":
-            rows_out.append(FunctionGrade(key, "removed", None, None))
+            rows_out.append(FunctionGrade(key, "removed", None, None,
+                                          claim_count=len(base.functions[key].claims)))
             continue
         now = head.functions[key]
         was = None if ch.kind == "new" else base.functions[ch.base_key or key]
