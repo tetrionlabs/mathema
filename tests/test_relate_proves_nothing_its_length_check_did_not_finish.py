@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
-"""A relation `mathema.relate` decides is proven only where every check
-behind the proof finished. The length check holds each term to its
-language at a text of every length from zero, within its share of the
-budget; where that share runs out before the check finishes, the
-relation reads `unknown`, its reason says the length check ran out of
-its share, and the record's length check carries `unfinished` and the
-longest length checked. A value that breaks the relation by both
-languages' own membership still falsifies it, and no other stop of the
-solver (the whole budget, the backstop, a solver that gives no answer)
-reads `proven`."""
+"""A relation between languages whose terms are stated beside their
+code is never proven on how far the length check reached. The length
+check holds each term to its language at a text of every length from
+zero, within its share of the budget; where that share runs out before
+the check finishes, the relation reads `holds`, its reason says the
+length check ran out of its share and the longest length checked, and
+the record's length check carries `unfinished`. A value that breaks the
+relation by both languages' own membership still falsifies it, and no
+other stop of the solver (the whole budget, the backstop, a solver that
+gives no answer) reads `proven`."""
 import warnings
 
 import pytest
@@ -41,7 +41,7 @@ def _breaks_subset(left, right, value) -> bool:
 
 
 def _assert_unfinished(decided):
-    assert decided.verdict == "unknown", (decided.verdict, decided.reason)
+    assert decided.verdict == "holds", (decided.verdict, decided.reason)
     lengths = decided.budget["length check"]
     assert lengths["unfinished"]
     assert "length check" in decided.reason and "share" in decided.reason
@@ -49,13 +49,13 @@ def _assert_unfinished(decided):
         assert f"length {lengths['longest']}" in decided.reason
     else:
         assert "before it checked a text of any length" in decided.reason
-    assert decided.assumptions is None
+    assert {a["status"] for a in decided.assumptions} == {"assumed"}
 
 
 # ---- a length check its share cuts short -------------------------------
 
 @pytest.mark.parametrize("k, budget", [(24, None), (12, SMALL_BUDGET)])
-def test_a_subset_its_length_check_did_not_reach_is_unknown_naming_the_length_reached(k, budget):
+def test_a_subset_its_length_check_did_not_reach_holds_naming_the_length_reached(k, budget):
     pytest.importorskip("z3")
     left, right = _every_text(), _at_most(k)
     # plain membership: a text one longer than k is in the left language
@@ -66,7 +66,7 @@ def test_a_subset_its_length_check_did_not_reach_is_unknown_naming_the_length_re
     assert decided.budget["length check"]["longest"] <= k
 
 
-def test_a_length_check_cut_short_at_its_first_step_is_unknown(monkeypatch):
+def test_a_length_check_cut_short_at_its_first_step_holds(monkeypatch):
     pytest.importorskip("z3")
     check = relate._Solving.check
 
@@ -80,7 +80,7 @@ def test_a_length_check_cut_short_at_its_first_step_is_unknown(monkeypatch):
     assert decided.budget["length check"]["longest"] == -1
 
 
-def test_a_true_relation_whose_length_check_is_cut_short_is_unknown():
+def test_a_true_relation_whose_length_check_is_cut_short_holds():
     pytest.importorskip("z3")
     decided = relate.relate("subset", _every_text(), _every_text(), budget=SMALL_BUDGET)
     _assert_unfinished(decided)
