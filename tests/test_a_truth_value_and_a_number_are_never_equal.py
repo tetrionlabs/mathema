@@ -658,3 +658,172 @@ def test_a_numpy_array_of_no_axes_inside_one_is_read_as_the_value_it_holds():
     holding[()] = np.array([1, 2])
     with pytest.raises(InterpretError, match="one or more axes"):
         _equal(holding, [1, 2])
+
+
+class _Hang(Exception):
+    pass
+
+
+def _bounded(compute, seconds=10):
+    """`compute()`, failing the test with `_Hang` if it runs past
+    `seconds` of wall clock instead of returning or raising."""
+    import signal
+
+    def stop(signum, frame):
+        raise _Hang(f"still running after {seconds}s")
+
+    previous = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(seconds)
+    try:
+        return compute()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _self_holding(np):
+    held = np.empty((), dtype=object)
+    held[()] = held
+    return held
+
+
+@pytest.mark.parametrize("which", ["self", "masked"])
+def test_a_numpy_value_that_unwraps_to_itself_is_not_compared(which):
+    np = pytest.importorskip("numpy")
+    value = _self_holding(np) if which == "self" else np.ma.masked
+    condition = _returns("value::conditional(a, 10.0, 20.0)")
+    for compute in (lambda: _equal(value, 1), lambda: _not_equal(value, True),
+                    lambda: _equal([value], [1]),
+                    lambda: interpret(condition, {"a": value, "b": 0})):
+        with pytest.raises(InterpretError):
+            _bounded(compute)
+
+
+def _not_run_values():
+    import argparse
+    import inspect
+    import optparse
+    import weakref
+
+    class Parsed(argparse.Namespace):
+        pass
+
+    made: dict = {}
+    exec("class Made:\n    def __init__(self, x):\n        self.x = x\n"
+         "    def __eq__(self, other):\n        return self.x == other.x", made)
+    held_true, held_one = _Held(True), _Held(1)
+    return [
+        (slice(True), slice(1)), (slice(0, True), slice(0, 1)), (slice(1), slice(1)),
+        (argparse.Namespace(x=True), argparse.Namespace(x=1)),
+        (argparse.Namespace(x=1), argparse.Namespace(x=1)), (Parsed(x=True), Parsed(x=1)),
+        (optparse.Values({"x": True}), optparse.Values({"x": 1})),
+        (weakref.ref(held_true), weakref.ref(held_one)),
+        (memoryview(b"\x01").cast("?"), memoryview(b"\x01").cast("b")),
+        (memoryview(b"a"), b"a"),
+        (inspect.signature(lambda a=True: 0), inspect.signature(lambda a=1: 0)),
+        (list[int], list[int]), (made["Made"](True), made["Made"](1)),
+        ([slice(1)], [slice(1)]), ({"k": argparse.Namespace(x=1)}, {"k": 1}),
+    ], (held_true, held_one)
+
+
+@pytest.mark.parametrize("pair", range(15))
+def test_a_value_of_a_type_not_listed_as_compared_by_its_own_equality_is_not_run(pair):
+    values, _ = _not_run_values()
+    left, right = values[pair]
+    for compare in (_equal, _not_equal):
+        with pytest.raises(InterpretError):
+            compare(left, right)
+
+
+def test_library_containers_are_not_run():
+    sympy = pytest.importorskip("sympy")
+    for left, right in ((sympy.Tuple(1, 2), (1, 2)), (sympy.Tuple(1, 2), sympy.Tuple(1, 2)),
+                        (sympy.Tuple(True), (1,)), (sympy.FiniteSet(1), sympy.FiniteSet(1)),
+                        (sympy.Dict({1: 2}), {1: 2}), (sympy.ImmutableMatrix([1]), sympy.ImmutableMatrix([1])),
+                        (sympy.Matrix([1]), sympy.Matrix([1]))):
+        with pytest.raises(InterpretError):
+            _equal(left, right)
+
+
+def test_pandas_containers_are_not_run():
+    pd = pytest.importorskip("pandas")
+    for left, right in ((pd.Interval(0, 2), pd.Interval(0, 2)), (pd.Series([1]), pd.Series([1])),
+                        (pd.Index([1]), pd.Index([1])), (pd.Categorical([1]), pd.Categorical([1])),
+                        (pd.DataFrame({"x": [1]}), pd.DataFrame({"x": [1]})), (pd.NA, pd.NA)):
+        with pytest.raises(InterpretError):
+            _equal(left, right)
+
+
+def test_listed_scalar_types_compare_by_their_own_equality():
+    import datetime
+    import ipaddress
+    import pathlib
+    import uuid
+    when = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
+    one = uuid.uuid4()
+    for left, right, equal in (
+            (Fraction(1, 2), Decimal("0.5"), True), (datetime.date(2020, 1, 1), datetime.date(2020, 1, 1), True),
+            (when, datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc), True),
+            (datetime.time(1), datetime.time(1), True), (datetime.timedelta(1), datetime.timedelta(days=1), True),
+            (datetime.timezone.utc, datetime.timezone(datetime.timedelta(0)), True),
+            (one, uuid.UUID(str(one)), True), (pathlib.PurePath("a"), pathlib.PurePath("b"), False),
+            (ipaddress.ip_address(1), ipaddress.ip_address(1), True),
+            (ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("10.0.0.0/8"), True),
+            (ipaddress.ip_interface("10.0.0.1/8"), ipaddress.ip_interface("10.0.0.1/8"), True),
+            (collections.UserString("a"), "a", True), (None, None, True), (None, 0, False),
+            (b"a", bytearray(b"a"), True)):
+        assert _equal(left, right) is equal
+        assert _not_equal(left, right) is (not equal)
+
+
+def test_numpy_and_pandas_scalars_compare_by_their_own_equality():
+    np = pytest.importorskip("numpy")
+    pd = pytest.importorskip("pandas")
+    for left, right in ((np.datetime64("2020"), np.datetime64("2020")), (np.str_("a"), "a"),
+                        (np.timedelta64(1, "D"), np.timedelta64(1, "D")),
+                        (pd.Timedelta(1), pd.Timedelta(1)), (pd.Period("2020"), pd.Period("2020"))):
+        assert _equal(left, right) is True
+
+
+def test_sympy_expressions_compare_by_their_own_equality():
+    sympy = pytest.importorskip("sympy")
+    x = sympy.Symbol("x")
+    assert _equal(sympy.Eq(x, 1), sympy.Eq(x, 1)) is True
+    assert _equal(x, 1) is False
+    assert _equal(sympy.Integer(1), 1) is True
+    assert _equal(sympy.Rational(1, 2), sympy.Rational(2, 4)) is True
+
+
+def test_sympy_truth_values_are_truth_values():
+    sympy = pytest.importorskip("sympy")
+    assert _equal(sympy.S.true, True) is True
+    assert _equal(sympy.S.false, False) is True
+    assert _equal(sympy.S.true, 1) is False
+    assert _equal(sympy.S.false, 0) is False
+    assert _equal(sympy.Integer(1), True) is False
+    assert _equal([sympy.S.true], [1]) is False
+    condition = _returns("value::conditional(a, 10.0, 20.0)")
+    assert interpret(condition, {"a": sympy.S.true, "b": 0}) == Value(10.0)
+
+
+def _pairings():
+    import argparse
+    return [
+        ("truth", True, False), ("number", 1, False), ("text", "a", False), ("none", None, False),
+        ("dataclass", _Held(1), False), ("namespace", types.SimpleNamespace(x=1), False),
+        ("identity", _Plain(1), False), ("not run: own equality", _Judged(1), None),
+        ("not run: library item holder", argparse.Namespace(x=1), None),
+        ("not run: slice", slice(1), None),
+    ]
+
+
+@pytest.mark.parametrize("collection", [[1], (1,), {1}, {"x": 1}])
+@pytest.mark.parametrize("row", range(10))
+def test_a_collection_against_a_value_that_is_not_one(collection, row):
+    name, value, outcome = _pairings()[row]
+    for left, right in ((collection, value), (value, collection)):
+        if outcome is None:
+            with pytest.raises(InterpretError):
+                _equal(left, right)
+        else:
+            assert _equal(left, right) is outcome
