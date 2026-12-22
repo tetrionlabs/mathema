@@ -352,12 +352,14 @@ def _partition(fn: Callable[..., object], rules: Rules,
         cause = rest[0].cause if rest else "no region"
         return part, (), (f"Mapping posed for the whole function: all "
                           f"remainder ({cause})")
-    if len(returning) == 1:
+    left = rest[0].weight if rest else 0.0
+    if len(returning) == 1 and left <= 0.0:
         return part, (), ("Mapping posed for the whole function: one "
                           "returning region")
-    left = rest[0].weight if rest else 0.0
+    count = (f"{len(returning)} region" if len(returning) == 1
+             else f"{len(returning)} regions")
     return part, tuple(part.regions), (
-        f"Mapping posed over {len(returning)} regions and the remainder "
+        f"Mapping posed over {count} and the remainder "  # :draft
         f"(remainder weight {left:.4f})")
 
 
@@ -368,9 +370,12 @@ def regions_for(fn: Callable[..., object], rules: Rules = Rules(),
     the remainder, and a note saying why. Empty, so that Mapping is
     posed for the whole function, when the engine's partition has no
     measure on some parameter (text, collections), when it is all
-    remainder, or when it has fewer than two returning regions of
-    positive weight, or when the partition does not finish within
-    `check_seconds`. Refused input and the None case carry no weight."""
+    remainder, when its one returning region of positive weight is the
+    whole accepted domain (a remainder of weight 0), or when the
+    partition does not finish within `check_seconds`. One returning
+    region beside a remainder of positive weight is posed with the
+    remainder, which stays open. Refused input and the None case carry
+    no weight."""
     _, regions, why = _partition(fn, rules, check_seconds)
     return regions, why
 
