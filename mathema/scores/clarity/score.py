@@ -305,9 +305,6 @@ def score_posed(posed: Posed, reading: Reading | Iterable[Evidence],
         scaled = tuple((a, f.scaled(w)) for a, f in shares.items())
         for a, f in scaled:
             by_aspect[a] = by_aspect.get(a, ZERO) + f
-            if f.settled < -TOLERANCE:
-                notes.append(f"aspect {a} has a negative settled share "
-                             f"{f.settled:.4f} in group {g.id}")
         groups.append(GroupScore(
             id=g.id, question_ids=g.question_ids,
             aspects=tuple(dict.fromkeys(aspect_of[q]
