@@ -6701,6 +6701,16 @@ def _adjudicate_domain_relation(cj, fn=None) -> "Probe":
             "definitions": decision.assumptions, "texts": decision.texts or []}
         assumed = "; " + domain_relations.assuming_text(decision.assumptions,
                                                         decision.verdict)
+    if decision.verdict == "holds":
+        # the terms decide it, and a term stated beside its code agreed
+        # with the code at every value sampled: evidence, not a proof
+        compared = sum(a["corroboration"].get("values compared", 0)
+                       for a in decision.assumptions or ()
+                       if isinstance(a, dict) and isinstance(a.get("corroboration"), dict))
+        return Probe(cj.name, statement, "holds", route="probe", n=compared,
+                     note=f"{decision.reason}{assumed}",
+                     sketch=f"{path}: {decision.reason}{assumed}", meta=meta,
+                     grammar=cj.grammar)
     if decision.verdict == "proven":
         return Probe(cj.name, statement, "proven", route="derive",
                      sketch=f"{path}: {decision.reason}{assumed}", meta=meta,

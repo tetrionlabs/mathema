@@ -1270,7 +1270,7 @@ def _relate_side(term: Term) -> "tuple | None":
         held = tuple(values)
         return definition, relate.Side(term.text,
                                        lambda v: any(relate.same(v, x) for x in held),
-                                       held, held)
+                                       held, held, by_construction="members")
     if isinstance(bound, Domain) and bound.base_type == "L" and len(bound.pieces) == 1 \
             and not bound.excluded and isinstance(bound.pieces[0], LanguageRef):
         bound = bound.pieces[0]
@@ -1394,7 +1394,8 @@ def decide(statement: Statement, written: "str | None" = None) -> Decision:
     """Intent:
         Decide a statement: its one relation, or, for a proper subset,
         both of its relations (falsified when either is, proven when
-        both are, the witness of the inequality kept). `written` is the
+        both are, `holds` when both are proven or hold and one holds,
+        the witness of the inequality kept). `written` is the
         statement as its author wrote it; a relation between number
         domains whose written numbers the domains do not hold exactly
         (`not_as_written`) is not decided.
@@ -1415,7 +1416,9 @@ def decide(statement: Statement, written: "str | None" = None) -> Decision:
     witness = next((d.witness for d in decisions if d.witness), None)
     definitions = {k: v for d in decisions for k, v in (d.definitions or {}).items()}
     assumptions = [a for d in decisions for a in (d.assumptions or [])]
-    return Decision("proven", "; ".join(d.reason for d in decisions), witness,
+    held = any(d.verdict == "holds" for d in decisions)
+    return Decision("holds" if held else "proven", "; ".join(d.reason for d in decisions),
+                    witness,
                     decisions[0].route, definitions or None, assumptions or None)
 
 
