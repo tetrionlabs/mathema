@@ -312,19 +312,19 @@ class _Machine:
             except OverflowError:
                 raise _NoValueSignal(OVERFLOW, key) from None
             except Exception as e:
-                raise _RefusalSignal(Refusal("raise", type(e).__name__, str(e))) from None
+                raise _RefusalSignal(Refusal("raise", _type_name(e), str(e))) from None
         raise InterpretError(f"unknown expression {h}")
 
 
 def _truth(v) -> bool:
     if _is_truth(v):
         return bool(_held(v))
-    raise InterpretError(f"a boolean was expected, got {type(v).__name__}")
+    raise InterpretError(f"a boolean was expected, got {_type_name(v)}")
 
 
 def _number(v):
     if isinstance(v, bool) or not isinstance(v, (int, float, complex)):
-        raise InterpretError(f"a number was expected, got {type(v).__name__}")
+        raise InterpretError(f"a number was expected, got {_type_name(v)}")
     return v
 
 
@@ -344,7 +344,7 @@ def _sequence(v):
     try:
         return list(v)
     except TypeError:
-        raise InterpretError(f"a sequence was expected, got {type(v).__name__}") from None
+        raise InterpretError(f"a sequence was expected, got {_type_name(v)}") from None
 
 
 def _field(value, name: str):
@@ -353,6 +353,30 @@ def _field(value, name: str):
     if not isinstance(value, dict) and hasattr(value, name):
         return getattr(value, name)
     raise InterpretError(f"no field {name!r}")
+
+
+_TYPE_DICT = type.__dict__["__dict__"]
+_TYPE_MRO = type.__dict__["__mro__"]
+_TYPE_NAME = type.__dict__["__name__"]
+_TYPE_MODULE = type.__dict__["__module__"]
+
+
+def _class_dict(c: type):
+    """`c`'s own namespace, read through `type`'s descriptor, so a
+    metaclass cannot answer for it."""
+    return _TYPE_DICT.__get__(c, type(c))
+
+
+def _class_mro(c: type) -> tuple:
+    """`c`'s method resolution order as Python uses it, read through
+    `type`'s descriptor."""
+    return _TYPE_MRO.__get__(c, type(c))
+
+
+def _type_name(v) -> str:
+    """The name of `v`'s type, read through `type`'s descriptor."""
+    kind = type(v)
+    return _TYPE_NAME.__get__(kind, type(kind))
 
 
 def _is_array(v) -> bool:
@@ -459,27 +483,29 @@ library is imported for this."""
 _plain_owners_by_module: dict = {}
 
 
-def _plain_owners(module_name: str, names: tuple) -> frozenset:
+def _plain_owners(module_name: str, names: tuple) -> dict:
     """The classes owning the equality of the types `names` of the
-    module `module_name`, or none while that module is not loaded."""
+    module `module_name`, by their `id`, or none while that module is
+    not loaded. Membership is by identity, so no class's own hash or
+    equality runs to test it."""
     owners = _plain_owners_by_module.get(module_name)
     if owners is None:
         module = sys.modules.get(module_name)
         if module is None:
-            return frozenset()
-        owners = frozenset(_type_equality_owner(getattr(module, n)) for n in names)
+            return {}
+        owners = {id(c): c for c in (_type_equality_owner(getattr(module, n)) for n in names)}
         _plain_owners_by_module[module_name] = owners
     return owners
 
 
-def _numpy_scalar_owners(numpy) -> frozenset:
+def _numpy_scalar_owners(numpy) -> dict:
     """The classes owning the equality of numpy's scalar types, its truth
-    values, structured scalars and object scalars apart."""
+    values, structured scalars and object scalars apart, by their `id`."""
     owners = _plain_owners_by_module.get("numpy scalars")
     if owners is None:
-        apart = {numpy.bool_, numpy.void, numpy.object_}
-        owners = frozenset(_type_equality_owner(k) for k in set(numpy.sctypeDict.values())
-                           if k not in apart)
+        apart = {id(numpy.bool_), id(numpy.void), id(numpy.object_)}
+        owners = {id(c): c for c in (_type_equality_owner(k) for k in numpy.sctypeDict.values()
+                                     if id(k) not in apart)}
         _plain_owners_by_module["numpy scalars"] = owners
     return owners
 
@@ -491,13 +517,13 @@ def _plain_form(v, owner: type) -> str:
     the interpreter does not, a `UserString` whose `.data` is not text
     or a sympy value with an argument that is not a sympy value; `own`
     for any other."""
-    if any(owner in _plain_owners(m, names) for m, names in _PLAIN_EQUALITY):
+    if any(id(owner) in _plain_owners(m, names) for m, names in _PLAIN_EQUALITY):
         if isinstance(v, UserString) and not _is_text(getattr(v, "data", None)):
             return "holding"
         return "plain"
     numpy = sys.modules.get("numpy")
     if numpy is not None and isinstance(v, numpy.generic) \
-            and owner in _numpy_scalar_owners(numpy):
+            and id(owner) in _numpy_scalar_owners(numpy):
         return "plain"
     sympy = sys.modules.get("sympy")
     if sympy is None or not isinstance(v, (sympy.Expr, sympy.logic.boolalg.Boolean)) \
@@ -509,7 +535,11 @@ def _plain_form(v, owner: type) -> str:
 
 def _is_sympy_owned(owner: type) -> bool:
     """Whether `owner` is a class of sympy's own."""
-    return (getattr(owner, "__module__", None) or "").partition(".")[0] == "sympy"
+    try:
+        module = _TYPE_MODULE.__get__(owner, type(owner))
+    except Exception:
+        return False
+    return type(module) is str and module.partition(".")[0] == "sympy"
 
 
 def _is_text(v) -> bool:
@@ -540,7 +570,7 @@ def _is_sympy_tree(v, sympy) -> bool:
 
 def _type_equality_owner(kind: type) -> type:
     """The class whose `__eq__` is in force for instances of `kind`."""
-    return next(c for c in kind.__mro__ if "__eq__" in c.__dict__)
+    return next(c for c in _class_mro(kind) if "__eq__" in _class_dict(c))
 
 
 def _equality_owner(v) -> type:
@@ -549,51 +579,63 @@ def _equality_owner(v) -> type:
     return _type_equality_owner(type(v))
 
 
-def _matches_dataclass_eq(owner: type) -> bool:
-    """Whether `owner`'s own `__eq__` matches, part by part, the code
-    `dataclasses` writes for a class whose compared fields are
-    `owner`'s, in their order (see `_CODE_PARTS`): `owner` carries
-    dataclass parameters with `eq` set to `True`, the `__eq__` is a
-    function, and every field is a `dataclasses.Field` named by plain
-    text under its own name, with `compare` a `bool`. The reading is
-    kept per class beside the code it was made from and the fields it
-    read, and made again when any of them changes. A class whose
-    parameters, fields or metaclass fail to read does not match."""
+def _dataclass_eq_fields(owner: type) -> tuple | None:
+    """The names of the fields `owner`'s own `__eq__` compares, in
+    order, when that `__eq__` matches, part by part, the code
+    `dataclasses` writes for a class with those compared fields (see
+    `_CODE_PARTS`); else None. Matching needs `owner`'s own namespace to
+    hold parameters of `dataclasses`' own type with `eq` set to `True`,
+    a function as `__eq__`, and a `dict` of fields, each of exactly
+    `dataclasses.Field`, named by plain text under its own name, with
+    `compare` a `bool`, and no metaclass of `owner` to define
+    `__dataclass_fields__`. Every class is read through `type`'s own
+    descriptors, and nothing the class or its metaclass defines runs
+    while it is read. The reading is kept per class beside the code it
+    was made from and the fields it read, and made again when any of
+    them changes; a class that fails to read does not match."""
     try:
-        return _reads_as_dataclass_eq(owner)
+        return _read_dataclass_eq(owner)
     except Exception:
-        return False
+        return None
 
 
-_dataclass_readings: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-"""Per class, the reading `_reads_as_dataclass_eq` made of it: a weak
-reference to the code of its `__eq__`, each field's identity, name,
-`compare` flag and kind, and whether the code matched. No class is kept
-alive by its entry."""
+_dataclass_readings: dict = {}
+"""Per class, by its `id`, the reading `_read_dataclass_eq` made of it:
+a weak reference to the class, which drops the entry when the class
+goes, a weak reference to the code of its `__eq__`, each field's
+identity, name, `compare` flag and kind, and the compared names, or
+None. No class is kept alive, nor hashed, by its entry."""
 
 
-def _reads_as_dataclass_eq(owner: type) -> bool:
-    """`_matches_dataclass_eq`, raising whatever reading the class
+def _read_dataclass_eq(owner: type) -> tuple | None:
+    """`_dataclass_eq_fields`, raising whatever reading the class
     raises."""
-    params = owner.__dict__.get("__dataclass_params__")
-    fields = owner.__dict__.get("__dataclass_fields__")
-    eq = owner.__dict__["__eq__"]
-    if params is None or params.eq is not True or type(fields) is not dict \
-            or not isinstance(eq, types.FunctionType) \
-            or any("__dataclass_fields__" in m.__dict__ for m in type(owner).__mro__):
-        return False
-    state = []
+    own = _class_dict(owner)
+    params = own.get("__dataclass_params__")
+    fields = own.get("__dataclass_fields__")
+    eq = own["__eq__"]
+    if type(params) is not dataclasses._DataclassParams or params.eq is not True \
+            or type(fields) is not dict or not isinstance(eq, types.FunctionType) \
+            or any("__dataclass_fields__" in _class_dict(m) for m in _class_mro(type(owner))):
+        return None
+    state, names = [], []
     for key, f in fields.items():
         if type(f) is not dataclasses.Field or type(key) is not str \
                 or type(f.name) is not str or f.name != key or type(f.compare) is not bool:
-            return False
+            return None
         state.append((id(f), key, f.compare, id(f._field_type)))
-    kept = _dataclass_readings.get(owner)
-    if kept is not None and kept[0]() is eq.__code__ and kept[1] == state:
-        return kept[2]
-    compared = tuple(f.name for f in dataclasses.fields(owner) if f.compare)
-    reading = _function_shape(eq) == _generated_eq_shape(compared)
-    _dataclass_readings[owner] = (weakref.ref(eq.__code__), state, reading)
+        if f.compare and f._field_type is dataclasses._FIELD:
+            names.append(key)
+    kept = _dataclass_readings.get(id(owner))
+    if kept is not None and kept[0]() is owner and kept[1]() is eq.__code__ \
+            and kept[2] == state:
+        return kept[3]
+    compared = tuple(names)
+    reading = compared if _function_shape(eq) == _generated_eq_shape(compared) else None
+    key = id(owner)
+    _dataclass_readings[key] = (
+        weakref.ref(owner, lambda _, key=key: _dataclass_readings.pop(key, None)),
+        weakref.ref(eq.__code__), state, reading)
     return reading
 
 
@@ -625,12 +667,20 @@ def _generated_eq_shape(names: tuple) -> tuple | None:
             "_Model", [(n, object) for n in names], init=False, repr=False, eq=True)
     except Exception:
         return None
-    return _function_shape(model.__dict__["__eq__"])
+    return _function_shape(_class_dict(model)["__eq__"])
 
 
 def _object_form(v) -> str:
     """How a value that is not a truth value or a collection is
-    compared, read from who wrote the equality in force for its type:
+    compared: the first of `_object_reading`."""
+    return _object_reading(v)[0]
+
+
+def _object_reading(v) -> tuple:
+    """How a value that is not a truth value or a collection is
+    compared, read from who wrote the equality in force for its type,
+    beside the names of the fields a `dataclass` is compared by (None
+    for any other form):
 
     - `identity`: `object`'s own, so the value equals only itself;
     - `dataclass`: one matching the code `dataclasses` writes, read
@@ -643,14 +693,15 @@ def _object_form(v) -> str:
     - `own`: any other, which is not run."""
     owner = _equality_owner(v)
     if owner is object:
-        return "identity"
-    if _matches_dataclass_eq(owner):
-        return "dataclass"
+        return "identity", None
+    names = _dataclass_eq_fields(owner)
+    if names is not None:
+        return "dataclass", names
     if owner is types.SimpleNamespace:
-        return "namespace"
+        return "namespace", None
     if _is_structured(v):
-        return "structured"
-    return _plain_form(v, owner)
+        return "structured", None
+    return _plain_form(v, owner), None
 
 
 def _same(a, b) -> bool:
@@ -701,13 +752,14 @@ def _refuse_claimed_class(v) -> None:
     `__getattribute__` that is not one of a built-in type's own: such a
     value can give a class other than its type to `isinstance` and to
     the equality `dataclasses` writes."""
-    for c in type(v).__mro__:
+    for c in _class_mro(type(v)):
         if c is object:
             continue
-        lookup = c.__dict__.get("__getattribute__")
-        if "__class__" in c.__dict__ or (
+        own = _class_dict(c)
+        lookup = own.get("__getattribute__")
+        if "__class__" in own or (
                 lookup is not None and not isinstance(lookup, types.WrapperDescriptorType)):
-            raise InterpretError(f"the {type(v).__name__} class defines its own __class__ "
+            raise InterpretError(f"the {_type_name(v)} class defines its own __class__ "
                                  "or attribute lookup, which is not read kind first")
 
 
@@ -727,19 +779,20 @@ def _same_on(a, b, path: set) -> bool:
         return _is_truth(a) and _is_truth(b) and bool(a) == bool(b)
     kind, other = _collection_kind(a), _collection_kind(b)
     if kind is None or other is None:
-        first = None if kind else _object_form(a)
-        same_class = first == "dataclass" and type(b) is type(a)
-        forms = (first, "dataclass" if same_class else None if other else _object_form(b))
+        first = (None, None) if kind else _object_reading(a)
+        same_class = first[0] == "dataclass" and type(b) is type(a)
+        second = first if same_class else (None, None) if other else _object_reading(b)
+        forms = (first[0], second[0])
         if "own" in forms:
             owned = a if forms[0] == "own" else b
-            raise InterpretError(f"the {type(owned).__name__} class defines its own "
+            raise InterpretError(f"the {_type_name(owned)} class defines its own "
                                  "equality, which is not read kind first")
         if "holding" in forms:
             held = a if forms[0] == "holding" else b
-            raise InterpretError(f"the {type(held).__name__} holds a value whose equality "
+            raise InterpretError(f"the {_type_name(held)} holds a value whose equality "
                                  "is not read kind first")
         if kind is None and other is None:
-            return _objects_same(a, b, forms, path)
+            return _objects_same(a, b, forms, path, first[1])
         return False
     if kind != other:
         return False
@@ -759,27 +812,27 @@ def _same_on(a, b, path: set) -> bool:
         return all(_items_same(x, y, path) for x, y in zip(a, b))
 
 
-def _objects_same(a, b, forms: tuple, path: set) -> bool:
+def _objects_same(a, b, forms: tuple, path: set, names: tuple | None = None) -> bool:
     """`_same_on` for two values that are neither truth values nor
-    collections, their forms read by `_object_form`."""
+    collections, their forms read by `_object_reading`, and `names` the
+    fields that reading found `a`'s dataclass equality compares."""
     if forms == ("plain", "plain"):
         try:
             result = a == b
         except RecursionError:
             raise
         except Exception as e:
-            raise InterpretError(f"the equality of a {type(a).__name__} and a "
-                                 f"{type(b).__name__} raised {type(e).__name__}") from None
+            raise InterpretError(f"the equality of a {_type_name(a)} and a "
+                                 f"{_type_name(b)} raised {_type_name(e)}") from None
         if _is_truth(result):
             return bool(result)
-        raise InterpretError(f"the equality of a {type(a).__name__} and a "
-                             f"{type(b).__name__} has no single truth value")
+        raise InterpretError(f"the equality of a {_type_name(a)} and a "
+                             f"{_type_name(b)} has no single truth value")
     if forms[0] != forms[1] or "identity" in forms:
         return a is b
     if forms[0] == "dataclass":
-        if type(a) is not type(b):
+        if type(a) is not type(b) or names is None:
             return False
-        names = [f.name for f in dataclasses.fields(_equality_owner(a)) if f.compare]
         with _entered(a, b, path):
             return all(_items_same(getattr(a, n), getattr(b, n), path) for n in names)
     if forms[0] == "structured":
