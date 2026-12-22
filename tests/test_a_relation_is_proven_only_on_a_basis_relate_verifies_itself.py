@@ -480,3 +480,18 @@ def test_a_lift_apart_from_the_stated_term_is_no_basis(misread_word):
     side = StringLanguage("a3mr", accepts=a3, pool="a", schema={"term": A3_TERM})
     decided = relate.relate("subset", side, _built("evmr", REG_TEXT, ["", "b"]))
     assert decided.verdict == "holds", decided.reason
+
+
+def test_a_same_name_side_stated_on_the_left_holds():
+    pytest.importorskip("z3")
+    stated = _lang("Z", lambda v: isinstance(v, str) and v != SECRET, REG_TEXT, ["", "a"])
+    assert relate.relate("subset", stated, _built("Z", REG_TEXT, ["", "a"])).verdict == "holds"
+
+
+def test_a_per_character_test_wider_than_its_terms_alphabet_has_no_basis():
+    # the probes would find the text this term leaves out; the basis
+    # itself must not rest on them
+    term = {**REG_TEXT, "alphabet": [[0, 0x2602], [0x2604, 0x10FFFF]]}
+    every = StringLanguage("evnb", char_ok=lambda c: True, pool="ab", schema={"term": term})
+    assert relate._basis_of(every.contains, term) is None
+    assert relate._basis_of(every.contains, REG_TEXT) == "code points"
