@@ -549,31 +549,31 @@ def _equality_owner(v) -> type:
     return _type_equality_owner(type(v))
 
 
-def _generated_by_dataclass(owner: type) -> bool:
+def _matches_dataclass_eq(owner: type) -> bool:
     """Whether `owner`'s own `__eq__` matches, part by part, the code
     `dataclasses` writes for a class whose compared fields are
     `owner`'s, in their order (see `_CODE_PARTS`): `owner` carries
     dataclass parameters with `eq` set to `True`, the `__eq__` is a
     function, and every field is a `dataclasses.Field` named by plain
     text under its own name, with `compare` a `bool`. The reading is
-    kept per class beside the function and code it was made from and
-    the fields it read, and made again when any of them changes. A class whose parameters, fields or metaclass fail to
-    read reads as not generated."""
+    kept per class beside the code it was made from and the fields it
+    read, and made again when any of them changes. A class whose
+    parameters, fields or metaclass fail to read does not match."""
     try:
-        return _reads_as_generated(owner)
+        return _reads_as_dataclass_eq(owner)
     except Exception:
         return False
 
 
 _dataclass_readings: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-"""Per class, the reading `_reads_as_generated` made of it: weak
-references to the `__eq__` and its code, each field's identity, name,
+"""Per class, the reading `_reads_as_dataclass_eq` made of it: a weak
+reference to the code of its `__eq__`, each field's identity, name,
 `compare` flag and kind, and whether the code matched. No class is kept
 alive by its entry."""
 
 
-def _reads_as_generated(owner: type) -> bool:
-    """`_generated_by_dataclass`, raising whatever reading the class
+def _reads_as_dataclass_eq(owner: type) -> bool:
+    """`_matches_dataclass_eq`, raising whatever reading the class
     raises."""
     params = owner.__dict__.get("__dataclass_params__")
     fields = owner.__dict__.get("__dataclass_fields__")
@@ -589,12 +589,11 @@ def _reads_as_generated(owner: type) -> bool:
             return False
         state.append((id(f), key, f.compare, id(f._field_type)))
     kept = _dataclass_readings.get(owner)
-    if kept is not None and kept[0]() is eq and kept[1]() is eq.__code__ \
-            and kept[2] == state:
-        return kept[3]
+    if kept is not None and kept[0]() is eq.__code__ and kept[1] == state:
+        return kept[2]
     compared = tuple(f.name for f in dataclasses.fields(owner) if f.compare)
     reading = _function_shape(eq) == _generated_eq_shape(compared)
-    _dataclass_readings[owner] = (weakref.ref(eq), weakref.ref(eq.__code__), state, reading)
+    _dataclass_readings[owner] = (weakref.ref(eq.__code__), state, reading)
     return reading
 
 
@@ -634,7 +633,8 @@ def _object_form(v) -> str:
     compared, read from who wrote the equality in force for its type:
 
     - `identity`: `object`'s own, so the value equals only itself;
-    - `dataclass`: the one `dataclasses` generated, field by field;
+    - `dataclass`: one matching the code `dataclasses` writes, read
+      field by field;
     - `namespace`: `types.SimpleNamespace`'s, attribute by attribute;
     - `structured`: a numpy structured scalar, field by field;
     - `plain`: one `_PLAIN_EQUALITY` lists, run as it is;
@@ -644,7 +644,7 @@ def _object_form(v) -> str:
     owner = _equality_owner(v)
     if owner is object:
         return "identity"
-    if _generated_by_dataclass(owner):
+    if _matches_dataclass_eq(owner):
         return "dataclass"
     if owner is types.SimpleNamespace:
         return "namespace"
@@ -671,18 +671,20 @@ def _same(a, b) -> bool:
         in Python's comparison of containers.
 
         Any other value compares as `_object_form` reads it: two
-        instances of one dataclass by the fields its generated equality
-        compares, two `SimpleNamespace`s by their attributes, two numpy
-        structured scalars by their fields, of one name and order, each
-        under this same rule; an object with `object`'s equality only
+        instances of one dataclass whose equality matches the code
+        `dataclasses` writes by the fields that code compares, two
+        `SimpleNamespace`s by their attributes, two numpy structured
+        scalars by their fields, of one name and order, each under this
+        same rule; an object with `object`'s equality only
         to itself; and a value of a type `_PLAIN_EQUALITY` lists by that
         type's equality. Values of different forms, or a collection and
         a value that is not one, are unequal.
 
     Raises:
         InterpretError: the comparison has to compare a numpy array of
-            one or more axes, a numpy masked array, or a value of any
-            other type, whose equality is not run; or has no single
+            one or more axes, a numpy masked array, a value whose class
+            defines `__class__` or its own attribute lookup, or a value
+            of any other type, whose equality is not run; or has no single
             truth value; or the equality of a listed type raises; or
             the two values hold themselves, or are nested deeper than
             the interpreter's stack.
