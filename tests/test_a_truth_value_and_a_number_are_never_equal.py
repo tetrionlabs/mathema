@@ -2007,3 +2007,29 @@ def test_a_record_field_of_a_dict_subclass_is_read_from_what_it_holds():
     assert interpret(read, {"a": Keyed({"k": True}), "b": 1}) == Value(False)
     with pytest.raises(InterpretError, match="no field"):
         interpret(read, {"a": Keyed({}), "b": 1})
+
+
+def test_a_user_string_whose_class_defines_data_over_its_text_is_not_run():
+    class Shadowed(collections.UserString):
+        @property
+        def data(self):
+            return True
+
+        @data.setter
+        def data(self, value):
+            pass
+
+    held = Shadowed("a")
+    vars(held)["data"] = "a"
+    for left, right in ((held, 1), (held, "a")):
+        with pytest.raises(InterpretError):
+            _equal(left, right)
+
+
+def test_an_undefined_function_given_a_method_after_it_is_made_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    h = sympy.Function("h")
+    assert _equal(h(1), h(2)) is False
+    h._hashable_content = lambda self: (True,)
+    with pytest.raises(InterpretError):
+        _equal(h(1), h(2))
