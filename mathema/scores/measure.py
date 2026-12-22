@@ -19,7 +19,9 @@ Notes:
     of the project and then narrowed to the targets. Unless `ignore_current` is
     set, the keys that are not current or unrecorded are checked first
     (`verify.verify_project` with `only`), and the freshness is read
-    again. The freshness states `locked changed`, `lock out of step`
+    again. A key on which that verify run hit an internal error keeps
+    the state the freshness gives it, and its row carries verify's
+    error (`verify_failed`, `verify_failures`). The freshness states `locked changed`, `lock out of step`
     and `unreadable` are read as `not current`, the state named first
     in `why`.
 
@@ -434,6 +436,20 @@ def _state(found) -> tuple[str, tuple[str, ...], str | None]:
     return found.state, (), found.detail or None
 
 
+def verify_failures(rows) -> dict[str, str]:
+    """Intent:
+        The keys of verify's per-key rows (`VerifyResult.keys`) whose
+        check hit an internal error (why `internal-error`), each mapped
+        to the problems verify reported for it, joined.
+    """
+    out: dict[str, str] = {}
+    for r in rows or ():
+        if r.get("why") == "internal-error":
+            out[r["key"]] = ("; ".join(r.get("problems") or ())
+                             or "verify hit an internal error")  # :draft
+    return out
+
+
 # --- scoring -------------------------------------------------------------
 
 
@@ -559,29 +575,32 @@ def measure(root: str = ".", evidence: RunEvidence | None = None, *,
         warnings.simplefilter("ignore", StateDependenceWarning)
         population = _population(targets, root)
         found = read_freshness(root)
+        failed: dict[str, str] = {}
         if not ignore_current:
             stale = sorted(k for k, f in found.items()
                            if _in_scope(k, targets)
                            and f.state in ("not current", "unrecorded"))
             if stale:
                 from ..verify import verify_project
-                verify_project(root, only=stale)
+                failed = verify_failures(verify_project(root, only=stale).keys)
                 found = read_freshness(root)
         with run_scope():
             return _measure(root, evidence, targets, budget, clean_commit,
                             population, found, start, __version__,
                             date.today().isoformat(), cache,
-                            write_cache=not ignore_current)
+                            write_cache=not ignore_current, failed=failed)
 
 
 def _measure(root, evidence, targets, budget, clean_commit, population, found,
              start, version, today, cache=True, *,
-             write_cache=True) -> Measurement:
+             write_cache=True, failed=None) -> Measurement:
     """Intent:
         `measure` once the population and its freshness are read, inside
         its run scope; `write_cache` False reads the clarity cache
-        without writing it.
+        without writing it, and `failed` maps each key verify failed on
+        to verify's error.
     """
+    failed = failed or {}
     from .. import analyze
     from ..identity import sig_hash
     from ..inventory import (coverage_freshness, function_dependencies,
@@ -654,7 +673,7 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
                 depends=dependencies_of(entry.get("dependencies")),
                 state=state, why=why, reason=reason, claims=claims,
                 scores={"coverage": said, "intent": said, "clarity": said},
-                retired=retired)
+                retired=retired, verify_failed=failed.get(key))
             continue
         facts = analyze(fn)
         scores: dict[str, Score] = {}
@@ -692,7 +711,7 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
             form=facts.form, sig=sig_hash(fn),
             depends=dependencies_of(function_dependencies(fn, facts)),
             state=state, why=why, reason=reason, claims=claims, scores=scores,
-            clarity=profile, retired=retired)
+            clarity=profile, retired=retired, verify_failed=failed.get(key))
 
     budget_reason = out_of_time if ran_out else None
     totals = {

@@ -458,8 +458,10 @@ class FunctionRow:
         it depends on (`depends`), its `state`, verify's trigger words
         when it is not current (`why`), the error when it could not be
         imported or resolved (`reason`), its live `claims`, its own
-        `scores`, its `clarity` profile (None when not scored), and the
-        rows of its record's retirement sections (`retired`).
+        `scores`, its `clarity` profile (None when not scored), the
+        rows of its record's retirement sections (`retired`), and the
+        error verify reported when the measurement's own verify run hit
+        an internal error on it (`verify_failed`, None otherwise).
     """
     form: str
     sig: str | None
@@ -471,6 +473,7 @@ class FunctionRow:
     scores: Mapping[str, Score] = field(default_factory=dict)
     clarity: Clarity | None = None
     retired: tuple[Retirement, ...] = ()
+    verify_failed: str | None = None
 
     def __post_init__(self) -> None:
         _one_of(self.state, FUNCTION_STATES, "function state")
@@ -485,7 +488,8 @@ class FunctionRow:
                 "claims": [c.to_dict() for c in self.claims],
                 "scores": {k: v.to_dict() for k, v in self.scores.items()},
                 "clarity": self.clarity.to_dict() if self.clarity else None,
-                "retired": [r.to_dict() for r in self.retired]}
+                "retired": [r.to_dict() for r in self.retired],
+                "verify_failed": self.verify_failed}
 
     @classmethod
     def from_dict(cls, doc: Any) -> FunctionRow:
@@ -502,7 +506,8 @@ class FunctionRow:
                    scores={k: Score.from_dict(v)
                            for k, v in (doc.get("scores") or {}).items()},
                    clarity=Clarity.from_dict(clarity) if clarity is not None else None,
-                   retired=tuple(Retirement.from_dict(r) for r in doc.get("retired") or ()))
+                   retired=tuple(Retirement.from_dict(r) for r in doc.get("retired") or ()),
+                   verify_failed=doc.get("verify_failed"))
 
 
 @dataclass(frozen=True)

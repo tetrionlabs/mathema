@@ -28,7 +28,8 @@ Notes:
     compare refuses (`could not run`, exit 2) when the base measurement
     is not of the tree asked for, or when a function it would grade (new,
     edited, moved, affected or claims changed) is not current on the
-    head, naming each.
+    head or verify failed on it in the head's own run, naming each, and
+    naming a function verify failed on as such with verify's error.
 
     A graded function that could not import on the head is a finding:
     the import error is its row's `error` and its claims and clarity are
@@ -449,6 +450,8 @@ def _not_current(key: str, row: FunctionRow) -> str:
         Why the function `key` cannot be graded on the head, and what to
         run.
     """
+    if row.verify_failed:
+        return f"{key}: verify failed here: {row.verify_failed}"  # :draft
     why = f" ({', '.join(row.why)})" if row.why else ""
     return f"{key} is not current{why}: run mathema verify on the head, then compare again"
 
@@ -633,7 +636,8 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
     changes = classify(base, head)
     refusals = [_not_current(key, head.functions[key])
                 for key, ch in sorted(changes.items())
-                if ch.kind in GRADED and head.functions[key].state == "not current"]
+                if ch.kind in GRADED and (head.functions[key].state == "not current"
+                                          or head.functions[key].verify_failed)]
     if refusals:
         rows = tuple(FunctionGrade(key, ch.kind, ch.base_key,
                                    head.functions[key].state if key in head.functions
