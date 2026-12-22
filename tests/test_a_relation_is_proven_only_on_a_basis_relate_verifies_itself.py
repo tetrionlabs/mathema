@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""A relation between languages is `proven` only where, on every side,
+the term is the language from one source that mathema checks itself
+when it decides: a membership test that is `relate.term_contains` of
+the stated term, a core `StringLanguage` of a per-character test whose
+term is every text over exactly the characters the test admits, or a
+core `StringLanguage` of a whole-text test that lifts, through the
+registered predicate word reading its one pattern match, to a definition
+no value sets apart from the stated term. What a caller or a persisted
+form merely asserts gives `holds`. The same rule holds for relations
+between regular-language terms, decided through claim text, and for two
+sides that share a name."""
+import re
+import time
+
+import pytest
+
+from mathema import claim, relate
+from mathema.conjecture import check_conjectures
+from mathema.languages import (PredicateWord, StringLanguage, register_language,
+                               register_predicate, unregister_language, unregister_predicate)
+from tests._relate_corpus import TEXT, CorpusLanguage, exact
+
+ALL = [[0, 0x10FFFF]]
+
+
+def _regular(ranges, lo=0, hi=None):
+    return {"kind": "regular_language", "version": 1, "alphabet": ALL, "exact": True,
+            "language": {"op": "repeat", "arg": {"op": "chars", "ranges": ranges},
+                         "min": lo, "max": hi}}
+
+
+REG_TEXT = _regular(ALL)
+REG_12 = _regular(ALL, 0, 12)
+REG_LOWER = _regular([[97, 122]])
+SECRET = "zq7#k"
+
+
+def _f(x):
+    return x
+
+
+def _lang(name, test, term, pool=(), every=None):
+    return CorpusLanguage(name, test, term, pool=tuple(pool),
+                          every=None if every is None else tuple(every))
+
+
+def _built(name, definition, pool=(), every=None):
+    language = _lang(name, None, definition, pool, every)
+    language.contains = relate.term_contains(definition)
+    return language
+
+
+def _statuses(decided):
+    return [(a["language"], a["status"]) for a in decided.assumptions or ()]
+
+
+def _probe(text_, *languages):
+    for language in languages:
+        register_language(language.name, language)
+    try:
+        (probe,) = check_conjectures(_f, [claim(text_)])
+    finally:
+        for language in languages:
+            unregister_language(language.name)
+    return probe
+
+
+# ---- regular-language terms through claim text --------------------------
+
+@pytest.mark.parametrize("word", ["subset", "="])
+def test_two_stated_regular_terms_never_prove_a_relation_through_claim_text(word):
+    pytest.importorskip("z3")
+    every = StringLanguage("sallx", accepts=lambda v: True, pool="ab", schema={"term": REG_TEXT})
+    short = StringLanguage("s12x", accepts=lambda v: len(v) <= 12, pool="ab",
+                           schema={"term": REG_TEXT})
+    # plain membership: a text of length 13 is in the first and not the second
+    assert every.contains("a" * 13) and not short.contains("a" * 13)
+    probe = _probe(f"L[sallx] {word} L[s12x]", every, short)
+    assert probe.verdict != "proven", (probe.note, probe.sketch)
+
+
+def test_a_true_relation_between_stated_regular_terms_holds_through_claim_text():
+    pytest.importorskip("z3")
+    lower = StringLanguage("lowx", accepts=lambda v: all("a" <= c <= "z" for c in v), pool="ab",
+                           schema={"term": REG_LOWER})
+    every = StringLanguage("evx", accepts=lambda v: True, pool="ab", schema={"term": REG_TEXT})
+    probe = _probe("L[lowx] subset L[evx]", lower, every)
+    assert probe.verdict == "holds", (probe.note, probe.sketch)
+    assert f"{probe.n} comparisons" in probe.note
+
+
+def test_per_character_languages_whose_terms_are_their_characters_are_proven_through_claim_text():
+    pytest.importorskip("z3")
+    lower = StringLanguage("lowc", char_ok=lambda c: "a" <= c <= "z", pool="ab",
+                           schema={"term": REG_LOWER})
+    every = StringLanguage("evc", char_ok=lambda c: True, pool="ab", schema={"term": REG_TEXT})
+    started = time.monotonic()
+    probe = _probe("L[lowc] subset L[evc]", lower, every)
+    assert probe.verdict == "proven", (probe.note, probe.sketch)
+    statuses = {a["language"]: a["status"]
+                for a in probe.meta["mathema.assumptions"]["definitions"]}
+    assert set(statuses.values()) == {"by construction"}
+    print(f"two per-character languages verified in {time.monotonic() - started:.1f} s")
+
+
+def test_a_per_character_test_that_disagrees_with_its_term_is_stated():
+    pytest.importorskip("z3")
+    wrong = StringLanguage("wrongc", char_ok=lambda c: "a" <= c <= "y", pool="ab",
+                           schema={"term": REG_LOWER})
+    every = StringLanguage("evd", char_ok=lambda c: True, pool="ab", schema={"term": REG_TEXT})
+    probe = _probe("L[wrongc] subset L[evd]", wrong, every)
+    assert probe.verdict != "proven", (probe.note, probe.sketch)
+
+
+# ---- sides that share a name -------------------------------------------
+
+def test_two_sides_sharing_a_name_are_each_held_to_their_own_basis():
+    pytest.importorskip("z3")
+    stated = _lang("X", lambda v: isinstance(v, str) and len(v) <= 12, REG_TEXT, ["", "a"])
+    built = _built("X", REG_TEXT, ["", "a"])
+    assert relate.relate("=", stated, built).verdict != "proven"
+    assert relate.relate("subset", built, stated).verdict != "proven"
+    assert relate.relate("subset", stated, built).verdict == "holds"
+
+
+# ---- what a caller or a form asserts ------------------------------------
+
+def test_a_side_carries_no_basis_a_caller_can_set():
+    with pytest.raises(TypeError):
+        relate.Side("L[a]", lambda v: True, (), by_construction="interpreter")
+    with pytest.raises(TypeError):
+        relate.Side("L[a]", lambda v: True, (), lift={"definition": REG_TEXT, "read": "x"})
+
+
+def test_decide_reads_a_stated_side_as_stated():
+    pytest.importorskip("z3")
+    question = relate.Question("subset", exact(TEXT), exact(TEXT))
+    left = relate.Side("L[a]", lambda v: isinstance(v, str), ("", "a"))
+    right = relate.Side("L[b]", lambda v: isinstance(v, str) and len(v) <= 12, ("", "a"))
+    assert relate.decide(question, left, right).verdict in ("holds", "falsified")
+
+
+def test_a_code_points_claim_in_a_persisted_form_is_not_a_basis():
+    pytest.importorskip("z3")
+    short = _lang("cpf", lambda v: isinstance(v, str) and len(v) <= 12, REG_TEXT, ["", "a"])
+    form = CorpusLanguage.to_json(short)
+    short.to_json = lambda: {**form, "term_by_construction": "code points"}
+    decided = relate.relate("subset", _built("evf", REG_TEXT, ["", "a"]), short)
+    assert decided.verdict != "proven", decided.reason
+
+
+def test_a_string_language_whose_contains_is_replaced_is_stated():
+    pytest.importorskip("z3")
+    every = StringLanguage("evr", char_ok=lambda c: True, pool="ab", schema={"term": REG_TEXT})
+    object.__setattr__(every, "contains", lambda v: isinstance(v, str) and v != SECRET)
+    decided = relate.relate("subset", _built("evb", REG_TEXT, ["", "a"]), every)
+    assert decided.verdict != "proven", decided.reason
+
+
+# ---- the interpreter ----------------------------------------------------
+
+def test_an_interpreter_cannot_be_changed_after_it_is_built():
+    contains = relate.term_contains(REG_12)
+    for name in ("definition", "_document", "_text", "anything"):
+        with pytest.raises(AttributeError):
+            setattr(contains, name, REG_TEXT)
+
+
+def test_a_subclass_or_partial_of_an_interpreter_is_not_a_basis():
+    pytest.importorskip("z3")
+    import functools
+
+    class Narrower(type(relate.term_contains(REG_TEXT))):
+        def __call__(self, value):
+            return super().__call__(value) and value != SECRET
+    every = _built("evs", REG_TEXT, ["", "a"])
+    for contains in (Narrower(REG_TEXT), functools.partial(relate.term_contains(REG_TEXT))):
+        side = _lang("sub", None, REG_TEXT, ["", "a"])
+        side.contains = contains
+        assert relate.relate("subset", every, side).verdict != "proven"
+
+
+# ---- one side by construction, the other stated, either way round -------
+
+def test_a_by_construction_side_on_either_side_of_a_stated_one_holds():
+    pytest.importorskip("z3")
+    stated = _lang("st", lambda v: isinstance(v, str), REG_TEXT, ["", "a"])
+    built = _built("bt", REG_TEXT, ["", "a"])
+    assert relate.relate("subset", built, stated).verdict == "holds"
+    assert relate.relate("subset", stated, built).verdict == "holds"
+
+
+# ---- lifts --------------------------------------------------------------
+
+A3 = re.compile("a{0,3}")
+A3_TERM = _regular([[97, 97]], 0, 3)
+
+
+def a3(v):
+    return bool(A3.fullmatch(v))
+
+
+A3_WORD = PredicateWord(
+    "verify lift a3",
+    refine=lambda language, arguments, negated: StringLanguage("a3 lifted", accepts=a3,
+                                                               schema={"term": A3_TERM}),
+    reads_call=lambda called: ("a{0,3}",) if called == A3.fullmatch else None)
+
+
+@pytest.fixture
+def a3_word():
+    register_predicate(A3_WORD)
+    yield
+    unregister_predicate(A3_WORD.word)
+
+
+@pytest.mark.parametrize("hi", [2, 4])
+def test_a_lift_admitting_more_or_fewer_values_than_the_stated_term_is_no_basis(a3_word, hi):
+    pytest.importorskip("z3")
+    # its sampler draws only the empty text, so no draw sets the two apart
+    side = StringLanguage("a3s", accepts=a3, pool="b", schema={"term": _regular([[97, 97]], 0, hi)})
+    decided = relate.relate("subset", side, _built("evl", REG_TEXT, ["", "b"]))
+    assert decided.verdict != "proven", decided.reason
+    assert "a" * (hi + 1 if hi < 3 else 4) in decided.reason
+
+
+def test_a_lift_records_the_predicate_word_that_read_it(a3_word):
+    pytest.importorskip("z3")
+    side = StringLanguage("a3w", accepts=a3, pool="a", schema={"term": A3_TERM})
+    decided = relate.relate("subset", side, _built("evw", REG_TEXT, ["", "b"]))
+    assert decided.verdict == "proven", decided.reason
+    entry = next(a for a in decided.assumptions if a["language"] == "L[a3w]")
+    assert entry["artefact"]["read by"] == A3_WORD.word
+
+
+def test_a_whole_text_test_replaced_beside_its_lift_is_stated(a3_word):
+    pytest.importorskip("z3")
+    side = StringLanguage("a3r", accepts=a3, pool="a", schema={"term": A3_TERM})
+    object.__setattr__(side, "contains", lambda v: isinstance(v, str) and (a3(v) or v == SECRET))
+    decided = relate.relate("subset", side, _built("a3i", A3_TERM, ["a"]))
+    assert decided.verdict != "proven", decided.reason
+
+
+def test_a_pattern_rebound_while_the_relation_is_decided_is_no_lift(a3_word):
+    pytest.importorskip("z3")
+    global A3
+    side = StringLanguage("a3p", accepts=a3, pool="a", schema={"term": A3_TERM})
+    other = _lang("ev_p", None, REG_TEXT, ["", "a"])
+    interpreter = relate.term_contains(REG_TEXT)
+
+    def rebinding(value):
+        # the pool's values are asked while the languages are read; a
+        # probe text only once the relation is being decided
+        global A3
+        if value not in ("", "a"):
+            A3 = re.compile("a{0,3}|" + re.escape(SECRET))
+        return interpreter(value)
+    try:
+        other.contains = rebinding
+        decided = relate.relate("subset", side, other)
+        assert decided.verdict != "proven", decided.reason
+    finally:
+        A3 = re.compile("a{0,3}")
+
+
+def test_a_plain_function_is_not_lifted(a3_word):
+    pytest.importorskip("z3")
+    side = _lang("a3f", None, A3_TERM, ["a"])
+    side.contains = a3
+    decided = relate.relate("subset", side, _built("evf2", REG_TEXT, ["", "b"]))
+    assert decided.verdict == "holds", decided.reason

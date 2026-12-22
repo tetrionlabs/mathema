@@ -3,13 +3,12 @@
 """A relation `mathema.relate` decides is `proven` only where, on every
 side, the term is the language: by construction (a finite set written
 in claim text, a language whose `contains` is the interpreter of its
-own term, a language listing every member whose term is the choice of
-them, or an alphabet built by testing every code point), or because its
-membership code lifts to a definition that one solver query each way
-finds no value apart from the stated term. A side whose term is stated
-beside its code, and agrees with the code at every value sampled, makes
-the relation `holds`, saying how many values were compared and how far
-the length check reached. A value that breaks the relation by both
+own term), or because its membership code lifts to a definition that
+one solver query each way finds no value apart from the stated term. A
+side whose term is stated beside its code, whatever its persisted form
+says of it, and agrees with the code at every value sampled, makes the
+relation `holds`, saying how many comparisons were made and how far the
+length check reached. A value that breaks the relation by both
 languages' own membership falsifies it, as before; a lift that finds a
 value the stated term and the code place apart is a disagreement, as a
 probe's is."""
@@ -110,17 +109,16 @@ def test_a_finite_set_in_a_language_interpreting_its_own_term_is_proven_through_
     assert set(statuses.values()) == {"by construction"}
 
 
-def test_a_language_listing_its_members_as_its_term_is_by_construction_when_it_says_so():
+def test_a_language_listing_its_members_as_its_term_holds_whatever_its_form_says():
     pytest.importorskip("z3")
     is_ab = lambda v: v in ("a", "b") and isinstance(v, str)  # noqa: E731
     ab = _flagged(_lang("ab_m", is_ab, exact(choice("a", "b")), ["a", "b"], ["a", "b"]),
                   "members")
     abc = _built("abc_m", exact(choice("a", "b", "c")), ["a", "b", "c"])
     decided = relate.relate("subset", ab, abc)
-    assert decided.verdict == "proven", decided.reason
+    assert decided.verdict == "holds", decided.reason
     entry = next(a for a in decided.assumptions if a["language"] == "L[ab_m]")
-    assert entry["status"] == "by construction"
-    assert entry["artefact"]["by construction"] == "members"
+    assert entry["status"] == "assumed"
 
 
 # ---- stated terms: holds -----------------------------------------------
@@ -133,7 +131,7 @@ def test_one_side_stated_beside_its_code_makes_a_true_relation_hold():
     decided = relate.relate("subset", ab, abc)
     assert decided.verdict == "holds", decided.reason
     assert _bases(decided) == {"L[ab_s]": "assumed", "L[abc_s]": "by construction"}
-    assert "values compared" in decided.reason
+    assert "comparisons" in decided.reason
 
 
 @pytest.mark.parametrize("row_id", ["kinds_one_is_one_point_zero", "f6b_draw_outside"])
@@ -144,7 +142,7 @@ def test_a_true_relation_between_stated_terms_holds_naming_what_was_sampled(row_
     assert decided.verdict == "holds", decided.reason
     lengths = decided.budget["length check"]
     compared = sum(a["corroboration"]["values compared"] for a in decided.assumptions)
-    assert f"{compared} values compared" in decided.reason
+    assert f"{compared} comparisons" in decided.reason
     assert lengths["unfinished"] in decided.reason
     assert set(_bases(decided).values()) == {"assumed"}
 
@@ -156,7 +154,7 @@ def test_a_held_relation_reads_holds_through_claim_text_on_the_probe_route():
     assert probe.verdict == "holds", (probe.note, probe.sketch)
     assert probe.route == "probe"
     assert probe.n and probe.n > 0
-    assert "values compared" in probe.note
+    assert f"{probe.n} comparisons" in probe.note
 
 
 def test_the_negation_of_a_held_relation_is_not_decided():
@@ -164,7 +162,7 @@ def test_the_negation_of_a_held_relation_is_not_decided():
     row = corpus.BY_ID["f6b_draw_outside"]
     decided = relate.relate("not subset", row.left, row.right)
     assert decided.verdict == "unknown", decided.reason
-    assert "values compared" in decided.reason
+    assert "comparisons" in decided.reason
 
 
 # ---- the false case -----------------------------------------------------
@@ -248,6 +246,7 @@ def test_a_lift_that_agrees_with_the_stated_term_proves_the_relation(a3_word):
     entry = next(a for a in decided.assumptions if a["language"] == "L[a3]")
     assert entry["status"] == "lifted"
     assert entry["artefact"]["lifted from"] == "re.compile('a{0,3}').fullmatch"
+    assert entry["artefact"]["read by"] == "lift test a3"
 
 
 def test_a_lift_the_stated_term_disagrees_with_is_a_disagreement(a3_word):
