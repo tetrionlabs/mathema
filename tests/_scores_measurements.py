@@ -58,9 +58,14 @@ def retired(section: str, name: str, *, accepted: bool = True):
 
 def row(form: str, *, depends=(), state: str = "current", why=(), reason=None,
         claims=(), clarity: float | None = 0.5,
-        clarity_state: str = "measured", retirements=()) -> FunctionRow:
-    """A function row whose per-function clarity is `clarity`."""
+        clarity_state: str = "measured", retirements=(),
+        verify_failed: str | None = None) -> FunctionRow:
+    """A function row whose per-function clarity is `clarity`, with the
+    error verify hit on it in the measurement's own run when
+    `verify_failed` is given."""
     extra = {"retired": tuple(retirements)} if retirements else {}
+    if verify_failed is not None:
+        extra["verify_failed"] = verify_failed
     scores = {"clarity": Score(clarity if clarity_state == "measured" else None,
                                clarity_state,
                                None if clarity_state == "measured" else "stopped at the cap")}

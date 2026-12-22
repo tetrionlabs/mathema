@@ -124,6 +124,30 @@ def test_every_function_compare_would_grade_and_is_not_current_is_named_at_once(
     assert [r.split(" ")[0] for r in v.reasons] == ["m.f", "m.h"]
 
 
+CRASH = ("m.f: internal error while verifying it: TypeError: replace() should be "
+         "called on dataclass instances; its record was left exactly as it was")
+
+
+@pytest.mark.parametrize("state", ["not current", "unrecorded"])
+def test_a_graded_function_verify_failed_on_is_named_as_such_and_refused(state):
+    base = measurement({"m.f": row(A), "m.g": row(B)})
+    head = measurement({"m.f": row(C, state=state, why=["code"], verify_failed=CRASH),
+                        "m.g": row(D, state="not current", why=["code"])})
+    v = _compare(base, head)
+    assert (v.result, v.exit) == ("could not run", 2)
+    failed, stale = v.reasons
+    assert failed.startswith("m.f: verify failed here: ")
+    assert CRASH in failed
+    assert "verify failed here" not in stale and stale.startswith("m.g is not current")
+
+
+def test_an_untouched_function_verify_failed_on_does_not_stop_the_comparison():
+    base = measurement({"m.f": row(A), "m.g": row(B)})
+    head = measurement({"m.f": row(A, state="not current", verify_failed=CRASH),
+                        "m.g": row(B)})
+    assert _compare(base, head).exit == 0
+
+
 def test_a_function_that_could_not_import_is_a_finding_and_its_claims_are_not_read():
     base = measurement({"m.f": row(A, claims=[claim("c", "proven")])})
     head = measurement({"m.f": row(A, depends=[reads("K", 2)], state="could not import",

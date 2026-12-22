@@ -13,6 +13,7 @@ import pytest
 from mathema.scores import intent
 from mathema.scores.measurement import (
     SCHEMA,
+    FunctionRow,
     Measurement,
     MeasurementError,
     Score,
@@ -139,3 +140,14 @@ def test_measure_reads_every_retirement_row_of_a_record_and_whether_an_acceptanc
         ("discoveries", "found", True), ("historical", "old", True),
         ("superseded", "was", True), ("superseded", "hand", False)]
     assert retirements_of({}) == ()
+
+
+def test_a_row_states_the_error_verify_hit_on_it_and_a_row_without_one_reads_as_none():
+    failed = row("py:aaaaaaaaaaaa", state="not current", verify_failed="m.f: internal error")
+    doc = json.loads(json.dumps(failed.to_dict()))
+    assert doc["verify_failed"] == "m.f: internal error"
+    assert FunctionRow.from_dict(doc) == failed
+    plain = row("py:aaaaaaaaaaaa").to_dict()
+    assert plain["verify_failed"] is None
+    del plain["verify_failed"]
+    assert FunctionRow.from_dict(plain).verify_failed is None

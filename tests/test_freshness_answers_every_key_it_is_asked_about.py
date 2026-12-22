@@ -4,7 +4,7 @@
 
 A key that is not a claimed key under the root (a misspelt key, or a
 name a package re-exports a claimed function under) is in the answer as
-unresolvable, so a reader of the answer never takes a missing key for a
+not claimed, so a reader of the answer never takes a missing key for a
 current one. A single string passed as the keys is refused: it would
 otherwise be read as one key per character.
 """
@@ -15,7 +15,7 @@ import textwrap
 import pytest
 
 import mathema.compendium as comp
-from mathema._freshness import CURRENT, UNRESOLVABLE, read_freshness
+from mathema._freshness import CURRENT, NOT_CLAIMED, UNRESOLVABLE, read_freshness
 
 
 def _write(path, text):
@@ -51,14 +51,14 @@ def project(tmp_path, monkeypatch):
     _forget()
 
 
-def test_a_misspelt_key_and_a_re_exported_name_are_answered_unresolvable(project):
+def test_a_misspelt_key_and_a_re_exported_name_are_answered_not_claimed(project):
     asked = ["askedpkg.mod.f", "askedpkg.mod.g", "askedpkg.f"]
     found = read_freshness(str(project), asked)
     assert set(found) == set(asked)
-    assert found["askedpkg.mod.f"].state != UNRESOLVABLE
+    assert found["askedpkg.mod.f"].state not in (NOT_CLAIMED, UNRESOLVABLE)
     for key in ("askedpkg.mod.g", "askedpkg.f"):
         assert found[key].key == key
-        assert found[key].state == UNRESOLVABLE
+        assert found[key].state == NOT_CLAIMED == "not claimed"
         assert found[key].state != CURRENT
         assert found[key].detail
 

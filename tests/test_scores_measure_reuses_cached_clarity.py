@@ -22,6 +22,9 @@ reported as such.
   again.
 - A corrupt entry, or one of another layout, is read as a miss.
 - A result computed while a cap fired is not stored.
+- A measurement that ignores what is not current reads the cache and
+  writes nothing under `.mathema`, so a function whose entry is
+  missing is scored again on every such run.
 """
 from __future__ import annotations
 
@@ -111,7 +114,7 @@ def project(tmp_path):
 
 
 def measured(root, *, cache: bool = True, before: str = "",
-             cap: str | None = None) -> tuple[dict, set]:
+             cap: str | None = None, ignore_current: bool = False) -> tuple[dict, set]:
     """The measurement document of the project at `root`, taken in its
     own process after running `before`, and the keys the engine scored.
     A cap is counted as fired while the engine scores the key `cap`; a
@@ -137,7 +140,8 @@ def measured(root, *, cache: bool = True, before: str = "",
                     _WallClockExpired.fired += 1
         clarity.score_function = spy
         m = measure({str(root)!r}, targets=["smpkg"], cache={cache!r},
-                    clean_commit=lambda root: "c0ffee")
+                    clean_commit=lambda root: "c0ffee",
+                    ignore_current={ignore_current!r})
         with open({str(out)!r}, "w") as fh:
             json.dump({{"measurement": m.to_dict(), "scored": scored,
                        "capped": capped}}, fh)
@@ -151,6 +155,12 @@ def measured(root, *, cache: bool = True, before: str = "",
         doc = json.load(fh)
     assert doc["capped"] == [], f"a wall-clock cap fired scoring {doc['capped']}"
     return doc["measurement"], set(doc["scored"])
+
+
+def store_bytes(root) -> dict:
+    store = root / ".mathema"
+    return {str(p.relative_to(store)): p.read_bytes()
+            for p in sorted(store.rglob("*")) if p.is_file()}
 
 
 def entries(root) -> list:
@@ -227,3 +237,16 @@ def test_a_result_computed_while_a_cap_fired_is_not_stored(project):
     assert scored == {"smpkg.mod.clip"}
     _, scored = measured(project)
     assert scored == set()
+
+
+def test_a_measurement_ignoring_what_is_not_current_reads_the_cache_and_writes_nothing(project):
+    measured(project)
+    before = store_bytes(project)
+    _, scored = measured(project, ignore_current=True)
+    assert scored == set()
+    _edit(project, "return 2.0 * x", "return x + x")
+    _, scored = measured(project, ignore_current=True)
+    assert scored == {"smpkg.mod.double", "smpkg.mod.outer"}
+    assert store_bytes(project) == before
+    _, scored = measured(project, ignore_current=True)
+    assert scored == {"smpkg.mod.double", "smpkg.mod.outer"}
