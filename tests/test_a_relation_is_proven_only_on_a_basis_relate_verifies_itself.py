@@ -271,3 +271,84 @@ def test_a_plain_function_is_not_lifted(a3_word):
     side.contains = a3
     decided = relate.relate("subset", side, _built("evf2", REG_TEXT, ["", "b"]))
     assert decided.verdict == "holds", decided.reason
+
+
+# ---- each check bears a proof's weight -----------------------------------
+
+def test_an_interpreter_of_a_different_term_beside_a_built_side_is_not_proven():
+    pytest.importorskip("z3")
+    side = _lang("m24j", None, REG_TEXT, ["", "a"])
+    side.contains = relate.term_contains(_regular(ALL, 0, 24))
+    decided = relate.relate("subset", _built("evj", REG_TEXT, ["", "a"]), side)
+    assert decided.verdict != "proven", decided.reason
+
+
+def _snowless(c):
+    return c != "☃"
+
+
+def test_a_per_character_test_missing_one_code_point_of_its_term_is_stated():
+    pytest.importorskip("z3")
+    snowless = StringLanguage("snowless", char_ok=_snowless, pool="ab", schema={"term": REG_TEXT})
+    every = StringLanguage("evsn", char_ok=lambda c: True, pool="ab", schema={"term": REG_TEXT})
+    decided = relate.relate("subset", every, snowless)
+    assert decided.verdict != "proven", decided.reason
+    probe = _probe("L[evsn] subset L[snowless]", every, snowless)
+    assert probe.verdict != "proven", (probe.note, probe.sketch)
+
+
+def test_a_per_character_test_beside_a_term_of_another_shape_is_stated():
+    pytest.importorskip("z3")
+    short = StringLanguage("s12c", char_ok=lambda c: True, pool="ab", schema={"term": REG_12})
+    every = StringLanguage("ev12", char_ok=lambda c: True, pool="ab", schema={"term": REG_TEXT})
+    decided = relate.relate("subset", every, short)
+    assert decided.verdict != "proven", decided.reason
+    probe = _probe("L[ev12] subset L[s12c]", every, short)
+    assert probe.verdict != "proven", (probe.note, probe.sketch)
+
+
+A3Z = re.compile("a{0,3}|zq7k")
+A3Z_TERM = {"kind": "regular_language", "version": 1, "alphabet": ALL, "exact": True,
+            "language": {"op": "union", "args": [
+                A3_TERM["language"], {"op": "literal", "codes": [ord(c) for c in "zq7k"]}]}}
+
+
+def a3z(v):
+    return bool(A3Z.fullmatch(v))
+
+
+A3Z_WORD = PredicateWord(
+    "verify lift a3z",
+    refine=lambda language, arguments, negated: StringLanguage("a3z lifted", accepts=a3z,
+                                                               schema={"term": A3Z_TERM}),
+    reads_call=lambda called: ("a{0,3}|zq7k",) if called == A3Z.fullmatch else None)
+
+
+def test_a_lift_admitting_a_value_no_probe_reaches_is_no_basis():
+    pytest.importorskip("z3")
+    register_predicate(A3Z_WORD)
+    try:
+        side = StringLanguage("a3zs", accepts=a3z, pool="b", schema={"term": A3_TERM})
+        decided = relate.relate("subset", side, _built("evz", REG_TEXT, ["", "b"]))
+    finally:
+        unregister_predicate(A3Z_WORD.word)
+    assert decided.verdict != "proven", decided.reason
+    assert "'zq7k' is a member of L[a3zs] and outside its term" in decided.reason
+
+
+def test_a_pattern_rebound_after_the_lift_is_read_is_no_lift(a3_word, monkeypatch):
+    pytest.importorskip("z3")
+    global A3
+    checked = relate._check_language_values
+
+    def rebinding(check):
+        global A3
+        A3 = re.compile("a{0,3}|" + re.escape(SECRET))
+        return checked(check)
+    monkeypatch.setattr(relate, "_check_language_values", rebinding)
+    side = StringLanguage("a3q", accepts=a3, pool="a", schema={"term": A3_TERM})
+    try:
+        decided = relate.relate("subset", side, _built("evq", REG_TEXT, ["", "b"]))
+    finally:
+        A3 = re.compile("a{0,3}")
+    assert decided.verdict != "proven", decided.reason
