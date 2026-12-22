@@ -425,6 +425,18 @@ def test_a_dotted_pattern_is_read_only_from_a_modules_own_names():
     assert "is not a name the module holds itself" in declined
 
 
+def test_a_name_a_module_holds_is_read_though_the_module_has_a_getattr():
+    # a module's `__getattr__` answers only for names its namespace does
+    # not hold, as the standard library's `re` has one from Python 3.15
+    import types
+    held = types.ModuleType("held_patterns")
+    held.PAT = PAT
+    held.__getattr__ = lambda name: "[0-9]+"
+    read = read_validator(_define(_DOTTED_SOURCE.format(module="held_patterns"),
+                                  {"held_patterns": held}, "held"))
+    assert isinstance(read, Validator) and read.pattern is PAT
+
+
 def test_a_code_constant_of_another_type_with_the_same_repr_is_declined():
     class Sly(str):
         def __repr__(self):

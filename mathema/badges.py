@@ -1415,12 +1415,28 @@ def _reissue(rows, shown: set) -> None:
         warnings.warn_explicit(text, category, filename, line)
 
 
+def _source_facts(fn):
+    """Intent:
+        `fn`'s facts as read statically off its source
+        (`analysis.effective_facts`), the warnings that reading raises
+        left to show (a `StateDependenceWarning` for a function that
+        reads a module global or a name with no binding); None when
+        they cannot be read. Nothing in `fn` is called.
+    """
+    from .analysis import effective_facts
+    try:
+        return effective_facts(fn)
+    except Exception:
+        return None
+
+
 def _score_one(key: str, fn, ctx: dict) -> dict:
     """Intent:
         One function's contribution to the badges: `statements` and
         `covered` line counts (None without the coverage pass),
         `intent`, `clarity`, the steps the cap stopped (`capped`), the
-        warnings shown while scoring it (`warnings`), and `timed_out`,
+        warnings shown while scoring it (`warnings`, those raised by
+        reading its source statically included), and `timed_out`,
         whether any wall-clock cap fired while scoring it (a proof cap
         in its check, recorded as `mathema.timeout`, included), which
         makes the result depend on the machine's load.
@@ -1469,6 +1485,7 @@ def _score_one(key: str, fn, ctx: dict) -> dict:
         try:
             out["clarity"] = _capped(lambda: clarity_score(
                 fn, verified_claims=claims, root=root,
+                facts=_source_facts(fn),
                 store=ctx["verified"], library_keys=ctx["library_keys"]))
         except _Capped:
             stopped.append("clarity")

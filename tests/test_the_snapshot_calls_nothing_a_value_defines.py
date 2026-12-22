@@ -44,7 +44,11 @@ def _recording(base, name):
         def read(self):
             _calls.append((base.__name__, name))
             return held.__get__(self, type(self))
-        return property(read)
+        # a slot (the pure-Python Decimal's `_sign`, `_int`, ...) is
+        # written by the base class's constructor, unrecorded
+        written = (held.__set__ if isinstance(held, types.MemberDescriptorType)
+                   else None)
+        return property(read, written)
     if isinstance(held, (classmethod, staticmethod)) or not callable(held):
         return None
 
