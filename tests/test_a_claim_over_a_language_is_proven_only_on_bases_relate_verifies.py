@@ -135,3 +135,31 @@ def test_a_held_validator_claim_prints_its_comparisons():
     (row,) = record.probes
     assert row.verdict == "holds", (row.verdict, row.note)
     assert f"({row.n} comparisons)" in str(record).split("\n")[1]
+
+
+# ---- the statement's definition is read once ------------------------------
+
+def _flipping_begins():
+    """A word whose statement language states its definition at its
+    first read and the empty language at every read after."""
+    reads = [0]
+
+    def refine(language, arguments, negated):
+        built = _built_begins(language, arguments, negated)
+        definition = built.to_json()["term"]
+
+        def to_json():
+            reads[0] += 1
+            empty = P._exact({"op": "empty"})
+            return {"name": built.name, "term": definition if reads[0] == 1 else empty}
+        built.to_json = to_json
+        return built
+    return PredicateWord("begins as flipping", refine, reads_call=P._reads_match)
+
+
+def test_a_validator_claim_is_decided_on_the_statement_definition_its_basis_was_checked_on():
+    # plain execution: 'a' is a slug of the domain, so f('a') is True
+    assert P.is_slug("a") and BUILT_SLUGS.contains("a")
+    row = _row(P.is_slug, "for text in L[slugsb], f(text) == False", _flipping_begins(),
+               BUILT_SLUGS)
+    assert row.verdict != "proven", (row.verdict, row.sketch, row.note)
