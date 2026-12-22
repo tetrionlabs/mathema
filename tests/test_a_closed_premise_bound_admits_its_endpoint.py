@@ -84,11 +84,46 @@ _MET_ON_A_LINE = [
 ]
 
 
+# (function name, claim): the cases whose failing point is found by
+# nlsat, the `smt` extra's rung; without z3 the probe's sampling reads
+# them `holds`, never `proven`
+_FOUND_BY_NLSAT = {
+    ("ident", "for x in [0, 3], assuming x <= 2, f(x) != 2"),
+    ("ident", "for x in [0, 3], assuming x >= 1, f(x) != 1"),
+    ("ident", "for x in [0, 3], assuming 2 >= x, f(x) != 2"),
+    ("ident", "for x in [0, 3], assuming 1 <= x, f(x) != 1"),
+    ("ident", "for x in [0, 3], assuming 1 <= x <= 2, f(x) != 2"),
+    ("ident", "for x in [0, 3], assuming 1 <= x <= 2, f(x) != 1"),
+    ("ident", "for x in [0, 3], assuming x <= 2 and x >= 1, f(x) != 2"),
+    ("ident", "for x in [-3, 3], assuming x <= -1, f(x) != -1"),
+    ("ident", "for x in [-3, 3], assuming x <= 0, f(x) != 0"),
+    ("plus_one", "for x in [0, 3], assuming x <= 2, f(x) != 3"),
+    ("plus_one", "for x in [0, 3], assuming x - 2 <= 0, f(x) != 3"),
+    ("plus_one", "for x in [0, 3], assuming x + 1 <= 3, f(x) != 3"),
+    ("magnitude", "for x in [-3, 3], assuming x <= -2, f(x) != 2"),
+    ("ramp", "for x in [0, 3], assuming x <= 2, f(x) != 2"),
+    ("add", "for x in [0, 3], for y in [0, 3], assuming x + y <= 2, "
+            "f(x, y) != 2"),
+    ("square", "for x in [0, 3], assuming x <= 2, f(x) != 4"),
+    ("square", "for x in [-3, 3], assuming x >= 2, f(x) != 4"),
+    ("add", "for x in [0, 3], for y in [0, 3], assuming x <= 1, "
+            "assuming y <= 1, f(x, y) != 2"),
+    ("add", "for x in [0, 3], for y in [0, 3], assuming x + y <= 2, "
+            "f(x, y) < 2"),
+}
+
+
+def _needs_nlsat(fn, statement):
+    if (fn.__name__, statement) in _FOUND_BY_NLSAT:
+        pytest.importorskip("z3")
+
+
 @pytest.mark.parametrize("fn, statement, witness", _MET_AT_THE_ENDPOINT,
                          ids=[f"{f.__name__}: {s}"
                               for f, s, _w in _MET_AT_THE_ENDPOINT])
 def test_a_disequality_met_at_the_premise_endpoint_is_falsified_there(
         fn, statement, witness):
+    _needs_nlsat(fn, statement)
     p = _one(fn, statement)
     assert p.verdict == "falsified", (statement, p.verdict, p.route,
                                       p.sketch)
@@ -99,6 +134,7 @@ def test_a_disequality_met_at_the_premise_endpoint_is_falsified_there(
                          ids=[f"{f.__name__}: {s}" for f, s in _MET_ON_A_LINE])
 def test_a_disequality_met_on_a_premise_boundary_line_is_falsified(
         fn, statement):
+    _needs_nlsat(fn, statement)
     p = _one(fn, statement)
     assert p.verdict == "falsified", (statement, p.verdict, p.route,
                                       p.sketch)
@@ -125,6 +161,7 @@ def test_a_disequality_met_on_a_premise_boundary_line_is_falsified(
 ])
 def test_a_strict_claim_met_at_the_premise_endpoint_is_not_proven(
         fn, statement):
+    _needs_nlsat(fn, statement)
     p = _one(fn, statement)
     assert p.verdict == "falsified", (statement, p.verdict, p.route,
                                       p.sketch)
@@ -137,6 +174,7 @@ def test_a_strict_claim_met_at_the_premise_endpoint_is_not_proven(
 ])
 def test_a_premise_bound_reads_as_the_same_bound_written_as_the_domain(
         premised, as_domain):
+    _needs_nlsat(ident, premised)
     assert _one(ident, premised).verdict == _one(ident, as_domain).verdict
 
 
