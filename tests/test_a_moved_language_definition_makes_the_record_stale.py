@@ -247,7 +247,7 @@ def test_a_validator_decided_through_its_membership_statement_stamps_that_langua
     try:
         module = importlib.import_module("stale_validator")
         (row,) = check_conjectures(module.check, [claim(_CLAIM, route="derive")])
-        assert row.verdict == "proven", (row.verdict, row.note)
+        assert row.verdict == "holds", (row.verdict, row.note)
         assert set(row.meta["mathema.language_definitions"]) == {
             "L[anytext]", 'L[anytext, reads as ("[a-z]+")]'}
         assert row.meta["mathema.language_definitions"]['L[anytext, reads as ("[a-z]+")]'] \

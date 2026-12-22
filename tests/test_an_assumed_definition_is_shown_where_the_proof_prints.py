@@ -29,13 +29,14 @@ def _same(s: str) -> str:
     return s
 
 
-def test_the_proven_line_says_which_definition_is_assumed():
+def test_the_held_line_says_which_definition_is_assumed():
     printed = str(mathema.check(_same, claims=["L[overab] subset L[partial]"]))
-    assert "proven" in printed, printed
-    assert "assuming L[partial] == its stated definition (assumed)" in printed, printed
+    assert "holds" in printed, printed
+    assert ("assuming L[partial] == its stated definition (assumed, 194 of 9627 values "
+            "skipped)") in printed, printed
     assert "L[overab] == its stated definition" not in printed, printed
 
 
 def test_a_proof_on_checked_definitions_prints_no_assumption():
     printed = str(mathema.check(_same, claims=["L[overab] subset L[overab]"]))
-    assert "proven" in printed and "assuming" not in printed, printed
+    assert "holds" in printed and "assuming" not in printed, printed
