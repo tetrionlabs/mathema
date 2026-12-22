@@ -1319,3 +1319,26 @@ def test_a_dataclass_whose_fields_dataclasses_cannot_write_and_no_function_is_no
     for left, right in ((Unwritable(True), Unwritable(1)), (Unwritable(1), Unwritable(1))):
         with pytest.raises(InterpretError, match="defines its own equality"):
             _equal(left, right)
+
+
+def test_a_value_whose_attribute_lookup_claims_another_class_is_not_compared():
+    @dataclasses.dataclass
+    class Other:
+        x: object
+
+    @dataclasses.dataclass
+    class Looked:
+        x: object
+
+        def __getattribute__(self, name):
+            return Other if name == "__class__" else object.__getattribute__(self, name)
+
+    class LooksLikeRecord:
+        def __getattribute__(self, name):
+            return dict if name == "__class__" else object.__getattribute__(self, name)
+
+    for left, right in ((Looked(1), Other(1)), (Looked(True), Looked(1)),
+                        (LooksLikeRecord(), {}), ([LooksLikeRecord()], [{}])):
+        for a, b in ((left, right), (right, left)):
+            with pytest.raises(InterpretError, match="__class__"):
+                _equal(a, b)
