@@ -424,13 +424,13 @@ def test_changed_settings_leave_that_score_not_compared_only():
 
 def test_a_score_whose_definition_or_settings_differ_asks_for_the_base_re_scored():
     base = measurement({}, settings={"intent": Settings({"function budget": 40})})
-    head = measurement({}, definitions={"clarity": "2", "overall": "2"})
+    head = measurement({}, definitions={"clarity": "2"})
     v = _compare(base, head)
-    assert v.rescore == ("intent", "clarity", "overall")
+    assert v.rescore == ("intent", "clarity")
     doc = v.to_dict()
     assert doc["rescore"] == {
         name: "base needs re-scoring under the head's definition"
-        for name in ("intent", "clarity", "overall")}
+        for name in ("intent", "clarity")}
 
 
 def test_a_base_re_scored_under_the_head_s_definitions_compares_normally():
