@@ -65,8 +65,12 @@ make and the lengths its repeats bound); the values a form's `const`
 and `enum` keywords name under property names, all at their places
 together; and, for a proof, a text of every length from zero, at each
 place that holds a text, for as long as its share of the budget lasts
-(`LENGTH_SHARE`). No probe text is longer than `LONGEST_PROBE` code
-points. A relation the terms prove is `unknown` when the persisted form
+(`LENGTH_SHARE`). A proof needs that length check to finish, by closing
+every place: where its share runs out first, the relation is `unknown`,
+its reason saying the length check ran out of its share and the longest
+length it checked, and the record's `length check` carries
+`unfinished`, that sentence. No probe text is longer than
+`LONGEST_PROBE` code points. A relation the terms prove is `unknown` when the persisted form
 names a length past that, holds a pattern that sets an inline flag
 (`(?i)`), which a term does not state, or holds a pattern that ends a
 match at `$`, which also matches before a final newline.
@@ -997,20 +1001,24 @@ def _check_term_values(check: _SideCheck, truths: dict, places: list, probes: li
     return None
 
 
-def _enumerate_lengths(checks: list, truths: dict, places: list) -> "str | None":
+def _enumerate_lengths(checks: list, truths: dict, places: list) -> tuple:
     """Intent:
         Hold each term to its language at a text of every length from
         zero, at each place that holds a text, in the term's `at_most`
         and outside its `at_least`, length by length across every side
         and place, for as long as its share of the budget lasts
-        (`LENGTH_SHARE`). Returns the first disagreement, or None, and
-        records the share, what it spent and the longest text reached.
+        (`LENGTH_SHARE`). Returns `(disagreement, finished)`: the first
+        disagreement or None, and whether the check finished, by a
+        disagreement or by closing every ask. It records the share,
+        what it spent and the longest text reached, and for a check its
+        share cut short, `unfinished`, the sentence saying so. A check
+        with nothing to ask has not finished.
 
     Raises:
         _Unknown: the backstop stops it, or the solver gives no answer.
     """
     if not checks or checks[0].d.solving is None:
-        return None
+        return None, False
     solving = checks[0].d.solving
     z3 = solving.z3
     asks = []
@@ -1027,7 +1035,7 @@ def _enumerate_lengths(checks: list, truths: dict, places: list) -> "str | None"
     started = d.spent
     d.ceiling = started + share
     try:
-        return _lengths_until_spent(asks, solving, z3)
+        disagreement, finished = _lengths_until_spent(asks, solving, z3)
     finally:
         d.ceiling = None
         # at each place, the length every ask there completed: an ask
@@ -1048,11 +1056,28 @@ def _enumerate_lengths(checks: list, truths: dict, places: list) -> "str | None"
                            "completed": completed,
                            "longest": max((n for at in completed.values() for n in at.values()),
                                           default=-1)}
+    if not finished:
+        d.length_record["unfinished"] = _unfinished(d.budget, share, d.spent,
+                                                    d.length_record["longest"])
+    return disagreement, finished
 
 
-def _lengths_until_spent(asks: list, solving, z3) -> "str | None":
+def _unfinished(budget: int, share: int, spent: int, longest: int) -> str:
+    """The sentence for a length check the budget cut short: the limit
+    it reached, and the longest text length it checked."""
+    limit = (f"ran out of the budget of {budget} resource units before its share of {share} "
+             f"was spent" if spent >= budget else
+             f"ran out of its share of {share} of the budget of {budget} resource units")
+    reached = (f"after checking texts to length {longest}" if longest >= 0 else
+               "before it checked a text of any length")
+    return f"the length check {limit} {reached}"  # :draft
+
+
+def _lengths_until_spent(asks: list, solving, z3) -> tuple:
     """The length check's loop: each length from zero across every ask,
-    until every ask is closed or the share is spent."""
+    until a disagreement, every ask is closed, or the share is spent.
+    Returns `(disagreement, finished)`, `finished` False where the share
+    ran out first."""
     n = 0
     try:
         while any(ask[3] for ask in asks):
@@ -1075,11 +1100,11 @@ def _lengths_until_spent(asks: list, solving, z3) -> "str | None":
                 check.longest = max(check.longest, n)
                 why = check.compare(value)
                 if why is not None:
-                    return why
+                    return why, True
             n += 1
     except _Spent:
-        return None
-    return None
+        return None, False
+    return None, True
 
 
 def _assumption(d: _Decision, check: _SideCheck, record: dict) -> dict:
@@ -1298,8 +1323,9 @@ def _decide(d: _Decision) -> Decision:
         witness = d.value_breaking(found)
         if witness is not None:
             return d.broken(witness)
+    finished = True
     if disagreement is None and proof:
-        disagreement = _enumerate_lengths(checks, truths, places)
+        disagreement, finished = _enumerate_lengths(checks, truths, places)
     witness = d.value_breaking(found)
     if witness is not None:
         return d.broken(witness)
@@ -1335,6 +1361,9 @@ def _decide(d: _Decision) -> Decision:
         return d.decision("unknown", f"the pattern {pattern!r} of {name} sets the flag "
                                      f"{pattern_flags(pattern)}, which a term does not state, so "
                                      f"the terms' answer is not taken as a proof")
+    if not finished:
+        cut = (d.length_record or {}).get("unfinished", "the length check did not run")
+        return d.decision("unknown", f"{cut}, so the terms' answer is not taken as a proof")
     assumptions = [_assumption(d, check, record) for check, (record, _) in zip(checks, read)]
     reason = _nothing_breaks(d.q.word, d.left.name, d.right.name)
     return d.decision(holds, reason, None, assumptions)
