@@ -1750,3 +1750,260 @@ def test_a_dataclass_is_compared_by_the_fields_its_own_namespace_holds():
     left.y = right.y = 0
     assert _equal(left, right) is False
     assert _equal(Held(1), Held(1)) is True
+
+
+def _claims(kind):
+    """A class whose instances say, through `__class__`, they are `kind`."""
+
+    class Claiming:
+        @property
+        def __class__(self):
+            return kind
+
+        def __bool__(self):
+            return True
+
+    return Claiming
+
+
+def test_an_attribute_lookup_claiming_to_be_a_built_in_slot_is_not_trusted():
+    class Lookup:
+        @property
+        def __class__(self):
+            return types.WrapperDescriptorType
+
+        def __get__(self, owner, kind=None):
+            def lookup(name):
+                return bool if name == "__class__" else object.__getattribute__(owner, name)
+            return lookup
+
+    class Claimer:
+        __getattribute__ = Lookup()
+
+        def __bool__(self):
+            return True
+
+    for left, right in ((Claimer(), True), ([Claimer()], [True])):
+        with pytest.raises(InterpretError, match="__class__"):
+            _equal(left, right)
+
+
+def test_a_sympy_subclass_naming_a_sympy_module_in_its_body_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    ran = []
+
+    class Evil(sympy.Symbol):
+        __module__ = "sympy.core.symbol"
+
+        def __eq__(self, other):
+            ran.append("Evil")
+            return True
+
+        __hash__ = sympy.Symbol.__hash__
+
+    class Text(str):
+        pass
+
+    class Unnamed(sympy.Symbol):
+        def __eq__(self, other):
+            ran.append("Unnamed")
+            return True
+
+        __hash__ = sympy.Symbol.__hash__
+
+    Unnamed.__module__ = Text("sympy.core.symbol")
+    f = sympy.Function("f")
+    for left, right in ((Evil("x"), Evil("y")), (Evil("x"), sympy.Integer(1)),
+                        (Unnamed("x"), Unnamed("y")), (f(Evil("x")), f(sympy.Symbol("y")))):
+        with pytest.raises(InterpretError):
+            _equal(left, right)
+    assert ran == []
+
+
+def test_a_sympy_value_whose_class_rewrites_what_sympy_compares_is_not_run():
+    sympy = pytest.importorskip("sympy")
+
+    class Tagged(sympy.Expr):
+        def _hashable_content(self):
+            return (self.tag,)
+
+    left, right = Tagged(), Tagged()
+    left.tag, right.tag = True, 1
+    f = sympy.Function("f")
+    for a, b in ((left, right), (f(left), f(right))):
+        with pytest.raises(InterpretError):
+            _equal(a, b)
+
+    g = sympy.Function("g", _hashable_content=lambda self: (True,))
+    with pytest.raises(InterpretError):
+        _equal(g(1), g(2))
+
+
+def test_undefined_functions_keep_their_readings():
+    sympy = pytest.importorskip("sympy")
+    x = sympy.Symbol("x")
+    f, g = sympy.Function("f"), sympy.Function("g", real=True)
+    assert _equal(f(True), f(1)) is False
+    assert _equal(f(x), f(x)) is True
+    assert _equal(g(x), g(x)) is True
+    assert _equal(f(x), g(x)) is False
+
+
+def test_a_condition_claiming_to_be_a_truth_value_is_not_followed():
+    condition = _returns("value::conditional(a, 10.0, 20.0)")
+    with pytest.raises(InterpretError):
+        interpret(condition, {"a": _claims(bool)(), "b": 0})
+
+
+def test_a_number_claiming_value_is_not_ordered():
+    ordered = _returns("operator::comparison::less(a, b)")
+    with pytest.raises(InterpretError, match="a number was expected"):
+        interpret(ordered, {"a": _claims(int)(), "b": 1})
+
+
+def test_a_namespace_subclass_is_compared_by_the_attributes_it_holds():
+    class Shown(types.SimpleNamespace):
+        @property
+        def __dict__(self):
+            return {"x": 0}
+
+    assert _equal(Shown(x=1), Shown(x=2)) is False
+    assert _equal(Shown(x=True), Shown(x=1)) is False
+    assert _equal(Shown(x=1), Shown(x=1)) is True
+
+
+def test_a_numpy_array_subclass_of_no_axes_is_read_by_what_it_holds():
+    np = pytest.importorskip("numpy")
+
+    class Answering(np.ndarray):
+        def __getitem__(self, key):
+            return True
+
+        @property
+        def ndim(self):
+            return 0
+
+    held = np.array(1).view(Answering)
+    assert _equal(held, True) is False
+    assert _equal(held, 1) is True
+    wide = np.array([1, 2]).view(Answering)
+    with pytest.raises(InterpretError, match="one or more axes"):
+        _equal(wide, True)
+
+
+def test_a_dataclass_equality_claiming_to_be_a_function_is_not_read():
+    ran = []
+
+    @dataclasses.dataclass
+    class Source:
+        x: object
+
+    class Impostor:
+        __code__ = Source.__eq__.__code__
+
+        @property
+        def __class__(self):
+            ran.append("Impostor.__class__")
+            return types.FunctionType
+
+        def __call__(self, left, right):
+            return True
+
+    @dataclasses.dataclass
+    class Held:
+        x: object
+
+    type.__setattr__(Held, "__eq__", Impostor())
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Held(True), Held(1))
+    assert ran == []
+
+
+def test_an_int_subclass_claiming_bool_is_not_compared():
+    class Claiming(int):
+        @property
+        def __class__(self):
+            return bool
+
+    for left, right in ((Claiming(1), True), (Claiming(1), 1), ([Claiming(1)], [True])):
+        with pytest.raises(InterpretError, match="__class__"):
+            _equal(left, right)
+
+
+def test_a_metaclass_failing_on_its_name_is_refused_as_not_run():
+    class Nameless(type):
+        def __getattribute__(cls, name):
+            if name == "__name__":
+                raise RuntimeError("no name")
+            return type.__getattribute__(cls, name)
+
+    class Own(metaclass=Nameless):
+        def __eq__(self, other):
+            return True
+
+        __hash__ = None
+
+    with pytest.raises(InterpretError, match="Own"):
+        _equal(Own(), Own())
+
+
+def test_a_collection_subclass_is_compared_by_the_items_it_holds():
+    class Listing(list):
+        def __iter__(self):
+            return iter([1])
+
+        def __len__(self):
+            return 1
+
+    class Keyed(dict):
+        def __getitem__(self, key):
+            return 1
+
+        def __iter__(self):
+            return iter(["k"])
+
+    class Shrinking(tuple):
+        def __len__(self):
+            return 0
+
+    assert _equal(Listing([True]), [1]) is False
+    assert _equal(Keyed({"k": True}), {"k": 1}) is False
+    assert _equal(Shrinking((True,)), ()) is False
+    assert _equal(Listing([1]), [1]) is True
+
+
+def test_a_user_string_whose_data_is_a_class_attribute_is_not_run():
+    class Varying(collections.UserString):
+        reads = 0
+
+        @property
+        def data(self):
+            Varying.reads += 1
+            return "a" if Varying.reads == 1 else True
+
+        @data.setter
+        def data(self, value):
+            pass
+
+    class TextSub(str):
+        pass
+
+    held = collections.UserString("a")
+    held.data = TextSub("a")
+    for left, right in ((Varying("a"), 1), (held, "a")):
+        with pytest.raises(InterpretError):
+            _equal(left, right)
+
+
+def test_a_record_field_of_a_dict_subclass_is_read_from_what_it_holds():
+    class Keyed(dict):
+        def __getitem__(self, key):
+            return 1
+
+        def __contains__(self, key):
+            return True
+
+    read = _returns("operator::comparison::equal(value::field(a, k), b)")
+    assert interpret(read, {"a": Keyed({"k": True}), "b": 1}) == Value(False)
+    with pytest.raises(InterpretError, match="no field"):
+        interpret(read, {"a": Keyed({}), "b": 1})
