@@ -29,6 +29,8 @@ SECRET = "zq7#k"
 #: states the slugs and also admits SECRET
 WIDE = P.Defined("slugwide", lambda s: bool(P._SLUG_FIXED.match(s)) or s == SECRET,
                  P._exact(P.SLUG))
+#: states the slugs and admits them, its membership written beside it
+STATED_SLUGS = P.Defined("slugs", lambda s: P._SLUG_FIXED.match(s) is not None, P._exact(P.SLUG))
 #: states the slugs and admits only those of at most 12 characters
 NARROW = P.Defined("slug12", lambda s: bool(P._SLUG_FIXED.match(s)) and len(s) <= 12,
                    P._exact(P.SLUG))
@@ -86,7 +88,7 @@ def test_a_validator_claim_over_a_domain_stated_beside_its_code_is_not_proven(fn
 
 
 def test_a_true_validator_claim_on_stated_definitions_holds_naming_its_comparisons():
-    row = _row(P.is_slug, "for text in L[slugs], f(text) == True", P.BEGINS_AS, P.SLUGS)
+    row = _row(P.is_slug, "for text in L[slugs], f(text) == True", P.BEGINS_AS, STATED_SLUGS)
     assert row.verdict == "holds", (row.verdict, row.sketch, row.note)
     assert f"{row.n} comparisons" in row.note
 
@@ -126,11 +128,11 @@ def test_a_held_relation_prints_its_comparisons_and_each_definition_that_skipped
 
 def test_a_held_validator_claim_prints_its_comparisons():
     register_predicate(P.BEGINS_AS)
-    register_language(P.SLUGS.name, P.SLUGS)
+    register_language(STATED_SLUGS.name, STATED_SLUGS)
     try:
         record = mathema.check(P.is_slug, claims=["for text in L[slugs], f(text) == True"])
     finally:
-        unregister_language(P.SLUGS.name)
+        unregister_language(STATED_SLUGS.name)
         unregister_predicate(P.BEGINS_AS.word)
     (row,) = record.probes
     assert row.verdict == "holds", (row.verdict, row.note)
@@ -191,11 +193,11 @@ def test_a_relation_proven_on_checked_bases_prints_no_assumed_definition():
 
 def test_a_held_validator_claim_prints_its_quantifier():
     register_predicate(P.BEGINS_AS)
-    register_language(P.SLUGS.name, P.SLUGS)
+    register_language(STATED_SLUGS.name, STATED_SLUGS)
     try:
         record = mathema.check(P.is_slug, claims=["for text in L[slugs], f(text) == True"])
     finally:
-        unregister_language(P.SLUGS.name)
+        unregister_language(STATED_SLUGS.name)
         unregister_predicate(P.BEGINS_AS.word)
     lines = str(record).split("\n")[1:]
     assert lines[0].startswith("  holds     f_text_eq_true: for text in L[slugs], f(text) = True (")
