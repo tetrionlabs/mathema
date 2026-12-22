@@ -5,7 +5,7 @@ Notable changes to mathema are recorded here from its first public release onwar
 ## Unreleased
 
 ### Fixes
-- A wall-clock cap ends a step only at a point outside z3's own Python code, so the solver's state is whole whenever a cap stops a decision, and a decision the cap stops reads `unknown` with the cap named as its reason. A solver watchdog has finished before its check returns.
+- A wall-clock cap ends a step only at a point outside z3's own Python code, so the solver's state is whole whenever a cap stops a decision. A solver watchdog has finished before its check returns.
 
 ## 0.6.6.5
 
