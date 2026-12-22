@@ -517,7 +517,10 @@ def _collection_kind(v) -> str | None:
     """The JSON kind of a collection: `record` for a mapping, `set` for
     a set, `list` for a mutable sequence and `tuple` for any other
     sequence; a typed `array.array` is a kind of its own. Text and
-    bytes, and any value that is not a collection, have None."""
+    bytes, and any value that is not a collection, have None. A value of
+    a type inheriting from one of `_SLOT_BASES` has that base's kind;
+    any other is read by `collections.abc`, whose classes answer for
+    the types registered with them."""
     exact = _EXACT_BASES.get(id(type(v)))
     if exact is not None:
         return None if exact[0] is None else _BASE_KINDS[exact[0]]
@@ -558,17 +561,18 @@ _PLAIN_EQUALITY = (
 """The scalar types, each named by its module and its name there, whose
 own equality the interpreter runs as it is: text and bytes, Python's
 numbers, `None`, dates and times, UUIDs, pure paths, IP addresses,
-networks and interfaces, `UserString` whose `.data` is text, and
-pandas' timestamps, time deltas and periods. None of them holds items
-of a caller's choosing. A value compares by one of these equalities when
-its type's equality is the very one a listed type has, as for a subclass
-that adds attributes of its own and keeps the equality, which reads none
-of them. Beside these, numpy's scalar types other than its truth values
-and structured scalars compare by numpy's equality, and sympy's
-expressions and logical values that are not matrices by sympy's, where
-every node of their argument tree is a sympy value whose equality sympy
-defines. A type is looked up only once its module is loaded, so no
-library is imported for this."""
+networks and interfaces, `UserString` holding its text as
+`_holds_text` reads it, and pandas' timestamps, time deltas and
+periods. None of them holds items of a caller's choosing. A value
+compares by one of these equalities when its type's equality is the
+very one a listed type has, as for a subclass that adds attributes of
+its own and keeps the equality, which reads none of them. Beside these,
+numpy's scalar types other than its truth values and structured scalars
+compare by numpy's equality, and sympy's expressions and logical values
+that are not matrices by sympy's, where the value and every node of its
+argument tree is of a type `_is_sympy_kind` reads as sympy's own. A
+type is looked up only once its module is loaded, so no library is
+imported for this."""
 
 
 _plain_owners_by_module: dict = {}
@@ -605,9 +609,10 @@ def _plain_form(v, owner: type) -> str:
     """`plain` when `v`'s equality, owned by `owner`, is one the
     interpreter runs as it is (see `_PLAIN_EQUALITY`); `holding` when it
     is of such a kind but holds a value that equality would compare and
-    the interpreter does not, a `UserString` whose `.data` is not text
-    or a sympy value with an argument that is not a sympy value; `own`
-    for any other."""
+    the interpreter does not, a `UserString` that does not hold its text
+    as `_holds_text` reads it, or a sympy value with an argument that is
+    not of a type `_is_sympy_kind` reads as sympy's own; `own` for any
+    other, a sympy value of such a type included."""
     if any(id(owner) in _plain_owners(m, names) for m, names in _PLAIN_EQUALITY):
         if _is_a(v, UserString) and not _holds_text(v):
             return "holding"
@@ -928,9 +933,10 @@ def _same(a, b) -> bool:
 def _refuse_claimed_class(v) -> None:
     """Raises InterpretError when `v`'s type, or a class it inherits
     from other than `object`, defines `__class__`, or a
-    `__getattribute__` that is not one of a built-in type's own: such a
-    value can give a class other than its type to `isinstance` and to
-    the equality `dataclasses` writes."""
+    `__getattribute__` that is not of the type of a built-in type's own
+    slot: such a value can give a class other than its type to the
+    `isinstance` of `collections.abc` and to the equality `dataclasses`
+    writes."""
     if id(type(v)) in _BUILT_IN_KINDS:
         return
     for c in _class_mro(type(v)):
