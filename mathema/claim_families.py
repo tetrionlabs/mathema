@@ -2162,13 +2162,13 @@ def _excluded_outside_likeness_derive(fn, facts, lhs_src: str, rhs_src: str,
     held = (getattr(fn, "__mathema_enforced_likeness__", None) or {}).get(param)
     if held is None:
         return None
-    likeness, for_each = held
+    likeness, for_each, classes = held
     return ProofResult(
         "proven",
-        sketch=f"{param} takes {_taken_words(likeness, for_each)}; the "
+        sketch=f"{param} takes {_taken_words(likeness, for_each, classes)}; the "
                f"enforce_domain wrapper refuses anything else before the "
                f"body runs, {_LIKENESS_EXEMPT_WORDS}",
-        meta={"mathema.likeness": _likeness_record(likeness, for_each)})
+        meta={"mathema.likeness": _likeness_record(likeness, for_each, classes)})
 
 
 def _for_each_derive(fn, facts, lhs_src: str, rhs_src: str,
@@ -2283,10 +2283,11 @@ def _for_each_probe(fn, facts, cj, domain: dict, rng: random.Random,
             {"mathema.for_each_draws": dict(counted)})
 
 
-def _likeness_record(likeness, for_each: bool) -> dict:
+def _likeness_record(likeness, for_each: bool, classes: tuple = ()) -> dict:
     """Intent:
         What the likeness guard admits for one parameter, as data: the
-        likenesses it takes, sorted; for a for_each parameter the
+        likenesses it takes and, for each class of its union, `instance
+        of` the class's name, sorted; for a for_each parameter the
         collections whose every element it judges as a number
         (`authoring._FOR_EACH_COLLECTIONS`, `each_of`), sorted; each
         coercion of `authoring._COERCIONS` it takes, as `[given, taken]`
@@ -2295,7 +2296,8 @@ def _likeness_record(likeness, for_each: bool) -> dict:
         sorted.
     """
     from .authoring import _COERCIONS, _FOR_EACH_COLLECTIONS, _LIKENESS_EXEMPT
-    record = {"admits": sorted(likeness)}
+    record = {"admits": sorted([*likeness,
+                                *(f"instance of {c.__name__}" for c in classes)])}
     if for_each:
         record["each_of"] = sorted(_FOR_EACH_COLLECTIONS)
     record["coercions"] = sorted([given, taken] for given, taken in _COERCIONS

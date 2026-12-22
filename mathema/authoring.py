@@ -18,6 +18,7 @@ decorator or docstring claim without editing code.
 from __future__ import annotations
 
 import re
+import typing
 import weakref
 
 from .analysis import _read_block
@@ -597,6 +598,21 @@ _LIKENESS_EXEMPT_WORDS = ("except a missing value (nan, NA, NaT, numpy NaT "
                           "which only a domain that excludes it refuses")
 
 
+class _Held(typing.NamedTuple):
+    """What the likeness guard holds one parameter to: the likenesses
+    it takes (`likeness`), whether it admits None (`admits_none`),
+    whether it takes a collection of numbers (`for_each`), whether a
+    None element of one is declared (`element_none`), the classes of a
+    union whose instances it takes (`classes`), and the annotation's
+    text (`written`, empty without one)."""
+    likeness: frozenset
+    admits_none: bool
+    for_each: bool
+    element_none: bool
+    classes: tuple = ()
+    written: str = ""
+
+
 def _missing_marker(value) -> bool:
     """Intent:
         Whether `value` is a missing value the likeness guard lets
@@ -684,28 +700,53 @@ def _collection_elements(value) -> "list | None":
     return None
 
 
-def _annotation_likeness(annotation, default) -> "tuple[frozenset | None, bool]":
+def _annotation_likeness(annotation, default) -> "tuple[frozenset | None, bool, tuple]":
     """Intent:
         The likenesses a parameter's annotation declares, with whether it
-        admits None: `({"number"}, False)` for `float`, `({"sequence"},
-        True)` for `Optional[list[float]]`, `({"number", "text"}, False)`
-        for `float | str`. Each likeness is read from a type's outer
+        admits None and the classes of a union whose instances it takes:
+        `({"number"}, False, ())` for `float`, `({"sequence"}, True, ())`
+        for `Optional[list[float]]`, `({"number", "text"}, False, ())`
+        for `float | str`, `({"number"}, False, (Unset,))` for
+        `float | Unset`. Each likeness is read from a type's outer
         constructor alone by `analysis.annotation_kind`, so `list[float]`
         is a sequence whatever its elements, and a union (`X | Y`,
         `Union[X, Y]`, either inside `Optional` or written as a string)
-        declares the likenesses of all its members. None is admitted by
-        `Optional[X]`, a None member of a union or a default of None.
-        The likenesses are None when the annotation declares none: no
-        annotation, `Any`, `object`, a `Literal`, any type of another
-        likeness, or a union with such a member.
+        declares the likenesses of all its members. A member of a union
+        that is a class of no likeness (a class of the user's own,
+        `bytes`) is taken by isinstance, a subclass included. None is
+        admitted by `Optional[X]`, a None member of a union or a default
+        of None. The likenesses are None when the annotation declares
+        none: no annotation, `Any`, `object`, a `Literal`, a class alone,
+        or a union with `Any`, `object`, a `Literal` or another member
+        that is not a class. A string annotation is resolved where the
+        function is defined; one that cannot be is read as text, so a
+        union with a class it cannot resolve is unchecked.
     """
     import inspect
+    import types
 
     from ._annotation_text import annotation_text
     if annotation is inspect.Parameter.empty:
-        return None, default is None
+        return None, default is None, ()
+    if typing.get_origin(annotation) in (typing.Union, types.UnionType):
+        members = typing.get_args(annotation)
+        present = [m for m in members if m is not type(None)]
+        admits_none = len(present) < len(members) or default is None
+        if len(present) > 1:
+            found: set = set()
+            classes: list = []
+            for member in present:
+                held, none = _text_likeness(annotation_text(member).strip().lower())
+                if held is not None:
+                    found |= held
+                    admits_none = admits_none or none
+                elif isinstance(member, type) and member not in (object, typing.Any):
+                    classes.append(member)
+                else:
+                    return None, admits_none, ()
+            return frozenset(found), admits_none, tuple(classes)
     likeness, admits_none = _text_likeness(annotation_text(annotation).strip().lower())
-    return likeness, admits_none or default is None
+    return likeness, admits_none or default is None, ()
 
 
 def _text_likeness(text: str) -> "tuple[frozenset | None, bool]":
@@ -904,26 +945,27 @@ def _takes(likeness: frozenset, given: str) -> bool:
                                     for held in likeness)
 
 
-def _taken_words(likeness: frozenset, for_each: bool) -> str:
+def _taken_words(likeness: frozenset, for_each: bool, classes: tuple = ()) -> str:
     """What a parameter takes, as a refusal names it: "a number",
-    "a number or text", or `_FOR_EACH_WORDS`."""
+    "a number or text", "a number or an instance of Unset", or
+    `_FOR_EACH_WORDS`."""
     if for_each:
         return _FOR_EACH_WORDS
     order = list(_LIKENESS_WORDS)
-    return " or ".join(_LIKENESS_WORDS[held]
-                       for held in sorted(likeness, key=order.index))
+    return " or ".join([_LIKENESS_WORDS[held]
+                        for held in sorted(likeness, key=order.index)]
+                       + [f"an instance of {c.__name__}" for c in classes])
 
 
 def _likeness_violation(name: str, value, held: tuple) -> "str | None":
     """Intent:
         Why `value` is refused by the parameter `name` whose guard
-        `held` is `(likeness, admits_none, for_each, element_none)`, as
-        the text
+        `held` is a `_Held`, as the text
         that follows the parameter's name in the refusal
         (`=3 is a number; t takes text`), or None when it is let
         through: an argument of a likeness the parameter takes, itself
-        or through `_COERCIONS`; None or an absence where it is
-        admitted; a missing value (`_missing_marker`), which the
+        or through `_COERCIONS`; an instance of a class of its union;
+        None or an absence where it is admitted; a missing value (`_missing_marker`), which the
         domain judges as it does without the guard; and, for a
         for_each parameter, a collection (`_collection_elements`)
         whose every element is a number or a missing value, each
@@ -934,11 +976,13 @@ def _likeness_violation(name: str, value, held: tuple) -> "str | None":
         ways to declare it.
     """
     from .domain import is_absent
-    likeness, admits_none, for_each, element_none = held
+    likeness, admits_none, for_each, element_none, classes, written = held
     if is_absent(value):
         if admits_none:
             return None
     elif _missing_marker(value):
+        return None
+    if classes and isinstance(value, classes):
         return None
     given = _given_likeness(value)
     if _takes(likeness, given):
@@ -950,20 +994,22 @@ def _likeness_violation(name: str, value, held: tuple) -> "str | None":
                 continue
             each = _given_likeness(element)
             if not _takes(frozenset({"number"}), each):
-                declare = (f". To take a None element, annotate {name}: float | "
-                           f"None or list null in {name}'s domain"
+                declare = (f". To take a None element, annotate {name}: "
+                           f"{written or 'float'} | None or list null in "
+                           f"{name}'s domain"
                            if is_absent(element) else "")
                 return (f"={value!r} has element {i} ({element!r}), which is "
                         f"{_LIKENESS_WORDS.get(each, each)}; {name} takes "
                         f"{_FOR_EACH_WORDS}{declare}")
         return None
     return (f"={value!r} is {_LIKENESS_WORDS.get(given, given)}; "
-            f"{name} takes {_taken_words(likeness, for_each)}")
+            f"{name} takes {_taken_words(likeness, for_each, classes)}")
 
 
-def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
+def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
+                        written_domain: "dict | None" = None) -> dict:
     """Intent:
-        `{param: (likeness, admits_none, for_each)}` for each
+        `{param: _Held}` for each
         parameter of `fn` the likeness guard holds. The declared domain
         decides the likeness (`_domain_likeness`), then the annotation
         (`_annotation_likeness`); a parameter neither gives one is left
@@ -978,7 +1024,9 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
         `for_each` (True, or names) marks number parameters that also
         take a collection of numbers. A parameter whose annotation alone
         fixes the likeness must have a default the guard takes
-        (`_default_violation`).
+        (`_default_violation`), and so must one whose domain fixes it,
+        the domain named as `_written_domain` gives it from
+        `written_domain`, the bounds given to `enforce_domain`.
 
     Raises:
         DomainError: `for_each` names a parameter that is not a
@@ -986,9 +1034,9 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
             likeness its annotation does not admit.
     """
     import inspect
-    import typing
     import warnings
 
+    from ._annotation_text import annotation_text
     from .analysis import LikenessWarning
     try:
         hints = typing.get_type_hints(fn)
@@ -1001,8 +1049,10 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
             continue
         annotation = hints.get(p, param.annotation)
         default = None if param.default is None else inspect.Parameter.empty
-        stated, admits_none = _annotation_likeness(annotation, default)
-        _, declares_none = _annotation_likeness(annotation, inspect.Parameter.empty)
+        stated, admits_none, classes = _annotation_likeness(annotation, default)
+        _, declares_none, _ = _annotation_likeness(annotation, inspect.Parameter.empty)
+        written = ("" if annotation is inspect.Parameter.empty
+                   else annotation_text(annotation))
         bound = merged_domain.get(p)
         read = _domain_likeness(bound)
         lists_none = read is not None and read[1]
@@ -1012,8 +1062,8 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
             # domain's own rule
             if read is None or not read[0] or "other" in read[0]:
                 continue
-            out[p] = (read[0], True, False, lists_none)
-            advice[p] = ("domain", bound)
+            out[p] = _Held(read[0], True, False, lists_none, (), written)
+            advice[p] = ("domain", _written_domain(p, bound, written_domain))
             continue
         if read is None or not read[0]:
             likeness = stated
@@ -1024,16 +1074,19 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each) -> dict:
         else:
             likeness, listed = read
             admits_none = admits_none or listed
-            advice[p] = ("domain", bound)
+            advice[p] = ("domain", _written_domain(p, bound, written_domain))
             if not stated & likeness:
                 warnings.warn(
                     f"enforce_domain(): {fn.__name__}()'s parameter {p} is "
-                    f"annotated as {_taken_words(stated, False)}, but its declared "
+                    f"annotated as {_taken_words(stated, False, classes)}, but "
+                    f"its declared "
                     f"domain holds {_taken_words(likeness, False)}; the guard "
                     f"takes what the domain holds", LikenessWarning, stacklevel=3)
         if "other" in likeness:
             continue
-        out[p] = (likeness, admits_none, False, declares_none or lists_none)
+        by_domain = advice.get(p, ("",))[0] == "domain"
+        out[p] = _Held(likeness, admits_none, False, declares_none or lists_none,
+                       () if by_domain else classes, written)
     if for_each is not False and for_each is not None:
         _mark_for_each(fn, out, for_each)
     for p, (by, held_by) in advice.items():
@@ -1055,7 +1108,7 @@ def _default_violation(name: str, default, by: str, held_by, held: tuple) -> "st
         the annotation) the fix is the annotation widened by the
         default's type (`x's default 'auto' is text; x takes a number.
         Widen the annotation: x: float | str`); where the declared
-        domain fixes it (`by` "domain", `held_by` the domain) the fix is
+        domain fixes it (`by` "domain", `held_by` the domain's text) the fix is
         the domain or the default (`x's default 'auto' is text; the
         domain [0.0, 1.0] takes a number. Add it to the domain or change
         the default`). None for no default, a default of None or an
@@ -1065,20 +1118,31 @@ def _default_violation(name: str, default, by: str, held_by, held: tuple) -> "st
 
     from ._annotation_text import annotation_text
     from .domain import is_absent
-    from .grammar import render_domain
     if default is inspect.Parameter.empty or is_absent(default):
         return None
     if _likeness_violation(name, default, held) is None:
         return None
-    likeness, _, for_each, _ = held
     given = _given_likeness(default)
     stated = f"{name}'s default {default!r} is {_LIKENESS_WORDS.get(given, given)}; "
-    taken = _taken_words(likeness, for_each)
+    taken = _taken_words(held.likeness, held.for_each, held.classes)
     if by == "domain":
-        return (f"{stated}the domain {render_domain(held_by, show_missing=True)} "
-                f"takes {taken}. Add it to the domain or change the default")
+        return (f"{stated}the domain {held_by} takes {taken}. Add it to the "
+                f"domain or change the default")
     return (f"{stated}{name} takes {taken}. Widen the annotation: "
             f"{name}: {annotation_text(held_by)} | {type(default).__name__}")
+
+
+def _written_domain(name: str, bound, written: "dict | None") -> str:
+    """A parameter's declared domain as its author wrote it: the text
+    given to `enforce_domain` for it, else the bound rendered plain and
+    without its missing values by `domain.render_domain_bound` (`[0, 1]`
+    for the bound `(0, 1)`; a claim's interval is stored as floats and
+    reads `[0.0, 1.0]`)."""
+    from .domain import render_domain_bound
+    text = (written or {}).get(name)
+    if isinstance(text, str):
+        return text.strip()
+    return render_domain_bound(bound)
 
 
 def _mark_for_each(fn, out: dict, for_each) -> None:
@@ -1089,7 +1153,7 @@ def _mark_for_each(fn, out: dict, for_each) -> None:
         DomainError: `for_each` names a parameter that is not a number
             parameter of `fn`.
     """
-    numbers = [p for p, (likeness, *_) in out.items() if likeness == {"number"}]
+    numbers = [p for p, held in out.items() if held.likeness == {"number"}]
     named = numbers if for_each is True else list(
         (for_each,) if isinstance(for_each, str) else for_each)
     for p in named:
@@ -1097,8 +1161,7 @@ def _mark_for_each(fn, out: dict, for_each) -> None:
             raise DomainError(
                 f"enforce_domain(): for_each names {p!r}, which is not a "
                 f"number parameter of {fn.__name__!r}")
-        likeness, admits_none, _, element_none = out[p]
-        out[p] = (likeness, admits_none, True, element_none)
+        out[p] = out[p]._replace(for_each=True)
 
 
 def enforce_domain(domain: dict | None = None, key: str | None = None,
@@ -1151,7 +1214,9 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     text. Then the annotation's outer type: `list[float]` takes any
     sequence whatever its elements, and `int` takes any number; a union
     (`float | str`, `Union[float, str]`, inside `Optional` or written
-    as a string) takes the likeness of each member. Where
+    as a string) takes the likeness of each member, and an instance of
+    each member that is a class of no likeness (`float | Unset`,
+    `float | bytes`), a subclass included. Where
     the domain holds none of the likenesses the annotation declares, the domain
     decides and a `LikenessWarning` names the parameter; a numeric
     domain on a sequence parameter bounds its elements. A number
@@ -1168,7 +1233,9 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     parameter whose annotation declares no likeness leaves None to its
     domain's own rule. A parameter with neither a domain nor an
     annotation of a guarded likeness (`Any`, `object`, `bytes`, a
-    `Literal`, a class of its own, or a union with any of these) is not checked, nor is one whose domain
+    `Literal` or a class alone, or a union with `Any`, `object`, a
+    `Literal`, or a class a string annotation names that cannot be
+    resolved where the function is defined) is not checked, nor is one whose domain
     is a language of records. A missing value (a float, a complex, a
     Decimal or a numpy floating scalar holding nan, pandas NA, pandas
     NaT, a numpy `datetime64` or `timedelta64` holding NaT, a hole
@@ -1203,9 +1270,10 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             the likeness the refusal names the widened annotation
             (`f(x: float = 'auto')`: `f(): x's default 'auto' is text;
             x takes a number. Widen the annotation: x: float | str`),
-            and where the declared domain fixes it the domain (`x's
-            default 'auto' is text; the domain [0.0, 1.0] takes a
-            number. Add it to the domain or change the default`)."""
+            and where the declared domain fixes it the domain, as
+            given to `enforce_domain` or else rendered plain (`x's
+            default 'auto' is text; the domain [0, 1] takes a number.
+            Add it to the domain or change the default`)."""
     def decorator(fn):
         import functools
 
@@ -1230,7 +1298,8 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
         # a shape an inner enforce_dimensions wrapper already guards is
         # left to it, so the refusal reads the same in either order
         shaped_inside = _dimension_guarded(fn)
-        guarded_likeness = (_parameter_likeness(fn, sig, merged_domain, for_each)
+        guarded_likeness = (_parameter_likeness(fn, sig, merged_domain, for_each,
+                                                domain)
                             if enforce_likeness else {})
 
         def _check_scalar(value, bounds, slot: bool = False) -> bool:
@@ -1310,7 +1379,7 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             # missing element is exempt (allowed unless the domain
             # explicitly excludes it); this loop doesn't special-case
             # missingness at all, it's just one more value to check.
-            elements = (_collection_elements(value) if held is not None and held[2]
+            elements = (_collection_elements(value) if held is not None and held.for_each
                         else list(value) if _iterated(value) else None)
             if elements is not None:
                 for i, el in enumerate(elements):
@@ -1357,7 +1426,8 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
 
         wrapper.__mathema_enforced_domain__ = merged_domain
         wrapper.__mathema_enforced_likeness__ = {
-            p: (likeness, each) for p, (likeness, _, each, _) in guarded_likeness.items()}
+            p: (held.likeness, held.for_each, held.classes)
+            for p, held in guarded_likeness.items()}
         _ENFORCING_WRAPPERS.add(wrapper)
         if not policies:
             # the check the wrapper makes before calling `fn`, which then
@@ -1674,8 +1744,8 @@ def _declare_likeness(wrapper, fn, guarded: dict) -> None:
     guard as a declared claim, proven by construction, and the
     for_each declaration as one the probe decides."""
     texts = [f"excluded_outside_likeness({p})" for p in sorted(guarded)]
-    texts += [f"for_each({p})" for p, (_, _, each, _) in sorted(guarded.items())
-              if each]
+    texts += [f"for_each({p})" for p, held in sorted(guarded.items())
+              if held.for_each]
     if not texts:
         return
     auto_declared = []
