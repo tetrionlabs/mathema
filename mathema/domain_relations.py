@@ -28,7 +28,7 @@ leaves the relation undecided.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 
 from ._scan import mask_strings, unmask_strings
@@ -688,6 +688,8 @@ class _Defined:
     #: the strings the domain writes out: its listed members and the
     #: strings it excludes
     literals: tuple = ()
+    #: each language piece's definition as it was read, by its text
+    stated: dict = field(default_factory=dict)
 
 
 def _literals(values) -> "dict | None":
@@ -725,6 +727,7 @@ def defined_bound(bound) -> "_Defined | None":
     least: list = []
     alphabet: list = []
     hashes: dict = {}
+    stated: dict = {}
     read: list = []
     written: dict = {v: None for v in excluded if isinstance(v, str)}
     for piece in pieces:
@@ -742,11 +745,12 @@ def defined_bound(bound) -> "_Defined | None":
         if not isinstance(piece, LanguageRef):
             return None
         try:
-            document = _term_of(resolve_language(piece))
             language = resolve_language(piece)
+            document = _term_of(language)
             piece_most, piece_least = regular.bounds(document)
             alphabet.extend(regular.alphabet_of(document))
             hashes[repr(piece)] = regular.term_hash(document)
+            stated[repr(piece)] = document
             read.append((repr(piece), language, piece_most, piece_least))
         except Exception:
             return None
@@ -763,7 +767,7 @@ def defined_bound(bound) -> "_Defined | None":
             node = {"op": "inter", "args": [node, {"op": "complement", "arg": removed}]}
         return node
     return _Defined(joined(most), joined(least), alphabet, hashes, tuple(read),
-                    tuple(written))
+                    tuple(written), stated)
 
 
 #: how many values a guard draws from a language's own sampler
@@ -1274,7 +1278,7 @@ def _language_bases(defined: tuple, alphabet: list) -> tuple:
     """Intent:
         `(bases, lifts, disagreement)` for every language piece the
         domains read, by its text: its basis as `relate._basis_of` finds
-        it, else `lifted` where its membership code lifts
+        it for the definition read when the domain was read, else `lifted` where its membership code lifts
         (`relate._lift_of`) to a definition the solver finds no string
         apart from its exact stated one, either way, else None; the
         lifts that agreed; and the first string a lift and the stated
@@ -1282,7 +1286,6 @@ def _language_bases(defined: tuple, alphabet: list) -> tuple:
         out, as a sentence, or None.
     """
     from . import regular, relate
-    from .languages import _term_of
     bases: dict = {}
     lifts: dict = {}
     disagreement = None
@@ -1291,10 +1294,7 @@ def _language_bases(defined: tuple, alphabet: list) -> tuple:
             if text in bases:
                 continue
             contains = getattr(language, "contains", None)
-            try:
-                document = _term_of(language)
-            except Exception:
-                document = None
+            document = domain.stated.get(text)
             basis = relate._basis_of(contains, document)
             lift = None
             if basis is None and isinstance(document, dict) and document.get("exact") is True:

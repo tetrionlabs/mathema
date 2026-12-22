@@ -37,15 +37,18 @@ The verdicts:
   of that very term (a finite set written in claim text is read so);
   or it is the own, unreplaced `contains` of a core `StringLanguage` of
   a per-character test whose term is every text over exactly the
-  characters the test admits, checked at every code point; or it is the
+  characters the test admits, checked at every code point when the
+  relation is decided, the test taken to give a character the same
+  answer each time it is asked; or it is the
   own `contains` of a core `StringLanguage` of a whole-text test that
   is one pattern match (`read_validator`), which the registered
   predicate word reading the match states over every text, and the
   solver finds no value apart between that lifted definition and the
-  exact stated term, either way. The word's reading is trusted, and
+  exact stated term, either way. The word's reading is assumed, and
   the test and its pattern must be unchanged when the decision ends.
   Each such side's entry among the assumptions says which, with status
-  `by construction` or `lifted`. What a caller or a persisted form says
+  `by construction` or `lifted`, and its artefact names what is
+  `assumed`. What a caller or a persisted form says
   of a term is no basis. Where a side's term is stated beside its code,
   the relation `holds` (`not subset` and `!=` are `unknown`): its
   reason says how many comparisons of the stated terms with their
@@ -139,6 +142,10 @@ from typing import Callable
 
 from . import record_term, regular
 from .domain_relations import Decision, _said, corroboration_record
+from .languages import StringLanguage as _StringLanguage
+
+#: the membership test of a core `StringLanguage` as this module found it
+_STRING_CONTAINS = _StringLanguage.__dict__["contains"]
 
 WORDS = ("subset", "not subset", "disjoint", "=", "!=")  # :draft
 _UNIVERSAL = {"subset": "subset", "not subset": "subset", "disjoint": "disjoint",
@@ -375,15 +382,13 @@ def _every_code_point_agrees(char_ok, ranges: list) -> bool:
 
 
 def _string_language_of(contains):
-    """The core `StringLanguage` whose own, unreplaced `contains`
-    `contains` is, or None."""
-    from .languages import StringLanguage
-    if not inspect.ismethod(contains) or contains.__func__ is not StringLanguage.contains:
+    """The core `StringLanguage` of which `contains` is the membership
+    test `StringLanguage` defines, as this module found it when it was
+    imported, or None."""
+    if not inspect.ismethod(contains) or contains.__func__ is not _STRING_CONTAINS:
         return None
     language = contains.__self__
-    if type(language) is not StringLanguage or "contains" in vars(language):
-        return None
-    return language
+    return language if type(language) is _StringLanguage else None
 
 
 def _basis_of(contains, definition) -> "str | None":
@@ -467,9 +472,14 @@ def _basis_entry(name: str, term: "str | None", basis: str,
     if basis == "lifted":
         assert lift is not None
         artefact.update({"lifted from": lift["read"], "read by": lift["read by"],  # :draft
-                         "lifted term": _term_hash(lift["definition"])})  # :draft
+                         "lifted term": _term_hash(lift["definition"]),  # :draft
+                         "assumed": f"the predicate word {lift['read by']} states the texts "
+                                    f"the match accepts"})  # :draft
     else:
         artefact["by construction"] = basis  # :draft
+        if basis == "code points":
+            artefact["assumed"] = ("the character test gives a character the same answer "
+                                   "each time it is asked")  # :draft
     return {"language": name, "kind": "definition", "statement": f"{name} == its stated term",
             "status": "lifted" if basis == "lifted" else "by construction",  # :draft
             "artefact": artefact}
@@ -1461,9 +1471,13 @@ def _decide(d: _Decision) -> Decision:
     digests = []
     for definition, side in sides:
         record, documents, digest = _read(definition, side.name)
-        d.hashes[side.name] = digest
         digests.append(digest)
         read.append((record, documents))
+    names = [side.name for _, side in sides]
+    if names[0] == names[1] and digests[0] != digests[1]:
+        d.hashes.update({f"{names[0]} (left)": digests[0], f"{names[1]} (right)": digests[1]})
+    else:
+        d.hashes.update(zip(names, digests))
     # each side's basis, by position: its term is its language by
     # construction, or its membership code lifts to a definition read now
     bases: list = [_basis_of(side.contains, definition) for definition, side in sides]
