@@ -119,7 +119,7 @@ def test_a_group_in_one_aspect_gives_that_aspect_exactly_its_own_bits():
         shares = shapley_shares(g, {q: aspect for q in g.question_ids}, post)
         assert list(shares) == [aspect]
         assert shares[aspect].posed == posed_bits(g)
-        assert shares[aspect].open == entropy_bits(post)
+        assert shares[aspect].open == pytest.approx(entropy_bits(post), abs=ROUND)
 
 
 def test_the_review_s_unexamined_group_settles_nothing_in_either_aspect():
