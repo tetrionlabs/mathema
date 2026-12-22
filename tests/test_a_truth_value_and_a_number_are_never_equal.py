@@ -1068,3 +1068,254 @@ def test_a_dataclass_equality_that_is_not_a_function_is_not_run():
     for left, right in ((Held(True), Held(1)), (Held(1), Held(1))):
         with pytest.raises(InterpretError, match="defines its own equality"):
             _equal(left, right)
+
+
+class _Formatted(str):
+    """A field name that reads as one name and formats as another."""
+
+    def __format__(self, spec):
+        return "x"
+
+
+def _misnamed_fields():
+    """Dataclasses whose field names, as `dataclasses.fields` gives
+    them, are not plain text naming the attribute the generated
+    equality compares."""
+
+    made = dataclasses.make_dataclass(
+        "Made", [(_Formatted("y"), object, dataclasses.field(default=0))])
+
+    @dataclasses.dataclass
+    class Renamed:
+        x: object = 0
+
+    Renamed.__dataclass_fields__["x"].name = _Formatted("y")
+
+    @dataclasses.dataclass
+    class Rekeyed:
+        x: object = 0
+
+    Rekeyed.__dataclass_fields__ = {"z": Rekeyed.__dataclass_fields__["x"]}
+    return [made, Renamed, Rekeyed]
+
+
+@pytest.mark.parametrize("row", range(3))
+def test_a_dataclass_whose_field_names_are_not_plain_text_is_not_run(row):
+    kind = _misnamed_fields()[row]
+    left, right = kind(), kind()
+    left.x, right.x = True, 1
+    left.y = right.y = 0
+    for a, b in ((left, right), ([left], [right])):
+        with pytest.raises(InterpretError, match="defines its own equality"):
+            _equal(a, b)
+
+
+def test_dataclass_parameters_without_fields_or_with_a_failing_flag_are_not_run():
+    @dataclasses.dataclass
+    class Source:
+        x: object
+
+    class ParamsOnly:
+        __dataclass_params__ = Source.__dataclass_params__
+
+        def __init__(self, x):
+            self.x = x
+
+        def __eq__(self, other):
+            return True
+
+        __hash__ = None
+
+    class Failing:
+        def __eq__(self, other):
+            return True
+
+        __hash__ = None
+
+    class Params:
+        @property
+        def eq(self):
+            raise RuntimeError("no flag")
+
+    Failing.__dataclass_params__ = Params()
+    for left, right in ((ParamsOnly(True), ParamsOnly(1)), (Failing(), Failing())):
+        with pytest.raises(InterpretError, match="defines its own equality"):
+            _equal(left, right)
+
+
+def _class_claims():
+    """Values whose class says, through `__class__`, it is another."""
+
+    @dataclasses.dataclass
+    class Other:
+        x: object
+
+    @dataclasses.dataclass
+    class ClaimsOther:
+        x: object
+
+        @property
+        def __class__(self):
+            return Other
+
+    @dataclasses.dataclass
+    class ClaimsNew:
+        x: object
+
+        @property
+        def __class__(self):
+            return type("Fresh", (), {})
+
+    @dataclasses.dataclass
+    class ClaimsNumber:
+        x: object
+
+        @property
+        def __class__(self):
+            return 1
+
+    class ClaimsRecord:
+        @property
+        def __class__(self):
+            return dict
+
+    return [(ClaimsOther(1), Other(1)), (ClaimsNew(1), ClaimsNew(1)),
+            (ClaimsNumber(1), ClaimsNumber(1)), (ClaimsNumber(1), {}),
+            (ClaimsRecord(), {}), (ClaimsRecord(), ClaimsRecord())]
+
+
+@pytest.mark.parametrize("row", range(6))
+def test_a_value_whose_class_claims_another_class_is_not_compared(row):
+    left, right = _class_claims()[row]
+    for a, b in ((left, right), (right, left), ([left], [right])):
+        with pytest.raises(InterpretError, match="__class__"):
+            _equal(a, b)
+
+
+def test_a_dataclass_reading_follows_a_later_change_to_its_equality_or_fields():
+    @dataclasses.dataclass
+    class Swapped:
+        x: object
+
+    assert _equal(Swapped(1), Swapped(1)) is True
+    Swapped.__eq__ = lambda self, other: True
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Swapped(True), Swapped(1))
+
+    @dataclasses.dataclass
+    class Recoded:
+        x: object
+
+    assert _equal(Recoded(1), Recoded(1)) is True
+    Recoded.__eq__.__code__ = (lambda self, other: True).__code__
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Recoded(True), Recoded(1))
+
+    @dataclasses.dataclass
+    class Renamed:
+        x: object
+        y: object = 0
+
+    assert _equal(Renamed(1), Renamed(1)) is True
+    Renamed.__dataclass_fields__["y"].name = "x"
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Renamed(1), Renamed(1))
+
+
+def test_a_compared_dataclass_is_not_kept_alive():
+    import gc
+    import weakref
+
+    @dataclasses.dataclass
+    class Passing:
+        x: object
+
+    assert _equal(Passing(1), Passing(1)) is True
+    alive = weakref.ref(Passing)
+    del Passing
+    gc.collect()
+    assert alive() is None
+
+
+def _code_part_changes():
+    """For each part of a code object that can be changed alone on this
+    Python, the generated `__eq__` code of a one-field dataclass with
+    only that part changed."""
+    import dis
+
+    @dataclasses.dataclass
+    class Model:
+        x: object
+
+    code = Model.__eq__.__code__
+    flipped = bytearray(code.co_code)
+    op = next(i for i in dis.get_instructions(code) if i.opname == "IS_OP")
+    flipped[op.offset + 1] ^= 1
+    changes = {
+        "co_argcount": 1, "co_posonlyargcount": 2, "co_nlocals": code.co_nlocals + 1,
+        "co_stacksize": code.co_stacksize + 1, "co_flags": code.co_flags | 0x20,
+        "co_code": bytes(flipped), "co_consts": code.co_consts + ("unused",),
+        "co_names": tuple("z" if n == "x" else n for n in code.co_names),
+        "co_varnames": tuple(reversed(code.co_varnames)), "co_freevars": code.co_freevars + ("q",),
+        "co_cellvars": code.co_cellvars + ("q",), "co_name": "eq", "co_qualname": "eq",
+        "co_filename": "<other>", "co_exceptiontable": b"\x80\x00\x00\x00",
+    }
+    made = {}
+    for part, value in changes.items():
+        if not hasattr(code, part):
+            continue
+        try:
+            changed = code.replace(**{part: value})
+        except ValueError:
+            continue
+        if [p for p in changes if getattr(changed, p, None) != getattr(code, p, None)] == [part]:
+            made[part] = changed
+    return Model, made
+
+
+@pytest.mark.parametrize("part", sorted(_code_part_changes()[1]))
+def test_a_dataclass_equality_whose_code_differs_in_one_part_is_not_run(part):
+    model, made = _code_part_changes()
+
+    def held(code):
+        @dataclasses.dataclass
+        class Held:
+            x: object
+
+        Held.__eq__ = types.FunctionType(code, model.__eq__.__globals__, "__eq__", None,
+                                         tuple(types.CellType() for _ in code.co_freevars))
+        return Held
+
+    same = held(model.__eq__.__code__)
+    assert _equal(same(1), same(1)) is True
+    changed = held(made[part])
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(changed(True), changed(1))
+
+
+def test_generated_code_on_a_dataclass_without_its_equality_flag_is_not_run():
+    @dataclasses.dataclass
+    class Model:
+        x: object
+
+    @dataclasses.dataclass(eq=False)
+    class Unflagged:
+        x: object
+
+    Unflagged.__eq__ = types.FunctionType(Model.__eq__.__code__, Model.__eq__.__globals__)
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Unflagged(True), Unflagged(1))
+
+
+def test_a_dataclass_whose_fields_dataclasses_cannot_write_and_no_function_is_not_run():
+    @dataclasses.dataclass
+    class Unwritable:
+        x: object
+
+    field = Unwritable.__dataclass_fields__["x"]
+    field.name = "not a name"
+    Unwritable.__dataclass_fields__ = {"not a name": field}
+    Unwritable.__eq__ = None
+    for left, right in ((Unwritable(True), Unwritable(1)), (Unwritable(1), Unwritable(1))):
+        with pytest.raises(InterpretError, match="defines its own equality"):
+            _equal(left, right)
