@@ -361,7 +361,7 @@ def test_a_numpy_timedelta_is_refused_by_its_type(fn, value):
 
 
 @pytest.mark.parametrize("fn", [number, count, flag, text, series, table])
-@pytest.mark.parametrize("value", [np.timedelta64("NaT"), np.datetime64("NaT")],
+@pytest.mark.parametrize("value", [np.timedelta64("NaT", "s"), np.datetime64("NaT")],
                          ids=["timedelta64 NaT", "datetime64 NaT"])
 def test_a_numpy_nat_passes_as_a_missing_value(fn, value):
     assert fn(value) is value

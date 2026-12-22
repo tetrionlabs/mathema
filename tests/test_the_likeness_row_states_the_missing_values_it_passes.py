@@ -24,6 +24,15 @@ needs_pandas = pytest.mark.skipif(
     importlib.util.find_spec("pandas") is None,
     reason="needs pandas")
 
+needs_numpy = pytest.mark.skipif(
+    importlib.util.find_spec("numpy") is None, reason="needs numpy")
+
+
+def _np():
+    import numpy
+    return numpy
+
+
 _EXEMPT = ["NA", "NaT", "missing", "nan", "numpy NaT"]
 
 
@@ -135,15 +144,6 @@ class _NeFloat(float):
 
 class _NanFloat(float):
     """A float subclass holding nan."""
-
-
-needs_numpy = pytest.mark.skipif(
-    importlib.util.find_spec("numpy") is None, reason="needs numpy")
-
-
-def _np():
-    import numpy
-    return numpy
 
 
 # each value is made when the test runs, so numpy is needed only by the
