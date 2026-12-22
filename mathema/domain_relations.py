@@ -1244,34 +1244,61 @@ def _decide_languages(rel: Relation) -> Decision:
         # so each is checked against its language's own membership first
         assumptions, refuted = check_definitions(left, right)
         texts, admitted = check_holds_only_texts(left, right)
-        bases, lifts, apart = _language_bases((left, right), alphabet)
+        entries, every, apart = with_bases(assumptions, (left, right), alphabet)
         refuted = refuted or admitted or apart
         if refuted is not None:
             return Decision("unknown", f"{refuted}, so the definitions decide nothing here",
                             None, "smt", definitions)
-        from . import relate
-        # a lift stands only where the test it was read from is unchanged
-        for text, lift in lifts.items():
-            if not relate._lift_unchanged(lift):
-                bases[text] = None
-        entries = [relate._basis_entry(a["language"], definitions.get(a["language"]),
-                                       bases[a["language"]], lifts.get(a["language"]))
-                   if bases.get(a["language"]) else a for a in assumptions]
         decided = _from_counter_set(rel, True, None)
-        if all(bases.values()):
+        if every:
             return Decision(decided.verdict, decided.reason, None, "smt", definitions,
                             entries, texts)
-        stated = [a for a in entries if a.get("status") == "assumed"]
-        compared = sum((a.get("corroboration") or {}).get("values compared", 0) for a in stated)
-        names = " and ".join(a["language"] for a in stated)
-        of = (f"the definition of {names} with its language's" if len(stated) == 1 else
-              f"the definitions of {names} with their languages'")
-        reason = (f"{decided.reason} at every value sampled, {compared} comparisons of {of} "
-                  f"own membership; {'it is' if len(stated) == 1 else 'they are'} stated "
-                  f"beside the code, so this is not a proof")  # :draft
+        reason = f"{decided.reason} at every value sampled, {sampled_words(entries)}"
         return Decision("holds" if decided.verdict == "proven" else "unknown", reason, None,
                         "smt", definitions, entries, texts)
     return Decision("unknown", why or UNCONFIRMED, None, "smt", definitions)
+
+
+def compared_count(entries) -> int:
+    """How many comparisons of a stated definition with its language's
+    own membership the `assumed` entries among `entries` made."""
+    return sum((a.get("corroboration") or {}).get("values compared", 0) for a in entries
+               if isinstance(a, dict) and a.get("status") == "assumed")
+
+
+def sampled_words(entries) -> str:
+    """What a verdict that holds on stated definitions sampled: the
+    comparisons of each stated definition among `entries` with its
+    language's own membership, and that they are stated beside the
+    code."""
+    stated = [a for a in entries if isinstance(a, dict) and a.get("status") == "assumed"]
+    names = " and ".join(a["language"] for a in stated)
+    of = (f"the definition of {names} with its language's" if len(stated) == 1 else
+          f"the definitions of {names} with their languages'")
+    return (f"{compared_count(stated)} comparisons of {of} own membership; "  # :draft
+            f"{'it is' if len(stated) == 1 else 'they are'} stated beside the code, so this "
+            f"is not a proof")
+
+
+def with_bases(entries: list, defined: tuple, alphabet: list) -> tuple:
+    """Intent:
+        `(entries, every, disagreement)`: the definition entries of the
+        language pieces `defined` reads, each whose piece has a basis
+        (`_language_bases`) replaced by its basis entry, whether every
+        piece has one, and the first string a lift and a stated
+        definition set apart that the language bears out, or None.
+    """
+    from . import relate
+    bases, lifts, disagreement = _language_bases(defined, alphabet)
+    # a lift stands only where the test it was read from is unchanged
+    for text, lift in lifts.items():
+        if not relate._lift_unchanged(lift):
+            bases[text] = None
+    hashes = {k: v for domain in defined for k, v in domain.hashes.items()}
+    out = [relate._basis_entry(a["language"], hashes.get(a["language"]), bases[a["language"]],
+                               lifts.get(a["language"]))
+           if isinstance(a, dict) and bases.get(a.get("language")) else a for a in entries]
+    return out, all(bases.values()), disagreement
 
 
 def _language_bases(defined: tuple, alphabet: list) -> tuple:

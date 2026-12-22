@@ -86,7 +86,7 @@ def test_a_validator_claim_over_a_domain_stated_beside_its_code_is_not_proven(fn
 
 
 def test_a_true_validator_claim_on_stated_definitions_holds_naming_its_comparisons():
-    row = _row(P.is_slug, "for text in L[slug12], f(text) == True", P.BEGINS_AS, NARROW)
+    row = _row(P.is_slug, "for text in L[slugs], f(text) == True", P.BEGINS_AS, P.SLUGS)
     assert row.verdict == "holds", (row.verdict, row.sketch, row.note)
     assert f"{row.n} comparisons" in row.note
 
@@ -126,11 +126,11 @@ def test_a_held_relation_prints_its_comparisons_and_each_definition_that_skipped
 
 def test_a_held_validator_claim_prints_its_comparisons():
     register_predicate(P.BEGINS_AS)
-    register_language(NARROW.name, NARROW)
+    register_language(P.SLUGS.name, P.SLUGS)
     try:
-        record = mathema.check(P.is_slug, claims=["for text in L[slug12], f(text) == True"])
+        record = mathema.check(P.is_slug, claims=["for text in L[slugs], f(text) == True"])
     finally:
-        unregister_language(NARROW.name)
+        unregister_language(P.SLUGS.name)
         unregister_predicate(P.BEGINS_AS.word)
     (row,) = record.probes
     assert row.verdict == "holds", (row.verdict, row.note)

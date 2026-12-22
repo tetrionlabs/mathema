@@ -345,7 +345,19 @@ class Record:
                     said = within_float64_words(p.meta)
                     if said:
                         line += f"  ({said})"
-                if p.verdict == "holds" and p.n:
+                stated = ((p.meta or {}).get("mathema.assumptions") or {}).get("definitions")
+                if p.verdict == "holds" and stated:
+                    # a row resting on stated definitions counts the
+                    # comparisons made, and names each that skipped
+                    from .domain_relations import (agreed_on_every_value,
+                                                   assumption_entry_text)
+                    line += f" ({p.n} comparisons)"  # :draft
+                    for assumed in stated:
+                        if isinstance(assumed, dict) and assumed.get("status") == "assumed" \
+                                and not agreed_on_every_value(assumed):
+                            line += (f"\n           assuming "  # :draft
+                                     f"{assumption_entry_text(assumed)}")
+                elif p.verdict == "holds" and p.n:
                     from ._missing_words import count_words
                     line += f" ({count_words(p.n, (p.meta or {}).get('mathema.drawn'))})"
             if p.verdict != "proven" and p.note and (
