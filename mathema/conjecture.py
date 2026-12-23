@@ -9608,11 +9608,13 @@ def _claim_side_has_exact_value(code_l, code_r, env: dict,
 
 
 def _claim_side_valued_exactly(code_l, code_r, env: dict,
-                               callees: dict) -> bool:
+                               callees: dict) -> "bool | None":
     """Intent:
         `_claim_side_has_exact_value` under the fast wall-clock cap:
-        True only when the claim's sides are shown to have a finite
-        value at `env` read exactly.
+        True when the claim's sides are shown to have a finite value at
+        `env` read exactly, False when the reading finishes without
+        showing one, and None when the reading hits the cap, which
+        decides nothing about the sides' value.
     """
     from ._timeout import FAST_TIMEOUT_SECONDS, _with_timeout
     try:
@@ -9620,7 +9622,7 @@ def _claim_side_valued_exactly(code_l, code_r, env: dict,
             lambda: _claim_side_has_exact_value(code_l, code_r, env, callees),
             FAST_TIMEOUT_SECONDS) is True
     except TimeoutError:
-        return False
+        return None
 
 
 def _exactly_decided(cj, code_l, code_r, env, callees, ok, *,
@@ -19078,16 +19080,26 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                     cx = (f"{_point_text(args)}: the claim is false here, "
                           f"its own side read exactly as written")
                     break
-            if not call_raised[0] and claim_side_has_no_value(e) \
-                    and _claim_side_valued_exactly(
-                        code_l, code_r, env, {"f": fn_call, **bound_funcs}):
+            valued = (_claim_side_valued_exactly(
+                          code_l, code_r, env, {"f": fn_call, **bound_funcs})
+                      if not call_raised[0] and claim_side_has_no_value(e)
+                      else False)
+            if valued is not False:
                 # the division by zero, or the argument outside a
                 # function's real domain, is the float evaluation's
                 # alone (an underflow to 0.0): read exactly, the claim's
                 # side has a value here, so the point is no
-                # counterexample and is left undecided
+                # counterexample and is left undecided. A reading that
+                # hits the cap (None) leaves the point undecided too.
                 call_raised[0] = call_nan[0] = call_inf[0] = None
                 call_hole[0] = None
+                if undecided_at is None and valued is None:
+                    from ._timeout import FAST_TIMEOUT_SECONDS
+                    undecided_at = (
+                        f"{_point_text(args)}: the claim's own "  # :draft
+                        f"side raised {_exits.exception_name(e)} ({e}), "
+                        f"and reading it exactly hit the "
+                        f"{FAST_TIMEOUT_SECONDS}s wall-clock cap")
                 if undecided_at is None:
                     undecided_at = (
                         f"{_point_text(args)}: the claim's own "  # :draft
