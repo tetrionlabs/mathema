@@ -2722,3 +2722,35 @@ def test_a_sympy_made_node_beneath_a_parent_that_calls_on_it_answers_only_throug
     vars(cycled)["xreplace"] = lambda rule: True
     with pytest.raises(InterpretError):
         _equal(sympy.Subs(g(cycled), x, 1), sympy.Subs(g(Permutation([0, 1])), x, 1))
+
+
+def test_a_user_node_beneath_a_bounded_parent_answering_what_it_asks_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    indexed = sympy.IndexedBase("A")
+
+    class Plain(sympy.Expr):
+        pass
+
+    class Asks(sympy.Expr):
+        def assumptions0(self):
+            return {}
+
+    assert _equal(indexed[Plain()], indexed[Plain()]) is True
+    with pytest.raises(InterpretError):
+        _equal(indexed[Asks()], indexed[Plain()])
+    held = Plain()
+    vars(held)["assumptions0"] = {}
+    with pytest.raises(InterpretError):
+        _equal(indexed[held], indexed[Plain()])
+
+
+def test_a_user_node_beneath_a_parent_that_calls_sympy_functions_on_it_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    x = sympy.Symbol("x")
+
+    class Sorts(sympy.Expr):
+        def sort_key(self, order=None):
+            return 0
+
+    with pytest.raises(InterpretError):
+        _equal(sympy.Subs(x, x, Sorts()), sympy.Subs(x, x, Sorts()))
