@@ -8,11 +8,19 @@ reading hits the cap, no later draw's side is read exactly: such draws
 are undecided too, while a counterexample found another way still
 falsifies. The row says a reading hit the cap and where. A reading that
 finishes keeps its verdict, a side with no real value still falsifies,
-and a claim false where its side has a value is still falsified."""
+and a claim false where its side has a value is still falsified.
+
+A side the exact reader cannot read (an np.float32 or a Fraction the
+function returns) leaves the point undecided in the same way, and the
+row says the side has no exact reading; later draws are still read
+exactly."""
 import math
+import re
 import sys
 import time
+from fractions import Fraction
 
+import numpy as np
 import pytest
 
 import mathema._timeout as T
@@ -31,6 +39,19 @@ def opaque_identity(x):
 
 def negated(x):
     return -math.fsum([x])
+
+
+def as_float32(x):
+    return np.float32(x)
+
+
+def as_fraction(x):
+    return Fraction(x)
+
+
+def _undecided_draws(note):
+    found = re.search(r"could not be evaluated at (\d+) draw", note or "")
+    return int(found.group(1)) if found else None
 
 
 def _row(fn, text, route="best"):
@@ -121,6 +142,9 @@ def test_a_capped_point_is_not_counted_among_the_checked(
     capped = _row(fn, text, route)
     monkeypatch.setattr(C, "_claim_side_has_exact_value", real)
     assert capped.n == read_through.n, (capped.n, read_through.n)
+    assert _undecided_draws(read_through.note) is not None, read_through.note
+    assert _undecided_draws(capped.note) == _undecided_draws(
+        read_through.note), (capped.note, read_through.note)
 
 
 def test_the_cap_is_named_when_an_earlier_point_was_undecided_another_way(
@@ -204,3 +228,76 @@ def test_a_claim_false_where_its_side_has_a_value_is_still_falsified(
         capped, route):
     p = _row(summed, "for x in R, log(exp(f(x))) == f(x) + 1", route)
     assert p.verdict == "falsified", (p.verdict, p.note)
+
+
+# --- a side the exact reader cannot read --------------------------------------
+
+UNREAD = [
+    (fn, text)
+    for fn in (as_float32, as_fraction)
+    for text in ("for x in [-1000, 1000], 1 / exp(f(x)) > 0",
+                 "for x in [-1000, 1000], log(exp(f(x)) * 2) == f(x) + log(2)")
+]
+NO_EXACT_READING = "and it has no exact reading"
+
+
+@pytest.mark.parametrize("fn, text", UNREAD)
+def test_a_side_with_no_exact_reading_leaves_the_point_undecided(
+        finished, fn, text):
+    p = _row(fn, text)
+    assert finished, "the claim never reached the exact reading"
+    assert p.verdict == "unknown", (p.verdict, p.counterexample, p.note)
+    assert p.counterexample is None, p.counterexample
+    note = p.note or ""
+    assert NO_EXACT_READING in note, note
+    assert "_No" not in note and CAP_WORDS not in note, note
+
+
+@pytest.mark.parametrize("fn, text", UNREAD)
+def test_a_side_with_no_exact_reading_does_not_stop_later_readings(
+        finished, fn, text):
+    _row(fn, text, "probe")
+    assert len(finished) > 1, len(finished)
+
+
+@pytest.mark.parametrize("fn, text", UNREAD)
+def test_a_point_with_no_exact_reading_is_not_counted_among_the_checked(
+        monkeypatch, fn, text):
+    unread = _row(fn, text, "probe")
+    monkeypatch.setattr(C, "_claim_side_has_exact_value",
+                        lambda *args, **kwargs: True)
+    valued = _row(fn, text, "probe")
+    assert _undecided_draws(valued.note) is not None, valued.note
+    assert unread.n == valued.n, (unread.n, valued.n)
+    assert _undecided_draws(unread.note) == _undecided_draws(valued.note), \
+        (unread.note, valued.note)
+
+
+@pytest.mark.parametrize("fn, shown", [(as_float32, "np.float32("),
+                                       (as_fraction, "Fraction(")])
+def test_a_real_mismatch_beside_a_side_with_no_exact_reading_still_falsifies(
+        fn, shown):
+    p = _row(fn, "for x in [-800, -700], log(exp(f(x))) == f(x)")
+    assert p.verdict == "falsified", (p.verdict, p.note)
+    assert f" vs {shown}" in (p.counterexample or ""), p.counterexample
+    assert "has no real value here" not in (p.counterexample or "")
+    assert "the claim's own side has no exact reading at x = " in (p.note or ""), \
+        p.note
+
+
+@pytest.mark.parametrize("fn", [as_float32, as_fraction])
+def test_a_side_with_no_exact_reading_never_holds(fn):
+    p = _row(fn, "for x in [-1000, 1000], log(exp(f(x))) == f(x) + 1")
+    assert p.verdict == "falsified", (p.verdict, p.note)
+
+
+def test_the_unread_and_capped_draws_are_named_once():
+    words = C._unread_side_words("x = 1", "x = 2", "x = 3: other", 3)
+    assert words == ("the claim's own side has no exact reading at x = 1, "
+                     "and reading the claim's own side exactly hit the 3s "
+                     "wall-clock cap at x = 2, and no later draw's side was "
+                     "read exactly")
+    assert "; " not in words
+    named = C._unread_side_words("x = 1", None, "x = 1: no exact reading", 3)
+    assert named == ""
+    assert C._unread_side_words(None, None, None, 3) == ""
