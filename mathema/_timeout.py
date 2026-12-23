@@ -100,20 +100,6 @@ def _delivery_point(frame, stop) -> tuple:
     return in_z3, frames
 
 
-def _clean_to(frame, stop) -> bool:
-    """Intent:
-        Whether `stop` is on the stack from `frame` outward and no frame
-        between them runs z3's Python code or this module's.
-    """
-    while frame is not None:
-        if frame is stop:
-            return True
-        if _is_z3(frame) or _is_own(frame):
-            return False
-        frame = frame.f_back
-    return False
-
-
 class _Delivery:
     """Intent:
         An expiry that fell due while z3's own code ran on a thread, to
@@ -171,31 +157,6 @@ def _on_instruction(code, offset):
     return None
 
 
-def _on_start(code, offset):
-    """Intent:
-        The sys.monitoring callback for a function starting: the
-        delivery point when no z3 code is on the stack out to the guard.
-    """
-    delivery = _DELIVERIES.get(threading.get_ident())
-    if delivery is None:
-        return None
-    if _clean_to(sys._getframe(1), delivery.stop):
-        _deliver(threading.get_ident(), delivery)
-    return None
-
-
-def _trace_call(frame, event, arg):
-    """Intent:
-        The trace function while an expiry waits on a thread that has no
-        sys.monitoring: a function starting with no z3 code on the stack
-        out to the guard is the delivery point. It traces no new frame.
-    """
-    delivery = _DELIVERIES.get(threading.get_ident())
-    if delivery is not None and _clean_to(frame, delivery.stop):
-        _deliver(threading.get_ident(), delivery)
-    return None
-
-
 def _trace_frame(frame, event, arg):
     """Intent:
         The trace function of a frame a waiting expiry watches: any
@@ -221,7 +182,6 @@ def _claim_monitor_tool() -> "int | None":
         if monitoring.get_tool(tool) is None:
             monitoring.use_tool_id(tool, "mathema wall-clock cap")
             monitoring.register_callback(tool, monitoring.events.INSTRUCTION, _on_instruction)
-            monitoring.register_callback(tool, monitoring.events.PY_START, _on_start)
             _monitor_tool = tool
             return tool
     return None
@@ -230,8 +190,7 @@ def _claim_monitor_tool() -> "int | None":
 def _watch_monitored() -> None:
     """Intent:
         Watch exactly the code objects of the frames the waiting
-        expiries watch, and function starts while any expiry waits;
-        release the tool when none does. Called with _DELIVERY_LOCK
+        expiries watch, and release the tool when none waits. Called with _DELIVERY_LOCK
         held.
     """
     global _monitor_tool, _monitored
@@ -245,10 +204,8 @@ def _watch_monitored() -> None:
     for code in _monitored - codes:
         monitoring.set_local_events(tool, code, 0)
     _monitored = codes
-    monitoring.set_events(tool, monitoring.events.PY_START if _DELIVERIES else 0)
     if not _DELIVERIES:
         monitoring.register_callback(tool, monitoring.events.INSTRUCTION, None)
-        monitoring.register_callback(tool, monitoring.events.PY_START, None)
         monitoring.free_tool_id(tool)
         _monitor_tool = None
 
@@ -257,11 +214,11 @@ def _deliver_later(thread_id: int, frames: list, stop) -> "str | None":
     """Intent:
         Arrange for the expiry falling due now on thread `thread_id` to
         be raised at its first point with no z3 code on the stack out to
-        `stop`: the next instruction of one of `frames`, or the start of
-        a function with no z3 code outside it. Through sys.monitoring
-        from Python 3.12, for any thread; before it, through the trace
-        function, for the calling thread alone: "monitoring" or "trace",
-        or None when neither reaches the thread.
+        `stop`: the next instruction one of `frames` runs. Through
+        sys.monitoring from Python 3.12, for any thread; before it,
+        through the trace function, for the calling thread alone:
+        "monitoring" or "trace", or None when neither reaches the
+        thread.
     """
     with _DELIVERY_LOCK:
         if _MONITORING and _claim_monitor_tool() is not None:
@@ -277,7 +234,10 @@ def _deliver_later(thread_id: int, frames: list, stop) -> "str | None":
             f.f_trace = _trace_frame
             f.f_trace_opcodes = True
         _DELIVERIES[thread_id] = delivery
-        sys.settrace(_trace_call)
+        # tracing on, tracing no new frame: getattr(frame, "call", None)
+        # is None for the "call" event, the only one a global trace
+        # function is given, so only the frames set above are traced
+        sys.settrace(getattr)
         return "trace"
 
 
@@ -357,14 +317,16 @@ def _with_timeout(func, seconds: int = 5):
         thread (see `_with_watchdog`).
 
         An expiry that falls due while z3's own Python code runs is
-        raised at the first point after with no z3 code on the stack
-        (see `_delivery_point`): the next instruction of the frame that
-        called into z3, or the start of a function outside z3, so the
-        stop comes at most the rest of the one z3 call in progress late.
-        On the main thread this holds on every supported Python, through
-        `sys.monitoring` from 3.12 and the trace function before it (a
-        trace function in place is suspended from that moment and put
-        back at this boundary). A func that returns, or raises an
+        raised at the next instruction of the frame that called into z3
+        or of a frame outside it (see `_delivery_point`), so no z3 code
+        is on the stack where it is raised, and the stop comes at most
+        the rest of the one z3 call in progress late, or at this
+        boundary when func is itself z3's code. On the main thread this
+        holds on every supported Python: through `sys.monitoring` from
+        3.12, and before it through the trace function, under which the
+        rest of that call runs several times slower, and a trace
+        function in place is suspended from that moment and put back at
+        this boundary. A func that returns, or raises an
         `Exception`, after its cap fell due raises TimeoutError. The
         default is a fallback only; real call sites pass their own
         value.
