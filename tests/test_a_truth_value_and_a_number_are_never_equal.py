@@ -2686,3 +2686,20 @@ def test_a_user_sympy_class_answering_for_its_instances_namespace_is_not_run():
     f = sympy.Function("f")
     with pytest.raises(InterpretError):
         _equal(f(Answering()), f(Answering()))
+
+
+def test_a_user_subclass_of_a_sympy_class_whose_equality_reads_by_name_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    from sympy.codegen.ast import FunctionCall
+
+    class Call(FunctionCall):
+        @property
+        def function_args(self):
+            return sympy.Tuple(1)
+
+        @function_args.setter
+        def function_args(self, value):
+            pass
+
+    with pytest.raises(InterpretError):
+        _equal(Call("f", [1]), Call("f", [2]))
