@@ -653,13 +653,15 @@ _SCALAR_KEYS = frozenset(id(k) for k in (int, float, complex, str, bytes, bool, 
 Python's own lookup run, to find a key's partner."""
 
 
-def _contents(v, kind: str) -> list:
+def _contents(v, kind: str) -> tuple:
     """What the collection `v` holds, read without running any method of
-    its own: a record's `(key, value)` pairs, a set's members, a
-    sequence's items. A value on one of `_SLOT_BASES` is read through
-    that base's own slots, a `mappingproxy` through the `dict` it
-    shows, `UserDict`, `UserList` and `ChainMap` through the `.data` or
-    `.maps` their own namespace holds.
+    its own, as its count beside its items: a record's `(key, value)`
+    pairs and a set's members as lists, a sequence's items as an
+    iterator, so a sequence is not read before its count is known. A
+    value on one of `_SLOT_BASES` is read through that base's own slots,
+    a `range` by its start, stop and step, a `mappingproxy` through the
+    `dict` it shows, `UserDict`, `UserList` and `ChainMap` through the
+    `.data` or `.maps` their own namespace holds.
 
     Raises:
         InterpretError: a `mappingproxy` shows a mapping that is not a
@@ -671,30 +673,50 @@ def _contents(v, kind: str) -> list:
     base = _slot_base(v)
     if base is not None:
         if kind == "record":
-            return list(base.items(v))
-        return list(base.__iter__(v))
+            items = list(base.items(v))
+            return len(items), items
+        if kind == "set":
+            members = list(base.__iter__(v))
+            return len(members), members
+        return base.__len__(v), base.__iter__(v)
     kind_of = type(v)
+    if kind_of is range:
+        return _range_size(v), range.__iter__(v)
     if kind_of is types.MappingProxyType:
         shown = [m for m in gc.get_referents(v) if type(m) is dict or type(m) is OrderedDict]
         if len(shown) != 1:
             raise InterpretError("a mappingproxy showing a mapping that is not a dict "
                                  "is not compared")
-        return list(type(shown[0]).items(shown[0]))
-    if kind_of is range:
-        return list(range.__iter__(v))
+        items = list(type(shown[0]).items(shown[0]))
+        return len(items), items
     from collections import ChainMap, UserDict, UserList
     if kind_of is UserDict or kind_of is UserList or kind_of is ChainMap:
         own = _class_dict(kind_of)["__dict__"].__get__(v, kind_of)
         if kind_of is ChainMap:
-            return _merged(own.get("maps"))
+            items = _merged(own.get("maps"))
+            return len(items), items
         data = own.get("data")
         if kind_of is UserDict and type(data) is dict:
-            return list(dict.items(data))
+            items = list(dict.items(data))
+            return len(items), items
         if kind_of is UserList and type(data) is list:
-            return list(list.__iter__(data))
+            return list.__len__(data), list.__iter__(data)
         raise InterpretError(f"a {_type_name(v)} holding other than a "
                              f"{'dict' if kind_of is UserDict else 'list'} is not compared")
-    return list(kind_of.__iter__(v))
+    members = list(kind_of.__iter__(v))
+    return len(members), members
+
+
+_RANGE_PARTS = (range.__dict__["start"], range.__dict__["stop"], range.__dict__["step"])
+
+
+def _range_size(v: range) -> int:
+    """The count of `v`'s items, from its start, stop and step, however
+    large."""
+    start, stop, step = (part.__get__(v, range) for part in _RANGE_PARTS)
+    if step > 0:
+        return max(0, (stop - start + step - 1) // step)
+    return max(0, (start - stop - step - 1) // -step)
 
 
 def _merged(maps) -> list:
@@ -855,7 +877,9 @@ def _is_sympy_kind(kind: type) -> bool:
     what sympy's own classes define: each class in `kind`'s method
     resolution order that is not sympy's (`_found_in_sympy`) defines
     none of the names `_sympy_shape` collects, nor, below a sympy
-    number, anything beyond `_BOOKKEEPING`; each class of `kind`'s
+    number or a sympy class whose equality code `_equality_reach` does
+    not find bounded, anything beyond `_BOOKKEEPING`; each class of
+    `kind`'s
     metaclass that is not sympy's defines none of
     `_METACLASS_EQUALITY_NAMES`; and an undefined function's class holds
     flags and `_kwargs` of `True`, `False` or None only. A class that
@@ -877,7 +901,9 @@ def _read_sympy_kind(kind: type) -> bool:
                 weakref.ref(kind, lambda _, key=key: _sympy_shapes.pop(key, None)), shape)
     else:
         shape = kept[1]
-    users, metas, names, numeric, _ = shape
+    users, metas, names, numeric = shape[:4]
+    if users and not numeric:
+        numeric = not _equality_reach(shape[5])[1]
     function = sys.modules.get("sympy.core.function")
     for c in users:
         for key, value in _class_dict(c).items():
@@ -938,7 +964,7 @@ def _sympy_shape(kind: type) -> tuple:
         if found is not None:
             holder = found
             break
-    return (tuple(users), tuple(metas), names, numeric, holder), lasting
+    return (tuple(users), tuple(metas), names, numeric, holder, tuple(ours)), lasting
 
 
 def _code_names(fn) -> set:
@@ -976,8 +1002,8 @@ _harvests: dict = {}
 def _harvested_names(ours: tuple) -> frozenset:
     """The attribute names the equality methods of the sympy classes
     `ours` read, and, through those of them that are methods or
-    properties of the same classes, the names those read in turn, to a
-    depth of three."""
+    properties of the same classes, the names those read in turn, until
+    no new name is read."""
     key = tuple(id(c) for c in ours)
     found = _harvests.get(key)
     if found is not None and all(a is b for a, b in zip(found[0], ours)):
@@ -989,7 +1015,7 @@ def _harvested_names(ours: tuple) -> frozenset:
         for method in _SYMPY_EQUALITY_METHODS:
             if method in own:
                 frontier |= _code_names(own[method])
-    for _ in range(3):
+    while frontier:
         names |= frontier
         following = set()
         for name in frontier:
@@ -1046,15 +1072,21 @@ def _found_in_sympy(c: type) -> bool:
     return found is c
 
 
-def _holds_no_equality_names(node, kind: type) -> bool:
+def _holds_no_equality_names(node, kind: type, dispatched: frozenset = frozenset(),
+                             open_ended: bool = False) -> bool:
     """Whether `node`'s own namespace, where its type gives it one,
-    holds none of `_SYMPY_EQUALITY_NAMES` and the names sympy's numbers
-    read from the value they are compared with, read through the
+    holds none of the names its classes are read for, read through the
     namespace's own descriptor: such an entry would answer in place of
-    its class. Any other entry is the value's own data, which sympy's
-    equality reads as it is."""
-    kept = _sympy_shapes.get(id(kind))
-    shape = kept[1] if kept is not None and kept[0]() is kind else _sympy_shape(kind)[0]
+    its class. For a type with a class of a caller's those are the names
+    `_sympy_shape` collects for it, for a type all sympy's own
+    `_SYMPY_EQUALITY_NAMES` and the names sympy's numbers read from the
+    value they are compared with, and for either `dispatched`, the names
+    sympy's code would ask of it beneath the parent it is read under.
+    With `open_ended`, beneath a parent whose equality code is not
+    bounded, no entry may stand in for a method or property any of its
+    classes defines. Any other entry is the value's own data, which
+    sympy's equality reads as it is."""
+    shape = _shape_of(kind)
     holder = shape[4]
     if holder is None:
         return True
@@ -1063,44 +1095,200 @@ def _holds_no_equality_names(node, kind: type) -> bool:
     own = holder.__get__(node, kind)
     if not own:
         return True
-    names = _SYMPY_EQUALITY_NAMES | _other_side_names()
-    return not any(type(key) is not str or key in names for key in own)
+    names = (shape[2] if shape[0] else (_SYMPY_EQUALITY_NAMES | _other_side_names())) | dispatched
+    if any(type(key) is not str or key in names for key in own):
+        return False
+    if open_ended:
+        for c in _class_mro(kind):
+            space = _class_dict(c)
+            for key in own:
+                found = space.get(key)
+                if found is not None and (_unwrapped(found) is not None or callable(found)):
+                    return False
+    return True
+
+
+def _shape_of(kind: type) -> tuple:
+    """The shape `_sympy_shape` reads of `kind`, the kept one where there
+    is one."""
+    kept = _sympy_shapes.get(id(kind))
+    return kept[1] if kept is not None and kept[0]() is kind else _sympy_shape(kind)[0]
+
+
+def _unwrapped(attribute):
+    """The function behind a method, class method, static method or
+    property, or None."""
+    if type(attribute) is classmethod or type(attribute) is staticmethod:
+        attribute = attribute.__func__
+    if type(attribute) is property:
+        attribute = attribute.fget
+    return attribute if type(attribute) is types.FunctionType else None
+
+
+def _codes(code):
+    """`code` and the code objects nested in it, lambdas and
+    comprehensions included."""
+    yield code
+    for const in code.co_consts:
+        if type(const) is types.CodeType:
+            yield from _codes(const)
+
+
+def _follow(ours: tuple, functions: list, start: frozenset) -> tuple:
+    """The attribute names `functions` and the names `start` lead to
+    through the attributes of the sympy classes `ours`, followed until
+    no new name is read, beside whether all that code is bounded: it
+    calls no callable it finds among its module's globals, no builtin of
+    `_BY_NAME`, and asks no assumption (`is_<assumption>`), any of which
+    can ask a value for anything."""
+    facts = _assumption_properties()
+    names: set = set()
+    bounded = True
+    done: set = set()
+    stack = list(functions)
+    pending = list(start)
+    while pending or stack:
+        while pending:
+            name = pending.pop()
+            if name in names:
+                continue
+            names.add(name)
+            if name in facts:
+                bounded = False
+            for c in ours:
+                attribute = _class_dict(c).get(name)
+                if attribute is not None:
+                    stack.append(attribute)
+        if not stack:
+            continue
+        fn = _unwrapped(stack.pop())
+        if fn is None or id(fn) in done:
+            continue
+        done.add(id(fn))
+        for code in _codes(fn.__code__):
+            for name in code.co_names:
+                if name in _BUILTIN_NAMES:
+                    bounded = bounded and name not in _BY_NAME
+                    continue
+                if name in fn.__globals__:
+                    if callable(fn.__globals__[name]):
+                        bounded = False
+                    continue
+                pending.append(name)
+    return frozenset(names - _SYMPY_EQUALITY_NAMES), bounded
+
+
+_BY_NAME = frozenset({"getattr", "setattr", "delattr", "hasattr", "vars", "eval", "exec",
+                      "__import__", "globals", "locals"})
+"""The builtins that read or run what a name held in a value says, so
+code calling one asks for names no reading of the code can list."""
+
+_reaches: dict = {}
+
+
+def _equality_reach(ours: tuple) -> tuple:
+    """What the equality code of the sympy classes `ours` asks beyond
+    `_SYMPY_EQUALITY_NAMES`, `Basic`'s own five equality methods apart,
+    which ask an argument only for those: `_follow`'s names and whether
+    the code is bounded. Those names may be asked of any value beneath
+    a value of a type with these classes."""
+    key = tuple(id(c) for c in ours)
+    found = _reaches.get(key)
+    if found is not None and all(a is b for a, b in zip(found[0], ours)):
+        return found[1]
+    basic = sys.modules["sympy.core.basic"].Basic
+    functions = [own[m] for c in ours if c is not basic
+                 for own in (_class_dict(c),) for m in _SYMPY_EQUALITY_METHODS if m in own]
+    reach = _follow(ours, functions, frozenset())
+    _reaches[key] = (ours, reach)
+    return reach
 
 
 def _is_sympy_tree(v, sympy) -> bool:
     """Whether every node of `v`'s argument tree, `v` included, is a
     sympy value of a type `_is_sympy_kind` accepts, holding in its own
-    namespace none of the names sympy's equality reads. Sympy's
+    namespace none of the names its classes are read for. Sympy's
     equality compares the arguments of two values with Python's `==`,
     and a value built without sympy reading its arguments
-    (`sympy.Expr(True)`) holds them as given. Arguments are read through
-    `sympy.Basic`'s own `args`. Each node is read once, from a stack, so
+    (`sympy.Expr(True)`) holds them as given. A parent whose sympy
+    classes' equality asks more of its arguments than `Basic`'s does
+    (`_equality_reach`, `Subs` asking `xreplace` and `has` of the
+    expression it holds) is read with what it asks: a node of a type
+    with a class of a caller's anywhere beneath it is refused when that
+    code is not bounded, and else when its classes or its own namespace
+    define a name the asked names lead to through its sympy classes.
+    Arguments are read through `sympy.Basic`'s own `args`. Each node is
+    read once for each set of names it is read under, from a stack, so
     a deep tree or one that shares its subtrees is read in time and
     space bounded by its count of distinct nodes. Each type is read
-    once per tree, no code of the values or their classes running
-    while the tree is read; a type `_sympy_settled` keeps is not read
+    once per tree, no code of the values or their classes running while
+    the tree is read; a type `_sympy_settled` keeps is not read
     again."""
     basic = sympy.Basic
     args = _class_dict(basic)["args"]
+    contexts: list = [(frozenset(), True)]
+    numbered: dict = {contexts[0]: 0}
     read: dict = {}
+    asked: dict = {}
     seen: set = set()
-    stack = [v]
+    stack = [(v, 0)]
     while stack:
-        node = stack.pop()
-        if id(node) in seen:
+        node, at = stack.pop()
+        if (id(node), at) in seen:
             continue
-        seen.add(id(node))
+        seen.add((id(node), at))
         kind = type(node)
         key = id(kind)
         settled = _sympy_settled.get(key)
-        if settled is None or settled() is not kind:
+        if settled is not None and settled[0]() is kind:
+            reach = settled[1]
+        else:
             known = read.get(key)
             if known is None:
                 known = read[key] = _read_tree_kind(kind, basic)
-            if not known[0] or (known[1] and not _holds_no_equality_names(node, kind)):
+            accepted, holds, reach, callers = known
+            if not accepted:
                 return False
-        stack.extend(args.__get__(node, basic))
+            dispatched: frozenset = frozenset()
+            open_ended = False
+            if at:
+                names, bounded = contexts[at]
+                if bounded and (callers or holds):
+                    found = asked.get((key, at))
+                    if found is None:
+                        found = asked[(key, at)] = _asked_of(kind, names, callers)
+                    dispatched, bounded = found
+                    if dispatched is None:
+                        return False
+                if callers and not bounded:
+                    return False
+                open_ended = not bounded
+            if holds and not _holds_no_equality_names(node, kind, dispatched, open_ended):
+                return False
+        child = at
+        if reach[0] or not reach[1]:
+            names, bounded = contexts[at]
+            merged = (names | reach[0], bounded and reach[1])
+            child = numbered.get(merged, -1)
+            if child < 0:
+                child = numbered[merged] = len(contexts)
+                contexts.append(merged)
+        for argument in args.__get__(node, basic):
+            stack.append((argument, child))
     return True
+
+
+def _asked_of(kind: type, names: frozenset, callers: tuple) -> tuple:
+    """The names asking `names` of a value of `kind` leads to through
+    its sympy classes, beside whether that code is bounded; None for the
+    names when one of its classes of a caller's, `callers`, defines one
+    of them."""
+    shape = _shape_of(kind)
+    led, bounded = _follow(shape[5], [], names)
+    led = led | names
+    if any(key in led for c in callers for key in _class_dict(c)):
+        return None, bounded
+    return led, bounded
 
 
 _TYPE_DICTOFFSET = type.__dict__["__dictoffset__"]
@@ -1111,27 +1299,62 @@ sympy's own, which `_is_sympy_kind` accepted, and whose instances have
 no namespace of their own: nothing a caller writes into a class of
 theirs, or into one of their instances, can change their reading, so
 they are not read again. Each entry is a weak reference to the type,
-which drops it when the type goes; no failure is kept."""
+which drops it when the type goes, beside what its equality asks of
+the values beneath it; no failure is kept."""
 
 
 def _read_tree_kind(kind: type, basic: type) -> tuple:
     """Whether values of `kind` are sympy values `_is_sympy_kind`
-    accepts, and whether they may hold a namespace of their own, read
-    from `kind`'s layout through `type`'s own descriptor; a type with
-    no class or metaclass of a caller's and no instance namespace is
-    kept in `_sympy_settled`."""
+    accepts, whether they may hold a namespace of their own, read from
+    `kind`'s layout through `type`'s own descriptor, what their sympy
+    classes' equality asks of the values beneath them
+    (`_equality_reach`), and their classes of a caller's, an undefined
+    function's class as `sympy.Function` makes it apart
+    (`_made_by_function`); a type with no class or metaclass of a
+    caller's and no instance namespace is kept in `_sympy_settled`."""
     accepted = any(c is basic for c in _class_mro(kind)) and _is_sympy_kind(kind)
     try:
         holds = _TYPE_DICTOFFSET.__get__(kind, type(kind)) != 0
     except Exception:
         holds = True
-    if accepted and not holds:
+    if not accepted:
+        return False, holds, (frozenset(), True), ()
+    shape = _shape_of(kind)
+    reach = _equality_reach(shape[5])
+    callers = tuple(c for c in shape[0] if not _made_by_function(c))
+    if not holds:
         kept = _sympy_shapes.get(id(kind))
         if kept is not None and kept[0]() is kind and not kept[1][0] and not kept[1][1]:
             key = id(kind)
-            _sympy_settled[key] = weakref.ref(
-                kind, lambda _, key=key: _sympy_settled.pop(key, None))
-    return accepted, holds
+            _sympy_settled[key] = (weakref.ref(
+                kind, lambda _, key=key: _sympy_settled.pop(key, None)), reach)
+    return accepted, holds, reach, callers
+
+
+_FUNCTION_WRITTEN = frozenset({"__doc__", "__module__", "_sage_", "_nargs", "_prop_handler",
+                               "_explicit_class_assumptions", "default_assumptions", "name",
+                               "_kwargs"})
+"""The names `sympy.Function`, and the metaclasses it goes through,
+write into an undefined function's class beside its `is_<assumption>`
+flags."""
+
+
+def _made_by_function(c: type) -> bool:
+    """Whether `c` is an undefined function's class holding only what
+    `sympy.Function` writes (`_FUNCTION_WRITTEN`, its assumption flags)
+    and Python's `_BOOKKEEPING`, each entry as `_function_entry_ok`
+    reads it: a class sympy made, though not found under a module."""
+    function = sys.modules.get("sympy.core.function")
+    if function is None or type(c) is not function.UndefinedFunction:
+        return False
+    facts = _assumption_properties()
+    for key, value in _class_dict(c).items():
+        if type(key) is not str or not (key in _FUNCTION_WRITTEN or key in _BOOKKEEPING
+                                        or key in facts):
+            return False
+        if not _function_entry_ok(key, value):
+            return False
+    return True
 
 
 def _type_equality_owner(kind: type) -> type:
@@ -1374,8 +1597,10 @@ def _same_on(a, b, path: set) -> bool:
     if kind != other:
         return False
     counts = _is_a(a, Counter) and _is_a(b, Counter)
-    xs, ys = _contents(a, kind), _contents(b, kind)
-    if not counts and len(xs) != len(ys):
+    if type(a) is range and type(b) is range:
+        return range.__eq__(a, b)
+    (size, xs), (other_size, ys) = _contents(a, kind), _contents(b, kind)
+    if not counts and size != other_size:
         return False
     with _entered(a, b, path):
         if counts:
