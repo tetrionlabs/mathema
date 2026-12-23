@@ -2279,7 +2279,9 @@ def test_keys_that_are_not_compared_are_refused_before_python_hashes_them():
             ran.append("eq")
             return True
 
-    for left, right in (({Key(1): 1}, {Key(2): 1}), ({Key(1)}, {Key(2)})):
+    pairs = (({Key(1): 1}, {Key(2): 1}), ({Key(1)}, {Key(2)}))
+    ran.clear()
+    for left, right in pairs:
         with pytest.raises(InterpretError):
             _equal(left, right)
     assert ran == []
