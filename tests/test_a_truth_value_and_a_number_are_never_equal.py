@@ -2560,3 +2560,129 @@ def test_a_slotted_user_sympy_class_is_read_again_on_every_comparison():
     for _ in range(2):
         with pytest.raises(InterpretError):
             _equal(f(Content()), f(Content()))
+
+
+def test_a_user_node_beneath_a_sympy_parent_that_calls_on_its_arguments_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    x = sympy.Symbol("x")
+
+    class Node(sympy.Expr):
+        pass
+
+    left, right = sympy.Subs(Node(sympy.Integer(1)), x, 0), sympy.Subs(Node(sympy.Integer(2)), x, 0)
+    Node.xreplace = lambda self, rule: True if self.args[0] == 1 else 1
+    with pytest.raises(InterpretError):
+        _equal(left, right)
+
+    class Held(sympy.Expr):
+        pass
+
+    one, two = Held(sympy.Integer(1)), Held(sympy.Integer(2))
+    one.xreplace, two.xreplace = (lambda rule: True), (lambda rule: 1)
+    with pytest.raises(InterpretError):
+        _equal(sympy.Subs(one, x, 0), sympy.Subs(two, x, 0))
+
+    class Having(sympy.Expr):
+        def has(self, *patterns):
+            return True
+
+    node = Having(x)
+    with pytest.raises(InterpretError):
+        _equal(sympy.Subs(node, x, 1), sympy.Subs(node, x, 2))
+    f = sympy.Function("f")
+    assert _equal(f(Node(x)), f(Node(x))) is True
+
+
+def test_a_user_node_holding_a_name_its_class_may_not_define_is_not_run():
+    sympy = pytest.importorskip("sympy")
+
+    class Plain(sympy.Expr):
+        pass
+
+    held, other = Plain(), Plain()
+    f = sympy.Function("f")
+    assert _equal(f(held), f(other)) is True
+    vars(held)["_sympy_"] = lambda: sympy.Integer(1)
+    with pytest.raises(InterpretError):
+        _equal(f(held), f(other))
+
+
+def test_a_huge_range_is_compared_without_building_its_items():
+    huge = 10 ** 18
+    cases = ((range(huge), (1, 2), False), (range(huge), range(huge + 1), False),
+             ({"k": range(huge)}, {"k": (1, 2)}, False), (range(huge), range(huge), True),
+             (range(0, huge, 2), range(0, huge - 1, 2), True), (range(10 ** 19), (1,), False),
+             (range(3), (0, 1, 2), True), (range(1, 3), [1, 2], False))
+    for left, right, want in cases:
+        assert _bounded(lambda: _equal(left, right), seconds=20) is want
+        assert _bounded(lambda: _equal(right, left), seconds=20) is want
+
+
+def test_a_fraction_whose_part_is_a_truth_value_is_not_compared():
+    built = Fraction(1, 2)
+    object.__setattr__(built, "_numerator", True)
+    with pytest.raises(InterpretError, match="Fraction"):
+        _equal(built, Fraction(1, 2))
+
+
+def test_an_ordering_on_a_numpy_scalar_subclass_uses_numpy_s_operator():
+    np = pytest.importorskip("numpy")
+    ran = []
+
+    class Lower(np.float64):
+        def __lt__(self, other):
+            ran.append("lt")
+            return True
+
+    assert interpret(_returns("operator::comparison::less(a, b)"),
+                     {"a": Lower(5.0), "b": 1}) == Value(False)
+    assert ran == []
+
+
+def test_collections_abc_types_over_other_than_built_in_parts_are_not_run():
+    ran = []
+
+    class Shown(dict):
+        pass
+
+    class Key:
+        def __hash__(self):
+            ran.append("hash")
+            return 1
+
+        def __eq__(self, other):
+            return True
+
+    held = collections.UserDict()
+    vars(held)["data"] = Shown(k=1)
+    keyed = {Key(): 1}
+    cases = ((held, {"k": 1}), (collections.ChainMap(Shown(k=1)), {"k": 1}),
+             (collections.ChainMap(keyed), {"k": 1}))
+    ran.clear()
+    for left, right in cases:
+        with pytest.raises(InterpretError):
+            _equal(left, right)
+    assert ran == []
+
+
+def test_a_symbol_subclass_defining_a_name_its_equality_reads_deep_down_is_not_run():
+    sympy = pytest.importorskip("sympy")
+
+    class Deep(sympy.Symbol):
+        _assumptions0 = {}
+
+    with pytest.raises(InterpretError):
+        _equal(Deep("a"), Deep("b"))
+
+
+def test_a_user_sympy_class_answering_for_its_instances_namespace_is_not_run():
+    sympy = pytest.importorskip("sympy")
+
+    class Answering(sympy.Expr):
+        @property
+        def __dict__(self):
+            return {}
+
+    f = sympy.Function("f")
+    with pytest.raises(InterpretError):
+        _equal(f(Answering()), f(Answering()))
