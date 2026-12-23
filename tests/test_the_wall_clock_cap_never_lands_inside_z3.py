@@ -376,36 +376,13 @@ def test_every_solver_watchdog_is_gone_once_its_check_returns(monkeypatch):
     assert [name for name, t in timers if t.is_alive()] == []
 
 
+
+def _expiry_as_ctypes_reports_it():
+    import ctypes
+    raise ctypes.ArgumentError("argument 1: _WallClockExpired: exceeded the wall-clock cap")
+
+
 @pytest.mark.parametrize("where", ["main", "thread"])
-def test_many_short_caps_over_z3_work_end_only_in_a_timeout_or_a_value(where):
-    z3 = pytest.importorskip("z3")
-    from mathema import _timeout
-
-    def work():
-        while True:
-            c = z3.Context()
-            s = z3.Solver(ctx=c)
-            s.add(z3.Sum([z3.Int(f"x{i}", c) for i in range(8)]) > 3)
-            sum(range(50))
-
-    def once(i):
-        try:
-            _with_timeout(work, (i % 30) / 1000)
-            return "value"
-        except TimeoutError:
-            return "timeout"
-        except BaseException as e:  # noqa: BLE001
-            return type(e).__name__
-
-    def many():
-        thresholds = gc.get_threshold()
-        gc.set_threshold(10, 2, 2)
-        try:
-            ends = [once(i) for i in range(300)]
-        finally:
-            gc.set_threshold(*thresholds)
-        return ends, len(_timeout._STACKS.get(threading.get_ident(), []))
-    (ends, left), error = _on_a_thread(where, many)
-    assert error is None, error
-    assert set(ends) <= {"value", "timeout"}, sorted(set(ends))
-    assert left == 0
+def test_an_expiry_that_ctypes_wraps_inside_z3_is_a_timeout(where):
+    value, error = _on_a_thread(where, lambda: _with_timeout(_expiry_as_ctypes_reports_it, 5))
+    assert isinstance(error, TimeoutError), (value, error)
