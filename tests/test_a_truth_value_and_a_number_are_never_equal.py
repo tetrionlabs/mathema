@@ -2453,3 +2453,26 @@ def test_a_counter_and_a_record_are_compared_as_records():
     assert _equal(collections.Counter(a=1), {"a": 1}) is True
     assert _equal(collections.Counter(a=1), {"a": 1, "b": 0}) is False
     assert _equal(collections.Counter(a=True), {"a": 1}) is False
+
+
+def test_a_user_sympy_subclass_redefining_what_its_sympy_class_compares_is_not_run():
+    sympy = pytest.importorskip("sympy")
+
+    class Renamed(sympy.Symbol):
+        @property
+        def name(self):
+            return "x"
+
+    with pytest.raises(InterpretError):
+        _equal(Renamed("a"), Renamed("b"))
+
+
+def test_a_user_sympy_function_declaring_assumptions_compares_as_sympy_does():
+    sympy = pytest.importorskip("sympy")
+
+    class Whole(sympy.Function):
+        is_integer = True
+
+    x = sympy.Symbol("x")
+    assert _equal(Whole(x), Whole(x)) is True
+    assert _equal(Whole(True), Whole(1)) is False
