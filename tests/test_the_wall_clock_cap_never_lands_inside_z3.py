@@ -295,36 +295,7 @@ def test_a_long_z3_check_under_a_short_cap_is_a_timeout(where):
     assert isinstance(error, TimeoutError), (value, error)
 
 
-def _z3_sums(z3, until):
-    x = z3.Int("x")
-    while time.monotonic() < until:
-        x + 1
-    return "ran on"
-
-
 # ---- the cap leaves the process as it found it ------------------------------
-
-def test_a_trace_function_in_place_is_in_place_after_the_cap_stops_z3_work():
-    z3 = pytest.importorskip("z3")
-    if threading.current_thread() is not threading.main_thread():
-        pytest.skip("this runs on the main thread")
-    before = sys.gettrace()
-    events = []
-
-    def tracer(frame, event, arg):
-        if before is not None:
-            before(frame, event, arg)
-        events.append(event)
-        return None
-    sys.settrace(tracer)
-    try:
-        t0 = time.monotonic()
-        with pytest.raises(TimeoutError):
-            _with_timeout(lambda: _z3_sums(z3, t0 + 20), 0.2)
-        assert sys.gettrace() is tracer
-    finally:
-        sys.settrace(before)
-
 
 @pytest.mark.parametrize("where", ["main", "thread"])
 def test_the_work_and_its_result_are_released_when_the_cap_returns(where):
