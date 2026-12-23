@@ -105,15 +105,17 @@ class _Delivery:
         An expiry that fell due while z3's own code ran on a thread, to
         be raised at the first point outside it: the frames any of whose
         next instruction is such a point, the guard frame it belongs
-        to, and, where it is delivered through the trace function, the
-        trace state to put back.
+        to, the cap whose `held` it clears once raised, and, where it is
+        delivered through the trace function, the trace state to put
+        back.
     """
-    __slots__ = ("frames", "ids", "stop", "saved", "prior_trace")
+    __slots__ = ("frames", "ids", "stop", "owner", "saved", "prior_trace")
 
-    def __init__(self, frames: list, stop) -> None:
+    def __init__(self, frames: list, stop, owner) -> None:
         self.frames = frames
         self.ids = {id(f) for f in frames}
         self.stop = stop
+        self.owner = owner
         self.saved: list = []
         self.prior_trace = None
 
@@ -137,6 +139,7 @@ def _deliver(thread_id: int, delivery: _Delivery) -> None:
     with _DELIVERY_LOCK:
         if _DELIVERIES.get(thread_id) is delivery:
             del _DELIVERIES[thread_id]
+            delivery.owner.held = False
             _settle(delivery)
     raise _WallClockExpired(_EXPIRED)
 
@@ -210,7 +213,7 @@ def _watch_monitored() -> None:
         _monitor_tool = None
 
 
-def _deliver_later(thread_id: int, frames: list, stop) -> "str | None":
+def _deliver_later(thread_id: int, frames: list, stop, owner) -> "str | None":
     """Intent:
         Arrange for the expiry falling due now on thread `thread_id` to
         be raised at its first point with no z3 code on the stack out to
@@ -218,16 +221,16 @@ def _deliver_later(thread_id: int, frames: list, stop) -> "str | None":
         sys.monitoring from Python 3.12, for any thread; before it,
         through the trace function, for the calling thread alone:
         "monitoring" or "trace", or None when neither reaches the
-        thread.
+        thread. `owner`, the cap, has `held` cleared once it is raised.
     """
     with _DELIVERY_LOCK:
         if _MONITORING and _claim_monitor_tool() is not None:
-            _DELIVERIES[thread_id] = _Delivery(frames, stop)
+            _DELIVERIES[thread_id] = _Delivery(frames, stop, owner)
             _watch_monitored()
             return "monitoring"
         if thread_id != threading.get_ident():
             return None
-        delivery = _Delivery(frames, stop)
+        delivery = _Delivery(frames, stop, owner)
         delivery.prior_trace = sys.gettrace()
         for f in frames:
             delivery.saved.append((f, f.f_trace, f.f_trace_opcodes))
@@ -300,6 +303,20 @@ def tier_budget(seconds: int):
         _LOWERING_CAP.reset(token)
 
 
+class _AlarmCap:
+    """Intent:
+        One SIGALRM cap's state: the guarding call's own frame while it
+        runs, whether an expiry is held back for it while z3 code runs,
+        and whether the trace function was set to deliver one.
+    """
+    __slots__ = ("stop", "held", "traced")
+
+    def __init__(self, stop) -> None:
+        self.stop = stop
+        self.held = False
+        self.traced = False
+
+
 def _with_timeout(func, seconds: int = 5):
     """Intent:
         Run func with a wall-clock cap of `seconds`.
@@ -326,26 +343,26 @@ def _with_timeout(func, seconds: int = 5):
         3.12, and before it through the trace function, under which the
         rest of that call runs several times slower, and a trace
         function in place is suspended from that moment and put back at
-        this boundary. A func that returns, or raises an
-        `Exception`, after its cap fell due raises TimeoutError. The
-        default is a fallback only; real call sites pass their own
-        value.
+        this boundary. A func that returns, or raises an `Exception`,
+        while an expiry is held back for it raises TimeoutError; one
+        that catches an expiry raised in it and returns keeps what it
+        returns. The default is a fallback only; real call sites pass
+        their own value.
     """
     if (not hasattr(signal, "SIGALRM")
             or threading.current_thread() is not threading.main_thread()):
         return _with_watchdog(func, seconds)
-    cap = {"stop": sys._getframe(), "fell due": False, "trace": None}
+    cap = _AlarmCap(sys._getframe())
     prior_trace = sys.gettrace()
 
     def _handler(signum, frame):
-        in_z3, frames = _delivery_point(frame, cap["stop"])
-        cap["fell due"] = True
+        in_z3, frames = _delivery_point(frame, cap.stop)
         if in_z3:
-            route = _deliver_later(threading.get_ident(), frames, cap["stop"])
-            cap["trace"] = cap["trace"] or route == "trace"
-            if route is not None:
-                return
-            signal.setitimer(signal.ITIMER_REAL, _REFIRE_SECONDS)
+            cap.held = True
+            route = _deliver_later(threading.get_ident(), frames, cap.stop, cap)
+            cap.traced = cap.traced or route == "trace"
+            if route is None:
+                signal.setitimer(signal.ITIMER_REAL, _REFIRE_SECONDS)
             return
         # a BaseException, deliberately: the alarm fires inside
         # arbitrary library code (sympy's solve internals carry their
@@ -360,7 +377,7 @@ def _with_timeout(func, seconds: int = 5):
     try:
         previous = signal.signal(signal.SIGALRM, _handler)
     except ValueError:
-        cap["stop"] = None
+        cap.stop = None
         return _with_watchdog(func, seconds)
     # a nested cap must not silently cancel an enclosing one: the time
     # already standing on the outer alarm is remembered and restored
@@ -400,20 +417,20 @@ def _with_timeout(func, seconds: int = 5):
             # delivered here, inside the boundary, so it too becomes
             # the TimeoutError below
             signal.setitimer(signal.ITIMER_REAL, 0)
-        if cap["fell due"]:
+        if cap.held:
             raise _WallClockExpired(_EXPIRED)
         return out
     except _WallClockExpired as e:
         raise TimeoutError(str(e)) from None
     except Exception:
-        if cap["fell due"]:
+        if cap.held:
             raise TimeoutError(str(_WallClockExpired(_EXPIRED))) from None
         raise
     finally:
-        _end_delivery(threading.get_ident(), cap["stop"])
-        if cap["trace"]:
+        _end_delivery(threading.get_ident(), cap.stop)
+        if cap.traced:
             sys.settrace(prior_trace)
-        cap["stop"] = None
+        cap.stop = None
         sys.unraisablehook = prior_hook
         signal.signal(signal.SIGALRM, previous)
         if outer_remaining > 0:
@@ -444,19 +461,19 @@ class _Guard:
     """Intent:
         One watchdog cap: the thread it guards, the monotonic deadline,
         whether it can still fire, whether an expiry has been raised
-        in its thread, whether its deadline has passed while it was
-        armed, whether its bookkeeping (stack entry, hook
+        in its thread, whether an expiry is held back for it while z3
+        code runs, whether its bookkeeping (stack entry, hook
         count) has been released, and the guarding call's own frame
         while it is armed.
     """
-    __slots__ = ("thread_id", "deadline", "armed", "fired", "fell_due", "released", "frame")
+    __slots__ = ("thread_id", "deadline", "armed", "fired", "held", "released", "frame")
 
     def __init__(self, thread_id: int, deadline: float, frame=None):
         self.thread_id = thread_id
         self.deadline = deadline
         self.armed = True
         self.fired = False
-        self.fell_due = False
+        self.held = False
         self.released = False
         self.frame = frame
 
@@ -512,15 +529,17 @@ def _fire(guard: _Guard) -> None:
     """
     if not guard.armed:
         return
-    guard.fell_due = True
     in_z3, frames = _delivery_point(sys._current_frames().get(guard.thread_id), guard.frame)
     if guard.thread_id != threading.get_ident() and _MONITORING:
-        if _deliver_later(guard.thread_id, frames, guard.frame) is not None:
+        guard.held = True
+        if _deliver_later(guard.thread_id, frames, guard.frame, guard) is not None:
             return
     if in_z3:
+        guard.held = True
         guard.deadline = time.monotonic() + _REFIRE_SECONDS
         _schedule(guard)
         return
+    guard.held = False
     guard.fired = True
     _raise_in_thread(guard.thread_id, _WallClockExpired)
 
@@ -703,7 +722,8 @@ def _with_watchdog(func, seconds):
         is cut at the deadline, but a single long C-level call (a
         big-integer gcd, `time.sleep`, a blocking read) runs to its end
         before the expiry lands. A func that returns, or raises an
-        `Exception`, after its cap fell due raises TimeoutError. Outside
+        `Exception`, while an expiry is held back for it raises
+        TimeoutError. Outside
         CPython there is no way to raise in another thread, and func
         runs uncapped.
     """
@@ -715,14 +735,14 @@ def _with_watchdog(func, seconds):
             out = func()
         finally:
             _disarm(guard)
-        if guard.fell_due:
+        if guard.held:
             raise _WallClockExpired(_EXPIRED)
         return out
     except _WallClockExpired:
         _disarm(guard)
         raise TimeoutError(_EXPIRED) from None
     except Exception:
-        if guard.fell_due:
+        if guard.held:
             raise TimeoutError(str(_WallClockExpired(_EXPIRED))) from None
         raise
     finally:
