@@ -19,7 +19,7 @@ Notable changes to mathema are recorded here from its first public release onwar
 - A local copy of a parameter (`t = y0`, `a, t = x, y0`, `(t := y0)`) is read as the parameter only in the function's own scope and where no other binding of the local may come first; a binding anywhere in a loop around the read stops it.
 - Lambdas, `functools.partial` objects and callable instances are read from their source: two lambdas on one line are told apart by position, and when they cannot be the message says so. A wrapper that calls the function it wraps with a value it makes from its own arguments leaves the parameter's shape unread.
 - `x.shape[0]`, on the parameter or on a copy of it, is not read as indexing the parameter.
-- An exact reading of a claim's own side that hits the fast wall-clock cap decides nothing about the point: the point is undecided, never a counterexample, and the row says the reading hit the cap.
+- An exact reading of a claim's own side that hits the fast wall-clock cap decides nothing about the point: the point is undecided, never a counterexample and never a checked point, and no later draw's side is read exactly. The row says where the reading hit the cap, unless the claim is set aside for a draw of the wrong shape or as misspecified.
 
 ## 0.6.6.4
 
