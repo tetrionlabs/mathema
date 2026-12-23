@@ -2502,3 +2502,37 @@ def test_undefined_functions_whose_classes_compare_a_truth_value_and_a_number_ar
     assert left is not right
     with pytest.raises(InterpretError):
         _equal(left, right)
+
+
+def test_a_user_sympy_class_given_an_equality_after_a_reading_is_not_run():
+    sympy = pytest.importorskip("sympy")
+
+    class Later(sympy.Expr):
+        pass
+
+    f = sympy.Function("f")
+    assert _equal(f(Later()), f(Later())) is True
+    Later.__eq__ = lambda self, other: True
+    with pytest.raises(InterpretError):
+        _equal(f(Later()), f(Later()))
+
+
+def test_a_sympy_value_given_an_equality_name_after_a_reading_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    from sympy.combinatorics import Permutation
+
+    class Later(sympy.Expr):
+        pass
+
+    held, other = Later(), Later()
+    f = sympy.Function("f")
+    assert _equal(f(held), f(other)) is True
+    vars(held)["is_Number"] = True
+    with pytest.raises(InterpretError):
+        _equal(f(held), f(other))
+
+    cycled, again = Permutation([1, 0]), Permutation([1, 0])
+    assert _equal(f(cycled), f(again)) is True
+    vars(cycled)["_hashable_content"] = lambda: (True,)
+    with pytest.raises(InterpretError):
+        _equal(f(cycled), f(again))
