@@ -255,10 +255,11 @@ def test_the_work_and_its_result_are_released_when_the_cap_returns(where):
         pass
 
     def body():
-        result = Result()
-        held = weakref.ref(result)
-        out = _with_timeout(lambda: result, 5)
-        del result, out
+        box = [Result()]
+        held = weakref.ref(box[0])
+        out = _with_timeout(lambda: box[0], 5)
+        box.clear()
+        del out
         return held
     enabled = gc.isenabled()
     gc.disable()
