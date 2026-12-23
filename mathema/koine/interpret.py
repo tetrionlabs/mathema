@@ -22,16 +22,20 @@ value".
 from __future__ import annotations
 
 import array
+import builtins
 import dataclasses
 import functools
+import gc
 import math
 import sys
 import types
 import weakref
 from collections import Counter, OrderedDict, UserString, deque
-from collections.abc import Mapping, MutableSequence, Sequence
+from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Callable
 
 from .._representation_words import PYTHON_CARRIED
@@ -206,8 +210,8 @@ class _Machine:
         fn = IMPLEMENTATIONS.get(head)
         if fn is None:
             raise InterpretError(f"no implementation of {head}")
+        args = [_number(x) for x in args]
         for x in args:
-            _number(x)
             if _is_a(x, float) and not math.isfinite(x):
                 raise InterpretError(f"{head} of a non-finite operand")
         try:
@@ -323,9 +327,97 @@ def _truth(v) -> bool:
 
 
 def _number(v):
+    """`v`, a number, as a value of the built-in or numpy number type it
+    is built on (`_exact_number`), so the operators applied to it are
+    that type's own, never a subclass's."""
     if _is_a(v, bool) or not _is_a(v, int, float, complex):
         raise InterpretError(f"a number was expected, got {_type_name(v)}")
+    return _exact_number(v)
+
+
+_COMPLEX_PARTS = (complex.__dict__["real"], complex.__dict__["imag"])
+
+
+def _exact_number(v):
+    """`v` as a value of the number type its own value is stored by: an
+    `int`, `float` or `complex`, numpy's scalar type, a `Fraction` of two
+    `int`s or a `Decimal`, read through that type's own slots, so no
+    method of a subclass of it answers.
+
+    Raises:
+        InterpretError: `v` is of a subclass of numpy's long double
+            types, whose value no Python number holds, or a `Fraction`
+            whose parts are not integers.
+    """
+    kind = type(v)
+    if kind is int or kind is float or kind is complex:
+        return v
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and _is_a(v, numpy.generic):
+        return _exact_numpy(v, kind, numpy)
+    for c in _class_mro(kind):
+        if c is int:
+            return int.__index__(v)
+        if c is float:
+            return float.__float__(v)
+        if c is complex:
+            return complex(_COMPLEX_PARTS[0].__get__(v, complex),
+                           _COMPLEX_PARTS[1].__get__(v, complex))
+        if c is Fraction:
+            parts = [_FRACTION_PARTS[i].__get__(v, Fraction) for i in (0, 1)]
+            if kind is Fraction and type(parts[0]) is int and type(parts[1]) is int:
+                return v
+            if not all(_is_a(n, int) and not _is_a(n, bool) for n in parts):
+                raise InterpretError("a Fraction whose parts are not integers is not compared")
+            return Fraction(int.__index__(parts[0]), int.__index__(parts[1]))
+        if c is Decimal:
+            return v if kind is Decimal else Decimal(v)
     return v
+
+
+_FRACTION_PARTS = (Fraction.__dict__["_numerator"], Fraction.__dict__["_denominator"])
+
+
+def _exact_numpy(v, kind: type, numpy):
+    """The numpy scalar `v` as a value of the numpy scalar type it is
+    built on."""
+    base = next((c for c in _class_mro(kind) if c is not object and id(c) in _numpy_types(numpy)),
+                None)
+    if base is None or kind is base:
+        return v
+    if base is numpy.longdouble or base is numpy.clongdouble:
+        raise InterpretError(f"a subclass of numpy's {_TYPE_NAME.__get__(base, type)} "
+                             "is not compared")
+    if base is numpy.float64:
+        return base(float.__float__(v))
+    if base is numpy.complex128:
+        return base(complex(_COMPLEX_PARTS[0].__get__(v, complex),
+                            _COMPLEX_PARTS[1].__get__(v, complex)))
+    return base(numpy.generic.item(v))
+
+
+_numpy_type_ids: dict = {}
+
+
+def _numpy_types(numpy) -> frozenset:
+    """The `id`s of numpy's own scalar types."""
+    found = _numpy_type_ids.get("ids")
+    if found is None:
+        found = frozenset(id(k) for k in numpy.sctypeDict.values())
+        _numpy_type_ids["ids"] = found
+    return found
+
+
+def _is_number_value(v) -> bool:
+    """Whether `v` is a number other than a truth value: of a type built
+    on `int`, `float`, `complex`, `Fraction`, `Decimal` or numpy's
+    number types."""
+    if _is_a(v, bool):
+        return False
+    if _is_a(v, int, float, complex, Fraction, Decimal):
+        return True
+    numpy = sys.modules.get("numpy")
+    return numpy is not None and _is_a(v, numpy.number)
 
 
 def _integral(v, what: str) -> int:
@@ -431,25 +523,6 @@ _EXACT_BASES = {id(k): (b,) for k, b in (
 tuple of the `_SLOT_BASES` member they are (None for a scalar)."""
 
 
-def _length(v) -> int:
-    """`len(v)`, by the built-in base type's own slot where there is one."""
-    base = _slot_base(v)
-    return len(v) if base is None else base.__len__(v)
-
-
-def _members(v):
-    """An iterator over `v`, by the built-in base type's own slot where
-    there is one."""
-    base = _slot_base(v)
-    return iter(v) if base is None else base.__iter__(v)
-
-
-def _item(v, key):
-    """`v[key]`, by the built-in base type's own slot where there is one."""
-    base = _slot_base(v)
-    return v[key] if base is None else base.__getitem__(v, key)
-
-
 def _is_array(v) -> bool:
     """Whether `v` is a numpy array; numpy is not imported for this."""
     numpy = sys.modules.get("numpy")
@@ -518,9 +591,16 @@ def _collection_kind(v) -> str | None:
     a set, `list` for a mutable sequence and `tuple` for any other
     sequence; a typed `array.array` is a kind of its own. Text and
     bytes, and any value that is not a collection, have None. A value of
-    a type inheriting from one of `_SLOT_BASES` has that base's kind;
-    any other is read by `collections.abc`, whose classes answer for
-    the types registered with them."""
+    a type inheriting from one of `_SLOT_BASES` has that base's kind; a
+    value of one of the types `_ABC_KINDS` lists, by exact type, the
+    kind it lists.
+
+    Raises:
+        InterpretError: `v` inherits from one of `_SLOT_BASES` and its
+            class defines an equality of its own, or it is a mapping,
+            set or sequence only by `collections.abc`, as a class that
+            inherits one of its classes or is registered with one.
+    """
     exact = _EXACT_BASES.get(id(type(v)))
     if exact is not None:
         return None if exact[0] is None else _BASE_KINDS[exact[0]]
@@ -528,16 +608,113 @@ def _collection_kind(v) -> str | None:
         return None
     base = _slot_base(v)
     if base is not None:
+        if id(_equality_owner(v)) not in _COLLECTION_OWNERS:
+            raise InterpretError(f"the {_type_name(v)} class defines its own equality, "
+                                 "which is not read kind first")
         return _BASE_KINDS[base]
-    if isinstance(v, Mapping):
-        return "record"
-    if isinstance(v, AbstractSet):
-        return "set"
-    if isinstance(v, MutableSequence):
-        return "list"
-    if isinstance(v, Sequence):
-        return "tuple"
+    listed = _abc_kinds().get(id(type(v)))
+    if listed is not None:
+        return listed
+    if isinstance(v, (Mapping, AbstractSet, Sequence)):
+        raise InterpretError(f"the {_type_name(v)} is a collection only by collections.abc, "
+                             "which is not compared")
     return None
+
+
+_COLLECTION_OWNERS = frozenset(id(k) for k in (
+    dict, OrderedDict, Counter, list, tuple, set, frozenset, deque, array.array))
+"""The `id`s of the classes whose equality a collection built on one of
+`_SLOT_BASES` may keep and still be read by the items it holds."""
+
+
+_abc_kind_table: dict = {}
+
+
+def _abc_kinds() -> dict:
+    """The collections read by exact type, which only `collections.abc`
+    knows as mappings, sets or sequences, by the `id` of their type:
+    `mappingproxy`, `UserDict` and `ChainMap` are records, `range` a
+    tuple, `UserList` a list, and the key and item views of a `dict` or
+    an `OrderedDict` sets."""
+    if not _abc_kind_table:
+        from collections import ChainMap, UserDict, UserList
+        empty: dict = {}
+        ordered: OrderedDict = OrderedDict()
+        for kind, name in ((types.MappingProxyType, "record"), (range, "tuple"),
+                           (type(empty.keys()), "set"), (type(empty.items()), "set"),
+                           (type(ordered.keys()), "set"), (type(ordered.items()), "set"),
+                           (UserDict, "record"), (UserList, "list"), (ChainMap, "record")):
+            _abc_kind_table[id(kind)] = name
+    return _abc_kind_table
+
+
+_SCALAR_KEYS = frozenset(id(k) for k in (int, float, complex, str, bytes, bool, type(None)))
+"""The `id`s of the types whose hash and equality the interpreter lets
+Python's own lookup run, to find a key's partner."""
+
+
+def _contents(v, kind: str) -> list:
+    """What the collection `v` holds, read without running any method of
+    its own: a record's `(key, value)` pairs, a set's members, a
+    sequence's items. A value on one of `_SLOT_BASES` is read through
+    that base's own slots, a `mappingproxy` through the `dict` it
+    shows, `UserDict`, `UserList` and `ChainMap` through the `.data` or
+    `.maps` their own namespace holds.
+
+    Raises:
+        InterpretError: a `mappingproxy` shows a mapping that is not a
+            `dict` or an `OrderedDict`, a `UserDict` or `UserList` holds
+            other than a `dict` or a `list`, or a `ChainMap` holds other
+            than a list of `dict`s with keys of `_SCALAR_KEYS`, or
+            merges a truth value's key with a number's.
+    """
+    base = _slot_base(v)
+    if base is not None:
+        if kind == "record":
+            return list(base.items(v))
+        return list(base.__iter__(v))
+    kind_of = type(v)
+    if kind_of is types.MappingProxyType:
+        shown = [m for m in gc.get_referents(v) if type(m) is dict or type(m) is OrderedDict]
+        if len(shown) != 1:
+            raise InterpretError("a mappingproxy showing a mapping that is not a dict "
+                                 "is not compared")
+        return list(type(shown[0]).items(shown[0]))
+    if kind_of is range:
+        return list(range.__iter__(v))
+    from collections import ChainMap, UserDict, UserList
+    if kind_of is UserDict or kind_of is UserList or kind_of is ChainMap:
+        own = _class_dict(kind_of)["__dict__"].__get__(v, kind_of)
+        if kind_of is ChainMap:
+            return _merged(own.get("maps"))
+        data = own.get("data")
+        if kind_of is UserDict and type(data) is dict:
+            return list(dict.items(data))
+        if kind_of is UserList and type(data) is list:
+            return list(list.__iter__(data))
+        raise InterpretError(f"a {_type_name(v)} holding other than a "
+                             f"{'dict' if kind_of is UserDict else 'list'} is not compared")
+    return list(kind_of.__iter__(v))
+
+
+def _merged(maps) -> list:
+    """The `(key, value)` pairs a `ChainMap` over `maps` shows: each key
+    with its value from the first map holding it."""
+    if type(maps) is not list or not all(type(m) is dict for m in maps):
+        raise InterpretError("a ChainMap holding other than a list of dicts is not compared")
+    keys: dict = {}
+    values: dict = {}
+    for m in reversed(maps):
+        for key, value in dict.items(m):
+            if id(type(key)) not in _SCALAR_KEYS:
+                raise InterpretError("a ChainMap with a key of a type other than a number, "
+                                     "text, bytes, a truth value or None is not compared")
+            if key in keys and (type(keys[key]) is bool) != (type(key) is bool):
+                raise InterpretError("a ChainMap that merges a truth value's key with a "
+                                     "number's is not compared")
+            keys.setdefault(key, key)
+            values[key] = value
+    return [(keys[key], values[key]) for key in keys]
 
 
 _BASE_KINDS = {OrderedDict: "record", dict: "record", list: "list", tuple: "tuple",
@@ -638,43 +815,215 @@ def _holds_text(v) -> bool:
     return type(_USER_STRING_DICT.__get__(v, UserString).get("data")) is str
 
 
-_sympy_kinds: dict = {}
-"""Per sympy type, by its `id`, whether `_is_sympy_kind` read it as
-sympy's own: a weak reference to the type, which drops the entry when
-the type goes, and the reading. A type made by `sympy.Function` is
-read afresh each time, since its namespace is a caller's to change."""
+_SYMPY_EQUALITY_NAMES = frozenset({
+    "__eq__", "__ne__", "__hash__", "_hashable_content", "args", "_args", "is_Number",
+    "__class__", "__getattribute__", "_do_eq_sympify", "_mhash", "class_key"})
+"""The names whose definition below sympy's own classes can change what
+sympy's equality answers: the equality and hash themselves, the content
+and arguments `Basic.__eq__` compares, the `is_Number` test that lets
+two numbers of different types be compared, `_do_eq_sympify` for a
+value that is not sympy's, the cached hash, `class_key`, which the
+equality of undefined functions' classes compares, and the class and
+attribute lookup that answer for an instance."""
+
+_SYMPY_EQUALITY_METHODS = ("__eq__", "__ne__", "__hash__", "_hashable_content",
+                           "_do_eq_sympify")
+"""The methods whose code `_harvested_names` reads the attribute names
+from."""
+
+_METACLASS_EQUALITY_NAMES = frozenset({"__eq__", "__ne__", "__hash__", "__getattribute__"})
+"""The names whose definition on a metaclass changes `type(a) != type(b)`
+in `Basic.__eq__`, or how a class's attributes are looked up."""
+
+_BOOKKEEPING = frozenset({"__module__", "__qualname__", "__doc__", "__dict__", "__weakref__",
+                          "__slots__", "__firstlineno__", "__static_attributes__",
+                          "__annotations__", "__orig_bases__", "__parameters__"})
+"""The names Python writes into a class's namespace for its own record
+of the class, which no equality reads."""
+
+_sympy_shapes: dict = {}
+"""Per sympy type, by its `id`, the shape `_sympy_shape` read of it,
+beside a weak reference to the type, which drops the entry when the
+type goes. A shape is kept only when every class it reads as not
+sympy's is named in a module outside sympy, so no reading that hung on
+which sympy modules were loaded is kept."""
 
 
 def _is_sympy_kind(kind: type) -> bool:
-    """Whether every class in `kind`'s method resolution order, `object`
-    apart, is one sympy defines: the very class found under its
-    qualified name in its sympy module, or an undefined function's
-    class as `sympy.Function` makes it (`_made_by_function`). A class
-    that fails to read is not sympy's."""
-    kept = _sympy_kinds.get(id(kind))
-    if kept is not None and kept[0]() is kind:
-        return kept[1]
+    """Whether sympy's equality, run on values of `kind`, answers only
+    what sympy's own classes define: each class in `kind`'s method
+    resolution order that is not sympy's (`_found_in_sympy`) defines
+    none of the names `_sympy_shape` collects, nor, below a sympy
+    number, anything beyond `_BOOKKEEPING`; each class of `kind`'s
+    metaclass that is not sympy's defines none of
+    `_METACLASS_EQUALITY_NAMES`; and an undefined function's class holds
+    flags and `_kwargs` of `True`, `False` or None only. A class that
+    fails to read does not answer so."""
     try:
-        reading, lasting = _read_sympy_kind(kind)
+        return _read_sympy_kind(kind)
     except Exception:
         return False
-    if lasting:
-        key = id(kind)
-        _sympy_kinds[key] = (weakref.ref(kind, lambda _, key=key: _sympy_kinds.pop(key, None)),
-                             reading)
-    return reading
 
 
-def _read_sympy_kind(kind: type) -> tuple:
-    """`_is_sympy_kind`'s reading of `kind`, and whether it may be kept."""
-    made = False
+def _read_sympy_kind(kind: type) -> bool:
+    """`_is_sympy_kind`, raising whatever reading the class raises."""
+    kept = _sympy_shapes.get(id(kind))
+    if kept is None or kept[0]() is not kind:
+        shape, lasting = _sympy_shape(kind)
+        if lasting:
+            key = id(kind)
+            _sympy_shapes[key] = (
+                weakref.ref(kind, lambda _, key=key: _sympy_shapes.pop(key, None)), shape)
+    else:
+        shape = kept[1]
+    users, metas, names, numeric, _ = shape
+    function = sys.modules.get("sympy.core.function")
+    for c in users:
+        for key, value in _class_dict(c).items():
+            if type(key) is not str or key in names or (numeric and key not in _BOOKKEEPING):
+                return False
+            if function is not None and type(c) is function.UndefinedFunction \
+                    and not _function_entry_ok(key, value):
+                return False
+    for m in metas:
+        if any(type(key) is not str or key in _METACLASS_EQUALITY_NAMES
+               for key in _class_dict(m)):
+            return False
+    return True
+
+
+def _function_entry_ok(key: str, value) -> bool:
+    """Whether an entry of an undefined function's class leaves its
+    equality as sympy wrote it: an `is_` flag of `True`, `False` or
+    None, and `_kwargs` mapping text to such flags, which the equality
+    of the classes compares."""
+    if key.startswith("is_"):
+        return value is None or type(value) is bool
+    if key == "_kwargs":
+        return type(value) is dict and all(
+            type(k) is str and (f is None or type(f) is bool) for k, f in value.items())
+    return True
+
+
+def _sympy_shape(kind: type) -> tuple:
+    """The reading of `kind` that `_is_sympy_kind` checks the
+    namespaces against: the classes of its method resolution order that
+    are not sympy's, those of its metaclass that are neither sympy's nor
+    `type`, the names those classes may not define, whether a sympy
+    number is among its classes, and the descriptor of its instances'
+    own namespace, or None; beside whether the reading may be kept."""
+    numbers = sys.modules.get("sympy.core.numbers")
+    ours, users, lasting = [], [], True
     for c in _class_mro(kind):
-        if c is object or _found_in_sympy(c):
+        if c is object:
             continue
-        if not _made_by_function(c):
-            return False, True
-        made = True
-    return True, not made
+        if _found_in_sympy(c):
+            ours.append(c)
+        else:
+            users.append(c)
+            module = _TYPE_MODULE.__get__(c, type(c))
+            lasting = lasting and not (type(module) is str and module.partition(".")[0] == "sympy")
+    metas = []
+    for m in _class_mro(type(kind)):
+        if m is type or m is object or _found_in_sympy(m):
+            continue
+        metas.append(m)
+    numeric = numbers is not None and any(
+        c is numbers.Number or c is numbers.NumberSymbol for c in ours)
+    names = _SYMPY_EQUALITY_NAMES | _other_side_names() | _harvested_names(tuple(ours))
+    holder = None
+    for c in _class_mro(kind):
+        found = _class_dict(c).get("__dict__")
+        if found is not None:
+            holder = found
+            break
+    return (tuple(users), tuple(metas), names, numeric, holder), lasting
+
+
+def _code_names(fn) -> set:
+    """The names `fn`'s code reads that are neither builtins, nor its
+    module's globals, nor sympy's assumption properties
+    (`is_<assumption>`), which sympy derives from the facts and
+    `_eval_is_<assumption>` methods a class declares; `fn` is read
+    through `classmethod`, `staticmethod` and `property`."""
+    if type(fn) is classmethod or type(fn) is staticmethod:
+        fn = fn.__func__
+    if type(fn) is property:
+        fn = fn.fget
+    if type(fn) is not types.FunctionType:
+        return set()
+    facts = _assumption_properties()
+    out = set()
+    for name in fn.__code__.co_names:
+        if name not in _BUILTIN_NAMES and name not in fn.__globals__ and name not in facts:
+            out.add(name)
+    return out
+
+
+def _assumption_properties() -> frozenset:
+    """The `is_<assumption>` property names of sympy's assumptions."""
+    assumptions = sys.modules.get("sympy.core.assumptions")
+    defined = getattr(assumptions, "_assume_defined", ()) if assumptions is not None else ()
+    return frozenset("is_" + name for name in defined)
+
+
+_BUILTIN_NAMES = frozenset(vars(builtins))
+
+_harvests: dict = {}
+
+
+def _harvested_names(ours: tuple) -> frozenset:
+    """The attribute names the equality methods of the sympy classes
+    `ours` read, and, through those of them that are methods or
+    properties of the same classes, the names those read in turn, to a
+    depth of three."""
+    key = tuple(id(c) for c in ours)
+    found = _harvests.get(key)
+    if found is not None and all(a is b for a, b in zip(found[0], ours)):
+        return found[1]
+    names: set = set()
+    frontier = set()
+    for c in ours:
+        own = _class_dict(c)
+        for method in _SYMPY_EQUALITY_METHODS:
+            if method in own:
+                frontier |= _code_names(own[method])
+    for _ in range(3):
+        names |= frontier
+        following = set()
+        for name in frontier:
+            for c in ours:
+                attribute = _class_dict(c).get(name)
+                if attribute is not None:
+                    following |= _code_names(attribute)
+        frontier = following - names
+    result = frozenset(names)
+    _harvests[key] = (ours, result)
+    return result
+
+
+_other_names: list = []
+
+
+def _other_side_names() -> frozenset:
+    """The names the equality of sympy's numbers reads from the value it
+    is compared with, which a class that is not a number may still be
+    asked for."""
+    if _other_names:
+        return _other_names[0]
+    numbers = sys.modules.get("sympy.core.numbers")
+    basic = sys.modules.get("sympy.core.basic")
+    if numbers is None or basic is None:
+        return frozenset()
+    names: set = set()
+    for c in [basic.Basic] + [v for v in _MODULE_DICT.__get__(numbers, types.ModuleType).values()
+                              if _is_a(v, type)]:
+        own = _class_dict(c)
+        for method in ("__eq__", "__ne__"):
+            if method in own:
+                names |= _code_names(own[method])
+    _other_names.append(frozenset(names))
+    return _other_names[0]
 
 
 def _found_in_sympy(c: type) -> bool:
@@ -696,41 +1045,31 @@ def _found_in_sympy(c: type) -> bool:
     return found is c
 
 
-_FUNCTION_WRITTEN = frozenset({"__doc__", "__module__", "_sage_", "_nargs", "_prop_handler",
-                               "_explicit_class_assumptions", "default_assumptions"})
-"""The names `sympy.Function`, and the metaclasses it goes through,
-write into an undefined function's class beside its name, its
-`is_<assumption>` flags and its `_kwargs`."""
-
-
-def _made_by_function(c: type) -> bool:
-    """Whether `c` is an undefined function's class as `sympy.Function`
-    makes it: of type `UndefinedFunction` itself, its namespace holding
-    only `_FUNCTION_WRITTEN`, a text `name`, `is_<assumption>` flags of
-    `True`, `False` or None, and `_kwargs` mapping text to such flags."""
-    function = sys.modules.get("sympy.core.function")
-    if function is None or type(c) is not function.UndefinedFunction:
+def _holds_no_equality_names(node, kind: type) -> bool:
+    """Whether `node`'s own namespace, where its type gives it one,
+    holds none of `_SYMPY_EQUALITY_NAMES` and the names sympy's numbers
+    read from the value they are compared with, read through the
+    namespace's own descriptor: such an entry would answer in place of
+    its class. Any other entry is the value's own data, which sympy's
+    equality reads as it is."""
+    kept = _sympy_shapes.get(id(kind))
+    shape = kept[1] if kept is not None and kept[0]() is kind else _sympy_shape(kind)[0]
+    holder = shape[4]
+    if holder is None:
+        return True
+    if type(holder) is not types.GetSetDescriptorType:
         return False
-    for key, value in _class_dict(c).items():
-        if type(key) is not str:
-            return False
-        if key.startswith("is_"):
-            flag_ok = value is None or type(value) is bool
-        elif key == "_kwargs":
-            flag_ok = type(value) is dict and all(
-                type(k) is str and (f is None or type(f) is bool) for k, f in value.items())
-        elif key == "name":
-            flag_ok = type(value) is str
-        else:
-            flag_ok = key in _FUNCTION_WRITTEN
-        if not flag_ok:
-            return False
-    return True
+    own = holder.__get__(node, kind)
+    if not own:
+        return True
+    names = _SYMPY_EQUALITY_NAMES | _other_side_names()
+    return not any(type(key) is not str or key in names for key in own)
 
 
 def _is_sympy_tree(v, sympy) -> bool:
     """Whether every node of `v`'s argument tree, `v` included, is a
-    sympy value of a type `_is_sympy_kind` reads as sympy's own. Sympy's
+    sympy value of a type `_is_sympy_kind` accepts, holding in its own
+    namespace none of the names sympy's equality reads. Sympy's
     equality compares the arguments of two values with Python's `==`,
     and a value built without sympy reading its arguments
     (`sympy.Expr(True)`) holds them as given. Arguments are read through
@@ -746,7 +1085,9 @@ def _is_sympy_tree(v, sympy) -> bool:
         if id(node) in seen:
             continue
         seen.add(id(node))
-        if not _is_a(node, basic) or not _is_sympy_kind(type(node)):
+        kind = type(node)
+        if not _is_a(node, basic) or not _is_sympy_kind(kind) \
+                or not _holds_no_equality_names(node, kind):
             return False
         stack.extend(args.__get__(node, basic))
     return True
@@ -936,6 +1277,9 @@ def _refuse_claimed_class(v) -> None:
     writes."""
     if id(type(v)) in _BUILT_IN_KINDS:
         return
+    numpy = sys.modules.get("numpy")
+    if numpy is not None and type(v) is numpy.record:
+        return
     for c in _class_mro(type(v)):
         if c is object:
             continue
@@ -981,19 +1325,22 @@ def _same_on(a, b, path: set) -> bool:
     if kind != other:
         return False
     counts = _is_a(a, Counter) and _is_a(b, Counter)
-    if not counts and _length(a) != _length(b):
+    xs, ys = _contents(a, kind), _contents(b, kind)
+    if not counts and len(xs) != len(ys):
         return False
     with _entered(a, b, path):
         if counts:
-            return _counts_same(a, b, path)
+            return _counts_same(xs, ys, path)
         if _is_a(a, OrderedDict) and _is_a(b, OrderedDict):
-            return all(_items_same(k, j, path) and _items_same(_item(a, k), _item(b, j), path)
-                       for k, j in zip(_members(a), _members(b)))
-        if kind in ("record", "set"):
-            pairs = _partners(a, b, path)
-            return pairs is not None and (kind == "set" or all(
-                _items_same(_item(a, k), _item(b, j), path) for k, j in pairs))
-        return all(_items_same(x, y, path) for x, y in zip(_members(a), _members(b)))
+            return all(_items_same(k, j, path) and _items_same(x, y, path)
+                       for (k, x), (j, y) in zip(xs, ys))
+        if kind == "record":
+            pairs = _partners([k for k, _ in xs], [j for j, _ in ys], path)
+            return pairs is not None and all(
+                _items_same(xs[i][1], ys[j][1], path) for i, j in pairs)
+        if kind == "set":
+            return _partners(xs, ys, path) is not None
+        return all(_items_same(x, y, path) for x, y in zip(xs, ys))
 
 
 def _objects_same(a, b, forms: tuple, path: set, names: tuple | None = None) -> bool:
@@ -1001,6 +1348,8 @@ def _objects_same(a, b, forms: tuple, path: set, names: tuple | None = None) -> 
     collections, their forms read by `_object_reading`, and `names` the
     fields that reading found `a`'s dataclass equality compares."""
     if forms == ("plain", "plain"):
+        if _is_number_value(a) and _is_number_value(b):
+            a, b = _exact_number(a), _exact_number(b)
         try:
             result = a == b
         except RecursionError:
@@ -1052,51 +1401,46 @@ def _items_same(x, y, path: set) -> bool:
     return x is y or _same_on(x, y, path)
 
 
-def _counts_same(a: Counter, b: Counter, path: set) -> bool:
-    """Two `Counter`s are equal when every key of either has an equal
-    count in the other, a missing key counting 0."""
-    pairs = _partners(a, b, path, every=False)
-    paired = {id(j) for _, j in pairs if j is not _MISSING}
-    return all(_items_same(_item(a, k), 0 if j is _MISSING else _item(b, j), path)
-               for k, j in pairs) \
-        and all(_items_same(_item(b, j), 0, path) for j in _members(b) if id(j) not in paired)
+def _counts_same(xs: list, ys: list, path: set) -> bool:
+    """Two `Counter`s, given as their `(key, count)` pairs, are equal
+    when every key of either has an equal count in the other, a missing
+    key counting 0."""
+    pairs = _partners([k for k, _ in xs], [j for j, _ in ys], path, every=False)
+    paired = {j for _, j in pairs if j is not None}
+    return all(_items_same(xs[i][1], 0 if j is None else ys[j][1], path) for i, j in pairs) \
+        and all(_items_same(ys[j][1], 0, path) for j in range(len(ys)) if j not in paired)
 
 
-def _partners(a, b, path: set, every: bool = True) -> list | None:
-    """Each key or member of `a` paired with a different equal in `b`.
-    With `every`, None when one has no equal left; without it, such a
-    key is paired with `_MISSING`. Python's own lookup finds the usual
-    partner; a key it does not pair is matched by a scan, since values
-    equal item by item need not hash alike (`range(1, 3)` and
-    `(1, 2)`)."""
-    try:
-        index = {k: k for k in _members(b)}
-    except TypeError:
-        index = None
+def _partners(xs: list, ys: list, path: set, every: bool = True) -> list | None:
+    """Each item of `xs`, by its index, paired with the index of a
+    different equal in `ys`. With `every`, None when one has no equal
+    left; without it, such an item is paired with None. Python's own
+    lookup proposes a partner only among items of `_SCALAR_KEYS`, whose
+    hash and equality are Python's; any other item is matched by a scan
+    under this module's equality, so no hash or equality of an item's
+    own runs."""
+    index: dict = {}
+    for j, y in enumerate(ys):
+        if id(type(y)) in _SCALAR_KEYS:
+            index.setdefault(y, []).append(j)
     paired: set = set()
     pairs = []
-    for k in _members(a):
-        partner = _MISSING
-        if index is not None:
-            try:
-                found = index.get(k, _MISSING)
-            except TypeError:
-                found = _MISSING
-            if found is not _MISSING and id(found) not in paired \
-                    and _items_same(k, found, path):
-                partner = found
-        if partner is _MISSING:
-            partner = next((j for j in _members(b)
-                            if id(j) not in paired and _items_same(k, j, path)), _MISSING)
-        if partner is _MISSING and every:
+    for i, x in enumerate(xs):
+        partner = None
+        if id(type(x)) in _SCALAR_KEYS:
+            partner = next((j for j in index.get(x, ())
+                            if j not in paired and _items_same(x, ys[j], path)), None)
+        if partner is None:
+            partner = next((j for j in range(len(ys))
+                            if j not in paired and _items_same(x, ys[j], path)), None)
+        if partner is None and every:
             return None
-        if partner is not _MISSING:
-            paired.add(id(partner))
-        pairs.append((k, partner))
+        if partner is not None:
+            paired.add(partner)
+        pairs.append((i, partner))
     return pairs
 
 
-_MISSING = object()
 
 
 def _compare(op: str, a, b) -> bool:
@@ -1104,8 +1448,7 @@ def _compare(op: str, a, b) -> bool:
         return _same(a, b)
     if op == "not_equal":
         return not _same(a, b)
-    _number(a)
-    _number(b)
+    a, b = _number(a), _number(b)
     return bool({"less": a < b, "less_equal": a <= b,
                  "greater": a > b, "greater_equal": a >= b}[op])
 
