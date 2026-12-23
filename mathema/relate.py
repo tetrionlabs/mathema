@@ -90,12 +90,13 @@ languages' own calls included: a decision it stops, or one that returns
 past it, is `unknown` with a reason naming the backstop given, and a
 `RuntimeWarning` reports it, since where it stops depends on the
 machine. On the main thread it is a hard stop for any step that returns
-to Python, taken at the first point outside z3's own Python code, so at
-most the rest of one z3 call late; on another thread it interrupts the
-solver and is checked between steps, so a language's own call that
-runs on is seen only when it returns, and the reason and the record say
-the backstop is not guaranteed there. Each decision builds its formulas in its own z3
-context. The `z3` dependency is the optional `mathema[smt]` extra; with
+to Python: while z3's own Python code runs it holds back until the step
+is outside z3, for at most two seconds past the backstop, and past that
+it stops the step wherever it is. On another thread it interrupts the
+solver and is checked between steps, so a language's own call that runs
+on is seen only when it returns, and the reason and the record say the
+backstop is not guaranteed there. Each decision builds its formulas in
+its own z3 context. The `z3` dependency is the optional `mathema[smt]` extra; with
 no solver, a value drawn from a language can still falsify a relation,
 and nothing is proven.
 """
@@ -861,10 +862,10 @@ class _Decision:
 
 
 def _hard_stop() -> bool:
-    """Whether the backstop stops a decision wherever it is once it is
-    outside z3's own Python code, a language's own call included: on the
-    main thread of a process with SIGALRM. On
-    any other thread it stops the solver and is checked between steps,
+    """Whether the backstop stops a decision wherever it is, a language's
+    own call included, outside z3's own Python code at once and inside it
+    at most two seconds past the backstop: on the main thread of a
+    process with SIGALRM. On any other thread it stops the solver and is checked between steps,
     and a step that runs on is seen only once it returns."""
     return hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
 
