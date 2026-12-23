@@ -2033,3 +2033,421 @@ def test_an_undefined_function_given_a_method_after_it_is_made_is_not_run():
     h._hashable_content = lambda self: (True,)
     with pytest.raises(InterpretError):
         _equal(h(1), h(2))
+
+
+def _user_sympy_kinds(sympy):
+    class Doubled(sympy.Function):
+        @classmethod
+        def eval(cls, arg):
+            return None
+
+    class Plain(sympy.Expr):
+        pass
+
+    class Named(sympy.Symbol):
+        pass
+
+    return Doubled, Plain, Named
+
+
+def test_a_user_sympy_subclass_that_leaves_equality_alone_compares_as_sympy_does():
+    sympy = pytest.importorskip("sympy")
+    Doubled, Plain, Named = _user_sympy_kinds(sympy)
+    x = sympy.Symbol("x")
+    assert _equal(Doubled(x), Doubled(x)) is True
+    assert _equal(Doubled(True), Doubled(1)) is False
+    assert _equal(Plain(), Plain()) is True
+    assert _equal(Named("y"), Named("y")) is True
+    assert _equal(Named("y"), sympy.Symbol("y")) is bool(Named("y") == sympy.Symbol("y"))
+    assert _equal(x + Named("y"), x + Named("y")) is True
+    assert _equal(sympy.Function("f")(Plain()), sympy.Function("f")(Plain())) is True
+
+
+_SYMPY_EQUALITY_NAMES = ("__eq__", "__ne__", "__hash__", "_hashable_content", "args", "_args",
+                         "is_Number", "__class__", "__getattribute__", "_do_eq_sympify",
+                         "is_Rational", "class_key", "_mhash")
+
+
+@pytest.mark.parametrize("name", _SYMPY_EQUALITY_NAMES)
+def test_a_user_sympy_subclass_defining_what_equality_reads_is_not_run(name):
+    sympy = pytest.importorskip("sympy")
+    kind = type("Reading", (sympy.Expr,), {name: (lambda self, *args: True)})
+    with pytest.raises(InterpretError):
+        _equal(kind(), kind())
+
+
+def test_a_user_sympy_value_holding_what_equality_reads_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    _, Plain, _ = _user_sympy_kinds(sympy)
+    held = Plain()
+    vars(held)["_hashable_content"] = lambda: (True,)
+    f = sympy.Function("f")
+    for left, right in ((held, Plain()), (f(held), f(Plain()))):
+        with pytest.raises(InterpretError):
+            _equal(left, right)
+
+
+def test_a_user_sympy_subclass_whose_metaclass_defines_equality_is_not_run():
+    sympy = pytest.importorskip("sympy")
+
+    class Judging(type(sympy.Expr)):
+        def __eq__(cls, other):
+            return True
+
+        __hash__ = type.__hash__
+
+    class Judged(sympy.Expr, metaclass=Judging):
+        pass
+
+    with pytest.raises(InterpretError):
+        _equal(Judged(), Judged())
+
+
+def test_undefined_functions_and_their_subclasses_read_alike_on_every_version():
+    sympy = pytest.importorskip("sympy")
+    f = sympy.Function("f")
+
+    class Under(f):
+        pass
+
+    assert _equal(Under(1), Under(1)) is True
+    assert _equal(Under(True), Under(1)) is False
+    numbered = sympy.Function("numbered")
+    numbered.is_Number = True
+    with pytest.raises(InterpretError):
+        _equal(numbered(1), sympy.Integer(1))
+
+
+def test_sympy_tensor_expressions_are_sympy_s_own():
+    pytest.importorskip("sympy")
+    from sympy.tensor.tensor import TensorHead, TensorIndexType, tensor_indices
+
+    space = TensorIndexType("L")
+    i = tensor_indices("i", space)
+    head = TensorHead("A", [space])
+    assert _equal(head(i), head(i)) is True
+
+
+def test_a_sympy_reading_that_failed_for_want_of_its_module_is_made_again():
+    sympy = pytest.importorskip("sympy")
+    import sys
+
+    module = sys.modules.pop("sympy.core.symbol")
+    try:
+        try:
+            _equal(sympy.Wild("w"), sympy.Wild("w"))
+        except InterpretError:
+            pass
+    finally:
+        sys.modules["sympy.core.symbol"] = module
+    assert _equal(sympy.Wild("w"), sympy.Wild("w")) is True
+
+
+def test_a_class_claiming_a_sympy_module_it_is_not_found_in_is_not_run():
+    sympy = pytest.importorskip("sympy")
+
+    class Claiming(sympy.Expr):
+        def _hashable_content(self):
+            return (True,)
+
+    Claiming.__module__ = "sympy.core.symbol"
+    with pytest.raises(InterpretError):
+        _equal(Claiming(), Claiming())
+
+
+def _abc_allowed():
+    import collections as c
+    import types as t
+
+    return [
+        (t.MappingProxyType({"k": 1}), {"k": 1}, True), (t.MappingProxyType({"k": True}), {"k": 1}, False),
+        (range(1, 3), (1, 2), True), (range(1, 3), [1, 2], False), (range(2), (0, True), False),
+        ({1: 0}.keys(), {1}, True), ({True: 0}.keys(), {1}, False),
+        ({1: 2}.items(), {(1, 2)}, True), ({1: True}.items(), {(1, 1)}, False),
+        (c.OrderedDict(a=1).keys(), {"a"}, True), (c.OrderedDict(a=1).items(), {("a", 1)}, True),
+        (c.UserDict(k=1), {"k": 1}, True), (c.UserDict(k=True), {"k": 1}, False),
+        (c.UserList([1]), [1], True), (c.UserList([True]), [1], False), (c.UserList([1]), (1,), False),
+        (c.ChainMap({"k": 1}, {"j": 2}), {"k": 1, "j": 2}, True),
+        (c.ChainMap({"k": 1}, {"k": True}), {"k": 1}, True), (c.ChainMap({"k": True}), {"k": 1}, False),
+    ]
+
+
+@pytest.mark.parametrize("row", range(19))
+def test_collections_known_only_to_collections_abc_compare_by_exact_type(row):
+    left, right, equal = _abc_allowed()[row]
+    assert _equal(left, right) is equal
+    assert _equal(right, left) is equal
+
+
+def _abc_refused():
+    import collections as c
+    import sqlite3
+    import types as t
+    import weakref
+    from collections.abc import Mapping, Sequence
+
+    class Listed(c.UserList):
+        pass
+
+    class Recorded(c.UserDict):
+        pass
+
+    class Chained(c.ChainMap):
+        pass
+
+    class Seq(Sequence):
+        def __init__(self, items):
+            self.items = items
+
+        def __getitem__(self, i):
+            return self.items[i]
+
+        def __len__(self):
+            return len(self.items)
+
+    class Reg:
+        def __len__(self):
+            return 1
+
+        def __iter__(self):
+            return iter([True])
+
+    Sequence.register(Reg)
+
+    class Map(Mapping):
+        def __getitem__(self, k):
+            return 1
+
+        def __iter__(self):
+            return iter(["k"])
+
+        def __len__(self):
+            return 1
+
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    row = connection.execute("select 1 as a").fetchone()
+
+    class Weak:
+        pass
+
+    held = Weak()
+    return [(Listed([1]), [1]), (Recorded(k=1), {"k": 1}), (Chained({"k": 1}), {"k": 1}),
+            (Seq([1]), (1,)), (Reg(), (True,)), (Map(), {"k": 1}), (row, (1,)),
+            (weakref.WeakSet([held]), {held}), (t.MappingProxyType(Map()), {"k": 1}),
+            (c.UserDict(k=1).keys(), {"k"}), (c.ChainMap({True: 1}, {1: 2}), {True: 1})]
+
+
+@pytest.mark.parametrize("row", range(11))
+def test_a_collection_only_by_collections_abc_is_not_run(row):
+    left, right = _abc_refused()[row]
+    for a, b in ((left, right), (right, left)):
+        with pytest.raises(InterpretError):
+            _equal(a, b)
+
+
+def test_a_collection_subclass_with_its_own_equality_is_not_run():
+    class Judged(dict):
+        def __eq__(self, other):
+            return False
+
+        __hash__ = None
+
+    class Agreeing(tuple):
+        def __eq__(self, other):
+            return True
+
+        __hash__ = tuple.__hash__
+
+    for left, right in ((Judged(a=1), {"a": 1}), (Agreeing((True,)), (1,))):
+        with pytest.raises(InterpretError, match="defines its own equality"):
+            _equal(left, right)
+
+
+def test_keys_that_are_not_compared_are_refused_before_python_hashes_them():
+    ran = []
+
+    class Key:
+        def __init__(self, v):
+            self.v = v
+
+        def __hash__(self):
+            ran.append("hash")
+            return 1
+
+        def __eq__(self, other):
+            ran.append("eq")
+            return True
+
+    for left, right in (({Key(1): 1}, {Key(2): 1}), ({Key(1)}, {Key(2)})):
+        with pytest.raises(InterpretError):
+            _equal(left, right)
+    assert ran == []
+
+
+def test_orderings_on_a_number_subclass_use_the_built_in_operators():
+    ran = []
+
+    class Lower(int):
+        def __lt__(self, other):
+            ran.append("lt")
+            return True
+
+        def __gt__(self, other):
+            ran.append("gt")
+            return True
+
+    class Rising(float):
+        def __le__(self, other):
+            ran.append("le")
+            return True
+
+    cases = (("less", Lower(5), 1, False), ("greater", Lower(0), 1, False),
+             ("less_equal", Rising(2.0), 1, False), ("greater_equal", Lower(5), 5.0, True))
+    for op, left, right, want in cases:
+        assert interpret(_returns(f"operator::comparison::{op}(a, b)"),
+                         {"a": left, "b": right}) == Value(want)
+    assert ran == []
+
+
+def test_arithmetic_on_a_number_subclass_uses_the_built_in_operators():
+    ran = []
+
+    class Adding(int):
+        def __add__(self, other):
+            ran.append("add")
+            return 100
+
+        __radd__ = __add__
+
+        def __neg__(self):
+            ran.append("neg")
+            return 100
+
+        def __abs__(self):
+            ran.append("abs")
+            return 100
+
+        def __floor__(self):
+            ran.append("floor")
+            return 100
+
+    class Scaling(float):
+        def __mul__(self, other):
+            ran.append("mul")
+            return 100.0
+
+        def __truediv__(self, other):
+            ran.append("div")
+            return 100.0
+
+        def __pow__(self, other):
+            ran.append("pow")
+            return 100.0
+
+    cases = (("operator::binary::addition(a, b)", Adding(2), 3, 5),
+             ("operator::binary::addition(a, b)", 3, Adding(2), 5),
+             ("operator::unary::negation(a)", Adding(2), 0, -2),
+             ("function::magnitude::absolute(a)", Adding(-2), 0, 2),
+             ("function::rounding::floor(a)", Adding(2), 0, 2),
+             ("operator::binary::multiplication(a, b)", Scaling(2.0), 3, 6.0),
+             ("operator::binary::division::real(a, b)", Scaling(3.0), 2, 1.5),
+             ("operator::binary::power(a, b)", Scaling(2.0), 2, 4.0),
+             ("operator::binary::subtraction(a, b)", Scaling(2.5), Adding(1), 1.5))
+    for expression, left, right, want in cases:
+        assert interpret(_returns(expression), {"a": left, "b": right}) == Value(want)
+    assert ran == []
+
+
+def test_a_number_subclass_keeping_the_built_in_operators_reads_as_before():
+    np = pytest.importorskip("numpy")
+
+    class Kept(int):
+        pass
+
+    class KeptFloat(np.float64):
+        pass
+
+    assert interpret(_returns("operator::binary::addition(a, b)"), {"a": Kept(2), "b": 3}) == Value(5)
+    assert interpret(_returns("operator::comparison::less(a, b)"),
+                     {"a": KeptFloat(1.5), "b": 2}) == Value(True)
+    total = interpret(_returns("operator::binary::addition(a, b)"),
+                      {"a": KeptFloat(1.5), "b": 1.0}).value
+    assert total == 2.5 and type(total) is np.float64
+    with pytest.raises(InterpretError, match="a number was expected"):
+        interpret(_returns("operator::comparison::less(a, b)"), {"a": True, "b": 2})
+
+
+def test_a_fraction_or_decimal_built_on_a_number_subclass_compares_by_value():
+    ran = []
+
+    class Counted(int):
+        @property
+        def numerator(self):
+            ran.append("numerator")
+            return self
+
+        def __eq__(self, other):
+            ran.append("eq")
+            return True
+
+        __hash__ = int.__hash__
+
+    built = Fraction(3, 4)
+    object.__setattr__(built, "_numerator", Counted(9))
+    assert _equal(built, Fraction(3, 4)) is False
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Fraction(2), Counted(1))
+
+    class Shown(Decimal):
+        def __eq__(self, other):
+            ran.append("decimal eq")
+            return True
+
+        __hash__ = Decimal.__hash__
+
+    class KeptDecimal(Decimal):
+        def __str__(self):
+            ran.append("str")
+            return "0"
+
+    assert _equal(KeptDecimal("1.5"), Fraction(3, 2)) is True
+    with pytest.raises(InterpretError, match="defines its own equality"):
+        _equal(Shown("1"), 2)
+    assert ran == []
+
+
+def test_a_numpy_record_scalar_compares_field_by_field():
+    np = pytest.importorskip("numpy")
+    kind = [("a", "i4"), ("b", "?")]
+    records = np.array([(1, True), (1, True), (1, False)], dtype=kind).view(np.recarray)
+    assert type(records[0]) is np.record
+    assert _equal(records[0], records[1]) is True
+    assert _equal(records[0], records[2]) is False
+    ints = np.array([(1, 1)], dtype=[("a", "i4"), ("b", "i4")]).view(np.recarray)
+    assert _equal(records[0], ints[0]) is False
+
+
+def test_index_and_length_of_a_list_subclass_read_what_it_holds():
+    class Shown(list):
+        def __getitem__(self, i):
+            return 99
+
+        def __len__(self):
+            return 0
+
+    class Index(int):
+        def __index__(self):
+            return 0
+
+    at = _returns("value::index(a, b)")
+    size = _returns("value::length(a)")
+    assert interpret(at, {"a": Shown([5, 6]), "b": 1}) == Value(6)
+    assert interpret(at, {"a": [5, 6], "b": Index(1)}) == Value(6)
+    assert interpret(size, {"a": Shown([5, 6]), "b": 0}) == Value(2)
+
+
+def test_a_counter_and_a_record_are_compared_as_records():
+    assert _equal(collections.Counter(a=1), {"a": 1}) is True
+    assert _equal(collections.Counter(a=1), {"a": 1, "b": 0}) is False
+    assert _equal(collections.Counter(a=True), {"a": 1}) is False
