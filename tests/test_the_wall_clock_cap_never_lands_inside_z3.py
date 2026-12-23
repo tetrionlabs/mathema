@@ -5,14 +5,16 @@ expiry starting inside z3's own Python code. z3's objects pair a C call
 with Python bookkeeping (a solver is made and then counted, a context is
 freed and then marked freed), so an expiry raised between the two leaves
 z3 holding a freed or miscounted object, and the process later aborts.
-An expiry that falls due inside z3 is raised at the first point the
-guarded code is back outside it: work that keeps calling z3 is stopped
-about as soon as work that never does, a call that returns after its
-cap is a timeout, and so is an error raised after the cap fell due. On
-the main thread this holds on every supported Python; on another thread
-it holds from Python 3.12, where `sys.monitoring` reaches that thread."""
+An expiry that falls due while z3's own code runs is held back and tried
+again on a short tick, for at most `Z3_HOLD_SECONDS` past its deadline:
+work that keeps calling z3 is stopped by then, work that stays inside z3
+longer is stopped at that bound wherever it is, work outside z3 is
+stopped at its deadline, and a call that returns, or raises its own
+error, while the expiry is held back is a timeout."""
 import gc
+import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -21,12 +23,12 @@ import weakref
 
 import pytest
 
-from mathema._timeout import _with_timeout
+from mathema._timeout import Z3_HOLD_SECONDS, _with_timeout
 
-#: Python 3.12 and later stop another thread outside z3 too.
-_EVERY_THREAD = sys.version_info >= (3, 12)
-#: How far past its cap a stop may come on a busy machine.
+#: How far past its bound a stop may come on a busy machine.
 _MARGIN = 1.5
+#: Seconds a child process may run before it is killed as hung.
+_KILL_AFTER = 90
 
 
 def _z3_frames(exc) -> list:
@@ -115,16 +117,22 @@ def test_a_watchdog_falling_due_inside_z3_off_the_main_thread_stops_the_work_out
     assert _z3_frames(expiry) == []
 
 
-# ---- work that keeps calling z3 is stopped near its cap -------------------
+# ---- work that keeps calling z3 is stopped within the hold ----------------
 
-def _contexts(z3, until):
+_LOOPS = r"""
+import sys, threading, time
+import z3
+from mathema._timeout import _with_timeout
+loop, where, cap = sys.argv[1], sys.argv[2], float(sys.argv[3])
+
+
+def contexts(until):
     keep = []
     while time.monotonic() < until:
         keep.append(z3.Context())
-    return "ran on"
 
 
-def _conjunctions(z3, until):
+def conjunctions(until):
     x = z3.Int("x")
     e = z3.BoolVal(True)
     i = 0
@@ -133,53 +141,115 @@ def _conjunctions(z3, until):
         if i % 50 == 0:
             e = z3.BoolVal(True)
         e = z3.And(e, x > (i * 7) % 13)
-    return "ran on"
 
 
-def _sums(z3, until):
+def sums(until):
     x = z3.Int("x")
     while time.monotonic() < until:
         x + 1
+
+
+def nested(until):
+    return _with_timeout(lambda: contexts(until), 5)
+
+
+work = dict(contexts=contexts, conjunctions=conjunctions, sums=sums, nested=nested)[loop]
+out = {}
+
+
+def run():
+    t0 = time.monotonic()
+    try:
+        _with_timeout(lambda: work(t0 + 30), cap)
+        out["took"] = "ran on"
+    except TimeoutError:
+        out["took"] = time.monotonic() - t0
+
+
+if where == "main":
+    run()
+else:
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
+print("TOOK", out["took"])
+"""
+
+
+def _child_took(loop, where, cap):
+    """How long the child process running `loop` under a cap of `cap`
+    seconds, on the main thread or a worker, took to be stopped."""
+    pytest.importorskip("z3")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        done = subprocess.run([sys.executable, "-c", _LOOPS, loop, where, str(cap)],
+                              capture_output=True, text=True, timeout=_KILL_AFTER,
+                              env={**os.environ, "PYTHONPATH": root})
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"{loop} on the {where} thread was still running after {_KILL_AFTER} s")
+    assert done.returncode == 0, done.stdout + done.stderr
+    took = done.stdout.split("TOOK", 1)[1].strip()
+    assert took != "ran on", "the cap never stopped the work"
+    return float(took)
+
+
+@pytest.mark.parametrize("where", ["main", "thread"])
+@pytest.mark.parametrize("loop", ["contexts", "conjunctions", "sums"])
+def test_work_that_keeps_calling_z3_stops_within_the_hold(loop, where):
+    cap = 0.3
+    took = _child_took(loop, where, cap)
+    assert took < cap + Z3_HOLD_SECONDS + _MARGIN, took
+
+
+@pytest.mark.parametrize("where", ["main", "thread"])
+def test_an_inner_cap_does_not_hold_an_outer_one_past_its_own_bound(where):
+    cap = 0.3
+    took = _child_took("nested", where, cap)
+    assert took < cap + Z3_HOLD_SECONDS + _MARGIN, took
+
+
+def _spin():
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 10:
+        sum(range(100))
     return "ran on"
 
 
 @pytest.mark.parametrize("where", ["main", "thread"])
-@pytest.mark.parametrize("loop", [_contexts, _conjunctions, _sums], ids=lambda f: f.__name__)
-def test_work_that_keeps_calling_z3_stops_near_its_cap(loop, where):
-    z3 = pytest.importorskip("z3")
-    if where == "thread" and not _EVERY_THREAD:
-        pytest.skip("off the main thread the stop outside z3 needs Python 3.12")
-    cap = 0.3
+def test_work_that_stays_inside_z3_is_stopped_at_the_hold(where):
+    cap = 0.2
 
     def capped():
         t0 = time.monotonic()
         try:
-            _with_timeout(lambda: loop(z3, t0 + 20), cap)
-        except TimeoutError:
-            return time.monotonic() - t0
-        return None
-    took, error = _on_a_thread(where, capped)
+            _with_timeout(_as_z3(_spin), cap)
+        except TimeoutError as e:
+            return time.monotonic() - t0, _z3_frames(e.__context__)
+        return None, []
+    (took, frames), error = _on_a_thread(where, capped)
     assert error is None, error
     assert took is not None, "the cap never stopped the work"
-    assert took < cap + _MARGIN, took
+    assert cap + Z3_HOLD_SECONDS - 0.05 <= took < cap + Z3_HOLD_SECONDS + _MARGIN, took
+    assert frames == ["z3.stand_in._spin"], frames
 
 
 @pytest.mark.parametrize("where", ["main", "thread"])
-def test_an_inner_cap_inside_an_outer_one_stops_at_the_outer_deadline(where):
-    z3 = pytest.importorskip("z3")
-    if where == "thread" and not _EVERY_THREAD:
-        pytest.skip("off the main thread the stop outside z3 needs Python 3.12")
-
-    def capped():
-        t0 = time.monotonic()
-        try:
-            _with_timeout(lambda: _with_timeout(lambda: _contexts(z3, t0 + 20), 5), 0.3)
-        except TimeoutError:
-            return time.monotonic() - t0
-        return None
-    took, error = _on_a_thread(where, capped)
+def test_work_outside_z3_is_stopped_at_its_deadline(where):
+    cap = 0.3
+    took, error = _on_a_thread(where, lambda: _timed(lambda: _with_timeout(_spin, cap)))
     assert error is None, error
-    assert took is not None and took < 0.3 + _MARGIN, took
+    assert took is not None and took < cap + 0.5, took
+
+
+def _timed(call):
+    """The seconds `call()` took to raise TimeoutError, or None when it
+    returned."""
+    t0 = time.monotonic()
+    try:
+        call()
+    except TimeoutError:
+        return time.monotonic() - t0
+    return None
 
 
 # ---- a call that ends after its cap fell due is a timeout -------------------
@@ -225,6 +295,13 @@ def test_a_long_z3_check_under_a_short_cap_is_a_timeout(where):
     assert isinstance(error, TimeoutError), (value, error)
 
 
+def _z3_sums(z3, until):
+    x = z3.Int("x")
+    while time.monotonic() < until:
+        x + 1
+    return "ran on"
+
+
 # ---- the cap leaves the process as it found it ------------------------------
 
 def test_a_trace_function_in_place_is_in_place_after_the_cap_stops_z3_work():
@@ -243,7 +320,7 @@ def test_a_trace_function_in_place_is_in_place_after_the_cap_stops_z3_work():
     try:
         t0 = time.monotonic()
         with pytest.raises(TimeoutError):
-            _with_timeout(lambda: _contexts(z3, t0 + 20), 0.2)
+            _with_timeout(lambda: _z3_sums(z3, t0 + 20), 0.2)
         assert sys.gettrace() is tracer
     finally:
         sys.settrace(before)
@@ -297,3 +374,38 @@ def test_every_solver_watchdog_is_gone_once_its_check_returns(monkeypatch):
     sites = {name.split(".<locals>")[0] for name, _ in timers}
     assert {"find_member", "_Solving.check", "Context.interrupt"} <= sites, sites
     assert [name for name, t in timers if t.is_alive()] == []
+
+
+@pytest.mark.parametrize("where", ["main", "thread"])
+def test_many_short_caps_over_z3_work_end_only_in_a_timeout_or_a_value(where):
+    z3 = pytest.importorskip("z3")
+    from mathema import _timeout
+
+    def work():
+        while True:
+            c = z3.Context()
+            s = z3.Solver(ctx=c)
+            s.add(z3.Sum([z3.Int(f"x{i}", c) for i in range(8)]) > 3)
+            sum(range(50))
+
+    def once(i):
+        try:
+            _with_timeout(work, (i % 30) / 1000)
+            return "value"
+        except TimeoutError:
+            return "timeout"
+        except BaseException as e:  # noqa: BLE001
+            return type(e).__name__
+
+    def many():
+        thresholds = gc.get_threshold()
+        gc.set_threshold(10, 2, 2)
+        try:
+            ends = [once(i) for i in range(300)]
+        finally:
+            gc.set_threshold(*thresholds)
+        return ends, len(_timeout._STACKS.get(threading.get_ident(), []))
+    (ends, left), error = _on_a_thread(where, many)
+    assert error is None, error
+    assert set(ends) <= {"value", "timeout"}, sorted(set(ends))
+    assert left == 0
