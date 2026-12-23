@@ -20,7 +20,6 @@ import sys
 import time
 from fractions import Fraction
 
-import numpy as np
 import pytest
 
 import mathema._timeout as T
@@ -42,7 +41,18 @@ def negated(x):
 
 
 def as_float32(x):
+    import numpy as np
     return np.float32(x)
+
+
+def _needs(fn):
+    """The numpy cases run only where numpy is installed."""
+    if fn is as_float32:
+        pytest.importorskip("numpy")
+
+
+def less_one(x):
+    return x - 1
 
 
 def as_fraction(x):
@@ -244,6 +254,7 @@ NO_EXACT_READING = "and it has no exact reading"
 @pytest.mark.parametrize("fn, text", UNREAD)
 def test_a_side_with_no_exact_reading_leaves_the_point_undecided(
         finished, fn, text):
+    _needs(fn)
     p = _row(fn, text)
     assert finished, "the claim never reached the exact reading"
     assert p.verdict == "unknown", (p.verdict, p.counterexample, p.note)
@@ -256,6 +267,7 @@ def test_a_side_with_no_exact_reading_leaves_the_point_undecided(
 @pytest.mark.parametrize("fn, text", UNREAD)
 def test_a_side_with_no_exact_reading_does_not_stop_later_readings(
         finished, fn, text):
+    _needs(fn)
     _row(fn, text, "probe")
     assert len(finished) > 1, len(finished)
 
@@ -263,6 +275,7 @@ def test_a_side_with_no_exact_reading_does_not_stop_later_readings(
 @pytest.mark.parametrize("fn, text", UNREAD)
 def test_a_point_with_no_exact_reading_is_not_counted_among_the_checked(
         monkeypatch, fn, text):
+    _needs(fn)
     unread = _row(fn, text, "probe")
     monkeypatch.setattr(C, "_claim_side_has_exact_value",
                         lambda *args, **kwargs: True)
@@ -277,6 +290,7 @@ def test_a_point_with_no_exact_reading_is_not_counted_among_the_checked(
                                        (as_fraction, "Fraction(")])
 def test_a_real_mismatch_beside_a_side_with_no_exact_reading_still_falsifies(
         fn, shown):
+    _needs(fn)
     p = _row(fn, "for x in [-800, -700], log(exp(f(x))) == f(x)")
     assert p.verdict == "falsified", (p.verdict, p.note)
     assert f" vs {shown}" in (p.counterexample or ""), p.counterexample
@@ -287,6 +301,7 @@ def test_a_real_mismatch_beside_a_side_with_no_exact_reading_still_falsifies(
 
 @pytest.mark.parametrize("fn", [as_float32, as_fraction])
 def test_a_side_with_no_exact_reading_never_holds(fn):
+    _needs(fn)
     p = _row(fn, "for x in [-1000, 1000], log(exp(f(x))) == f(x) + 1")
     assert p.verdict == "falsified", (p.verdict, p.note)
 
@@ -301,3 +316,24 @@ def test_the_unread_and_capped_draws_are_named_once():
     named = C._unread_side_words("x = 1", None, "x = 1: no exact reading", 3)
     assert named == ""
     assert C._unread_side_words(None, None, None, 3) == ""
+
+
+# --- a side with no value that the exact reader sees -----------------------------
+
+@pytest.mark.parametrize("text, raised", [
+    ("for x in [1, 1], f(x) / f(x) == 1", "ZeroDivisionError"),
+    ("for x in [1, 1], f(x) / (2 * f(x)) == 0.5", "ZeroDivisionError"),
+    ("for x in [1, 1], 1 / f(x) > 0", "ZeroDivisionError"),
+    ("for x in [1, 1], f(x) ** -1 == 1", "ZeroDivisionError"),
+    ("for x in [1, 1], log(f(x)) == 0", "no real value"),
+    ("for x in [0, 0], log(f(x)) <= 0", "no real value"),
+    ("for x in [0, 0], sqrt(f(x)) >= 0", "no real value"),
+    ("for x in [0.999, 1.001], 1 / f(x) != 0", "ZeroDivisionError"),
+])
+def test_a_side_the_exact_reader_shows_has_no_value_falsifies(
+        finished, text, raised):
+    (p,) = check_conjectures(less_one, [claim(text, route="probe")])
+    assert finished, "the claim never reached the exact reading"
+    assert p.verdict == "falsified", (p.verdict, p.note)
+    assert raised in (p.counterexample or ""), p.counterexample
+    assert NO_EXACT_READING not in (p.note or ""), p.note

@@ -9534,7 +9534,8 @@ def _claim_side_has_exact_value(code_l, code_r, env: dict,
         def call(*args):
             out = function(*args)
             if isinstance(out, sympy.Basic):
-                if out.is_extended_real is False:
+                if out.is_extended_real is False or out.has(sympy.nan):
+                    # an exact `0 / 0` is sympy's nan: no value at all
                     raise _NotReal
                 if out.is_extended_real is None:
                     raise _NoReading
