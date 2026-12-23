@@ -1076,9 +1076,13 @@ def _is_sympy_tree(v, sympy) -> bool:
     (`sympy.Expr(True)`) holds them as given. Arguments are read through
     `sympy.Basic`'s own `args`. Each node is read once, from a stack, so
     a deep tree or one that shares its subtrees is read in time and
-    space bounded by its count of distinct nodes."""
+    space bounded by its count of distinct nodes. Each type is read
+    once per tree, no code of the values or their classes running
+    while the tree is read; a type `_sympy_settled` keeps is not read
+    again."""
     basic = sympy.Basic
     args = _class_dict(basic)["args"]
+    read: dict = {}
     seen: set = set()
     stack = [v]
     while stack:
@@ -1087,11 +1091,47 @@ def _is_sympy_tree(v, sympy) -> bool:
             continue
         seen.add(id(node))
         kind = type(node)
-        if not _is_a(node, basic) or not _is_sympy_kind(kind) \
-                or not _holds_no_equality_names(node, kind):
-            return False
+        key = id(kind)
+        settled = _sympy_settled.get(key)
+        if settled is None or settled() is not kind:
+            known = read.get(key)
+            if known is None:
+                known = read[key] = _read_tree_kind(kind, basic)
+            if not known[0] or (known[1] and not _holds_no_equality_names(node, kind)):
+                return False
         stack.extend(args.__get__(node, basic))
     return True
+
+
+_TYPE_DICTOFFSET = type.__dict__["__dictoffset__"]
+
+_sympy_settled: dict = {}
+"""The sympy types, by their `id`, whose every class and metaclass is
+sympy's own, which `_is_sympy_kind` accepted, and whose instances have
+no namespace of their own: nothing a caller writes into a class of
+theirs, or into one of their instances, can change their reading, so
+they are not read again. Each entry is a weak reference to the type,
+which drops it when the type goes; no failure is kept."""
+
+
+def _read_tree_kind(kind: type, basic: type) -> tuple:
+    """Whether values of `kind` are sympy values `_is_sympy_kind`
+    accepts, and whether they may hold a namespace of their own, read
+    from `kind`'s layout through `type`'s own descriptor; a type with
+    no class or metaclass of a caller's and no instance namespace is
+    kept in `_sympy_settled`."""
+    accepted = any(c is basic for c in _class_mro(kind)) and _is_sympy_kind(kind)
+    try:
+        holds = _TYPE_DICTOFFSET.__get__(kind, type(kind)) != 0
+    except Exception:
+        holds = True
+    if accepted and not holds:
+        kept = _sympy_shapes.get(id(kind))
+        if kept is not None and kept[0]() is kind and not kept[1][0] and not kept[1][1]:
+            key = id(kind)
+            _sympy_settled[key] = weakref.ref(
+                kind, lambda _, key=key: _sympy_settled.pop(key, None))
+    return accepted, holds
 
 
 def _type_equality_owner(kind: type) -> type:
@@ -1295,7 +1335,15 @@ def _refuse_claimed_class(v) -> None:
 def _same_on(a, b, path: set) -> bool:
     """`_same`, with `path` the pairs of collections and objects being
     compared around this one: meeting a pair again means both values
-    contain themselves."""
+    contain themselves. Two values of the exact built-in types of
+    `_SCALAR_KEYS` are compared at once, by the same rule: a truth value
+    equals only a truth value, and any other two by Python's own
+    equality of those types."""
+    left, right = type(a), type(b)
+    if id(left) in _SCALAR_KEYS and id(right) in _SCALAR_KEYS:
+        if left is bool or right is bool:
+            return left is right and a == b
+        return a == b
     for v in (a, b):
         _refuse_claimed_class(v)
     a, b = _held(a), _held(b)
