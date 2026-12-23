@@ -223,6 +223,7 @@ def _with_timeout(func, seconds: int = 5):
     def _rearm_swallowed_alarm(unraisable):
         if (isinstance(unraisable.exc_value, _WallClockExpired)
                 and threading.current_thread() is threading.main_thread()):
+            cap.held = True
             signal.setitimer(signal.ITIMER_REAL, 0.05)
             return
         prior_hook(unraisable)
@@ -409,6 +410,7 @@ def _refire_swallowed_expiry(unraisable) -> None:
             stack = _STACKS.get(threading.get_ident())
             if stack:
                 guard = stack[-1]
+                guard.held = True
                 guard.deadline = time.monotonic() + 0.05
                 _schedule(guard)
                 return
