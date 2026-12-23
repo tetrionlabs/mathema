@@ -386,3 +386,19 @@ def _expiry_as_ctypes_reports_it():
 def test_an_expiry_that_ctypes_wraps_inside_z3_is_a_timeout(where):
     value, error = _on_a_thread(where, lambda: _with_timeout(_expiry_as_ctypes_reports_it, 5))
     assert isinstance(error, TimeoutError), (value, error)
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="no SIGALRM on this platform")
+def test_a_call_that_returns_after_its_expiry_was_lost_in_a_finalizer_is_a_timeout():
+    if threading.current_thread() is not threading.main_thread():
+        pytest.skip("this runs on the main thread")
+
+    class Alarming:
+        def __del__(self):
+            signal.raise_signal(signal.SIGALRM)
+
+    def work():
+        Alarming()
+        return "returned"
+    with pytest.raises(TimeoutError):
+        _with_timeout(work, 30)
