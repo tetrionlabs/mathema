@@ -1230,13 +1230,21 @@ def _is_sympy_tree(v, sympy) -> bool:
     numbered: dict = {contexts[0]: 0}
     read: dict = {}
     asked: dict = {}
-    seen: set = set()
-    stack = [(v, 0)]
-    while stack:
-        node, at = stack.pop()
-        if (id(node), at) in seen:
+    joined: dict = {}
+    seen: list = [set()]
+    stacks: list = [[v]]
+    pending = [0]
+    while pending:
+        at = pending[-1]
+        stack = stacks[at]
+        if not stack:
+            pending.pop()
             continue
-        seen.add((id(node), at))
+        node = stack.pop()
+        marks = seen[at]
+        if id(node) in marks:
+            continue
+        marks.add(id(node))
         kind = type(node)
         key = id(kind)
         settled = _sympy_settled.get(key)
@@ -1265,16 +1273,25 @@ def _is_sympy_tree(v, sympy) -> bool:
                 open_ended = not bounded
             if holds and not _holds_no_equality_names(node, kind, dispatched, open_ended):
                 return False
+        children = args.__get__(node, basic)
+        if not children:
+            continue
         child = at
         if reach[0] or not reach[1]:
-            names, bounded = contexts[at]
-            merged = (names | reach[0], bounded and reach[1])
-            child = numbered.get(merged, -1)
+            child = joined.get((at, key), -1)
             if child < 0:
-                child = numbered[merged] = len(contexts)
-                contexts.append(merged)
-        for argument in args.__get__(node, basic):
-            stack.append((argument, child))
+                names, bounded = contexts[at]
+                merged = (names | reach[0], bounded and reach[1])
+                child = numbered.get(merged, -1)
+                if child < 0:
+                    child = numbered[merged] = len(contexts)
+                    contexts.append(merged)
+                    seen.append(set())
+                    stacks.append([])
+                joined[(at, key)] = child
+        stacks[child].extend(children)
+        if child != at:
+            pending.append(child)
     return True
 
 
