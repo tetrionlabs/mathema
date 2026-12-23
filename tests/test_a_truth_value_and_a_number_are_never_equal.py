@@ -2863,3 +2863,46 @@ def test_a_sympy_equality_method_replaced_after_a_reading_is_read_again():
     finally:
         del sympy.Add._hashable_content
     assert _equal(summed, x + Plain()) is True
+
+
+def test_ranges_compare_by_start_step_and_count():
+    cases = ((range(0, 10, 3), range(1, 11, 3), False), (range(0, 4, 2), range(0, 2, 1), False),
+             (range(0, 10, 3), range(0, 12, 3), True), (range(0, 10, 3), (0, 3, 6, 9), True),
+             (range(0, 10, 3), (0, 3, 6), False), (range(10, 0, -3), (10, 7, 4, 1), True),
+             (range(10, 0, -3), (10, 7, 4), False), (range(5, 5), (), True),
+             (range(0, 1, 5), (0,), True))
+    for left, right, want in cases:
+        assert _equal(left, right) is want
+        assert _equal(right, left) is want
+
+
+def test_a_tuple_equality_with_its_code_but_another_class_cell_is_not_read_as_audited():
+    sympy = pytest.importorskip("sympy")
+
+    class Plain(sympy.Expr):
+        pass
+
+    f = sympy.Function("f")
+    wrapped = f(sympy.Tuple(Plain(), 1))
+    original = sympy.Tuple.__dict__["__eq__"]
+    moved = types.FunctionType(original.__code__, original.__globals__, original.__name__,
+                               original.__defaults__, (types.CellType(sympy.Basic),))
+    try:
+        sympy.Tuple.__eq__ = moved
+        with pytest.raises(InterpretError):
+            _equal(wrapped, f(sympy.Tuple(Plain(), 1)))
+    finally:
+        sympy.Tuple.__eq__ = original
+    assert _equal(wrapped, f(sympy.Tuple(Plain(), 1))) is True
+
+
+def test_a_sympy_made_node_holding_what_a_bounded_parent_asks_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    x = sympy.Symbol("x")
+    indexed = sympy.IndexedBase("A")
+    f = sympy.Function("asked")
+    held = sympy.Basic.__new__(f, x)
+    assert _equal(indexed[held], indexed[f(x)]) is True
+    vars(held)["assumptions0"] = {}
+    with pytest.raises(InterpretError):
+        _equal(indexed[held], indexed[f(x)])
