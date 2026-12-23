@@ -2480,3 +2480,25 @@ def test_a_user_sympy_function_declaring_assumptions_compares_as_sympy_does():
     x = sympy.Symbol("x")
     assert _equal(Whole(x), Whole(x)) is True
     assert _equal(Whole(True), Whole(1)) is False
+
+
+def test_a_user_subclass_of_a_sympy_number_defining_more_than_python_writes_is_not_run():
+    sympy = pytest.importorskip("sympy")
+
+    class Truthy(sympy.Integer):
+        def __new__(cls):
+            made = sympy.Expr.__new__(cls)
+            made.p = True
+            return made
+
+    with pytest.raises(InterpretError):
+        _equal(Truthy(), sympy.Integer(1))
+
+
+def test_undefined_functions_whose_classes_compare_a_truth_value_and_a_number_are_not_run():
+    sympy = pytest.importorskip("sympy")
+    told, counted = sympy.Function("k", foo=True), sympy.Function("k", foo=1)
+    left, right = told(1), sympy.Basic.__new__(counted, sympy.Integer(1))
+    assert left is not right
+    with pytest.raises(InterpretError):
+        _equal(left, right)
