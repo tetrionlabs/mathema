@@ -2837,3 +2837,29 @@ def test_a_user_node_beneath_subs_stays_refused():
 
     with pytest.raises(InterpretError):
         _equal(sympy.Subs(Plain(), x, 0), sympy.Subs(Plain(), x, 0))
+
+
+def _held_args(value):
+    return value._args
+
+
+def test_a_sympy_equality_method_replaced_after_a_reading_is_read_again():
+    sympy = pytest.importorskip("sympy")
+
+    class Plain(sympy.Expr):
+        pass
+
+    x = sympy.Symbol("x")
+    summed = x + Plain()
+    assert _equal(summed, x + Plain()) is True
+
+    def replaced(self):
+        return _held_args(self)
+
+    try:
+        sympy.Add._hashable_content = replaced
+        with pytest.raises(InterpretError):
+            _equal(summed, x + Plain())
+    finally:
+        del sympy.Add._hashable_content
+    assert _equal(summed, x + Plain()) is True
