@@ -546,7 +546,7 @@ def test_the_cap_waits_out_its_own_bookkeeping_even_past_the_hold(where):
         except TimeoutError as e:
             tb, frames = e.__context__.__traceback__, []
             while tb is not None:
-                frames.append(tb.tb_frame.f_globals.get("__name__"))
+                frames.append(tb.tb_frame.f_code.co_name)
                 tb = tb.tb_next
             left = (signal.getitimer(signal.ITIMER_REAL)[0] if where == "main"
                     and hasattr(signal, "SIGALRM") else 0.0)
@@ -555,7 +555,7 @@ def test_the_cap_waits_out_its_own_bookkeeping_even_past_the_hold(where):
     (frames, left), error = _on_a_thread(where, capped)
     assert error is None, error
     assert frames is not None, "the cap never stopped the work"
-    assert "mathema._timeout" not in frames[1:-1], frames
+    assert "_own_spin" not in frames, frames
     assert left == 0.0, left
 
 
@@ -594,3 +594,99 @@ def test_a_callers_own_alarm_and_handler_survive_a_cap():
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.parametrize("where", ["main", "thread"])
+def test_an_inner_cap_held_under_the_hold_keeps_the_outer_bound(where):
+    pytest.importorskip("z3")
+    end = float(_child_end(_NESTED_DURING_HOLD, where, "12000"))
+    assert end < 0.3 + Z3_HOLD_SECONDS + 0.4, end
+
+
+_INNER_RETURNS = r"""
+import sys, threading, time
+from mathema._timeout import _with_timeout
+where = sys.argv[1]
+
+
+def outer():
+    _with_timeout(lambda: 1, 5)
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 10:
+        sum(range(100))
+    return "ran on"
+
+
+out = {}
+
+
+def run():
+    t0 = time.monotonic()
+    try:
+        out["end"] = _with_timeout(outer, 0.3)
+    except TimeoutError:
+        out["end"] = time.monotonic() - t0
+
+
+if where == "main":
+    run()
+else:
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
+print("END", out["end"])
+"""
+
+
+@pytest.mark.parametrize("where", ["main", "thread"])
+def test_the_outer_cap_still_fires_after_an_inner_one_returns(where):
+    end = _child_end(_INNER_RETURNS, where)
+    assert end != "ran on", "the outer cap was lost"
+    assert float(end) < 0.3 + _MARGIN, end
+
+
+_QUIET_EXIT = r"""
+import signal, time
+from mathema._timeout import _with_timeout
+real = signal.setitimer
+
+
+def setitimer(which, seconds, *rest):
+    out = real(which, seconds, *rest)
+    if seconds == 0:
+        signal.raise_signal(signal.SIGALRM)
+    return out
+
+
+signal.setitimer = setitimer
+try:
+    _with_timeout(lambda: sum(range(1000)), 5)
+    end = "returned"
+except TimeoutError:
+    end = "timeout"
+signal.setitimer = real
+time.sleep(0.3)
+print("END", end, signal.getsignal(signal.SIGALRM) is signal.SIG_DFL)
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="no SIGALRM on this platform")
+def test_an_alarm_as_the_cap_disarms_leaves_no_tick_behind():
+    end = _child_end(_QUIET_EXIT)
+    assert end.split()[1] == "True", end
+
+
+@pytest.mark.parametrize("cap", [0, -1])
+@pytest.mark.parametrize("where", ["main", "thread"])
+def test_a_cap_of_zero_or_less_ends_at_once_and_leaves_nothing_installed(where, cap):
+    def call():
+        handler = signal.getsignal(signal.SIGALRM) if hasattr(signal, "SIGALRM") else None
+        hook = sys.unraisablehook
+        took = _timed(lambda: _with_timeout(_spin, cap))
+        left = (handler is (signal.getsignal(signal.SIGALRM) if handler is not None else None),
+                hook is sys.unraisablehook)
+        return took, left
+    (took, left), error = _on_a_thread(where, call)
+    assert error is None, error
+    assert took is not None and took < 0.5, took
+    assert left == (True, True)
