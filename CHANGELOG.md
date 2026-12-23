@@ -5,7 +5,7 @@ Notable changes to mathema are recorded here from its first public release onwar
 ## Unreleased
 
 ### Fixes
-- A wall-clock cap that falls due while z3's own Python code runs holds back until the work is outside z3, for at most two seconds past its deadline, so the solver's state is whole when a cap stops a decision within that time; past it the cap stops the work wherever it is, z3's code included. Outside z3 a cap stops at its deadline as before. On the main thread the cap looks at the work as it falls due; on another thread a watchdog looks and then raises, so there an expiry within the hold can still land inside z3, rarely. A call that returns, or raises an error, while its cap holds an expiry back is a timeout on every thread. A solver watchdog has finished before its check returns.
+- A wall-clock cap holds back while z3's own Python code is running, for at most two seconds past its deadline: a step that leaves z3 within that time is stopped outside it, with the solver's state whole when the cap stops a decision. A step still inside z3 when the two seconds end is stopped there, and the solver's state is then not assured. Outside z3 a cap stops at its deadline as before. Off the main thread the watchdog looks at the thread and then raises, so an expiry within the two seconds can still land inside z3 there. A call that returns, or raises an error, while its cap is holding back is a timeout on every thread. A solver watchdog has finished before its check returns.
 
 ## 0.6.6.5
 

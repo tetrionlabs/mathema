@@ -56,7 +56,8 @@ _EXPIRED = "exceeded the wall-clock cap"
 #: Seconds until an expiry held back while z3's own code runs is tried again.
 _REFIRE_SECONDS = 0.005
 #: Seconds past its deadline an expiry is held back while z3's own code
-#: runs; past them it is raised wherever the guarded code is.
+#: runs; past them it is raised where the guarded code is, inside z3 or
+#: not.
 Z3_HOLD_SECONDS = 2.0
 
 
@@ -164,9 +165,11 @@ def _with_timeout(func, seconds: int = 5):
 
         An expiry that falls due while z3's own Python code runs (see
         `_inside_z3`) is held back and tried again every
-        `_REFIRE_SECONDS`, so it is raised once func is back outside z3,
-        for at most `Z3_HOLD_SECONDS` past the deadline; past that it is
-        raised wherever func is, z3's code included. A func that
+        `_REFIRE_SECONDS`, for at most `Z3_HOLD_SECONDS` past the
+        deadline: a func that leaves z3 within that time is stopped
+        outside it, with z3's state whole. A func still inside z3 when
+        the hold ends is stopped there, and z3's state is then not
+        assured. A func that
         returns, or raises an `Exception`, while an expiry is held back
         raises TimeoutError. The default is a fallback only; real call
         sites pass their own value.
@@ -539,7 +542,8 @@ def _with_watchdog(func, seconds):
         look finds the thread outside them, and the thread can enter z3
         between that look and the raise, so here, unlike on the main
         thread, an expiry raised within the hold can still land inside
-        z3, rarely. A func that returns, or raises an `Exception`, while
+        z3. A func still inside z3 when the hold ends is stopped there,
+        and z3's state is then not assured. A func that returns, or raises an `Exception`, while
         an expiry is held back raises TimeoutError. Outside CPython
         there is no way to raise in another thread, and func runs
         uncapped.
