@@ -518,3 +518,42 @@ def test_an_inner_cap_armed_while_the_outer_one_holds_keeps_the_outer_bound(wher
     pytest.importorskip("z3")
     end = float(_child_end(_NESTED_DURING_HOLD, where, "60000"))
     assert end < 0.3 + Z3_HOLD_SECONDS + 0.4, end
+
+
+def _as_own(func):
+    """`func` as code of the cap's own module: the cap treats its frame
+    as its own bookkeeping."""
+    return types.FunctionType(func.__code__, {**func.__globals__, "__name__": "mathema._timeout"},
+                              func.__name__, func.__defaults__, func.__closure__)
+
+
+def _own_spin():
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 3:
+        sum(range(100))
+
+
+def _own_then_spin():
+    _as_own(_own_spin)()
+    return _spin()
+
+
+@pytest.mark.parametrize("where", ["main", "thread"])
+def test_the_cap_waits_out_its_own_bookkeeping_even_past_the_hold(where):
+    def capped():
+        try:
+            _with_timeout(_own_then_spin, 0.1)
+        except TimeoutError as e:
+            tb, frames = e.__context__.__traceback__, []
+            while tb is not None:
+                frames.append(tb.tb_frame.f_globals.get("__name__"))
+                tb = tb.tb_next
+            left = (signal.getitimer(signal.ITIMER_REAL)[0] if where == "main"
+                    and hasattr(signal, "SIGALRM") else 0.0)
+            return frames, left
+        return None, None
+    (frames, left), error = _on_a_thread(where, capped)
+    assert error is None, error
+    assert frames is not None, "the cap never stopped the work"
+    assert "mathema._timeout" not in frames[1:-1], frames
+    assert left == 0.0, left
