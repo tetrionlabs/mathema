@@ -196,7 +196,8 @@ def _with_timeout(func, seconds: int = 5):
     outer = _MAIN_CAPS[-1] if _MAIN_CAPS else None
 
     def _handler(signum, frame):
-        if (_inside_z3(frame, cap.stop)
+        if _runs_own(frame, cap.stop) or (
+                _inside_z3(frame, cap.stop)
                 and time.monotonic() < cap.deadline + Z3_HOLD_SECONDS):
             cap.held = True
             signal.setitimer(signal.ITIMER_REAL, _REFIRE_SECONDS)
@@ -280,6 +281,9 @@ def _with_timeout(func, seconds: int = 5):
         if _MAIN_CAPS and _MAIN_CAPS[-1] is cap:
             _MAIN_CAPS.pop()
         sys.unraisablehook = prior_hook
+        # no tick of this cap outlives its handler
+        signal.signal(signal.SIGALRM, signal.SIG_IGN)
+        signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
         if outer is not None:
             # the enclosing cap, from its own deadline: one already
@@ -376,23 +380,22 @@ def _watchdog_available() -> bool:
 def _fire(guard: _Guard) -> None:
     """Intent:
         Raise the expiry in the guard's thread if the guard is still
-        armed. While that thread runs z3's own code (`_inside_z3`), or
-        is still arming or releasing a cap in this module, the guard is
-        put back on the heap `_REFIRE_SECONDS` later instead, for at
-        most `Z3_HOLD_SECONDS` past its deadline. Called with _WATCH
-        held.
+        armed. While that thread is still arming or releasing a cap in
+        this module, and while it runs z3's own code (`_inside_z3`) for
+        at most `Z3_HOLD_SECONDS` past its deadline, the guard is put
+        back on the heap `_REFIRE_SECONDS` later instead. Called with
+        _WATCH held.
     """
     if not guard.armed:
         return
     now = time.monotonic()
-    if now < guard.due + Z3_HOLD_SECONDS:
-        frame = sys._current_frames().get(guard.thread_id)
-        if _inside_z3(frame, guard.frame) or (guard.thread_id != threading.get_ident()
-                                               and _runs_own(frame, guard.frame)):
-            guard.held = True
-            guard.deadline = now + _REFIRE_SECONDS
-            _schedule(guard)
-            return
+    frame = sys._current_frames().get(guard.thread_id)
+    if ((guard.thread_id != threading.get_ident() and _runs_own(frame, guard.frame))
+            or (now < guard.due + Z3_HOLD_SECONDS and _inside_z3(frame, guard.frame))):
+        guard.held = True
+        guard.deadline = now + _REFIRE_SECONDS
+        _schedule(guard)
+        return
     guard.held = False
     guard.fired = True
     _raise_in_thread(guard.thread_id, _WallClockExpired)
