@@ -1144,7 +1144,7 @@ def _follow(ours: tuple, functions: list, start: frozenset) -> tuple:
     facts = _assumption_properties()
     names: set = set()
     bounded = True
-    done: set = set()
+    done: set = set(_basic_equality_ids())
     stack = list(functions)
     pending = list(start)
     while pending or stack:
@@ -1176,6 +1176,15 @@ def _follow(ours: tuple, functions: list, start: frozenset) -> tuple:
                     continue
                 pending.append(name)
     return frozenset(names - _SYMPY_EQUALITY_NAMES), bounded
+
+
+def _basic_equality_ids() -> frozenset:
+    """The `id`s of `Basic`'s own five equality methods, which ask the
+    values they compare only for `_SYMPY_EQUALITY_NAMES`: reached by
+    name from other code, they are not read again."""
+    basic = sys.modules["sympy.core.basic"].Basic
+    own = _class_dict(basic)
+    return frozenset(id(_unwrapped(own[m])) for m in _SYMPY_EQUALITY_METHODS if m in own)
 
 
 _BY_NAME = frozenset({"getattr", "setattr", "delattr", "hasattr", "vars", "eval", "exec",
