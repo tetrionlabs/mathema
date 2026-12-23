@@ -9528,14 +9528,18 @@ def _claim_side_has_exact_value(code_l, code_r, env: dict,
     class _NotReal(Exception):
         pass
 
-    def real_only(function):
+    def real_only(function, arithmetic=False):
         # the claim's functions are the real ones: `log(-1)`, `sqrt(-1)`
-        # and a negative number to a fractional power have no value
+        # and a negative number to a fractional power have no value.
+        # With `arithmetic` (the claim's own `+ - * / **` on finite real
+        # operands), a nan is an exact `0 / 0` and has no value. A
+        # function's own nan (sympy's `arg(0)`) is not read as one: the
+        # side then has no exact reading.
         def call(*args):
             out = function(*args)
             if isinstance(out, sympy.Basic):
-                if out.is_extended_real is False or out.has(sympy.nan):
-                    # an exact `0 / 0` is sympy's nan: no value at all
+                if out.is_extended_real is False or (
+                        arithmetic and out.has(sympy.nan)):
                     raise _NotReal
                 if out.is_extended_real is None:
                     raise _NoReading
@@ -9584,7 +9588,7 @@ def _claim_side_has_exact_value(code_l, code_r, env: dict,
     from ._linalg_eval import _OPERATORS, ARITH
     # the claim's own arithmetic (`a / b` compiles to this word) on the
     # exact values
-    scope[ARITH] = real_only(lambda op, a, b: _OPERATORS[op](a, b))
+    scope[ARITH] = real_only(lambda op, a, b: _OPERATORS[op](a, b), True)
     for name, callee in callees.items():
         scope[name] = read_callee(callee)
     try:

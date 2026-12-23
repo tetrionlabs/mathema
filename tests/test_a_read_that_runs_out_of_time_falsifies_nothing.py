@@ -337,3 +337,40 @@ def test_a_side_the_exact_reader_shows_has_no_value_falsifies(
     assert p.verdict == "falsified", (p.verdict, p.note)
     assert raised in (p.counterexample or ""), p.counterexample
     assert NO_EXACT_READING not in (p.note or ""), p.note
+
+
+ARG_OF_ZERO = [
+    "for x in [-800, -750], arg(0 * f(x)) + 1 / exp(f(x)) > 0",
+    "for x in [-800, -750], arg(f(x) - f(x)) + 1 / exp(f(x)) > 0",
+    "for x in [-800, -750], arg(0 * f(x)) + log(exp(f(x))) <= f(x) + 1",
+]
+
+
+@pytest.mark.parametrize("route", ["probe", "best"])
+@pytest.mark.parametrize("text", ARG_OF_ZERO)
+def test_a_function_with_no_exact_reading_at_a_point_falsifies_nothing(
+        finished, text, route):
+    """`arg(0)` is 0 in floats and has no exact reading here: the side
+    is not shown to have no value."""
+    p = _row(summed, text, route)
+    assert finished, "the claim never reached the exact reading"
+    assert p.verdict == "unknown", (p.verdict, p.counterexample, p.note)
+    assert NO_EXACT_READING in (p.note or ""), p.note
+
+
+@pytest.mark.parametrize("route", ["probe", "best"])
+def test_a_function_with_no_exact_reading_holds_where_the_floats_decide(
+        route):
+    p = _row(summed, "for x in [-10, 10], arg(0 * f(x)) + 1 / exp(f(x)) > 0",
+             route)
+    assert p.verdict == "holds", (p.verdict, p.counterexample, p.note)
+
+
+@pytest.mark.parametrize("route", ["probe", "best"])
+def test_an_exact_zero_over_zero_inside_a_side_still_falsifies(
+        finished, route):
+    p = _row(summed, "for x in [-800, -750], "
+                     "(f(x) - f(x)) / (f(x) - f(x)) + 1 / exp(f(x)) > 0", route)
+    assert finished, "the claim never reached the exact reading"
+    assert p.verdict == "falsified", (p.verdict, p.note)
+    assert NO_EXACT_READING not in (p.note or ""), p.note
