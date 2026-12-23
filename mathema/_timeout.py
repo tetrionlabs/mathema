@@ -55,6 +55,11 @@ _EXPIRED = "exceeded the wall-clock cap"
 
 #: Seconds until an expiry held back while z3's own code runs is tried again.
 _REFIRE_SECONDS = 0.005
+#: Seconds after the cap raises its expiry that it raises it again if
+#: the guarded call is still running, so an expiry something swallowed
+#: (a finalizer, a library's `except Exception` around a ctypes call that
+#: reports it as `ArgumentError`) still stops the call.
+_RAISE_AGAIN_SECONDS = 0.05
 #: Seconds past its deadline an expiry is held back while z3's own code
 #: runs; past them it is raised where the guarded code is, inside z3 or
 #: not.
@@ -133,6 +138,10 @@ def _wraps_expiry(error: BaseException) -> bool:
             and f"{_WallClockExpired.__name__}: " in str(error))
 
 
+#: The SIGALRM caps running on the main thread, innermost last.
+_MAIN_CAPS: list = []
+
+
 class _AlarmCap:
     """Intent:
         One SIGALRM cap's state: the guarding call's own frame while it
@@ -169,15 +178,22 @@ def _with_timeout(func, seconds: int = 5):
         deadline: a func that leaves z3 within that time is stopped
         outside it, with z3's state whole. A func still inside z3 when
         the hold ends is stopped there, and z3's state is then not
-        assured. A func that
-        returns, or raises an `Exception`, while an expiry is held back
-        raises TimeoutError. The default is a fallback only; real call
-        sites pass their own value.
+        assured. An expiry raised and then swallowed (by a finalizer, or
+        by a library around a ctypes call that reports it as
+        `ArgumentError`) is raised again every `_RAISE_AGAIN_SECONDS`
+        while func runs. A cap nested in another takes the enclosing
+        deadline when that is sooner, so one armed while the enclosing
+        cap holds back is due at once with the enclosing bound, and the
+        enclosing cap is armed again from its own deadline on the way
+        out. A func that returns, or raises an `Exception`, while an
+        expiry is held back raises TimeoutError. The default is a
+        fallback only; real call sites pass their own value.
     """
     if (not hasattr(signal, "SIGALRM")
             or threading.current_thread() is not threading.main_thread()):
         return _with_watchdog(func, seconds)
     cap = _AlarmCap(sys._getframe())
+    outer = _MAIN_CAPS[-1] if _MAIN_CAPS else None
 
     def _handler(signum, frame):
         if (_inside_z3(frame, cap.stop)
@@ -186,6 +202,7 @@ def _with_timeout(func, seconds: int = 5):
             signal.setitimer(signal.ITIMER_REAL, _REFIRE_SECONDS)
             return
         cap.held = False
+        signal.setitimer(signal.ITIMER_REAL, _RAISE_AGAIN_SECONDS)
         # a BaseException, deliberately: the alarm fires inside
         # arbitrary library code (sympy's solve internals carry their
         # own broad `except Exception` blocks), and an Exception-class
@@ -201,16 +218,22 @@ def _with_timeout(func, seconds: int = 5):
     except ValueError:
         cap.stop = None
         return _with_watchdog(func, seconds)
-    # a nested cap must not silently cancel an enclosing one: the time
-    # already standing on the outer alarm is remembered and restored
-    # (minus what this call consumed) on the way out, so an inner
-    # 3-second helper inside a 15-second guard leaves the guard armed
-    outer_remaining = signal.getitimer(signal.ITIMER_REAL)[0]
+    # a nested cap must not silently cancel an enclosing one. An
+    # enclosing cap of this module is put back from its own deadline on
+    # the way out; any other alarm standing is remembered and restored
+    # (minus what this call consumed), so an inner 3-second helper
+    # inside a 15-second guard leaves the guard armed
+    outer_remaining = 0.0 if outer is not None else signal.getitimer(signal.ITIMER_REAL)[0]
     started = time.monotonic()
-    # the inner cap never outlives the enclosing deadline
-    effective = (min(float(seconds), outer_remaining)
-                 if outer_remaining > 0 else float(seconds))
-    cap.deadline = started + effective
+    # the inner cap never outlives the enclosing deadline: one armed
+    # while the enclosing cap holds its expiry back is due at once, and
+    # held back no longer than the enclosing cap's own bound
+    cap.deadline = started + float(seconds)
+    if outer is not None:
+        cap.deadline = min(cap.deadline, outer.deadline)
+    elif outer_remaining > 0:
+        cap.deadline = min(cap.deadline, started + outer_remaining)
+    effective = max(cap.deadline - started, 0.001)
 
     # the alarm can land inside a finalizer (a GC-closed generator in
     # sympy's caches, typically), where the interpreter cannot
@@ -224,7 +247,8 @@ def _with_timeout(func, seconds: int = 5):
     prior_hook = sys.unraisablehook
 
     def _rearm_swallowed_alarm(unraisable):
-        if (isinstance(unraisable.exc_value, _WallClockExpired)
+        if ((isinstance(unraisable.exc_value, _WallClockExpired)
+                or _wraps_expiry(unraisable.exc_value))
                 and threading.current_thread() is threading.main_thread()):
             cap.held = True
             signal.setitimer(signal.ITIMER_REAL, 0.05)
@@ -232,6 +256,7 @@ def _with_timeout(func, seconds: int = 5):
         prior_hook(unraisable)
 
     sys.unraisablehook = _rearm_swallowed_alarm
+    _MAIN_CAPS.append(cap)
     signal.setitimer(signal.ITIMER_REAL, effective)
     try:
         try:
@@ -252,9 +277,16 @@ def _with_timeout(func, seconds: int = 5):
         raise
     finally:
         cap.stop = None
+        if _MAIN_CAPS and _MAIN_CAPS[-1] is cap:
+            _MAIN_CAPS.pop()
         sys.unraisablehook = prior_hook
         signal.signal(signal.SIGALRM, previous)
-        if outer_remaining > 0:
+        if outer is not None:
+            # the enclosing cap, from its own deadline: one already
+            # past fires as soon as its own handler is back in place
+            signal.setitimer(signal.ITIMER_REAL,
+                             max(outer.deadline - time.monotonic(), 0.001))
+        elif outer_remaining > 0:
             left = outer_remaining - (time.monotonic() - started)
             # an outer deadline that already passed fires as soon as
             # its own handler is back in place
@@ -364,6 +396,8 @@ def _fire(guard: _Guard) -> None:
     guard.held = False
     guard.fired = True
     _raise_in_thread(guard.thread_id, _WallClockExpired)
+    guard.deadline = now + _RAISE_AGAIN_SECONDS
+    _schedule(guard)
 
 
 def _schedule(guard: _Guard) -> None:
@@ -408,7 +442,7 @@ def _refire_swallowed_expiry(unraisable) -> None:
         again 50ms later, in code that can propagate it. Every other
         report goes to the hook that was installed before.
     """
-    if isinstance(unraisable.exc_value, _WallClockExpired):
+    if isinstance(unraisable.exc_value, _WallClockExpired) or _wraps_expiry(unraisable.exc_value):
         with _WATCH:
             stack = _STACKS.get(threading.get_ident())
             if stack:
