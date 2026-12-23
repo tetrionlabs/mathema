@@ -2754,3 +2754,17 @@ def test_a_user_node_beneath_a_parent_that_calls_sympy_functions_on_it_is_not_ru
 
     with pytest.raises(InterpretError):
         _equal(sympy.Subs(x, x, Sorts()), sympy.Subs(x, x, Sorts()))
+
+
+def test_a_user_node_beneath_a_parent_whose_equality_calls_module_callables_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    x = sympy.Symbol("x")
+
+    class Plain(sympy.Expr):
+        pass
+
+    with pytest.raises(InterpretError):
+        _equal(sympy.Piecewise((Plain(), x > 0), (0, True)),
+               sympy.Piecewise((Plain(), x > 0), (0, True)))
+    assert _equal(sympy.Piecewise((x, x > 0), (0, True)),
+                  sympy.Piecewise((x, x > 0), (0, True))) is True
