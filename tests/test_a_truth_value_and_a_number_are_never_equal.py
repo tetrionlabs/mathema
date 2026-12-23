@@ -2536,3 +2536,27 @@ def test_a_sympy_value_given_an_equality_name_after_a_reading_is_not_run():
     vars(cycled)["_hashable_content"] = lambda: (True,)
     with pytest.raises(InterpretError):
         _equal(f(cycled), f(again))
+
+
+def test_a_slotted_user_sympy_class_is_read_again_on_every_comparison():
+    sympy = pytest.importorskip("sympy")
+    f = sympy.Function("f")
+
+    class Slotted(sympy.Expr):
+        __slots__ = ()
+
+    assert _equal(f(Slotted()), f(Slotted())) is True
+    Slotted.__eq__ = lambda self, other: True
+    for _ in range(2):
+        with pytest.raises(InterpretError):
+            _equal(f(Slotted()), f(Slotted()))
+
+    class Content(sympy.Expr):
+        __slots__ = ()
+
+        def _hashable_content(self):
+            return (True,)
+
+    for _ in range(2):
+        with pytest.raises(InterpretError):
+            _equal(f(Content()), f(Content()))
