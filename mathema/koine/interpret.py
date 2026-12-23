@@ -26,6 +26,7 @@ import builtins
 import dataclasses
 import functools
 import gc
+import hashlib
 import math
 import sys
 import types
@@ -1201,16 +1202,96 @@ def _equality_reach(ours: tuple) -> tuple:
     which ask an argument only for those: `_follow`'s names and whether
     the code is bounded. Those names may be asked of any value beneath
     a value of a type with these classes."""
+    basic = sys.modules["sympy.core.basic"].Basic
+    methods = tuple((c, m, own[m]) for c in ours if c is not basic
+                    for own in (_class_dict(c),) for m in _SYMPY_EQUALITY_METHODS if m in own)
     key = tuple(id(c) for c in ours)
     found = _reaches.get(key)
-    if found is not None and all(a is b for a, b in zip(found[0], ours)):
-        return found[1]
-    basic = sys.modules["sympy.core.basic"].Basic
-    functions = [own[m] for c in ours if c is not basic
-                 for own in (_class_dict(c),) for m in _SYMPY_EQUALITY_METHODS if m in own]
+    if found is not None and len(found[0]) == len(ours) \
+            and all(a is b for a, b in zip(found[0], ours)) and len(found[1]) == len(methods) \
+            and all(a[2] is b[2] for a, b in zip(found[1], methods)):
+        return found[2]
+    functions = [attribute for c, m, attribute in methods if not _is_audited(c, m, attribute)]
     reach = _follow(ours, functions, frozenset())
-    _reaches[key] = (ours, reach)
+    _reaches[key] = (ours, methods, reach)
     return reach
+
+
+_AUDITED_EQUALITY = {
+    ("sympy.core.containers", "Tuple", "__eq__"): {
+        "3.10": "5924cc58a79361cb68347c9d4b587d4ecef642e5b850cc1a43d7f1ffee113f49",
+        "3.11": "5858c806a651161c0812d08fa241104f3efc8138367293ad0245030bdbaa94a6",
+        "3.12": "e2ef8be0b8372d322f4b96ebcdaec6fdef6f2d87db828d4e7f86cde190e0b2f5",
+        "3.13": "fb330e473081e166e9af5a266f83dcaccd3a61ac274df5d83ac550af6fa82cb6",
+        "3.14": "c83c5f5642436dd1a40531944d1066a2e344a12df209fcbd22089b559148308a"},
+    ("sympy.core.containers", "Tuple", "__ne__"): {
+        "3.10": "7ba540e67d16fdb58c25ce348ceb28bc6e8098d8b3f82bd4c58540dd2409d4cc",
+        "3.11": "218d35c103e264cab2cedfce76f7160f7d558bd36ac9802fff434b66e116fe52",
+        "3.12": "bcb6e1dd7258ee188b22790cc22f4fbb7bc57206b5541f238b748a4470669da9",
+        "3.13": "db0b2d5a43416c2c14eb72b0e0a487caa31c8a5870b031e89493ab262effda01",
+        "3.14": "890fbded040e999849b38257b3840ea96df576f0f0c24563f5d3ccf9304ec8af"},
+    ("sympy.core.containers", "Tuple", "__hash__"): {
+        "3.10": "aa1a6ed724d571d12b3064e7f33398d3437bac8ef7c275f5f4b67cc2fe38af8c",
+        "3.11": "670e4a53365b998a1403a4e5067c835755590a6347ff5671908f1c7b63a1604e",
+        "3.12": "80201e2e2bd7a70b3f4fea7114c075002bbcbaf5d91459d4ce75bad5b177e5dd",
+        "3.13": "7c803acdcb242712dc2e7ad6c94a69b37c22d4da95725f4bd7af110ad9aca1b1",
+        "3.14": "278c6cd305c2c9458d34d71506aa7244ada890ee28a30d3924b927769e5417d2"},
+}
+"""The equality methods of sympy 1.13.3 read by hand and found to ask
+the values beneath them for nothing beyond `_SYMPY_EQUALITY_NAMES`,
+each by its module, class and name, beside the digest
+(`_code_digest`) of its code under each Python version it was read
+under. `Tuple.__eq__` and `Tuple.__ne__` compare `self.args` with the
+other value, by `Basic`'s own `__eq__` and `__ne__` through `super()`
+when it is a sympy value and by the tuple's own comparison when it is
+not, `Basic` being read only by `isinstance`; `Tuple.__hash__` hashes
+`self.args`. A method whose digest is not listed for the running
+Python is read from its code as any other."""
+
+
+def _is_audited(c: type, method: str, attribute) -> bool:
+    """Whether `attribute`, found under `method` in sympy's own class
+    `c`, is a method `_AUDITED_EQUALITY` lists for `c`, with the listed
+    code under the running Python, and, where it reads `__class__`
+    through `super()`, the very class it is found in."""
+    fn = _unwrapped(attribute)
+    if fn is None or fn is not attribute or not _found_in_sympy(c):
+        return False
+    module = _TYPE_MODULE.__get__(c, type(c))
+    qualname = _TYPE_QUALNAME.__get__(c, type(c))
+    digests = _AUDITED_EQUALITY.get((module, qualname, method))
+    if digests is None:
+        return False
+    expected = digests.get("%d.%d" % sys.version_info[:2])
+    code = fn.__code__
+    if expected is None or code.co_freevars not in ((), ("__class__",)):
+        return False
+    if code.co_freevars and (fn.__closure__ is None
+                             or fn.__closure__[0].cell_contents is not c):
+        return False
+    return _code_digest(code) == expected
+
+
+def _code_digest(code) -> str:
+    """A digest of `code`: its instructions, names, variables, argument
+    counts, flags and constants, the code nested in it digested the
+    same way."""
+    made = hashlib.sha256()
+
+    def feed(part) -> None:
+        made.update(part.co_code)
+        made.update(repr((part.co_names, part.co_varnames, part.co_freevars, part.co_cellvars,
+                          part.co_argcount, part.co_posonlyargcount, part.co_kwonlyargcount,
+                          part.co_flags)).encode())
+        for const in part.co_consts:
+            if type(const) is types.CodeType:
+                made.update(b"code")
+                feed(const)
+            else:
+                made.update(repr(const).encode())
+
+    feed(code)
+    return made.hexdigest()
 
 
 def _is_sympy_tree(v, sympy) -> bool:
@@ -1239,6 +1320,7 @@ def _is_sympy_tree(v, sympy) -> bool:
     numbered: dict = {contexts[0]: 0}
     read: dict = {}
     asked: dict = {}
+    checked: dict = {}
     joined: dict = {}
     seen: list = [set()]
     stacks: list = [[v]]
@@ -1258,7 +1340,9 @@ def _is_sympy_tree(v, sympy) -> bool:
         key = id(kind)
         settled = _sympy_settled.get(key)
         if settled is not None and settled[0]() is kind:
-            reach = settled[1]
+            reach = checked.get(key)
+            if reach is None:
+                reach = checked[key] = _equality_reach(settled[1])
         else:
             known = read.get(key)
             if known is None:
@@ -1325,8 +1409,9 @@ sympy's own, which `_is_sympy_kind` accepted, and whose instances have
 no namespace of their own: nothing a caller writes into a class of
 theirs, or into one of their instances, can change their reading, so
 they are not read again. Each entry is a weak reference to the type,
-which drops it when the type goes, beside what its equality asks of
-the values beneath it; no failure is kept."""
+which drops it when the type goes, beside its sympy classes, whose
+equality methods are read again once in each tree, so a method
+replaced later is seen; no failure is kept."""
 
 
 def _read_tree_kind(kind: type, basic: type) -> tuple:
@@ -1353,7 +1438,7 @@ def _read_tree_kind(kind: type, basic: type) -> tuple:
         if kept is not None and kept[0]() is kind and not kept[1][0] and not kept[1][1]:
             key = id(kind)
             _sympy_settled[key] = (weakref.ref(
-                kind, lambda _, key=key: _sympy_settled.pop(key, None)), reach)
+                kind, lambda _, key=key: _sympy_settled.pop(key, None)), shape[5])
     return accepted, holds, reach, callers
 
 
