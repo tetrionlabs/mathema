@@ -557,3 +557,40 @@ def test_the_cap_waits_out_its_own_bookkeeping_even_past_the_hold(where):
     assert frames is not None, "the cap never stopped the work"
     assert "mathema._timeout" not in frames[1:-1], frames
     assert left == 0.0, left
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("where", ["main", "thread"])
+def test_pure_python_under_a_cap_stops_at_its_deadline(where, nested):
+    cap = 0.3
+
+    def call():
+        if nested:
+            return _with_timeout(lambda: _with_timeout(_spin, 5), cap)
+        return _with_timeout(_spin, cap)
+    took, error = _on_a_thread(where, lambda: _timed(call))
+    assert error is None, error
+    assert took is not None and took < cap + 0.2, took
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="no SIGALRM on this platform")
+def test_a_callers_own_alarm_and_handler_survive_a_cap():
+    if threading.current_thread() is not threading.main_thread():
+        pytest.skip("this runs on the main thread")
+    rang = []
+
+    def mine(signum, frame):
+        rang.append(time.monotonic())
+    previous = signal.signal(signal.SIGALRM, mine)
+    try:
+        t0 = time.monotonic()
+        signal.setitimer(signal.ITIMER_REAL, 1.0)
+        assert _with_timeout(lambda: sum(range(1000)), 5) == 499500
+        assert signal.getsignal(signal.SIGALRM) is mine
+        assert 0 < signal.getitimer(signal.ITIMER_REAL)[0] <= 1.0
+        while not rang and time.monotonic() - t0 < 5:
+            time.sleep(0.01)
+        assert rang and 0.8 < rang[0] - t0 < 2.0, rang
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
