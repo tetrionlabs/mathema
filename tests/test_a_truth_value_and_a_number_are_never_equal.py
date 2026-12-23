@@ -2463,6 +2463,10 @@ def test_a_user_sympy_subclass_redefining_what_its_sympy_class_compares_is_not_r
         def name(self):
             return "x"
 
+        @name.setter
+        def name(self, value):
+            pass
+
     with pytest.raises(InterpretError):
         _equal(Renamed("a"), Renamed("b"))
 
