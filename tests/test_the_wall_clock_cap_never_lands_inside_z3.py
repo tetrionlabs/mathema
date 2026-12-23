@@ -15,8 +15,6 @@ import pytest
 
 from mathema._timeout import _with_timeout
 
-z3 = pytest.importorskip("z3")
-
 
 def _z3_frames(exc) -> list:
     """The z3 functions the expiry `exc` passed through on its way out."""
@@ -33,6 +31,7 @@ def _z3_frames(exc) -> list:
 def _cap_around_solver_making(monkeypatch, made_hook, seconds):
     """The expiry that stops work making a z3 solver and then spinning,
     `made_hook` run as z3 returns the new solver, before z3 counts it."""
+    z3 = pytest.importorskip("z3")
     real = z3.z3.Z3_mk_solver
 
     def making(c):
@@ -58,6 +57,7 @@ def _cap_around_solver_making(monkeypatch, made_hook, seconds):
 @pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="no SIGALRM on this platform")
 def test_an_alarm_falling_due_inside_z3_on_the_main_thread_stops_the_work_outside_z3(
         monkeypatch):
+    pytest.importorskip("z3")
     if threading.current_thread() is not threading.main_thread():
         pytest.skip("the alarm cap runs on the main thread")
     expiry = _cap_around_solver_making(
@@ -68,6 +68,7 @@ def test_an_alarm_falling_due_inside_z3_on_the_main_thread_stops_the_work_outsid
 
 def test_a_watchdog_falling_due_inside_z3_off_the_main_thread_stops_the_work_outside_z3(
         monkeypatch):
+    pytest.importorskip("z3")
     out: dict = {}
 
     def run():
