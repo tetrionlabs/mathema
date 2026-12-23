@@ -2703,3 +2703,22 @@ def test_a_user_subclass_of_a_sympy_class_whose_equality_reads_by_name_is_not_ru
 
     with pytest.raises(InterpretError):
         _equal(Call("f", [1]), Call("f", [2]))
+
+
+def test_a_sympy_made_node_beneath_a_parent_that_calls_on_it_answers_only_through_sympy():
+    sympy = pytest.importorskip("sympy")
+    from sympy.combinatorics import Permutation
+
+    x, y = sympy.Symbol("x"), sympy.Symbol("y")
+    f = sympy.Function("tagged")
+    assert _equal(sympy.Subs(f(x), x, 1), sympy.Subs(f(x), x, 1)) is True
+    held = sympy.Basic.__new__(f, y)
+    vars(held)["xreplace"] = lambda rule: True
+    with pytest.raises(InterpretError):
+        _equal(sympy.Subs(held, x, 1), sympy.Subs(f(sympy.Symbol("z")), x, 1))
+    cycled = Permutation([1, 0])
+    g = sympy.Function("g")
+    assert _equal(sympy.Subs(g(cycled), x, 1), sympy.Subs(g(Permutation([1, 0])), x, 1)) is True
+    vars(cycled)["xreplace"] = lambda rule: True
+    with pytest.raises(InterpretError):
+        _equal(sympy.Subs(g(cycled), x, 1), sympy.Subs(g(Permutation([0, 1])), x, 1))
