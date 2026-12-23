@@ -373,3 +373,148 @@ def test_a_call_that_returns_after_its_expiry_was_lost_in_a_finalizer_is_a_timeo
         return "returned"
     with pytest.raises(TimeoutError):
         _with_timeout(work, 30)
+
+
+# ---- a cap that fell due is never left with nothing to raise it again ------
+
+_SWALLOWED = r"""
+import ctypes, gc, sys, threading, time
+from mathema._timeout import _with_timeout
+where, how, hook = sys.argv[1], sys.argv[2], sys.argv[3]
+if hook == "custom":
+    seen = []
+    sys.unraisablehook = seen.append
+
+
+class Slow:
+    @classmethod
+    def from_param(cls, v):
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 0.3:
+            sum(range(100))
+        return ctypes.c_int(v)
+
+
+converting = ctypes.CDLL(None).abs
+converting.argtypes = [Slow]
+
+
+class Holder:
+    def __del__(self):
+        converting(1)
+
+
+def work():
+    if how == "finalizer":
+        h = Holder()
+        h.me = h
+        del h
+        gc.collect()
+    else:
+        try:
+            converting(1)
+        except Exception:
+            pass
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 10:
+        sum(range(100))
+    return "ran on"
+
+
+out = {}
+
+
+def run():
+    t0 = time.monotonic()
+    try:
+        _with_timeout(work, 0.1)
+        out["end"] = "ran on"
+    except TimeoutError:
+        out["end"] = time.monotonic() - t0
+
+
+if where == "main":
+    run()
+else:
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
+print("END", out["end"])
+"""
+
+
+def _child_end(script, *args):
+    """What the child process running `script` with `args` printed after
+    END, killed as hung after `_KILL_AFTER` seconds."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        done = subprocess.run([sys.executable, "-c", script, *args], capture_output=True,
+                              text=True, timeout=_KILL_AFTER,
+                              env={**os.environ, "PYTHONPATH": root})
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"{args} was still running after {_KILL_AFTER} s")
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done.stdout.split("END", 1)[1].strip()
+
+
+@pytest.mark.parametrize("hook", ["default", "custom"])
+@pytest.mark.parametrize("how", ["finalizer", "except_exception"])
+@pytest.mark.parametrize("where", ["main", "thread"])
+def test_an_expiry_ctypes_wraps_and_something_swallows_is_raised_again(where, how, hook):
+    end = _child_end(_SWALLOWED, where, how, hook)
+    assert end != "ran on", "the cap was lost"
+    assert float(end) < 0.1 + 0.3 + _MARGIN, end
+
+
+_NESTED_DURING_HOLD = r"""
+import sys, threading, time
+import z3
+from mathema._timeout import _with_timeout
+where = sys.argv[1]
+x = z3.Int("x")
+big = [x > i for i in range(int(sys.argv[2]))]
+
+
+def inner():
+    z3.And(big)
+    z3.And(big)
+    z3.And(big)
+
+
+def outer():
+    z3.And(big)
+    try:
+        _with_timeout(inner, 10)
+    except TimeoutError:
+        pass
+    while True:
+        sum(range(100))
+
+
+out = {}
+
+
+def run():
+    t0 = time.monotonic()
+    try:
+        _with_timeout(outer, 0.3)
+    except TimeoutError:
+        pass
+    out["end"] = time.monotonic() - t0
+
+
+if where == "main":
+    run()
+else:
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
+print("END", out["end"])
+"""
+
+
+@pytest.mark.parametrize("where", ["main", "thread"])
+def test_an_inner_cap_armed_while_the_outer_one_holds_keeps_the_outer_bound(where):
+    pytest.importorskip("z3")
+    end = float(_child_end(_NESTED_DURING_HOLD, where, "60000"))
+    assert end < 0.3 + Z3_HOLD_SECONDS + 0.4, end
