@@ -5,7 +5,7 @@ Notable changes to mathema are recorded here from its first public release onwar
 ## Unreleased
 
 ### Fixes
-- A wall-clock cap ends a step only at a point outside z3's own Python code, so the solver's state is whole whenever a cap stops a decision. A solver watchdog has finished before its check returns.
+- A wall-clock cap that falls due while z3's own Python code runs stops the work at the first point after with no z3 code on the stack, so the solver's state is whole when a cap stops a decision and the stop comes at most the rest of one z3 call late. This holds on the main thread on every supported Python and on every thread from Python 3.12. Before 3.12, off the main thread, the cap is raised only when no z3 code is on the stack as it looks, so it can still land inside z3 if the thread enters z3 as it is raised, and work that keeps calling z3 can run past its cap until such a moment. A call that returns, or raises an error, after its cap fell due is a timeout on every thread. A solver watchdog has finished before its check returns.
 
 ## 0.6.6.5
 
