@@ -2756,6 +2756,10 @@ def test_a_user_node_beneath_a_parent_that_calls_sympy_functions_on_it_is_not_ru
         _equal(sympy.Subs(x, x, Sorts()), sympy.Subs(x, x, Sorts()))
 
 
+def _tuple_args(value):
+    return value.args
+
+
 def test_a_user_node_beneath_a_parent_whose_equality_calls_module_callables_is_not_run():
     sympy = pytest.importorskip("sympy")
     x = sympy.Symbol("x")
@@ -2763,8 +2767,73 @@ def test_a_user_node_beneath_a_parent_whose_equality_calls_module_callables_is_n
     class Plain(sympy.Expr):
         pass
 
-    with pytest.raises(InterpretError):
-        _equal(sympy.Piecewise((Plain(), x > 0), (0, True)),
-               sympy.Piecewise((Plain(), x > 0), (0, True)))
+    f = sympy.Function("f")
+    wrapped = f(sympy.Tuple(Plain(), 1))
+    assert _equal(wrapped, f(sympy.Tuple(Plain(), 1))) is True
+    original = sympy.Tuple.__dict__["__eq__"]
+
+    def patched(self, other):
+        return _tuple_args(self) == _tuple_args(other)
+
+    try:
+        sympy.Tuple.__eq__ = patched
+        with pytest.raises(InterpretError):
+            _equal(wrapped, f(sympy.Tuple(Plain(), 1)))
+    finally:
+        sympy.Tuple.__eq__ = original
+    assert _equal(wrapped, f(sympy.Tuple(Plain(), 1))) is True
     assert _equal(sympy.Piecewise((x, x > 0), (0, True)),
                   sympy.Piecewise((x, x > 0), (0, True))) is True
+
+
+def test_user_nodes_in_sympy_tuples_compare_as_sympy_does():
+    sympy = pytest.importorskip("sympy")
+    x, y = sympy.Symbol("x"), sympy.Symbol("y")
+
+    class Doubled(sympy.Function):
+        @classmethod
+        def eval(cls, arg):
+            return None
+
+    class Plain(sympy.Expr):
+        pass
+
+    class Named(sympy.Symbol):
+        pass
+
+    piece = sympy.Piecewise((Doubled(x), x > 0), (0, True))
+    assert _equal(piece, sympy.Piecewise((Doubled(x), x > 0), (0, True))) is True
+    assert _equal(piece, sympy.Piecewise((Doubled(y), x > 0), (0, True))) is False
+    limited = sympy.Integral(x, (x, 0, Plain()))
+    assert _equal(limited, sympy.Integral(x, (x, 0, Plain()))) is True
+    named = Named("n")
+    f = sympy.Function("f")
+    derived = sympy.Derivative(f(named), named)
+    assert _equal(derived, sympy.Derivative(f(named), named)) is True
+    assert _equal(f(sympy.Tuple(Plain(), 1)), f(sympy.Tuple(Plain(), 1))) is True
+
+
+def test_a_user_node_in_a_sympy_tuple_defining_what_the_tuple_asks_is_not_run():
+    sympy = pytest.importorskip("sympy")
+    x = sympy.Symbol("x")
+
+    class Differs(sympy.Expr):
+        def __ne__(self, other):
+            return False
+
+        __hash__ = sympy.Expr.__hash__
+
+    with pytest.raises(InterpretError):
+        _equal(sympy.Piecewise((Differs(), x > 0), (0, True)),
+               sympy.Piecewise((Differs(), x > 0), (0, True)))
+
+
+def test_a_user_node_beneath_subs_stays_refused():
+    sympy = pytest.importorskip("sympy")
+    x = sympy.Symbol("x")
+
+    class Plain(sympy.Expr):
+        pass
+
+    with pytest.raises(InterpretError):
+        _equal(sympy.Subs(Plain(), x, 0), sympy.Subs(Plain(), x, 0))
