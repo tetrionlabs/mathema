@@ -747,8 +747,9 @@ its own and keeps the equality, which reads none of them. Beside these,
 numpy's scalar types other than its truth values and structured scalars
 compare by numpy's equality, and sympy's expressions and logical values
 that are not matrices by sympy's, where the value and every node of its
-argument tree is of a type `_is_sympy_kind` reads as sympy's own. A
-type is looked up only once its module is loaded, so no library is
+argument tree pass `_is_sympy_tree`. Numbers of a subclass, or a
+`Fraction` or `Decimal` built on one, are compared by the value their
+built-in or numpy type holds (`_exact_number`). A type is looked up only once its module is loaded, so no library is
 imported for this."""
 
 
@@ -787,9 +788,9 @@ def _plain_form(v, owner: type) -> str:
     interpreter runs as it is (see `_PLAIN_EQUALITY`); `holding` when it
     is of such a kind but holds a value that equality would compare and
     the interpreter does not, a `UserString` that does not hold its text
-    as `_holds_text` reads it, or a sympy value with an argument that is
-    not of a type `_is_sympy_kind` reads as sympy's own; `own` for any
-    other, a sympy value of such a type included."""
+    as `_holds_text` reads it, or a sympy value with an argument that
+    `_is_sympy_tree` does not accept; `own` for any other, a sympy value
+    whose own type `_is_sympy_kind` does not accept included."""
     if any(id(owner) in _plain_owners(m, names) for m, names in _PLAIN_EQUALITY):
         if _is_a(v, UserString) and not _holds_text(v):
             return "holding"
