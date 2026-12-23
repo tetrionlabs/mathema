@@ -185,8 +185,11 @@ def _with_timeout(func, seconds: int = 5):
         deadline when that is sooner, so one armed while the enclosing
         cap holds back is due at once with the enclosing bound, and the
         enclosing cap is armed again from its own deadline on the way
-        out. A func that returns, or raises an `Exception`, while an
-        expiry is held back raises TimeoutError. The default is a
+        out. While the cap's own bookkeeping runs (arming or releasing a
+        nested cap, which calls no z3 and no code of func's, only the
+        unraisable hook that was installed before) the expiry waits for
+        it to end. A func that returns, or raises an `Exception`, while
+        an expiry is held back raises TimeoutError. The default is a
         fallback only; real call sites pass their own value.
     """
     if (not hasattr(signal, "SIGALRM")
