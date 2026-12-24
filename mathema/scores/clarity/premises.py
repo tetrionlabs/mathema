@@ -563,10 +563,15 @@ def engine_checker(fn: Callable[..., object],
     verdict is decided from the code, the same as for the claim with
     no `assuming` clause.
 
+    Each resting claim is checked a second time, bound the same, with no
+    `assuming` clause and no premise, in a batch of its own under the
+    same cap; when that batch does not finish every query is undecided.
     A resting claim proven follows; falsified is ruled out; holding
     because its premise was sampled (`mathema.capped_by` names it)
     follows; anything else, including a holding claim decided by
-    sampling the function, is undecided."""
+    sampling the function, is undecided. A verdict the claim reaches
+    without the premise too follows from the code, not the premise, and
+    is undecided (`OWN_FACT`)."""
     def check(premise: Premise, queries: Sequence[Query]
               ) -> tuple[Outcome, ...]:
         from mathema.claims import check_conjectures, claim
@@ -580,15 +585,17 @@ def engine_checker(fn: Callable[..., object],
             return tuple(Outcome(UNDECIDED, why) for _ in queries)
         wanted = "is proven" if premise.strength == PROVEN else "holds"
         batch = [given]
+        unrested: list[Any] = []
         names = {GIVEN}
         for q in stated:
             c: Any = q.claim
             if c.name in names:
                 continue
             names.add(c.name)
-            batch.append(replace(
-                c, domain={**(c.domain or {}), **(given.domain or {})},
-                assuming=f"assuming {GIVEN} {wanted}"))
+            bound = {**(c.domain or {}), **(given.domain or {})}
+            batch.append(replace(c, domain=bound,
+                                 assuming=f"assuming {GIVEN} {wanted}"))
+            unrested.append(replace(c, domain=bound))
         try:
             rows = _with_timeout(lambda: check_conjectures(fn, batch),
                                  check_seconds)
@@ -598,12 +605,39 @@ def engine_checker(fn: Callable[..., object],
         except Exception as exc:
             why = f"the engine raised {type(exc).__name__}"
             return tuple(Outcome(UNDECIDED, why) for _ in queries)
+        try:
+            alone = _with_timeout(lambda: check_conjectures(fn, unrested),
+                                  check_seconds)
+        except TimeoutError:
+            why = (f"the claims without the premise did not finish within "
+                   f"{check_seconds} s")
+            return tuple(Outcome(UNDECIDED, why) for _ in queries)
+        except Exception as exc:
+            why = f"the engine raised {type(exc).__name__} without the premise"
+            return tuple(Outcome(UNDECIDED, why) for _ in queries)
         by = {str(r.name): r for r in rows}
+        by_alone = {str(r.name): r for r in alone}
         return tuple(
             Outcome(UNDECIDED, NO_STATEMENT) if q.claim is None
-            else _outcome(by.get(str(q.claim.name)))  # type: ignore[attr-defined]
+            else _beyond_code(
+                _outcome(by.get(str(q.claim.name))),  # type: ignore[attr-defined]
+                _outcome(by_alone.get(str(q.claim.name))))  # type: ignore[attr-defined]
             for q in queries)
     return check
+
+
+OWN_FACT = "the code's own fact: decided the same without the premise"
+
+
+def _beyond_code(rested: Outcome, unrested: Outcome) -> Outcome:
+    """The outcome of a resting claim as evidence from its premise: what
+    the claim's verdict adds over the same claim checked without the
+    premise. A verdict the claim also reaches without the premise is the
+    function's own fact, read from the engine's check of the code, and is
+    undecided here."""
+    if rested.verdict != UNDECIDED and rested.verdict == unrested.verdict:
+        return Outcome(UNDECIDED, OWN_FACT, rested.route)
+    return rested
 
 
 def asked(fn: Callable[..., object], posed: Posed,
