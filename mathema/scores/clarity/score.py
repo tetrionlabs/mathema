@@ -128,8 +128,11 @@ class FunctionScore:
     """The clarity of one function: its figure, each group with its
     evidence, each aspect's figure, the finite sets its annotations fix,
     the regions Mapping is posed over (empty when it is posed for the
-    whole function), and notes on what was left out or read with less
-    weight."""
+    whole function), notes on what was left out or read with less
+    weight, the steps of the reading that stopped at a wall-clock cap
+    (`capped`, empty when none did), whose evidence is missing from the
+    figure, and the number of wall-clock caps that fired while it was
+    read, the engine's own inner caps included (`caps_fired`)."""
 
     function: str
     version: str
@@ -139,6 +142,8 @@ class FunctionScore:
     finite_sets: tuple[tuple[str, tuple[str, ...]], ...]
     notes: tuple[str, ...]
     regions: tuple[Region, ...] = ()
+    capped: tuple[str, ...] = ()
+    caps_fired: int = 0
 
     @property
     def posed(self) -> float:
@@ -423,6 +428,34 @@ def score_claims(fn: Callable[..., object], posed: Posed,
     return score_posed(posed, reading + Reading(notes=notes), rules, used)
 
 
+CAPPED_WORDS = "did not finish within"
+"""The words every note of a step stopped at its wall-clock cap holds."""
+
+_STEP_OF_NOTE = (
+    ("Mapping posed for the whole function: the regions", "regions"),
+    ("engine check did not finish", "engine check"),
+    ("the default properties did not finish", "default properties"),
+)
+
+
+def capped_steps(notes: Sequence[str]) -> tuple[str, ...]:
+    """The steps named by the cap notes among `notes`, each once, in the
+    order met: the regions, the engine check, the default properties,
+    and each premise by name."""
+    steps: list[str] = []
+    for n in notes:
+        if CAPPED_WORDS not in n:
+            continue
+        step = next((s for start, s in _STEP_OF_NOTE if n.startswith(start)),
+                    None)
+        if step is None and n.startswith("premise "):
+            step = "premise " + n[len("premise "):].split(":", 1)[0]
+        step = step or "a step of the reading"
+        if step not in steps:
+            steps.append(step)
+    return tuple(steps)
+
+
 def score_function(fn: Callable[..., object], rules: Rules = Rules(), *,
                    implications: Sequence[Implication] = (),
                    check_seconds: int = CHECK_SECONDS,
@@ -436,17 +469,24 @@ def score_function(fn: Callable[..., object], rules: Rules = Rules(), *,
     `score_claims` (none by default); `premise_checker` answers the
     queries put to its premises, the engine by default. The engine's
     check, partition and premise checks each run under a wall-clock cap
-    of `check_seconds`."""
+    of `check_seconds`; the steps that stopped at it are named in
+    `capped` (`capped_steps`), and every cap that fired is counted in
+    `caps_fired`."""
+    from mathema._timeout import _WallClockExpired
+    fired = _WallClockExpired.fired
     part, regions, why = _partition(fn, rules, check_seconds)
     posed = pose(fn, implications, single_region=not regions)
     reading = engine_reading(fn, posed, rules, regions, check_seconds)
     reading = reading + Reading(notes=(why,))
     claims = list(claims)
     if not claims:
-        return score_posed(posed, reading, rules, regions)
-    return score_claims(fn, posed, reading, claims, rules, regions=regions,
-                        partition=part, checker=premise_checker,
-                        check_seconds=check_seconds)
+        fs = score_posed(posed, reading, rules, regions)
+    else:
+        fs = score_claims(fn, posed, reading, claims, rules, regions=regions,
+                          partition=part, checker=premise_checker,
+                          check_seconds=check_seconds)
+    return replace(fs, capped=capped_steps(fs.notes),
+                   caps_fired=_WallClockExpired.fired - fired)
 
 
 def pool(scores: Iterable[FunctionScore]) -> Pooled:

@@ -518,6 +518,24 @@ def queries_for(fn: Callable[..., object], posed: Posed,
     return answer_queries(posed) + tuple(stated)
 
 
+def queries_and_note(fn: Callable[..., object], posed: Posed,
+                     check_seconds: int = CHECK_SECONDS
+                     ) -> tuple[tuple[Query, ...], tuple[str, ...]]:
+    """`queries_for`, with a note when stating the properties stopped at
+    its wall-clock cap."""
+    try:
+        stated = _with_timeout(lambda: property_queries(fn, posed),
+                               check_seconds)
+        note: tuple[str, ...] = ()
+    except TimeoutError:
+        stated = ()
+        note = (f"the default properties did not finish within "
+                f"{check_seconds} s: no property query asked",)
+    except Exception:
+        stated, note = (), ()
+    return answer_queries(posed) + tuple(stated), note
+
+
 # The engine as a checker
 
 
@@ -800,9 +818,13 @@ def evidence_from_premises(fn: Callable[..., object], posed: Posed,
     covers whole."""
     if regions and pieces is None:
         pieces = split_regions(regions, premises, None, rules)
+    note: tuple[str, ...] = ()
+    if premises and queries is None:
+        queries, note = queries_and_note(fn, posed, check_seconds)
     items = asked(fn, posed, premises, checker=checker, queries=queries,
                   check_seconds=check_seconds)
-    return read_asked(posed, items, regions, pieces, location_of(fn))
+    return read_asked(posed, items, regions, pieces,
+                      location_of(fn)) + Reading(notes=note)
 
 
 # Answers a claim states outright

@@ -466,11 +466,28 @@ class _EvidenceFreshness:
         return False
 
 
+CAPPED_REASON = "stopped at the wall-clock cap"  # :draft
+"""The words opening the reason of a function's clarity whose reading
+stopped at a wall-clock cap."""
+
+#: how the codebase's clarity reads when some function's reading stopped
+#: at a wall-clock cap: "not measured", or "at least" (the pooled figure,
+#: read as a lower bound)
+CAPPED_CODEBASE = "not measured"
+
+#: what makes a function's reading count as stopped: "steps" (a step of the
+#: clarity reading stopped at its cap) or "any cap" (any wall-clock cap
+#: fired while it was read, the engine's inner caps included)
+CAPPED_COUNTS = "steps"
+
+
 def _clarity(fn, rows) -> tuple[Score, Clarity | None, bool]:
     """Intent:
         A function's clarity score and profile, posed and read with the
         engine and its record's claim rows, and whether the engine
-        returned without raising.
+        returned without raising. A reading in which a step stopped at
+        a wall-clock cap is not measured, its reason naming the steps;
+        its profile is kept.
     """
     from .clarity import score as clarity
     from .clarity.score import ASPECTS
@@ -484,7 +501,19 @@ def _clarity(fn, rows) -> tuple[Score, Clarity | None, bool]:
     profile = Clarity(posed=fs.posed, settled=fs.settled, aspects=aspects)
     if fs.posed <= 0.0:
         return Score(None, "not measured", "the function poses no question"), profile, True
+    steps = list(fs.capped)
+    if CAPPED_COUNTS == "any cap" and fs.caps_fired and not steps:
+        steps = [f"{fs.caps_fired} cap(s) inside the engine"]
+    if steps:
+        return (Score(None, "not measured",
+                      f"{CAPPED_REASON}: {', '.join(steps)}"), profile, True)
     return Score(fs.settled / fs.posed, "measured"), profile, True
+
+
+def _is_capped(score: Score) -> bool:
+    """Whether a function's clarity is not measured because its reading
+    stopped at a wall-clock cap."""
+    return score.state == "not measured" and (score.reason or "").startswith(CAPPED_REASON)
 
 
 @dataclass(frozen=True)
@@ -705,6 +734,8 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
                     lines, report=report, command=command, missing=missing).score()
             scores["clarity"], profile = _cached_clarity(key, fn, record_rows,
                                                          clarity_cache)
+            if _is_capped(scores["clarity"]):
+                clarity_states.append("capped")
             if profile is not None and profile.posed > 0.0:
                 profiles.append(profile)
         rows[key] = FunctionRow(
@@ -721,7 +752,8 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
         "intent": (Score(sum(intent_values) / len(intent_values), "measured")
                    if intent_values else
                    Score(None, "not measured", "no function has an item of intent")),
-        "clarity": _codebase(clarity_states, lambda: _pooled(profiles), budget_reason),
+        "clarity": _codebase(clarity_states, lambda: _capped_pooled(
+            _pooled(profiles), clarity_states.count("capped")), budget_reason),
     }
     totals["overall"] = _overall.overall(totals["coverage"], totals["intent"],
                                          totals["clarity"])
@@ -735,6 +767,23 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
     return Measurement(identity=identity,
                        population=Population(rule=_rule(targets), count=len(rows)),
                        scores=totals, functions=rows)
+
+
+def _capped_pooled(pooled: Score, capped: int,
+                   reads: str | None = None) -> Score:
+    """Intent:
+        The codebase's clarity when `capped` functions' readings stopped
+        at a wall-clock cap: `pooled` when none did; else, as
+        `CAPPED_CODEBASE` (or `reads`) says, not measured, or the pooled
+        figure as a lower bound, the reason counting them.
+    """
+    if capped == 0 or pooled.state != "measured":
+        return pooled
+    said = (f"the clarity of {capped} function{'s' if capped != 1 else ''} "
+            f"{CAPPED_REASON}")  # :draft
+    if (reads or CAPPED_CODEBASE) == "at least":
+        return Score(pooled.value, "at least", said)
+    return Score(None, "not measured", said)
 
 
 def _pooled(profiles: Sequence[Clarity]) -> Score:

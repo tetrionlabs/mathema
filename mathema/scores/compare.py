@@ -532,6 +532,20 @@ def _clarity_value(row: FunctionRow | None) -> float | None:
     return score.value if score is not None and score.measured else None
 
 
+def _unmeasured_clarity(row: FunctionRow | None, side: str) -> str:
+    """Intent:
+        The grade of a function whose clarity `side` did not measure:
+        stopped at the wall-clock cap, with the steps, when its reading
+        did; else not measured.
+    """
+    from .measure import CAPPED_REASON
+    score = row.scores.get("clarity") if row else None
+    reason = (score.reason or "") if score is not None else ""
+    if reason.startswith(CAPPED_REASON):
+        return f"{CAPPED_REASON} on the {side}{reason[len(CAPPED_REASON):]}"  # :draft
+    return f"not measured on the {side}"
+
+
 def _clarity_grade(kind: str, base_row: FunctionRow | None, head_row: FunctionRow,
                    unlike: str | None) -> ClarityGrade | None:
     """Intent:
@@ -549,9 +563,9 @@ def _clarity_grade(kind: str, base_row: FunctionRow | None, head_row: FunctionRo
     if unlike is not None:
         return ClarityGrade(base, head, None, f"{unlike}, not compared")
     if head is None:
-        return ClarityGrade(base, None, None, "not measured on the head")
+        return ClarityGrade(base, None, None, _unmeasured_clarity(head_row, "head"))
     if base is None:
-        return ClarityGrade(None, head, None, "not measured on the base")
+        return ClarityGrade(None, head, None, _unmeasured_clarity(base_row, "base"))
     grade = "lower" if head < base else "same" if head == base else "higher"
     return ClarityGrade(base, head, head - base, grade)
 
