@@ -613,12 +613,29 @@ def _parameters_text(params: Sequence[str]) -> str:
     return ", ".join(params) if params else "a parameter"
 
 
-def _exhaustive(row: object, answer: RowAnswer, posed: Posed) -> bool:
+_WORKING_DOMAIN = "the working domain is"
+"""The words of a row whose members are the function's own working
+domain, narrower than the parameter's declared likeness."""
+
+
+def _exhaustive(row: object, answer: RowAnswer, posed: Posed,
+                qid: str | None = None,
+                narrowed: frozenset[str] = frozenset()) -> bool:
+    """Whether a holding row ran every value its question `qid` asks
+    about. A row that tried every member of the one parameter did, except
+    on refusal (`REFUSES`, asked of every input of the declared
+    likeness) when those members are a domain narrower than the
+    likeness: one a proven guard holds the parameter to (`narrowed`), or
+    one the row names as the function's working domain."""
     if len(posed.parameters) != 1:
         return False
     meta = getattr(row, "meta", None) or {}
     m = _EVERY_MEMBER.search(str(meta.get("mathema.sampled", "")))
     if m and m.group(1) == posed.parameters[0]:
+        if qid == REFUSES and (
+                m.group(1) in narrowed
+                or _WORKING_DOMAIN in str(getattr(row, "note", "") or "")):
+            return False
         return True
     return answer.exhaustive_alone
 
@@ -787,6 +804,10 @@ def read_rows(posed: Posed, rows: Iterable[object],
     evidence: list[Evidence] = []
     notes: list[str] = []
     own = _own_likenesses(rows, likenesses or {})
+    narrowed = frozenset(
+        p for r in rows if _base(str(getattr(r, "name", ""))) in GUARD_ROWS
+        and _verdict(r) == "proven"
+        and (p := _bracket(str(getattr(r, "name", "")))) is not None)
     refused = False
     for row in _strongest(rows):
         name = str(getattr(row, "name", ""))
@@ -871,7 +892,7 @@ def read_rows(posed: Posed, rows: Iterable[object],
                     f"{_parameters_text(assumed)}, so its draws are not of "
                     f"the function's input")
                 continue
-            if _exhaustive(row, answer, posed):
+            if _exhaustive(row, answer, posed, qid, narrowed):
                 evidence += on_question(
                     posed, qid, GUARD, answer.holds,
                     _row_source(row, where, "holds, every value the "
