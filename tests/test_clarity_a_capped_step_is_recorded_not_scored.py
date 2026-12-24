@@ -6,9 +6,9 @@ recorded, not scored.
 When the engine's check of a function stops at its cap, its evidence is
 missing from the figure. The function's clarity names the step
 (`FunctionScore.capped`), the measurement reads that function's clarity
-as not measured with the reason, and the codebase's clarity is not
-measured either (or, read as a lower bound, at least the pooled
-figure), the way coverage and overall already read a step that stopped.
+as not measured with the reason, and the codebase's clarity is at
+least the pooled figure, a lower bound, the way coverage already reads
+a step that stopped.
 A comparison names a side whose reading stopped at the cap instead of
 grading the function lower.
 """
@@ -53,7 +53,7 @@ def test_a_function_whose_reading_stopped_is_not_measured(check_times_out):
     assert profile is not None and profile.posed > 0.0
 
 
-def test_the_codebase_clarity_and_overall_are_not_measured(check_times_out, tmp_path):
+def test_the_codebase_clarity_is_a_lower_bound(check_times_out, tmp_path):
     (tmp_path / "shapes.py").write_text(
         "def twice_squared(x: float) -> float:\n"
         "    \"\"\"Twice x squared.\"\"\"\n"
@@ -61,7 +61,8 @@ def test_the_codebase_clarity_and_overall_are_not_measured(check_times_out, tmp_
     m = measure.measure(str(tmp_path), targets=["shapes"], ignore_current=True,
                         cache=False)
     clarity = m.scores["clarity"]
-    assert clarity.state == "not measured" and "wall-clock cap" in clarity.reason
+    assert clarity.state == "at least" and "wall-clock cap" in clarity.reason
+    assert clarity.value is not None and clarity.value > 0.0
     assert m.scores["overall"].state == "not measured"
 
 

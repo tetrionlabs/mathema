@@ -473,7 +473,7 @@ stopped at a wall-clock cap."""
 #: how the codebase's clarity reads when some function's reading stopped
 #: at a wall-clock cap: "not measured", or "at least" (the pooled figure,
 #: read as a lower bound)
-CAPPED_CODEBASE = "not measured"
+CAPPED_CODEBASE = "at least"
 
 #: what makes a function's reading count as stopped: "steps" (a step of the
 #: clarity reading stopped at its cap) or "any cap" (any wall-clock cap
