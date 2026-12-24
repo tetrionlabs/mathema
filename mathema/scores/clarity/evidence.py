@@ -87,6 +87,7 @@ signatures and never call the function.
 """
 from __future__ import annotations
 
+import ast
 import enum
 import inspect
 import re
@@ -741,6 +742,163 @@ def _admits(row: object) -> tuple[str, ...]:
     return tuple(str(x) for x in found if str(x) in LIKENESSES)
 
 
+# The likeness a refusal entails
+
+_TYPE_LIKENESSES: Mapping[str, tuple[str, ...]] = {
+    "bool": ("flag",),
+    "int": ("number", "flag"),
+    "float": ("number",),
+    "complex": ("number",),
+    "str": ("text",),
+    "list": ("sequence",),
+    "tuple": ("sequence",),
+    "dict": ("mapping",),
+}
+"""The likenesses `isinstance(x, T)` admits for a builtin T: a bool is
+an int, so `int` admits flags too."""
+
+
+def _member_likenesses(value: object) -> tuple[str, ...]:
+    """The likenesses of the values equal to `value` among the
+    builtins: a bool equals 0 or 1, so 0, 1 and 1.0 have flags among
+    their equals and True and False have numbers."""
+    if isinstance(value, bool):
+        return ("flag", "number")
+    if isinstance(value, (int, float)):
+        return ("number", "flag") if value in (0, 1) else ("number",)
+    if isinstance(value, str):
+        return ("text",)
+    return ("other",)
+
+
+def set_admits(members: Iterable[object], iterated: bool) -> tuple[str, ...]:
+    """The likenesses a test of membership in `members` lets through:
+    the likenesses of every value equal to a member, and `other` (an
+    object of a user's type may define equality with anything). When the
+    test is applied element by element to any iterable that is not text,
+    bytes or a dict (`iterated`, `@enforce_domain` before its likeness
+    guard), a sequence or a mapping other than a dict passes too."""
+    found: set[str] = {"other"}
+    for m in members:
+        found |= set(_member_likenesses(m))
+    if iterated:
+        found |= {"sequence", "mapping"}
+    return tuple(x for x in LIKENESSES if x in found)
+
+
+def _guard_test(stmt: ast.stmt, params: Sequence[str]
+                ) -> tuple[str, tuple[str, ...], str] | None:
+    """`(parameter, admitted likenesses, spelling)` for a statement
+    `if not isinstance(p, T): raise ...` or `if p not in {constants}:
+    raise ...` whose body only raises; None for any other statement."""
+    if not isinstance(stmt, ast.If) or stmt.orelse \
+            or not all(isinstance(s, ast.Raise) for s in stmt.body):
+        return None
+    test = stmt.test
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) \
+            and isinstance(test.operand, ast.Call) \
+            and isinstance(test.operand.func, ast.Name) \
+            and test.operand.func.id == "isinstance" \
+            and len(test.operand.args) == 2 \
+            and isinstance(test.operand.args[0], ast.Name) \
+            and test.operand.args[0].id in params:
+        kinds = test.operand.args[1]
+        names = kinds.elts if isinstance(kinds, ast.Tuple) else [kinds]
+        admitted: set[str] = set()
+        for n in names:
+            if not isinstance(n, ast.Name) or n.id not in _TYPE_LIKENESSES:
+                return None
+            admitted |= set(_TYPE_LIKENESSES[n.id])
+        return (test.operand.args[0].id,
+                tuple(x for x in LIKENESSES if x in admitted), "isinstance")
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 \
+            and isinstance(test.ops[0], ast.NotIn) \
+            and isinstance(test.left, ast.Name) and test.left.id in params \
+            and isinstance(test.comparators[0], (ast.Set, ast.Tuple, ast.List)):
+        try:
+            members = [ast.literal_eval(e) for e in test.comparators[0].elts]
+        except ValueError:
+            return None
+        hashed = isinstance(test.comparators[0], ast.Set)
+        return (test.left.id, set_admits(members, iterated=False),
+                "membership" if hashed else "membership in a sequence")
+    return None
+
+
+def leading_guards(fn: Callable[..., object]
+                   ) -> dict[str, tuple[tuple[str, ...], int]]:
+    """For each parameter a guard at the head of `fn`'s body refuses
+    (each statement before the first that is not such a guard, after the
+    docstring), the likenesses the guard admits and its line. A guard
+    raises before anything else runs, so every accepted argument is of
+    an admitted likeness."""
+    import textwrap
+    target = inspect.unwrap(fn)
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(target)))
+    except (OSError, TypeError, SyntaxError):
+        return {}
+    node = next((n for n in tree.body
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+    if node is None:
+        return {}
+    params = [a.arg for a in node.args.posonlyargs + node.args.args
+              + node.args.kwonlyargs]
+    body = list(node.body)
+    if body and isinstance(body[0], ast.Expr) \
+            and isinstance(body[0].value, ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        body = body[1:]
+    first = getattr(getattr(target, "__code__", None), "co_firstlineno", 1)
+    out: dict[str, tuple[tuple[str, ...], int]] = {}
+    for stmt in body:
+        found = _guard_test(stmt, params)
+        if found is None:
+            break
+        p, admitted, _spelling = found
+        if p in out:
+            admitted = tuple(x for x in admitted if x in out[p][0])
+        out[p] = (admitted, first + stmt.lineno - node.lineno)
+    return out
+
+
+def refusal_likenesses(fn: Callable[..., object], posed: Posed,
+                       rows: Sequence[object], where: Location
+                       ) -> tuple[Evidence, ...]:
+    """The likeness a refusal entails for each parameter, as a guard on
+    `domain.likeness[p]`: from `@enforce_domain` holding p to a finite
+    set (its proven `excluded_outside_domain[p]` row, and the set the
+    wrapper holds in `__mathema_enforced_domain__`, which it tests member
+    by member and element by element over iterables), and from a guard
+    at the head of the body (`leading_guards`). An interval held by
+    `@enforce_domain` entails no likeness: a value that is not a number
+    passes it untested."""
+    stems = dict(posed.stem_of)
+    enforced = getattr(fn, "__mathema_enforced_domain__", None) or {}
+    proven = {_bracket(str(getattr(r, "name", ""))) for r in rows
+              if _base(str(getattr(r, "name", ""))) in GUARD_ROWS
+              and _verdict(r) == "proven"}
+    evidence: list[Evidence] = []
+    for p in posed.parameters:
+        qid = f"domain.likeness[{p}]"
+        bounds = enforced.get(p)
+        if qid in stems and p in proven and isinstance(bounds, frozenset):
+            admits = set_admits(bounds, iterated=True)
+            evidence += on_question(
+                posed, qid, GUARD, admits,
+                f"@enforce_domain holds {p} to a set of {len(bounds)}, "
+                f"proven (excluded_outside_domain[{p}]): admits "
+                f"{', '.join(admits)}, {where.text()}")
+    for p, (admits, line) in leading_guards(fn).items():
+        qid = f"domain.likeness[{p}]"
+        if qid in stems and admits:
+            evidence += on_question(
+                posed, qid, GUARD, admits,
+                f"guard on {p} at the head of the body, line {line}: admits "
+                f"{', '.join(admits)}")
+    return tuple(evidence)
+
+
 def _located(row: object, regions: Sequence[Region]) -> str | None:
     """The id of the returning region the point a falsified row failed
     at falls in; None when the row carries no point, the point is not
@@ -1177,7 +1335,8 @@ def engine_reading(fn: Callable[..., object], posed: Posed,
     line = said.get("line") if isinstance(said, Mapping) else None
     return (reading + read_rows(posed, rows, where, rules,
                                 declared_likenesses(fn), regions, line)
-            + read_effects(posed, said, where, rows))
+            + read_effects(posed, said, where, rows)
+            + Reading(refusal_likenesses(fn, posed, rows, where)))
 
 
 def evidence_for(fn: Callable[..., object], posed: Posed,
