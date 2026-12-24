@@ -899,6 +899,107 @@ def refusal_likenesses(fn: Callable[..., object], posed: Posed,
     return tuple(evidence)
 
 
+# An enforced finite domain, run member by member
+
+FINITE_RUN_LIMIT = 256
+"""The most members of an enforced finite domain run one by one."""
+
+
+def value_likeness(value: object) -> str:
+    """The likeness of one value: a bool is a flag, an int or float a
+    number, a str text, a list or tuple a sequence, a dict a mapping,
+    anything else other."""
+    if isinstance(value, bool):
+        return "flag"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "text"
+    if isinstance(value, (list, tuple)):
+        return "sequence"
+    if isinstance(value, dict):
+        return "mapping"
+    return "other"
+
+
+def _no_value(value: object) -> bool:
+    return value is None or (isinstance(value, float) and value != value)
+
+
+def finite_runs(fn: Callable[..., object], posed: Posed,
+                rows: Sequence[object], where: Location,
+                check_seconds: int = 60) -> Reading:
+    """What running `fn` once at every member of its enforced finite
+    domain settles, when that is every input it accepts: `fn` has one
+    parameter, `@enforce_domain` holds it to a set of at most
+    `FINITE_RUN_LIMIT` members (proven, `excluded_outside_domain[p]`),
+    and the engine proved `fn` deterministic and free of state, so one
+    call per member is the whole function. Over the members run, the
+    result's likeness lies among the likenesses returned; no value is
+    possible exactly when some call raised or gave None or nan; a result
+    of numbers only is bounded above and below; and it is accurate when
+    `mathema.f.accurate` holds at every member. Each is a proof over
+    the accepted domain."""
+    from mathema.f import accurate
+    if len(posed.parameters) != 1:
+        return Reading()
+    p = posed.parameters[0]
+    bounds = (getattr(fn, "__mathema_enforced_domain__", None) or {}).get(p)
+    verdicts = {str(getattr(r, "name", "")): _verdict(r) for r in rows}
+    if not isinstance(bounds, frozenset) or not bounds \
+            or len(bounds) > FINITE_RUN_LIMIT \
+            or verdicts.get(f"excluded_outside_domain[{p}]") != "proven":
+        return Reading()
+    if verdicts.get("is_deterministic") != "proven" \
+            or verdicts.get("is_state_safe") != "proven":
+        return Reading(notes=(f"enforced finite domain of {p} not run: f is "
+                              f"not proven deterministic and free of state",))
+    members = sorted(bounds, key=repr)
+
+    def run() -> tuple[list[object], int, list[int]]:
+        values, raised, exact = [], 0, []
+        for m in members:
+            try:
+                out = fn(m)
+            except Exception:
+                raised += 1
+                continue
+            values.append(out)
+            try:
+                exact.append(accurate(fn, m))
+            except Exception:
+                pass
+        return values, raised, exact
+    try:
+        values, raised, exact = _with_timeout(run, check_seconds)
+    except TimeoutError:
+        return Reading(notes=(f"enforced finite domain of {p}: the runs did "
+                              f"not finish within {check_seconds} s",))
+    stems = dict(posed.stem_of)
+    said = (f"every member of the enforced domain of {p} run "
+            f"({len(members)} members), {where.text()}")
+    evidence: list[Evidence] = []
+
+    def settle(qid: str, answers: tuple[str, ...]) -> None:
+        if qid in stems:
+            evidence.extend(on_question(posed, qid, PROOF, answers, said))
+    returned = [v for v in values if not _no_value(v)]
+    if returned:
+        found = {value_likeness(v) for v in returned}
+        settle("mapping.result_likeness",
+               tuple(x for x in LIKENESSES if x in found))
+    settle("mapping.no_value",
+           ("yes",) if raised or len(returned) < len(values) else ("no",))
+    if returned and all(value_likeness(v) == "number" for v in returned):
+        settle("mapping.bounded_below", ("yes",))
+        settle("mapping.bounded_above", ("yes",))
+        if len(exact) == len(members):
+            settle("execution.accurate",
+                   ("stable",) if all(e == 1 for e in exact)
+                   else ("not stable",))
+    return Reading(tuple(evidence))
+
+
 def _located(row: object, regions: Sequence[Region]) -> str | None:
     """The id of the returning region the point a falsified row failed
     at falls in; None when the row carries no point, the point is not
@@ -1336,7 +1437,8 @@ def engine_reading(fn: Callable[..., object], posed: Posed,
     return (reading + read_rows(posed, rows, where, rules,
                                 declared_likenesses(fn), regions, line)
             + read_effects(posed, said, where, rows)
-            + Reading(refusal_likenesses(fn, posed, rows, where)))
+            + Reading(refusal_likenesses(fn, posed, rows, where))
+            + finite_runs(fn, posed, rows, where, check_seconds))
 
 
 def evidence_for(fn: Callable[..., object], posed: Posed,
