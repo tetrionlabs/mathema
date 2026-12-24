@@ -21,13 +21,13 @@ def _compare(base, head):
 
 
 def test_coverage_s_tag_names_the_release_that_last_changed_it():
-    assert coverage.DEFINITION == "coverage@0.6.6.5"
+    assert coverage.DEFINITION == "coverage@0.6.6.7"
 
 
 def test_a_measurement_carries_a_tag_for_each_input_and_none_for_overall():
     tags = definitions()
     assert set(tags) == {"coverage", "intent", "clarity"}
-    assert tags["coverage"] == "coverage@0.6.6.5"
+    assert tags["coverage"] == "coverage@0.6.6.7"
     assert not hasattr(overall, "DEFINITION")
 
 

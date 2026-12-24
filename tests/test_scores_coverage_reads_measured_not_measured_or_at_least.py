@@ -140,4 +140,4 @@ def test_the_codebase_ratio_is_the_sum_of_the_rows():
 
 
 def test_the_score_carries_a_definition_version():
-    assert coverage.DEFINITION == "coverage@0.6.6.5"
+    assert coverage.DEFINITION == "coverage@0.6.6.7"
