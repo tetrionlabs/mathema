@@ -44,7 +44,7 @@ def test_excluding_missing_rejects_a_hole(build):
     f = build(NO_MISSING)
     with pytest.raises(ValueError, match="x=nan"):
         f(float("nan"))
-    with pytest.raises(ValueError, match="element 1"):
+    with pytest.raises(ValueError, match=r"x=\[1, None\] is a sequence; x takes a number"):
         f([1, None])
     assert f(None) is None   # absence is a different kind, left at its default
 
@@ -89,7 +89,7 @@ def test_a_language_domain_rejects_a_value_outside_the_language(build, letters):
     assert f("abc") == "abc"
     with pytest.raises(ValueError, match=r"outside its declared domain L\[letters\]"):
         f("ab1")
-    with pytest.raises(ValueError, match="outside its declared domain"):
+    with pytest.raises(ValueError, match="x=3 is a number; x takes text"):
         f(3)
 
 
