@@ -606,8 +606,9 @@ def _cached_clarity(key: str, fn, rows, cache: _ClarityCache | None
         A function's clarity score and profile: the cached ones when an
         entry is stored under its digest (`clarity_cache`), else the
         engine's, stored when the cache is written, the engine returned
-        without raising and no wall-clock cap fired meanwhile. With no
-        cache, the engine's.
+        without raising, no wall-clock cap fired meanwhile and no step
+        of the reading stopped (`_is_capped`). With no cache, the
+        engine's.
     """
     if cache is None:
         return _clarity(fn, rows)[:2]
@@ -623,7 +624,8 @@ def _cached_clarity(key: str, fn, rows, cache: _ClarityCache | None
         return hit
     fired = _WallClockExpired.fired
     score, profile, ok = _clarity(fn, rows)
-    if cache.write and ok and _WallClockExpired.fired == fired:
+    if cache.write and ok and _WallClockExpired.fired == fired \
+            and not _is_capped(score):
         clarity_cache.write(cache.root, digest, score, profile)
     return score, profile
 
