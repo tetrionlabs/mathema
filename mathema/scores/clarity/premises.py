@@ -76,6 +76,7 @@ import sympy
 
 from mathema.scores.clarity.evidence import (
     CHECK_SECONDS, ROW_ANSWERS, Location, Reading, _base, _question_for,
+    step_cap,
     VALUE_STEMS, _verdict, assumed_shapes, generated_draws, location_of,
     no_value_at, on_question, shape_defect,
 )
@@ -519,10 +520,17 @@ def queries_for(fn: Callable[..., object], posed: Posed,
 
 
 def queries_and_note(fn: Callable[..., object], posed: Posed,
-                     check_seconds: int = CHECK_SECONDS
+                     check_seconds: int = CHECK_SECONDS,
+                     deadline: float | None = None
                      ) -> tuple[tuple[Query, ...], tuple[str, ...]]:
     """`queries_for`, with a note when stating the properties stopped at
-    its wall-clock cap."""
+    its wall-clock cap, or was not run because `deadline` had passed."""
+    cap = step_cap(check_seconds, deadline)
+    if cap is None:
+        return answer_queries(posed), (
+            "the default properties did not finish within the clarity "
+            "budget: not run, no property query asked",)
+    check_seconds = cap
     try:
         stated = _with_timeout(lambda: property_queries(fn, posed),
                                check_seconds)
@@ -566,7 +574,8 @@ def _outcome(row: object | None) -> Outcome:
 
 
 def engine_checker(fn: Callable[..., object],
-                   check_seconds: int = CHECK_SECONDS) -> Checker:
+                   check_seconds: int = CHECK_SECONDS,
+                   deadline: float | None = None) -> Checker:
     """A checker asking the engine: the premise and, for each query with
     a claim, that claim bound like the premise and resting on it
     (`assuming given_premise is proven`, or `holds` for a sampled
@@ -589,7 +598,13 @@ def engine_checker(fn: Callable[..., object],
     follows; anything else, including a holding claim decided by
     sampling the function, is undecided. A verdict the claim reaches
     without the premise too follows from the code, not the premise, and
-    is undecided (`OWN_FACT`)."""
+    is undecided (`OWN_FACT`). With a `deadline`, each batch's cap is no
+    later than it, and a batch is not run once it has passed: its
+    queries are undecided."""
+    def out_of_budget(queries: Sequence[Query]) -> tuple[Outcome, ...]:
+        why = "the engine did not finish within the clarity budget: not run"
+        return tuple(Outcome(UNDECIDED, why) for _ in queries)
+
     def check(premise: Premise, queries: Sequence[Query]
               ) -> tuple[Outcome, ...]:
         from mathema.claims import check_conjectures, claim
@@ -614,21 +629,26 @@ def engine_checker(fn: Callable[..., object],
             batch.append(replace(c, domain=bound,
                                  assuming=f"assuming {GIVEN} {wanted}"))
             unrested.append(replace(c, domain=bound))
+        cap = step_cap(check_seconds, deadline)
+        if cap is None:
+            return out_of_budget(queries)
         try:
-            rows = _with_timeout(lambda: check_conjectures(fn, batch),
-                                 check_seconds)
+            rows = _with_timeout(lambda: check_conjectures(fn, batch), cap)
         except TimeoutError:
-            why = f"the engine did not finish within {check_seconds} s"
+            why = f"the engine did not finish within {cap} s"
             return tuple(Outcome(UNDECIDED, why) for _ in queries)
         except Exception as exc:
             why = f"the engine raised {type(exc).__name__}"
             return tuple(Outcome(UNDECIDED, why) for _ in queries)
+        cap = step_cap(check_seconds, deadline)
+        if cap is None:
+            return out_of_budget(queries)
         try:
             alone = _with_timeout(lambda: check_conjectures(fn, unrested),
-                                  check_seconds)
+                                  cap)
         except TimeoutError:
             why = (f"the claims without the premise did not finish within "
-                   f"{check_seconds} s")
+                   f"{cap} s")
             return tuple(Outcome(UNDECIDED, why) for _ in queries)
         except Exception as exc:
             why = f"the engine raised {type(exc).__name__} without the premise"
@@ -661,14 +681,16 @@ def _beyond_code(rested: Outcome, unrested: Outcome) -> Outcome:
 def asked(fn: Callable[..., object], posed: Posed,
           premises: Sequence[Premise], *, checker: Checker | None = None,
           queries: Sequence[Query] | None = None,
-          check_seconds: int = CHECK_SECONDS) -> tuple[Asked, ...]:
+          check_seconds: int = CHECK_SECONDS,
+          deadline: float | None = None) -> tuple[Asked, ...]:
     """Every query put to every premise with its outcome. `queries`
-    defaults to `queries_for(fn, posed)` and `checker` to the engine."""
+    defaults to `queries_for(fn, posed)` and `checker` to the engine,
+    under `deadline` when given."""
     if not premises:
         return ()
     qs = tuple(queries) if queries is not None else queries_for(
         fn, posed, check_seconds)
-    check = checker or engine_checker(fn, check_seconds)
+    check = checker or engine_checker(fn, check_seconds, deadline)
     out = []
     for p in premises:
         outcomes = tuple(check(p, qs))
@@ -810,19 +832,21 @@ def evidence_from_premises(fn: Callable[..., object], posed: Posed,
                            pieces: Pieces | None = None,
                            checker: Checker | None = None,
                            queries: Sequence[Query] | None = None,
-                           check_seconds: int = CHECK_SECONDS) -> Reading:
+                           check_seconds: int = CHECK_SECONDS,
+                           deadline: float | None = None) -> Reading:
     """The evidence the premises give about the posed questions of `fn`:
     every query put to every premise (`asked`) and the outcomes read
     (`read_asked`). With per-region questions and no `pieces`, the
     regions are kept whole and a premise reaches only the regions it
-    covers whole."""
+    covers whole. Every engine step runs under `deadline` when given
+    (`evidence.step_cap`)."""
     if regions and pieces is None:
         pieces = split_regions(regions, premises, None, rules)
     note: tuple[str, ...] = ()
     if premises and queries is None:
-        queries, note = queries_and_note(fn, posed, check_seconds)
+        queries, note = queries_and_note(fn, posed, check_seconds, deadline)
     items = asked(fn, posed, premises, checker=checker, queries=queries,
-                  check_seconds=check_seconds)
+                  check_seconds=check_seconds, deadline=deadline)
     return read_asked(posed, items, regions, pieces,
                       location_of(fn)) + Reading(notes=note)
 

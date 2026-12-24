@@ -32,8 +32,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from mathema.scores.clarity.evidence import (
-    CHECK_SECONDS, Reading, declared_likenesses, engine_reading,
-    location_of, read_rows,
+    BUDGET_STEPS, CHECK_SECONDS, Reading, declared_likenesses,
+    engine_reading, location_of, read_rows,
 )
 from mathema._timeout import _with_timeout
 from mathema.scores.clarity.measure import (
@@ -391,7 +391,8 @@ def score_claims(fn: Callable[..., object], posed: Posed,
                  regions: Sequence[Region] = (), partition: object = None,
                  checker: Checker | None = None,
                  queries: Sequence[Query] | None = None,
-                 check_seconds: int = CHECK_SECONDS) -> FunctionScore:
+                 check_seconds: int = CHECK_SECONDS,
+                 deadline: float | None = None) -> FunctionScore:
     """The score of a posed function under `reading` and its verified
     claim rows. Proven claims, and claims holding by stated generated
     draws, are read as premises (`premises`): each region a premise
@@ -421,7 +422,8 @@ def score_claims(fn: Callable[..., object], posed: Posed,
     used = pieces.regions if pieces is not None else tuple(regions)
     reading = reading + evidence_from_premises(
         fn, posed, premises, rules, regions=used, pieces=pieces,
-        checker=checker, queries=queries, check_seconds=check_seconds)
+        checker=checker, queries=queries, check_seconds=check_seconds,
+        deadline=deadline)
     reading = reading + evidence_stated(posed, premises, used, pieces,
                                         location_of(fn), rules)
     reading = replace(reading, evidence=once(reading.evidence))
@@ -460,7 +462,8 @@ def score_function(fn: Callable[..., object], rules: Rules = Rules(), *,
                    implications: Sequence[Implication] = (),
                    check_seconds: int = CHECK_SECONDS,
                    claims: Iterable[object] = (),
-                   premise_checker: Checker | None = None) -> FunctionScore:
+                   premise_checker: Checker | None = None,
+                   budget_seconds: float | None = None) -> FunctionScore:
     """The score of `fn` under the implication table given (empty by
     default), its evidence read from the engine and its annotations.
     Mapping's per-region questions are posed over the regions
@@ -471,12 +474,20 @@ def score_function(fn: Callable[..., object], rules: Rules = Rules(), *,
     check, partition and premise checks each run under a wall-clock cap
     of `check_seconds`; the steps that stopped at it are named in
     `capped` (`capped_steps`), and every cap that fired is counted in
-    `caps_fired`."""
+    `caps_fired`. All of them together run within `budget_seconds`,
+    `BUDGET_STEPS` caps by default: a step that would start after it is
+    not run, and its queries are undecided and named in `capped`."""
+    import time
+
     from mathema._timeout import _WallClockExpired
     fired = _WallClockExpired.fired
+    budget = (BUDGET_STEPS * check_seconds if budget_seconds is None
+              else budget_seconds)
+    deadline = time.monotonic() + budget
     part, regions, why = _partition(fn, rules, check_seconds)
     posed = pose(fn, implications, single_region=not regions)
-    reading = engine_reading(fn, posed, rules, regions, check_seconds)
+    reading = engine_reading(fn, posed, rules, regions, check_seconds,
+                             deadline)
     reading = reading + Reading(notes=(why,))
     claims = list(claims)
     if not claims:
@@ -484,7 +495,7 @@ def score_function(fn: Callable[..., object], rules: Rules = Rules(), *,
     else:
         fs = score_claims(fn, posed, reading, claims, rules, regions=regions,
                           partition=part, checker=premise_checker,
-                          check_seconds=check_seconds)
+                          check_seconds=check_seconds, deadline=deadline)
     return replace(fs, capped=capped_steps(fs.notes),
                    caps_fired=_WallClockExpired.fired - fired)
 

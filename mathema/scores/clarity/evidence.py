@@ -1405,11 +1405,29 @@ CHECK_SECONDS = BADGES_STEP_TIMEOUT_SECONDS
 """The wall-clock cap on one function's engine check, the cap on each
 per-function step of a badges run (MATHEMA_BADGES_STEP_TIMEOUT)."""
 
+BUDGET_STEPS = 3
+"""A function's clarity budget in step caps: the regions, the engine
+check, and every premise query together."""
+
+
+def step_cap(check_seconds: int, deadline: float | None) -> int | None:
+    """The cap on the next step: `check_seconds`, or the whole seconds
+    left before `deadline` when fewer; None when less than a second is
+    left. With no deadline, `check_seconds`."""
+    if deadline is None:
+        return check_seconds
+    import time
+    left = deadline - time.monotonic()
+    if left < 1.0:
+        return None
+    return min(check_seconds, int(left))
+
 
 def engine_reading(fn: Callable[..., object], posed: Posed,
                    rules: Rules = Rules(),
                    regions: Sequence[Region] = (),
-                   check_seconds: int = CHECK_SECONDS) -> Reading:
+                   check_seconds: int = CHECK_SECONDS,
+                   deadline: float | None = None) -> Reading:
     """The evidence the engine and the annotations give about the
     posed questions of `fn`: the annotations read, and `mathema.check`
     run once with its default claims, its rows and its statement of
@@ -1417,9 +1435,16 @@ def engine_reading(fn: Callable[..., object], posed: Posed,
     `regions`. The check runs under a wall-clock cap of `check_seconds`
     (a probe calls the function, and a call need not return). When the
     check raises or does not finish, the annotations alone are read
-    and a note says so."""
+    and a note says so. With a `deadline` the cap is no later than it,
+    and the check is not run when it has passed."""
     import mathema
     reading = read_annotations(fn, posed, rules)
+    cap = step_cap(check_seconds, deadline)
+    if cap is None:
+        return reading + Reading(notes=(
+            "engine check did not finish within the clarity budget: not "
+            "run, no engine evidence",))
+    check_seconds = cap
     try:
         record = _with_timeout(lambda: mathema.check(fn), check_seconds)
         rows = list(record.probes)
