@@ -237,7 +237,7 @@ class Location:
 def location_of(fn: Callable[..., object]) -> Location:
     """The source file and definition line of `fn`, where known."""
     try:
-        file = inspect.getsourcefile(fn)
+        file = inspect.getsourcefile(inspect.unwrap(fn))
     except TypeError:
         file = None
     code = getattr(inspect.unwrap(fn), "__code__", None)
