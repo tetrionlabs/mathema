@@ -10,12 +10,10 @@ admits, so the parameter's likeness lies among the likenesses it admits:
 - `if term not in {"1m", ...}: raise` admits values equal to one of the
   strings: text, and `other` (a user's type may define equality with a
   string);
-- `@enforce_domain` holding `term` to a set of strings, before it tests
-  likeness, tests an iterable that is not text, bytes or a dict member
-  by member, so it admits text, a sequence or a mapping of members, and
-  `other`;
-- `@enforce_domain` holding `x` to an interval tests numbers only and
-  lets anything else through, so it entails no likeness.
+- `@enforce_domain` refuses an argument of another likeness than its
+  domain's before it tests the domain (its likeness guard), so holding
+  `term` to a set of strings admits text only, and holding `x` to an
+  interval admits numbers only: each settles the likeness in full.
 
 Figures: six likenesses, log2 6 = 2.585 bits posed. An unenforced
 annotation `str` gives text posterior 1/2 and each other likeness 1/10
@@ -95,10 +93,10 @@ def test_a_membership_guard_on_strings_leaves_text_or_other():
         _after_str(1), abs=1e-6)
 
 
-def test_enforce_domain_on_a_set_of_strings_leaves_four_likenesses():
+def test_enforce_domain_on_a_set_of_strings_admits_text_only():
     assert _likeness(term_months_enforced, "term") == pytest.approx(
-        _after_str(3), abs=1e-6)
+        math.log2(6), abs=1e-6)
 
 
-def test_enforce_domain_on_an_interval_entails_no_likeness():
-    assert _likeness(share, "x") == pytest.approx(_after_str(5), abs=1e-6)
+def test_enforce_domain_on_an_interval_admits_numbers_only():
+    assert _likeness(share, "x") == pytest.approx(math.log2(6), abs=1e-6)
