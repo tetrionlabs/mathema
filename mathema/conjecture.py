@@ -9528,13 +9528,18 @@ def _claim_side_has_exact_value(code_l, code_r, env: dict,
     class _NotReal(Exception):
         pass
 
-    def real_only(function):
+    def real_only(function, arithmetic=False):
         # the claim's functions are the real ones: `log(-1)`, `sqrt(-1)`
-        # and a negative number to a fractional power have no value
+        # and a negative number to a fractional power have no value.
+        # With `arithmetic` (the claim's own `+ - * / **` on finite real
+        # operands), a nan is an exact `0 / 0` and has no value. A
+        # function's own nan (sympy's `arg(0)`) is not read as one: the
+        # side then has no exact reading.
         def call(*args):
             out = function(*args)
             if isinstance(out, sympy.Basic):
-                if out.is_extended_real is False:
+                if out.is_extended_real is False or (
+                        arithmetic and out.has(sympy.nan)):
                     raise _NotReal
                 if out.is_extended_real is None:
                     raise _NoReading
@@ -9583,7 +9588,7 @@ def _claim_side_has_exact_value(code_l, code_r, env: dict,
     from ._linalg_eval import _OPERATORS, ARITH
     # the claim's own arithmetic (`a / b` compiles to this word) on the
     # exact values
-    scope[ARITH] = real_only(lambda op, a, b: _OPERATORS[op](a, b))
+    scope[ARITH] = real_only(lambda op, a, b: _OPERATORS[op](a, b), True)
     for name, callee in callees.items():
         scope[name] = read_callee(callee)
     try:
@@ -9608,19 +9613,45 @@ def _claim_side_has_exact_value(code_l, code_r, env: dict,
 
 
 def _claim_side_valued_exactly(code_l, code_r, env: dict,
-                               callees: dict) -> bool:
+                               callees: dict) -> str:
     """Intent:
-        `_claim_side_has_exact_value` under the fast wall-clock cap:
-        True only when the claim's sides are shown to have a finite
-        value at `env` read exactly.
+        `_claim_side_has_exact_value` under the fast wall-clock cap, as
+        one of four readings of the claim's sides at `env`: "valued"
+        (each has a finite real value read exactly), "no value" (read
+        exactly, one has no real value), "unread" (the exact reader
+        cannot read a side) or "capped" (the reading hit the cap). Only
+        "no value" is evidence against the claim at the point.
     """
     from ._timeout import FAST_TIMEOUT_SECONDS, _with_timeout
     try:
-        return _with_timeout(
+        read = _with_timeout(
             lambda: _claim_side_has_exact_value(code_l, code_r, env, callees),
-            FAST_TIMEOUT_SECONDS) is True
+            FAST_TIMEOUT_SECONDS)
     except TimeoutError:
-        return False
+        return "capped"
+    return {True: "valued", False: "no value"}.get(read, "unread")
+
+
+def _unread_side_words(unread_at: "str | None", capped_at: "str | None",
+                       undecided_at: "str | None", cap_seconds) -> str:
+    """Intent:
+        The draws whose claim side was not read exactly, in words with
+        no `; ` of their own, so `_last_probe_clause` of an unknown row
+        holds them whole: the first side the exact reader could not
+        read (`unread_at`, left out when `undecided_at` already names
+        that draw) and the draw whose reading hit the cap
+        (`capped_at`). Empty when there is neither.
+    """
+    words = []
+    if unread_at is not None and not (undecided_at or "").startswith(
+            f"{unread_at}:"):
+        words.append(f"the claim's own side has no exact reading at "  # :draft
+                     f"{unread_at}")
+    if capped_at is not None:
+        words.append(f"reading the claim's own side exactly hit the "  # :draft
+                     f"{cap_seconds}s wall-clock cap at {capped_at}, and no "
+                     f"later draw's side was read exactly")
+    return ", and ".join(words)
 
 
 def _exactly_decided(cj, code_l, code_r, env, callees, ok, *,
@@ -18399,6 +18430,11 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     overflowed, overflowed_at = 0, None
     # the draws where the claim's own side has no value, exact or float
     undecided, undecided_at = 0, None
+    # the first draw whose exact side reading hit the fast cap; after it
+    # no side is read exactly, and such draws are undecided unread
+    capped_at = None
+    # the first draw whose side the exact reader could not read
+    unread_at = None
     # the draws not counted for their Decimal arithmetic, the first of
     # them, and why (`_decimal_rounding.REASONS`)
     rounded, rounded_at, rounded_why = 0, None, None
@@ -19078,16 +19114,37 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                     cx = (f"{_point_text(args)}: the claim is false here, "
                           f"its own side read exactly as written")
                     break
-            if not call_raised[0] and claim_side_has_no_value(e) \
-                    and _claim_side_valued_exactly(
-                        code_l, code_r, env, {"f": fn_call, **bound_funcs}):
+            if call_raised[0] or not claim_side_has_no_value(e):
+                reading = None
+            elif capped_at is not None:
+                reading = "capped"
+            else:
+                reading = _claim_side_valued_exactly(
+                    code_l, code_r, env, {"f": fn_call, **bound_funcs})
+                if reading == "capped":
+                    capped_at = _point_text(args)
+                if reading == "unread" and unread_at is None:
+                    unread_at = _point_text(args)
+            if reading in ("valued", "unread", "capped"):
                 # the division by zero, or the argument outside a
                 # function's real domain, is the float evaluation's
                 # alone (an underflow to 0.0): read exactly, the claim's
                 # side has a value here, so the point is no
-                # counterexample and is left undecided
+                # counterexample and is left undecided. A side the
+                # exact reader cannot read, a reading that hits the
+                # cap, and every such draw after the cap, are left
+                # undecided too.
                 call_raised[0] = call_nan[0] = call_inf[0] = None
                 call_hole[0] = None
+                if undecided_at is None and reading == "unread":
+                    undecided_at = (
+                        f"{_point_text(args)}: the claim's own "  # :draft
+                        f"side has no float value ({e}), and it has no "
+                        f"exact reading")
+                if undecided_at is None and reading == "capped":
+                    undecided_at = (
+                        f"{_point_text(args)}: the claim's own "  # :draft
+                        f"side has no float value ({e})")
                 if undecided_at is None:
                     undecided_at = (
                         f"{_point_text(args)}: the claim's own "  # :draft
@@ -19958,9 +20015,16 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 note = (f"{note}; the witness was shrunk inside the language "
                         f"in {steps} step{'s' if steps != 1 else ''}").lstrip("; ")
     probe_route = setup.earned_route(drew_critical)
+    from ._timeout import FAST_TIMEOUT_SECONDS
+    unread_words = _unread_side_words(unread_at, capped_at, undecided_at,
+                                      FAST_TIMEOUT_SECONDS)
     if cx is not None:
+        cx_words = _unread_side_words(unread_at, capped_at, None,
+                                      FAST_TIMEOUT_SECONDS)
         return Probe(cj.name, statement, "falsified", n=checked, route=probe_route,
-                     counterexample=cx, note=note, stratum=cx_stratum,
+                     counterexample=cx,
+                     note=(f"{note}; {cx_words}".lstrip("; ")
+                           if cx_words else note), stratum=cx_stratum,
                      meta={"mathema.sampling": _sampling_shorthand(
                                sampled_kinds, cj_domain, checked, critical_hints,
                                truncated_hints, observed_lengths,
@@ -19974,7 +20038,9 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                      note=(f"{note}; the claim's own side could not be "
                            f"evaluated at {undecided} draw"
                            f"{'s' if undecided != 1 else ''}, first at "
-                           f"{undecided_at}").lstrip("; "),
+                           f"{undecided_at}"
+                           + (f", and {unread_words}" if unread_words else "")
+                           ).lstrip("; "),
                      meta={**missing_meta,
                            "mathema.claim_side_unknown": undecided_at})
     inconclusive_words = (
