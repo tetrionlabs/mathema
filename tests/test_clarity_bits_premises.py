@@ -12,7 +12,10 @@ only when the binding covers the whole accepted domain.
 
 The engine-backed tests ask the engine itself, through a claim resting
 on the premise (`assuming <name> is proven`), and assert only what it
-returns today.
+returns today. A resting claim's verdict counts only where it differs
+from the same claim checked without the premise: a verdict the code
+decides alone is the code's own fact, already read from the engine's
+check of the function, and is undecided as evidence from the premise.
 """
 import math
 from types import SimpleNamespace
@@ -23,7 +26,7 @@ import sympy
 from mathema.scores.clarity.evidence import Reading
 from mathema.scores.clarity.measure import binary_entropy_bits, posterior
 from mathema.scores.clarity.premises import (
-    FOLLOWS, PROVEN, RULED_OUT, SAMPLED, UNDECIDED, Outcome, Query,
+    FOLLOWS, OWN_FACT, PROVEN, RULED_OUT, SAMPLED, UNDECIDED, Outcome, Query,
     answer_queries, asked, evidence_from_premises, premises_of,
     split_regions,
 )
@@ -346,10 +349,14 @@ def _outcomes(fn, text):
     p = _verified(fn, text)
     assert p.verdict == "proven", p.note
     (premise,) = premises_of([p], posed, None)
-    got = {a.query.property: a.outcome.verdict
+    got = {a.query.property: a.outcome
            for a in asked(fn, posed, (premise,))
            if a.query.claim is not None}
     return posed, premise, got
+
+
+def _own_fact(outcome):
+    return outcome.verdict == UNDECIDED and outcome.note == OWN_FACT
 
 
 def with_vat(net: float, rate: float) -> float:
@@ -366,44 +373,44 @@ def checked_sqrt(x: float) -> float:
     return math.sqrt(x)
 
 
-def test_the_vat_identity_decides_direction_form_and_curvature_on_its_box():
+def test_the_vat_identity_on_its_box_adds_nothing_the_code_decides_alone():
     _, premise, got = _outcomes(
         with_vat, "for net in [0, 1000], rate in [0, 1], "
                   "f(net, rate) == net * (1 + rate)")
     assert not premise.whole
     for p in ("net", "rate"):
-        assert got[f"monotonic_increasing[{p}]"] == FOLLOWS
-        assert got[f"monotonic_decreasing[{p}]"] == RULED_OUT
-        for shape in ("affine", "convex", "concave"):
-            assert got[f"{shape}[{p}]"] == FOLLOWS
-        assert got[f"is_representation_safe[{p}]"] == UNDECIDED
-    assert got["commutative"] == RULED_OUT
-    assert got["is_deterministic"] == FOLLOWS
-    assert got["is_numerically_stable"] == UNDECIDED
+        for prop in ("monotonic_increasing", "monotonic_decreasing",
+                     "affine", "convex", "concave"):
+            assert _own_fact(got[f"{prop}[{p}]"]), prop
+        assert got[f"is_representation_safe[{p}]"].verdict == UNDECIDED
+    assert _own_fact(got["commutative"])
+    assert _own_fact(got["is_deterministic"])
+    assert got["is_numerically_stable"].verdict == UNDECIDED
 
 
-def test_the_vat_identity_on_a_box_reaches_whole_questions_by_exclusion():
+def test_the_vat_identity_on_a_box_brings_no_witness_the_code_holds_alone():
     posed = pose(with_vat)
     p = _verified(with_vat, "for net in [0, 1000], rate in [0, 1], "
                             "f(net, rate) == net * (1 + rate)")
     premises = premises_of([p], posed, None)
     reading = evidence_from_premises(with_vat, posed, premises)
-    assert reading.evidence
-    assert {e.kind for e in reading.evidence} == {WITNESS}
-    groups = {e.group_id for e in reading.evidence}
-    assert any("character.direction[net]" in g for g in groups)
-    assert "character.order" in groups
+    assert not reading.evidence
+    own = {(g.id, e.kind) for g in score_function(with_vat).groups
+           for e in g.evidence}
+    assert ("character.order", WITNESS) in own
+    assert any("character.direction[net]" in g and k == WITNESS
+               for g, k in own)
 
 
-def test_a_bound_claim_decides_applied_twice_and_rules_out_mirroring():
+def test_a_bound_claim_leaves_applied_twice_and_mirroring_to_the_code():
     _, premise, got = _outcomes(capped, "f(x) <= 100")
     assert premise.whole
-    assert got["idempotent"] == FOLLOWS
-    assert got["monotonic_decreasing[x]"] == RULED_OUT
-    assert got["even"] == RULED_OUT and got["odd"] == RULED_OUT
+    assert _own_fact(got["idempotent"])
+    assert _own_fact(got["monotonic_decreasing[x]"])
+    assert _own_fact(got["even"]) and _own_fact(got["odd"])
     for shape in ("monotonic_increasing[x]", "affine[x]", "convex[x]",
                   "concave[x]"):
-        assert got[shape] == UNDECIDED
+        assert got[shape].verdict == UNDECIDED
     assert not any(q.startswith("bounded") for q in got)
 
 
@@ -412,11 +419,11 @@ def test_a_raises_claim_settles_refusal_and_nothing_else():
     p = _verified(checked_sqrt,
                   "for x in (-inf, 0), raises(f(x), ValueError)")
     assert p.verdict == "proven"
-    got = {a.query.property: a.outcome.verdict
+    got = {a.query.property: a.outcome
            for a in asked(checked_sqrt, posed,
                           premises_of([p], posed, None))
            if a.query.claim is not None}
-    assert got["raises[x]"] == FOLLOWS
+    assert _own_fact(got["raises[x]"])
     s = score_function(checked_sqrt, claims=[p])
     moved = [(g.id, e.kind) for g in s.groups for e in g.evidence
              if "row given (" in e.source]
