@@ -143,7 +143,7 @@ def _kappa_derivative(fn, facts, point: dict) -> "float | None":
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
-        subs[sym] = sympy.Rational(value) if isinstance(value, float) \
+        subs[sym] = sympy.Rational(*value.as_integer_ratio()) if isinstance(value, float) \
             else sympy.Integer(value)
     try:
         def compute():
@@ -449,7 +449,7 @@ def f_correctly_rounded(fn, facts, calls) -> "bool | None":
                 if isinstance(arg, bool) or not isinstance(arg, (int, float)) \
                         or not math.isfinite(arg):
                     return None
-                subs[sym] = sympy.Rational(arg) if isinstance(arg, float) \
+                subs[sym] = sympy.Rational(*arg.as_integer_ratio()) if isinstance(arg, float) \
                     else sympy.Integer(arg)
             exact = lifted.expr.subs(subs)
             if exact.is_Rational:

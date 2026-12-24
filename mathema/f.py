@@ -126,7 +126,7 @@ def exact_value(fn, *args):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
-        subs[sym] = sympy.Rational(value) if isinstance(value, float) \
+        subs[sym] = sympy.Rational(*value.as_integer_ratio()) if isinstance(value, float) \
             else sympy.Integer(value)
     try:
         exact = sympy.N(lifted.expr.subs(subs), 40)

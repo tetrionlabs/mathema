@@ -941,7 +941,7 @@ def _corroborate_disproof(diff, domain: dict, params: dict,
             continue
         if exact:
             try:
-                at = diff.subs({sym: sympy.Rational(v)
+                at = diff.subs({sym: _exact_coordinate(v)
                                 for sym, v in point.items()})
             except (TypeError, ValueError):
                 continue
@@ -954,6 +954,15 @@ def _corroborate_disproof(diff, domain: dict, params: dict,
         if value is not None and _beyond(value, tolerance, negative):
             return full_point
     return None
+
+
+def _exact_coordinate(v):
+    """A point's coordinate as the exact rational it holds: a float as
+    its numerator over its denominator, anything else as sympy reads
+    it."""
+    if isinstance(v, float):
+        return sympy.Rational(*v.as_integer_ratio())
+    return sympy.Rational(v)
 
 
 def _value_at(diff, point: dict) -> "complex | None":
@@ -969,7 +978,7 @@ def _value_at(diff, point: dict) -> "complex | None":
         only to lie inside an error bound.
     """
     try:
-        exact = diff.subs({sym: sympy.Rational(v) for sym, v in point.items()})
+        exact = diff.subs({sym: _exact_coordinate(v) for sym, v in point.items()})
         value = exact.evalf(30)
         for part in value.as_real_imag():
             if isinstance(part, sympy.Float) and part._prec < 10:

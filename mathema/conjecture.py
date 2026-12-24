@@ -5026,7 +5026,7 @@ def _outside_definedness(fn, facts, cj):
                 if isinstance(value, bool) or not isinstance(value, (int, float)) \
                         or not math.isfinite(value):
                     return True
-                values[sym] = sympy.Rational(value)
+                values[sym] = sympy.Rational(*value.as_integer_ratio())
             try:
                 truth = region.subs(values)
             except Exception:
@@ -5085,7 +5085,7 @@ def _refused_by_own_guards_at(fn, facts, cj):
             if isinstance(value, bool) or not isinstance(value, (int, float)) \
                     or not math.isfinite(value):
                 continue
-            values[sym] = sympy.Rational(value)
+            values[sym] = sympy.Rational(*value.as_integer_ratio())
         for args in calls:
             call: "dict | None" = {}
             for p, arg in zip(facts.params, args):
@@ -9554,7 +9554,7 @@ def _claim_side_has_exact_value(code_l, code_r, env: dict,
         if isinstance(value, float):
             if not math.isfinite(value):
                 raise _NoReading
-            return sympy.Rational(value)
+            return sympy.Rational(*value.as_integer_ratio())
         raise _NoReading
 
     def read_callee(callee):
