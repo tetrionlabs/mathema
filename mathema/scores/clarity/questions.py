@@ -663,10 +663,19 @@ class _Calls:
     recursive: bool
 
 
+def _body_nodes(node: ast.AST) -> list[ast.AST]:
+    """Every node of the body of a def or lambda: what runs when the
+    function is called. Its decorators, argument defaults and
+    annotations run once, when the function is defined, and are not
+    part of it."""
+    body = node.body if isinstance(node.body, list) else [node.body]  # type: ignore[attr-defined]
+    return [n for stmt in body for n in ast.walk(stmt)]
+
+
 def _calls(fn: Callable[..., object], node: ast.AST) -> _Calls:
     scope = _scope(fn)
     local = _local_names(node)
-    sites = sorted((n for n in ast.walk(node) if isinstance(n, ast.Call)),
+    sites = sorted((n for n in _body_nodes(node) if isinstance(n, ast.Call)),
                    key=lambda n: (n.lineno, n.col_offset,
                                   n.end_lineno or 0, n.end_col_offset or 0))
     seen: dict[str, int] = {}
