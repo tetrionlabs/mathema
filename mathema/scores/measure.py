@@ -7,12 +7,14 @@
     test run.
 
 Notes:
-    The population is the one the badges score over: every function
-    defined under `targets`, or with no targets every key the declared
-    and verified stores hold that resolves to a live function. A
-    claimed key under the same scope that does not resolve is a row too,
-    in the state the freshness test gives it (`could not import`,
-    `unresolvable`).
+    The population is every function defined under `targets`, or with
+    no targets every function defined under the project root, claimed
+    or not. A key whose function is defined outside the root, a library
+    function, is not a row and its source does not enter the tree
+    digest; it is listed among the dependencies of the functions that
+    call it. A claimed key under the same scope that does not resolve
+    is a row too, in the state the freshness test gives it (`could not
+    import`, `unresolvable`).
 
     Each row's state is what `mathema verify` would find before checking
     anything (`_freshness.read_freshness`), read over every claimed key
@@ -121,12 +123,70 @@ def tree_digest(files: Mapping[str, bytes]) -> str:
 
 # --- population ----------------------------------------------------------
 
+_NOT_SOURCE = frozenset({"tests", "test", "docs", "doc", "build", "dist",
+                         "examples", "benchmarks", "setup", "conftest",
+                         "noxfile"})
+
+
+def _under(path: str | None, root: str) -> bool:
+    """Intent:
+        Whether the file `path` lies under the directory `root`.
+    """
+    if not path:
+        return False
+    real, top = os.path.realpath(path), os.path.realpath(root)
+    return real == top or real.startswith(top + os.sep)
+
+
+def _in_project(key: str, fn: Any, root: str) -> bool:
+    """Intent:
+        Whether `key` is the project's own: its live function's source
+        file lies under `root`; with no live function, its top-level
+        module is a file or package under `root` or `root/src`.
+    """
+    import inspect
+    if fn is not None:
+        try:
+            return _under(inspect.getsourcefile(inspect.unwrap(fn)), root)
+        except (TypeError, ValueError):
+            return False
+    top = key.split(".", 1)[0]
+    return any(os.path.exists(os.path.join(base, top + suffix))
+               for base in (root, os.path.join(root, "src"))
+               for suffix in (".py", os.sep + "__init__.py"))
+
+
+def _project_modules(root: str) -> list[str]:
+    """Intent:
+        The top-level modules and packages of the project at `root`
+        (under `root/src` when it has one): each `.py` file and each
+        directory holding an `__init__.py`, leaving out tests, docs,
+        build output, private and hidden names.
+    """
+    src = os.path.join(root, "src")
+    base = src if os.path.isdir(src) else root
+    out = []
+    for name in sorted(os.listdir(base)):
+        stem = name[:-3] if name.endswith(".py") else name
+        if (stem in _NOT_SOURCE or stem.startswith(("_", ".", "test_"))
+                or not stem.isidentifier()):
+            continue
+        path = os.path.join(base, name)
+        if name.endswith(".py") and os.path.isfile(path):
+            out.append(stem)
+        elif os.path.isfile(os.path.join(path, "__init__.py")):
+            out.append(stem)
+    return out
+
 
 def _population(targets: Sequence[str] | None, root: str) -> dict[str, Any]:
     """Intent:
-        `{key: fn}`: every function defined under `targets`, or every
-        key the declared and verified stores hold that resolves to a
-        live function, imported with `root` on `sys.path`.
+        `{key: fn}`: every function defined under `targets`; with none,
+        every function defined under `root`: each key the declared and
+        verified stores hold that resolves to a live function defined
+        under `root`, and every function defined in the project's
+        modules (`_project_modules`), claimed or not; imported with
+        `root` on `sys.path`.
     """
     from ..targets import _root_on_path
     if targets:
@@ -142,6 +202,16 @@ def _population(targets: Sequence[str] | None, root: str) -> dict[str, Any]:
             fn = _resolve_func_ref(key)
             if fn is not None:
                 out[key] = fn
+        out = {k: f for k, f in out.items() if _in_project(k, f, root)}
+        from ..audit import discover
+        for module in _project_modules(root):
+            try:
+                found = discover([module])
+            except Exception:
+                continue
+            for k, f in found.items():
+                if _in_project(k, f, root):
+                    out.setdefault(k, f)
     return out
 
 
@@ -168,7 +238,7 @@ def _rule(targets: Sequence[str] | None) -> str:
     """
     if targets:
         return "functions defined under " + ", ".join(targets)  # :draft
-    return "every key in the declared and verified stores"  # :draft
+    return "every function defined under the root"  # :draft
 
 
 # --- sources -------------------------------------------------------------
@@ -579,7 +649,7 @@ def measure(root: str = ".", evidence: RunEvidence | None = None, *,
             cache: bool = True) -> Measurement:
     """Intent:
         The measurement of the project at `root`, over the functions
-        under `targets` (every key in the stores when None); see the
+        under `targets` (every function under `root` when None); see the
         module notes. `evidence` is the run evidence whose coverage is
         read in place of the project's coverage report; its coverage is
         not read when its stamp names another tree. `ignore_current`
@@ -638,7 +708,9 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
     from ..transitions import load_actions
     from . import intent
 
-    keys = sorted(set(population) | {k for k in found if _in_scope(k, targets)})
+    keys = sorted(set(population) | {
+        k for k in found if _in_scope(k, targets)
+        and (targets or k in population or _in_project(k, None, root))})
     verified, declared = load_verified(root), load_declared(root)
     actions = load_actions(root)
     modules = _module_files(population)
