@@ -928,7 +928,8 @@ def _no_value(value: object) -> bool:
 
 def finite_runs(fn: Callable[..., object], posed: Posed,
                 rows: Sequence[object], where: Location,
-                check_seconds: int = 60) -> Reading:
+                check_seconds: int = 60,
+                deadline: float | None = None) -> Reading:
     """What running `fn` once at every member of its enforced finite
     domain settles, when that is every input it accepts: `fn` has one
     parameter, `@enforce_domain` holds it to a set of at most
@@ -939,7 +940,9 @@ def finite_runs(fn: Callable[..., object], posed: Posed,
     possible exactly when some call raised or gave None or nan; a result
     of numbers only is bounded above and below; and it is accurate when
     `mathema.f.accurate` holds at every member. Each is a proof over
-    the accepted domain."""
+    the accepted domain. The runs are capped at `check_seconds`, or at
+    the whole seconds left before `deadline` when fewer (`step_cap`),
+    and are not run when less than a second is left."""
     from mathema.f import accurate
     if len(posed.parameters) != 1:
         return Reading()
@@ -954,6 +957,12 @@ def finite_runs(fn: Callable[..., object], posed: Posed,
             or verdicts.get("is_state_safe") != "proven":
         return Reading(notes=(f"enforced finite domain of {p} not run: f is "
                               f"not proven deterministic and free of state",))
+    cap = step_cap(check_seconds, deadline)
+    if cap is None:
+        return Reading(notes=(f"enforced finite domain of {p}: the runs did "
+                              f"not finish within the clarity budget: not "
+                              f"run",))
+    check_seconds = cap
     members = sorted(bounds, key=repr)
 
     def run() -> tuple[list[object], int, list[int]]:
@@ -1463,7 +1472,7 @@ def engine_reading(fn: Callable[..., object], posed: Posed,
                                 declared_likenesses(fn), regions, line)
             + read_effects(posed, said, where, rows)
             + Reading(refusal_likenesses(fn, posed, rows, where))
-            + finite_runs(fn, posed, rows, where, check_seconds))
+            + finite_runs(fn, posed, rows, where, check_seconds, deadline))
 
 
 def evidence_for(fn: Callable[..., object], posed: Posed,
