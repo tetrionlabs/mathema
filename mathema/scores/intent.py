@@ -460,16 +460,46 @@ def _own_nodes(node: ast.AST) -> Iterator[ast.AST]:
         yield from _own_nodes(child)
 
 
+def _reraises(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Raise]:
+    """Intent:
+        The raises in a function's own body that raise the exception an
+        enclosing `except ... as e` clause bound: the raised expression
+        is `e`, or a call of a method of `e`.
+    """
+    out: list[ast.Raise] = []
+    for h in _own_nodes(node):
+        if not isinstance(h, ast.ExceptHandler) or not h.name:
+            continue
+        for stmt in h.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                continue
+            for n in (stmt, *_own_nodes(stmt)):
+                if not isinstance(n, ast.Raise) or n.exc is None:
+                    continue
+                expr = n.exc
+                if isinstance(expr, ast.Call) \
+                        and isinstance(expr.func, ast.Attribute):
+                    expr = expr.func.value
+                if isinstance(expr, ast.Name) and expr.id == h.name:
+                    out.append(n)
+    return out
+
+
 def raised_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
     """Intent:
         The exception names a function's own body raises, in first-seen
         order: `raise ValueError(...)` and `raise mod.Error` give
         `ValueError` and `Error`. A bare `raise` and a raised expression
-        that is not a name, attribute or call of one give nothing.
+        that is not a name, attribute or call of one give nothing. Inside
+        an `except ... as e` clause, `raise e`, `raise e from x` and
+        `raise e.with_traceback(tb)` re-raise the caught exception, as a
+        bare `raise` does, and give nothing.
     """
+    reraised = _reraises(node)
     seen: list[str] = []
     for n in _own_nodes(node):
-        if not isinstance(n, ast.Raise) or n.exc is None:
+        if not isinstance(n, ast.Raise) or n.exc is None or n in reraised:
             continue
         expr = n.exc.func if isinstance(n.exc, ast.Call) else n.exc
         name = _name_of(expr)
