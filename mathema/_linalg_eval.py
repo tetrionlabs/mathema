@@ -653,9 +653,11 @@ def _other_norm(rows, flat, vector: bool, ord):
         if ord in (2, -2, "nuc"):
             values = singular_values(rows)
             if ord == 2:
-                return from_mp(values[0])
+                with mpmath.workprec(53):
+                    return from_mp(values[0])
             if ord == -2:
-                return from_mp(values[-1])
+                with mpmath.workprec(53):
+                    return from_mp(values[-1])
             with mpmath.workdps(60):
                 return from_mp(mpmath.fsum(values))
         return None
@@ -1967,7 +1969,9 @@ def _cond(A):
     values = singular_values(rows)
     if values[-1] == 0:
         return math.inf
-    return from_mp(values[0] / values[-1])
+    import mpmath
+    with mpmath.workprec(53):
+        return from_mp(values[0] / values[-1])
 
 
 def _solve(A, b):

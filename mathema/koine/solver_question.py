@@ -440,7 +440,8 @@ class _Reading:
 
 def _checked(z3, solver, timeout_ms: int):
     """The solver's answer, with the wall clock interrupting it one
-    second past its own timeout."""
+    second past its own timeout and no interrupt reaching its context
+    after the answer."""
     import threading
     solver.set("timeout", int(timeout_ms))
     watchdog = threading.Timer(timeout_ms / 1000.0 + 1.0, solver.ctx.interrupt)
@@ -450,6 +451,7 @@ def _checked(z3, solver, timeout_ms: int):
         return solver.check()
     finally:
         watchdog.cancel()
+        watchdog.join()
 
 
 def _no_z3() -> Found:

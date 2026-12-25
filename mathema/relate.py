@@ -90,11 +90,15 @@ languages' own calls included: a decision it stops, or one that returns
 past it, is `unknown` with a reason naming the backstop given, and a
 `RuntimeWarning` reports it, since where it stops depends on the
 machine. On the main thread it is a hard stop for any step that returns
-to Python; on another thread it interrupts the solver and is checked
-between steps, so a language's own call that runs on is seen only when
-it returns, and the reason and the record say the backstop is not
-guaranteed there. Each decision builds its formulas in its own z3
-context. The `z3` dependency is the optional `mathema[smt]` extra; with
+to Python. While z3's own Python code runs it holds back, for at most
+two seconds past the backstop: a step that leaves z3 within that time
+is stopped outside it, with the solver's state whole, and a step still
+inside z3 then is stopped there, where that state is not assured. On
+another thread it interrupts the solver and is checked between steps,
+so a language's own call that runs on is seen only when it returns, and
+the reason and the record say the backstop is not guaranteed there.
+Each decision builds its formulas in its own z3 context. The `z3`
+dependency is the optional `mathema[smt]` extra; with
 no solver, a value drawn from a language can still falsify a relation,
 and nothing is proven.
 """
@@ -639,7 +643,9 @@ class _Solving:
 
     def check(self, *constraints) -> "object | None":
         """The model of a value meeting `constraints` beside the base
-        formulas, or None when no value does.
+        formulas, or None when no value does. A watchdog interrupts the
+        context one second past the time left, and none reaches it after
+        the check returns.
 
         Raises:
             _Spent: the budget runs out before the solver answers.
@@ -671,6 +677,7 @@ class _Solving:
                 outcome = self.solver.check()
             finally:
                 watchdog.cancel()
+                watchdog.join()
             d.spent += max(0, self._count() - before)
             if outcome == z3.sat:
                 return self.solver.model()
@@ -858,9 +865,11 @@ class _Decision:
 
 def _hard_stop() -> bool:
     """Whether the backstop stops a decision wherever it is, a language's
-    own call included: on the main thread of a process with SIGALRM. On
-    any other thread it stops the solver and is checked between steps,
-    and a step that runs on is seen only once it returns."""
+    own call included (held back for at most two seconds past the
+    backstop while z3's own Python code runs): on the main thread of a
+    process with SIGALRM. On any other thread it stops the solver and is
+    checked between steps, and a step that runs on is seen only once it
+    returns."""
     return hasattr(signal, "SIGALRM") and threading.current_thread() is threading.main_thread()
 
 
