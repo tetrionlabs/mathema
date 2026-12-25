@@ -308,10 +308,25 @@ def declared_on(posed: Posed, question_id: str, answer: str,
                 source: str, rules: Rules = Rules()
                 ) -> tuple[Evidence, ...]:
     """An unchecked declaration naming one answer of a question, on
-    every group holding the question."""
+    every group holding the question.
+
+    Raises:
+        ValueError: `rules.r_declared` is at or below 1/k, k (at least
+            2) the number of the question's answers present in a group
+            holding it. At 1/k the declaration says nothing and below it
+            it counts against the answer it names.
+    """
     q = posed.question(question_id)
     out = []
     for g in groups_holding(posed, question_id):
+        at = g.question_ids.index(question_id)
+        k = len({a[at] for a in g.allowed})
+        if k >= 2 and rules.r_declared <= 1.0 / k:
+            raise ValueError(
+                f"a declaration on {question_id} with r_declared = "
+                f"{rules.r_declared:g} at or below 1/k, k = {k}, counts "
+                f"against the answer it names: r_declared must exceed "
+                f"{1.0 / k:g}")
         if len(g.question_ids) == 1:
             lik = declaration_likelihood(g, (answer,), rules)
         else:
