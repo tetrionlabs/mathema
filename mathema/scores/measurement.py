@@ -158,8 +158,11 @@ class Identity:
         the definition tag of coverage, intent and clarity
         (`definitions`; overall has none of its own), the settings
         each score was computed under (`settings`, a score not named
-        reads as its defaults), and the digest of the run evidence used
-        (`evidence`, None when none was).
+        reads as its defaults), the digest of the run evidence used
+        (`evidence`, None when none was), and the budget the clarity
+        reading ran under (`budget`: its `meter`, and the limits it set,
+        such as the seconds of each step's cap and of a function's whole
+        reading; None when not recorded).
     """
     root: str
     commit: str | None
@@ -168,6 +171,7 @@ class Identity:
     definitions: Mapping[str, str]
     settings: Mapping[str, Settings]
     evidence: str | None
+    budget: Mapping[str, Any] | None = None
 
     def settings_of(self, score: str) -> Settings:
         """The settings `score` was computed under."""
@@ -178,7 +182,8 @@ class Identity:
         return {"root": self.root, "commit": self.commit, "tree": self.tree,
                 "mathema": self.mathema, "definitions": dict(self.definitions),
                 "settings": {k: v.to_dict() for k, v in self.settings.items()},
-                "evidence": self.evidence}
+                "evidence": self.evidence,
+                "budget": thawed(self.budget) if self.budget is not None else None}
 
     @classmethod
     def from_dict(cls, doc: Any) -> Identity:
@@ -193,7 +198,9 @@ class Identity:
                    mathema=str(doc.get("mathema") or ""),
                    definitions={k: str(v) for k, v in definitions.items()},
                    settings={k: Settings.from_dict(v) for k, v in settings.items()},
-                   evidence=doc.get("evidence"))
+                   evidence=doc.get("evidence"),
+                   budget=(frozen(_need(doc["budget"], dict, "budget"))
+                           if doc.get("budget") is not None else None))
 
 
 @dataclass(frozen=True)

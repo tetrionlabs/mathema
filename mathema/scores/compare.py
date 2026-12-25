@@ -576,7 +576,9 @@ def _clarity_grade(kind: str, base_row: FunctionRow | None, head_row: FunctionRo
 def _unlike(name: str, base: Measurement, head: Measurement) -> str | None:
     """Intent:
         How the definition version or settings of the score `name`
-        differ between the sides, in plain words; None when they do not.
+        differ between the sides, or for clarity the budget its reading
+        ran under (`Identity.budget`), in plain words; None when they do
+        not.
     """
     was = base.identity.definitions.get(name)
     now = head.identity.definitions.get(name)
@@ -587,7 +589,21 @@ def _unlike(name: str, base: Measurement, head: Measurement) -> str | None:
     s_was, s_now = base.identity.settings_of(name), head.identity.settings_of(name)
     if s_was != s_now:
         return f"settings changed ({s_was.said()} on the base, {s_now.said()} on the head)"
+    b_was, b_now = base.identity.budget, head.identity.budget
+    if name == "clarity" and b_was != b_now:
+        return (f"budget changed ({_budget_words(b_was)} on the base, "
+                f"{_budget_words(b_now)} on the head)")  # :draft
     return None
+
+
+def _budget_words(budget) -> str:
+    """Intent:
+        A recorded clarity budget in plain words, `none recorded` when
+        there is none.
+    """
+    if budget is None:
+        return "none recorded"
+    return ", ".join(f"{k} {v}" for k, v in sorted(dict(budget).items()))
 
 
 def _absent(side: str) -> Score:

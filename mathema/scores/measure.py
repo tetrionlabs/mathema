@@ -648,6 +648,18 @@ def _clarity(fn, rows) -> tuple[Score, Clarity | None, bool]:
     return Score(fs.settled / fs.posed, "measured"), profile, True
 
 
+def clarity_budget() -> dict[str, Any]:
+    """Intent:
+        The budget each function's clarity reading runs under: the meter
+        (the wall clock), the seconds of each step's cap
+        (`clarity.evidence.CHECK_SECONDS`) and of the whole reading
+        (`BUDGET_STEPS` caps).
+    """
+    from .clarity.evidence import BUDGET_STEPS, CHECK_SECONDS
+    return {"meter": "wall clock", "step cap seconds": CHECK_SECONDS,
+            "budget seconds": BUDGET_STEPS * CHECK_SECONDS}  # :draft
+
+
 def _left_out(score: Score) -> str | None:
     """Intent:
         Why the codebase's clarity leaves a function out that it would
@@ -928,7 +940,8 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
         settings={"coverage": Settings(),
                   "intent": Settings.of(intent.DEFAULTS.changes()),
                   "clarity": Settings(), "overall": Settings()},
-        evidence=evidence.digest() if evidence is not None else None)
+        evidence=evidence.digest() if evidence is not None else None,
+        budget=clarity_budget())
     return Measurement(identity=identity,
                        population=Population(
                            rule=_rule(targets), count=len(rows),
