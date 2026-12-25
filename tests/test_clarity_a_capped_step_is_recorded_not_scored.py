@@ -6,9 +6,9 @@ recorded, not scored.
 When the engine's check of a function stops at its cap, its evidence is
 missing from the figure. The function's clarity names the step
 (`FunctionScore.capped`), the measurement reads that function's clarity
-as not measured with the reason, and the codebase's clarity is at
-least the pooled figure, a lower bound, the way coverage already reads
-a step that stopped.
+as not measured with the reason, and the codebase's clarity pools the
+functions that read measured only, saying how many of the functions it
+counts were left out and why.
 A comparison names a side whose reading stopped at the cap instead of
 grading the function lower.
 """
@@ -53,25 +53,53 @@ def test_a_function_whose_reading_stopped_is_not_measured(check_times_out):
     assert profile is not None and profile.posed > 0.0
 
 
-def test_the_codebase_clarity_is_a_lower_bound(check_times_out, tmp_path):
+@pytest.fixture
+def check_times_out_on_twice_squared(monkeypatch):
+    real = mathema.check
+
+    def check(fn, *args, **kwargs):
+        if getattr(fn, "__name__", "") == "twice_squared":
+            raise TimeoutError("the check did not finish")
+        return real(fn, *args, **kwargs)
+    monkeypatch.setattr(mathema, "check", check)
+
+
+def test_the_codebase_clarity_pools_only_the_measured_functions(
+        check_times_out_on_twice_squared, tmp_path):
     (tmp_path / "shapes.py").write_text(
         "def twice_squared(x: float) -> float:\n"
         "    \"\"\"Twice x squared.\"\"\"\n"
-        "    return 2.0 * x * x\n")
+        "    return 2.0 * x * x\n\n\n"
+        "def plus_one(x: float) -> float:\n"
+        "    \"\"\"One more than x.\"\"\"\n"
+        "    return x + 1.0\n")
     m = measure.measure(str(tmp_path), targets=["shapes"], ignore_current=True,
                         cache=False)
+    capped = m.functions["shapes.twice_squared"].scores["clarity"]
+    assert capped.state == "not measured"
+    plus_one = m.functions["shapes.plus_one"]
+    assert plus_one.scores["clarity"].state == "measured"
     clarity = m.scores["clarity"]
-    assert clarity.state == "at least" and "wall-clock cap" in clarity.reason
-    assert clarity.value is not None and clarity.value > 0.0
-    assert m.scores["overall"].state == "not measured"
+    assert clarity.state == "measured"
+    assert clarity.value == pytest.approx(
+        plus_one.clarity.settled / plus_one.clarity.posed)
+    assert "measured over 1 of 2 functions" in clarity.reason
+    assert "1 capped" in clarity.reason
 
 
-def test_read_as_a_lower_bound_the_codebase_clarity_is_at_least_the_pooled_figure():
-    pooled = Score(0.3, "measured")
-    assert measure._capped_pooled(pooled, 0) == pooled
-    bound = measure._capped_pooled(pooled, 2, "at least")
-    assert (bound.state, bound.value) == ("at least", 0.3)
-    assert "2 functions" in bound.reason
+def test_the_codebase_clarity_pools_measured_profiles_and_counts_the_rest():
+    from mathema.scores.measurement import Clarity
+    one = Clarity(posed=4.0, settled=1.0, aspects={})
+    two = Clarity(posed=6.0, settled=3.0, aspects={})
+    assert measure._pooled([one, two]) == Score(0.4, "measured")
+    got = measure._pooled([one, two], ["capped", "capped",
+                                       "with contradictory evidence"])
+    assert (got.state, got.value) == ("measured", 0.4)
+    assert got.reason == ("measured over 2 of 5 functions; 2 capped, "
+                          "1 with contradictory evidence")
+    none = measure._pooled([], ["capped"])
+    assert none.state == "not measured"
+    assert none.reason == "measured over 0 of 1 function; 1 capped"
 
 
 def test_a_comparison_names_a_side_that_stopped_at_the_cap():
