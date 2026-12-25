@@ -4,7 +4,8 @@
 mpmath's working precision is: the exact value of a function's
 mathematics at float arguments, the exact difference of two sides at a
 float point, the condition number and the correct-rounding verdict taken
-from them, and a matrix's spectral norm and condition number. Each
+from them, and, where numpy is installed, a matrix's spectral norm and
+condition number. Each
 reading is taken in a child process at mpmath's own precision and again
 in one where the precision was lowered by hand first."""
 import json
@@ -47,9 +48,15 @@ out = dict(
     kappa=repr(_conditioning._kappa_derivative(
         scaled, effective_facts(scaled), {"x": -0.1 + 1e-9})),
     rounded=[_conditioning.f_correctly_rounded(fn, effective_facts(fn), [(fn(v), {"x": v})])
-             for fn, v in ((double, 0.1), (reciprocal, 0.3))],
-    norm=[repr(_linalg_eval._norm(matrix, 2)), repr(_linalg_eval._norm(matrix, -2))],
-    cond=repr(_linalg_eval._cond(matrix)))
+             for fn, v in ((double, 0.1), (reciprocal, 0.3))])
+try:
+    import numpy
+except ImportError:
+    numpy = None
+if numpy is not None:
+    out.update(
+        norm=[repr(_linalg_eval._norm(matrix, 2)), repr(_linalg_eval._norm(matrix, -2))],
+        cond=repr(_linalg_eval._cond(matrix)))
 print("END", json.dumps(out))
 """
 
