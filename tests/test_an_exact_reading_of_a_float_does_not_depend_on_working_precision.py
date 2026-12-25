@@ -48,7 +48,10 @@ out = dict(
     kappa=repr(_conditioning._kappa_derivative(
         scaled, effective_facts(scaled), {"x": -0.1 + 1e-9})),
     rounded=[_conditioning.f_correctly_rounded(fn, effective_facts(fn), [(fn(v), {"x": v})])
-             for fn, v in ((double, 0.1), (reciprocal, 0.3))])
+             for fn, v in ((double, 0.1), (reciprocal, 0.3))],
+    nonfinite=[repr(_conditioning._kappa_derivative(
+        reciprocal, effective_facts(reciprocal), {"x": v}))
+        for v in (float("inf"), float("-inf"), float("nan"))])
 try:
     import numpy
 except ImportError:
@@ -89,3 +92,9 @@ def test_the_exact_value_is_the_value_of_the_float_it_was_given(at_default):
     read = Fraction(at_default["exact_value"][0])
     assert abs(read - exact) < Fraction(1, 10 ** 38)
     assert at_default["rounded"] == [True, True]
+
+
+def test_an_infinite_or_nan_float_is_read_without_error(at_default):
+    """An infinity or a nan has no integer ratio: the condition number at
+    such a point is read as before, the same at every precision."""
+    assert len(at_default["nonfinite"]) == 3
