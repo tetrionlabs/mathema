@@ -610,18 +610,15 @@ CONTRADICTED_REASON = "contradictory evidence on"  # :draft
 """The words opening the reason of a function's clarity whose evidence
 on some group ruled out every answer; the groups follow."""
 
-#: what makes a function's reading count as stopped: "steps" (a step of the
-#: clarity reading stopped at its cap) or "any cap" (any wall-clock cap
-#: fired while it was read, the engine's inner caps included)
-CAPPED_COUNTS = "steps"
-
 
 def _clarity(fn, rows) -> tuple[Score, Clarity | None, bool]:
     """Intent:
         A function's clarity score and profile, posed and read with the
         engine and its record's claim rows, and whether the engine
         returned without raising. A reading in which a step stopped at
-        a wall-clock cap is not measured, its reason naming the steps,
+        a wall-clock cap, or any wall-clock cap fired, the engine's inner
+        caps included, is not measured, its reason naming the steps or
+        counting the caps,
         and so is one whose evidence on some group ruled out every
         answer, its reason naming the groups; its profile is kept.
     """
@@ -638,8 +635,9 @@ def _clarity(fn, rows) -> tuple[Score, Clarity | None, bool]:
     if fs.posed <= 0.0:
         return Score(None, "not measured", "the function poses no question"), profile, True
     steps = list(fs.capped)
-    if CAPPED_COUNTS == "any cap" and fs.caps_fired and not steps:
-        steps = [f"{fs.caps_fired} cap(s) inside the engine"]
+    if fs.caps_fired and not steps:
+        steps = [f"{fs.caps_fired} cap{'s' if fs.caps_fired != 1 else ''} "
+                 f"inside the engine"]  # :draft
     if steps:
         return (Score(None, "not measured",
                       f"{CAPPED_REASON}: {', '.join(steps)}"), profile, True)
