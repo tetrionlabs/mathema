@@ -36,7 +36,9 @@ Notes:
     takes; its retirement rows are its record's `discoveries`,
     `historical` and `superseded` rows.
 
-    Per function, intent is read from the source (`scores.intent`),
+    Per function, intent is read from the source (`scores.intent`), its
+    tags resolved against the project's requirements documents
+    (`_tag_sources`),
     coverage from the coverage report or the run evidence unioned with
     the lines checked claims reached (`scores.coverage`), and clarity by
     posing the function's questions and reading the engine and its
@@ -92,6 +94,10 @@ _NOT_CURRENT_STATES = ("not current", "locked changed", "lock out of step",
                        "unreadable")
 
 _README_NAMES = ("README.md", "README.rst", "README.txt", "README")
+
+#: the file names of a project's requirements documents, whose headings
+#: are the ids a tag resolves to
+_TAG_SOURCE_NAMES = ("reqs.md", "policy.md")
 
 
 def definitions() -> dict[str, str]:
@@ -331,11 +337,31 @@ def _readme(root: str) -> str | None:
     return None
 
 
-def _intent_figures(modules: Mapping[str, str], readme: str | None
+def _tag_sources(root: str, modules: Mapping[str, str]) -> list[str]:
+    """Intent:
+        The text of each of the project's requirements documents: a file
+        named in `_TAG_SOURCE_NAMES` at `root` or in the directory of a
+        module in `modules` (dotted name to source file), each read once.
+    """
+    dirs = {os.path.realpath(root)} | {
+        os.path.dirname(os.path.realpath(p)) for p in modules.values()}
+    out = []
+    for d in sorted(dirs):
+        for name in _TAG_SOURCE_NAMES:
+            path = os.path.join(d, name)
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    out.append(fh.read())
+    return out
+
+
+def _intent_figures(modules: Mapping[str, str], readme: str | None,
+                    tag_sources: Sequence[str] = ()
                     ) -> dict[str, float | None]:
     """Intent:
         Each function's intent figure in `modules` (dotted name to
-        source file), keyed `module.qualname`.
+        source file), keyed `module.qualname`, its tags resolved against
+        the documents in `tag_sources`.
     """
     from . import intent
     files = {}
@@ -343,7 +369,8 @@ def _intent_figures(modules: Mapping[str, str], readme: str | None
         tail = "/__init__.py" if path.endswith("__init__.py") else ".py"
         with open(path, encoding="utf-8", errors="replace") as fh:
             files[module.replace(".", "/") + tail] = fh.read()
-    codebase = intent.score_codebase(files, readme=readme)
+    codebase = intent.score_codebase(files, readme=readme,
+                                     tag_sources=tag_sources)
     return {f"{p.module}.{p.qualname}": p.figure for p in codebase.functions}
 
 
@@ -723,7 +750,8 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
         with open(path, "rb") as fh:
             sources[_relative(path, root)] = fh.read()
     tree = tree_digest(sources)
-    figures = _intent_figures(modules, _readme(root))
+    figures = _intent_figures(modules, _readme(root),
+                              _tag_sources(root, modules))
 
     command = suggest_coverage_command(root)
     missing = None
