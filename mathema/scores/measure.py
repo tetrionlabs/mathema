@@ -14,7 +14,10 @@ Notes:
     digest; it is listed among the dependencies of the functions that
     call it. A claimed key under the same scope that does not resolve
     is a row too, in the state the freshness test gives it (`could not
-    import`, `unresolvable`).
+    import`, `unresolvable`). The project is imported with its root,
+    and `root/src` when it exists, on the import path; a module of the
+    project that fails to import is listed with its error in the
+    population's `excluded`, under `could not import`.
 
     Each row's state is what `mathema verify` would find before checking
     anything (`_freshness.read_freshness`), read over every claimed key
@@ -65,6 +68,7 @@ Notes:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import time
@@ -187,25 +191,54 @@ def _project_modules(root: str) -> list[str]:
     return out
 
 
-def _population(targets: Sequence[str] | None, root: str) -> dict[str, Any]:
+@contextlib.contextmanager
+def _source_on_path(root: str):
+    """Intent:
+        `root`, and `root/src` when it is a directory, on `sys.path` for
+        the duration, as `targets._root_on_path` puts each.
+    """
+    from ..targets import _root_on_path
+    src = os.path.join(root, "src")
+    with _root_on_path(root):
+        if os.path.isdir(src):
+            with _root_on_path(src):
+                yield
+        else:
+            yield
+
+
+def _import_error(exc: BaseException) -> str:
+    """Intent:
+        `"ExcType: message"` for the error a module raised on import:
+        the cause a discovery error wraps, else the error itself.
+    """
+    cause = exc.__cause__ or exc
+    return f"{type(cause).__name__}: {cause}"
+
+
+def _population(targets: Sequence[str] | None, root: str,
+                failed: dict[str, str] | None = None) -> dict[str, Any]:
     """Intent:
         `{key: fn}`: every function defined under `targets`; with none,
         every function defined under `root`: each key the declared and
         verified stores hold that resolves to a live function defined
         under `root`, and every function defined in the project's
         modules (`_project_modules`), claimed or not; imported with
-        `root` on `sys.path`.
+        `root`, and `root/src` when it exists, on `sys.path`
+        (`_source_on_path`). Each module of the project that fails to
+        import, a submodule of a package included, is added to `failed`
+        with its error (`_import_error`).
     """
-    from ..targets import _root_on_path
+    failed = {} if failed is None else failed
     if targets:
         from ..audit import discover
-        with _root_on_path(root):
+        with _source_on_path(root):
             return dict(discover(list(targets)))
     from ..conjecture import _resolve_func_ref
     from ..spec import load_declared, load_verified
     keys = sorted(set(load_declared(root)) | set(load_verified(root)))
     out = {}
-    with _root_on_path(root):
+    with _source_on_path(root):
         for key in keys:
             fn = _resolve_func_ref(key)
             if fn is not None:
@@ -213,10 +246,13 @@ def _population(targets: Sequence[str] | None, root: str) -> dict[str, Any]:
         out = {k: f for k, f in out.items() if _in_project(k, f, root)}
         from ..audit import discover
         for module in _project_modules(root):
+            skipped: list[tuple[str, str]] = []
             try:
-                found = discover([module])
-            except Exception:
+                found = discover([module], skipped)
+            except Exception as exc:
+                failed[module] = _import_error(exc)
                 continue
+            failed.update(dict(skipped))
             for k, f in found.items():
                 if _in_project(k, f, root):
                     out.setdefault(k, f)
@@ -721,9 +757,10 @@ def measure(root: str = ".", evidence: RunEvidence | None = None, *,
 
     start = time.monotonic()
     root = os.path.abspath(root)
-    with warnings.catch_warnings():
+    with warnings.catch_warnings(), _source_on_path(root):
         warnings.simplefilter("ignore", StateDependenceWarning)
-        population = _population(targets, root)
+        unimported: dict[str, str] = {}
+        population = _population(targets, root, unimported)
         found = read_freshness(root)
         failed: dict[str, str] = {}
         if not ignore_current:
@@ -738,17 +775,20 @@ def measure(root: str = ".", evidence: RunEvidence | None = None, *,
             return _measure(root, evidence, targets, budget, clean_commit,
                             population, found, start, __version__,
                             date.today().isoformat(), cache,
-                            write_cache=not ignore_current, failed=failed)
+                            write_cache=not ignore_current, failed=failed,
+                            unimported=unimported)
 
 
 def _measure(root, evidence, targets, budget, clean_commit, population, found,
              start, version, today, cache=True, *,
-             write_cache=True, failed=None) -> Measurement:
+             write_cache=True, failed=None, unimported=None) -> Measurement:
     """Intent:
         `measure` once the population and its freshness are read, inside
         its run scope; `write_cache` False reads the clarity cache
         without writing it, and `failed` maps each key verify failed on
-        to verify's error.
+        to verify's error, and `unimported` each module of the project
+        that failed to import to its error, listed in the population
+        under `could not import`.
     """
     failed = failed or {}
     from .. import analyze
@@ -892,7 +932,10 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
                   "clarity": Settings(), "overall": Settings()},
         evidence=evidence.digest() if evidence is not None else None)
     return Measurement(identity=identity,
-                       population=Population(rule=_rule(targets), count=len(rows)),
+                       population=Population(
+                           rule=_rule(targets), count=len(rows),
+                           excluded=({"could not import": dict(unimported)}
+                                     if unimported else {})),
                        scores=totals, functions=rows)
 
 
