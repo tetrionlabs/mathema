@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING
 
 import sympy
 
+from .._float_rational import exact_rational as _exact_rational
 from .._sampling import _RNG_SEED, _synth_scalar
 from .._timeout import FAST_TIMEOUT_SECONDS, EXTENSIVE_TIMEOUT_SECONDS, _with_timeout
 from ..domain import (Interval,
@@ -960,9 +961,7 @@ def _exact_coordinate(v):
     """A point's coordinate as the exact rational it holds: a float as
     its numerator over its denominator, anything else as sympy reads
     it."""
-    if isinstance(v, float):
-        return sympy.Rational(*v.as_integer_ratio())
-    return sympy.Rational(v)
+    return _exact_rational(v)
 
 
 def _value_at(diff, point: dict) -> "complex | None":

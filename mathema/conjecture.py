@@ -58,6 +58,7 @@ from .grammar import (Domain, InvalidDomain, NoRelation,
 from . import linalg
 from ._scan import _split_commas, blank_strings, mask_strings, unmask_strings
 from ._float_text import exact_literal_text, overlong_literals
+from ._float_rational import exact_rational as _exact_rational
 from .domain import DuplicateBinding
 from .domain import operational_domain as _operational_domain
 from . import _conditioning
@@ -5026,7 +5027,7 @@ def _outside_definedness(fn, facts, cj):
                 if isinstance(value, bool) or not isinstance(value, (int, float)) \
                         or not math.isfinite(value):
                     return True
-                values[sym] = sympy.Rational(*value.as_integer_ratio())
+                values[sym] = _exact_rational(value)
             try:
                 truth = region.subs(values)
             except Exception:
@@ -5046,8 +5047,6 @@ def _refused_by_own_guards_at(fn, facts, cj):
         as numbers at the point is not refused here: the claim's own
         evaluation runs it and judges what it does.
     """
-    import sympy
-
     from .symbolic._base import NotSymbolic, _bind_params, _expr_to_sympy
     try:
         params, _aggregate = _bind_params(fn, facts)
@@ -5085,7 +5084,7 @@ def _refused_by_own_guards_at(fn, facts, cj):
             if isinstance(value, bool) or not isinstance(value, (int, float)) \
                     or not math.isfinite(value):
                 continue
-            values[sym] = sympy.Rational(*value.as_integer_ratio())
+            values[sym] = _exact_rational(value)
         for args in calls:
             call: "dict | None" = {}
             for p, arg in zip(facts.params, args):
@@ -9554,7 +9553,7 @@ def _claim_side_has_exact_value(code_l, code_r, env: dict,
         if isinstance(value, float):
             if not math.isfinite(value):
                 raise _NoReading
-            return sympy.Rational(*value.as_integer_ratio())
+            return _exact_rational(value)
         raise _NoReading
 
     def read_callee(callee):

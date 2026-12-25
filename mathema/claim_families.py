@@ -41,6 +41,7 @@ from fractions import Fraction
 
 from ._sampling import _finite_bounds as _finite_bounds, _synth_scalar as _synth_scalar
 from .f import _is_nonfinite as _is_nonfinite
+from ._float_rational import exact_rational as _exact_rational
 from .grammar import Domain
 # hazard knowledge (which parameters face which hazard kinds, and the
 # restricted builtins' own accepted ranges) lives in mathema.hazards,
@@ -1932,7 +1933,7 @@ def _branch_unreachable_over(guard: tuple, domain: dict | None,
                         for b in bounds)):
             continue
         lo, hi = (sympy.oo if b == math.inf else -sympy.oo if b == -math.inf
-                  else sympy.Rational(*b.as_integer_ratio()) for b in bounds)
+                  else _exact_rational(b) for b in bounds)
         if not taken:
             region = sympy.Complement(sympy.S.Reals, region)
         if sympy.Intersection(region, sympy.Interval(lo, hi)) \
@@ -1977,7 +1978,7 @@ def _literal_test_region(source: str) -> "tuple | None":
                 and type(node.value) in (int, float)
                 and math.isfinite(node.value)):
             return None
-        return sign * sympy.Rational(*node.value.as_integer_ratio())
+        return sign * _exact_rational(node.value)
 
     def region(node):
         if isinstance(node, _ast.BoolOp):

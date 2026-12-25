@@ -111,6 +111,7 @@ def exact_value(fn, *args):
 
     from .analysis import effective_facts
     from .symbolic import lift
+    from ._float_rational import exact_rational as _exact_rational
     try:
         facts = effective_facts(fn)
         lifted = lift(fn, facts)
@@ -126,7 +127,7 @@ def exact_value(fn, *args):
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
-        subs[sym] = sympy.Rational(*value.as_integer_ratio()) if isinstance(value, float) \
+        subs[sym] = _exact_rational(value) if isinstance(value, float) \
             else sympy.Integer(value)
     try:
         exact = sympy.N(lifted.expr.subs(subs), 40)
