@@ -261,7 +261,8 @@ def _relative(path: str, root: str) -> str:
 def _module_files(population: Mapping[str, Any]) -> dict[str, str]:
     """Intent:
         Each module the population's functions live in, and each package
-        holding one, mapped to its source file.
+        holding one, mapped to its source file: the file of the function
+        a decorator wraps, not the decorator's.
     """
     import inspect
     import sys
@@ -269,8 +270,8 @@ def _module_files(population: Mapping[str, Any]) -> dict[str, str]:
     for fn in population.values():
         module = getattr(fn, "__module__", None)
         try:
-            path = inspect.getsourcefile(fn)
-        except TypeError:
+            path = inspect.getsourcefile(inspect.unwrap(fn))
+        except (TypeError, ValueError):
             path = None
         if not module or not path:
             continue
