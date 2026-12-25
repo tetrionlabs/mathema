@@ -46,7 +46,9 @@ Notes:
     not current has coverage and clarity `not current`. The codebase
     figures are: coverage, covered over statement lines; intent, the
     mean of the function figures; clarity, settled over posed bits
-    pooled over the functions; overall, `scores.overall.overall` of the
+    pooled over the functions whose clarity reads measured, its reason
+    counting those left out because a step stopped at its cap
+    (`_pooled`); overall, `scores.overall.overall` of the
     three. A codebase figure is not current when a function it counts
     is not current.
 
@@ -568,11 +570,6 @@ CAPPED_REASON = "stopped at the wall-clock cap"  # :draft
 """The words opening the reason of a function's clarity whose reading
 stopped at a wall-clock cap."""
 
-#: how the codebase's clarity reads when some function's reading stopped
-#: at a wall-clock cap: "not measured", or "at least" (the pooled figure,
-#: read as a lower bound)
-CAPPED_CODEBASE = "at least"
-
 #: what makes a function's reading count as stopped: "steps" (a step of the
 #: clarity reading stopped at its cap) or "any cap" (any wall-clock cap
 #: fired while it was read, the engine's inner caps included)
@@ -606,6 +603,17 @@ def _clarity(fn, rows) -> tuple[Score, Clarity | None, bool]:
         return (Score(None, "not measured",
                       f"{CAPPED_REASON}: {', '.join(steps)}"), profile, True)
     return Score(fs.settled / fs.posed, "measured"), profile, True
+
+
+def _left_out(score: Score) -> str | None:
+    """Intent:
+        Why the codebase's clarity leaves a function out that it would
+        otherwise count: `"capped"` when its reading stopped at a
+        wall-clock cap; None otherwise.
+    """
+    if _is_capped(score):
+        return "capped"
+    return None
 
 
 def _is_capped(score: Score) -> bool:
@@ -785,6 +793,7 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
     coverage_states: list[str] = []
     clarity_states: list[str] = []
     profiles: list[Clarity] = []
+    left_out: list[str] = []
     intent_values: list[float] = []
     ran_out = False
     for key in keys:
@@ -837,9 +846,11 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
                     lines, report=report, command=command, missing=missing).score()
             scores["clarity"], profile = _cached_clarity(key, fn, record_rows,
                                                          clarity_cache)
-            if _is_capped(scores["clarity"]):
-                clarity_states.append("capped")
-            if profile is not None and profile.posed > 0.0:
+            why_left_out = _left_out(scores["clarity"])
+            if why_left_out is not None:
+                left_out.append(why_left_out)
+            elif scores["clarity"].state == "measured" \
+                    and profile is not None and profile.posed > 0.0:
                 profiles.append(profile)
         rows[key] = FunctionRow(
             form=facts.form, sig=sig_hash(fn),
@@ -855,8 +866,8 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
         "intent": (Score(sum(intent_values) / len(intent_values), "measured")
                    if intent_values else
                    Score(None, "not measured", "no function has an item of intent")),
-        "clarity": _codebase(clarity_states, lambda: _capped_pooled(
-            _pooled(profiles), clarity_states.count("capped")), budget_reason),
+        "clarity": _codebase(clarity_states, lambda: _pooled(profiles, left_out),
+                             budget_reason),
     }
     totals["overall"] = _overall.overall(totals["coverage"], totals["intent"],
                                          totals["clarity"])
@@ -872,29 +883,25 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
                        scores=totals, functions=rows)
 
 
-def _capped_pooled(pooled: Score, capped: int,
-                   reads: str | None = None) -> Score:
-    """Intent:
-        The codebase's clarity when `capped` functions' readings stopped
-        at a wall-clock cap: `pooled` when none did; else, as
-        `CAPPED_CODEBASE` (or `reads`) says, not measured, or the pooled
-        figure as a lower bound, the reason counting them.
-    """
-    if capped == 0 or pooled.state != "measured":
-        return pooled
-    said = (f"the clarity of {capped} function{'s' if capped != 1 else ''} "
-            f"{CAPPED_REASON}")  # :draft
-    if (reads or CAPPED_CODEBASE) == "at least":
-        return Score(pooled.value, "at least", said)
-    return Score(None, "not measured", said)
-
-
-def _pooled(profiles: Sequence[Clarity]) -> Score:
+def _pooled(profiles: Sequence[Clarity], left_out: Sequence[str] = ()
+            ) -> Score:
     """Intent:
         The codebase's clarity: settled over posed bits summed over the
-        functions that pose a question.
+        functions whose clarity reads measured (`profiles`). With
+        functions left out (`left_out`, one reason per function, as
+        `_left_out` gives), the reason says how many of the functions
+        counted were measured and how many were left out for each
+        reason, for example "measured over 41 of 43 functions; 2
+        capped".
     """
     posed = sum(p.posed for p in profiles)
+    said = None
+    if left_out:
+        total = len(profiles) + len(left_out)
+        counts = {why: left_out.count(why) for why in dict.fromkeys(left_out)}
+        said = (f"measured over {len(profiles)} of {total} "
+                f"function{'s' if total != 1 else ''}; "
+                + ", ".join(f"{n} {why}" for why, n in counts.items()))  # :draft
     if posed <= 0.0:
-        return Score(None, "not measured", "no function poses a question")
-    return Score(sum(p.settled for p in profiles) / posed, "measured")
+        return Score(None, "not measured", said or "no function poses a question")
+    return Score(sum(p.settled for p in profiles) / posed, "measured", said)
