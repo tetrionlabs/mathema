@@ -132,7 +132,9 @@ class FunctionScore:
     weight, the steps of the reading that stopped at a wall-clock cap
     (`capped`, empty when none did), whose evidence is missing from the
     figure, and the number of wall-clock caps that fired while it was
-    read, the engine's own inner caps included (`caps_fired`)."""
+    read, the engine's own inner caps included (`caps_fired`), and the
+    groups whose evidence ruled out every answer (`contradicted`, empty
+    when none did), each left open."""
 
     function: str
     version: str
@@ -144,6 +146,7 @@ class FunctionScore:
     regions: tuple[Region, ...] = ()
     capped: tuple[str, ...] = ()
     caps_fired: int = 0
+    contradicted: tuple[str, ...] = ()
 
     @property
     def posed(self) -> float:
@@ -236,11 +239,13 @@ class _Settled:
 
 def _settle_group(g: Group, mine: Sequence[Evidence],
                   regions: Sequence[Region], rules: Rules,
-                  notes: list[str]) -> _Settled:
+                  notes: list[str],
+                  faults: list[str] | None = None) -> _Settled:
     """A group's figure and its posteriors, each with the weight it
     enters with: one posterior at weight 1 for a group posed once, one
     per region for a group posed per region. Evidence that rules out
-    every answer is dropped and named in a note."""
+    every answer is dropped and named in a note, and the group's id is
+    added to `faults`."""
     try:
         if not regions:
             post = posterior(g, mine, rules)
@@ -254,6 +259,8 @@ def _settle_group(g: Group, mine: Sequence[Evidence],
     except ContradictoryEvidence:
         notes.append(f"evidence on {g.id} rules out every answer, left "
                      f"open: " + "; ".join(e.source for e in mine))
+        if faults is not None:
+            faults.append(g.id)
         return _settle_group(g, (), regions, rules, [])
 
 
@@ -278,6 +285,7 @@ def score_posed(posed: Posed, reading: Reading | Iterable[Evidence],
     if not isinstance(reading, Reading):
         reading = Reading(tuple(reading))
     notes: list[str] = []
+    faults: list[str] = []
     settled: dict[str, _Settled] = {}
     regional: dict[str, bool] = {}
     for g in posed.groups:
@@ -290,7 +298,7 @@ def score_posed(posed: Posed, reading: Reading | Iterable[Evidence],
                                  f"region, left out of it: {e.source}")
             mine = [e for e in mine if reaches_regions(e)]
         settled[g.id] = _settle_group(g, mine, regions if regional[g.id]
-                                      else (), rules, notes)
+                                      else (), rules, notes, faults)
     figures = {gid: st.figure for gid, st in settled.items()}
     posts = {gid: st.posteriors[0][1] for gid, st in settled.items()}
     whole = rollup(posed, {p: posts[p] for p in _parents(posed)}, figures)
@@ -329,7 +337,7 @@ def score_posed(posed: Posed, reading: Reading | Iterable[Evidence],
         aspects=tuple((a, by_aspect[a]) for a in order),
         finite_sets=reading.finite_sets,
         notes=tuple(posed.notes) + tuple(reading.notes) + tuple(notes),
-        regions=tuple(regions))
+        regions=tuple(regions), contradicted=tuple(faults))
 
 
 def _partition(fn: Callable[..., object], rules: Rules,

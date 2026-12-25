@@ -47,8 +47,8 @@ Notes:
     figures are: coverage, covered over statement lines; intent, the
     mean of the function figures; clarity, settled over posed bits
     pooled over the functions whose clarity reads measured, its reason
-    counting those left out because a step stopped at its cap
-    (`_pooled`); overall, `scores.overall.overall` of the
+    counting those left out because a step stopped at its cap or their
+    evidence on some group ruled out every answer (`_pooled`); overall, `scores.overall.overall` of the
     three. A codebase figure is not current when a function it counts
     is not current.
 
@@ -570,6 +570,10 @@ CAPPED_REASON = "stopped at the wall-clock cap"  # :draft
 """The words opening the reason of a function's clarity whose reading
 stopped at a wall-clock cap."""
 
+CONTRADICTED_REASON = "contradictory evidence on"  # :draft
+"""The words opening the reason of a function's clarity whose evidence
+on some group ruled out every answer; the groups follow."""
+
 #: what makes a function's reading count as stopped: "steps" (a step of the
 #: clarity reading stopped at its cap) or "any cap" (any wall-clock cap
 #: fired while it was read, the engine's inner caps included)
@@ -581,8 +585,9 @@ def _clarity(fn, rows) -> tuple[Score, Clarity | None, bool]:
         A function's clarity score and profile, posed and read with the
         engine and its record's claim rows, and whether the engine
         returned without raising. A reading in which a step stopped at
-        a wall-clock cap is not measured, its reason naming the steps;
-        its profile is kept.
+        a wall-clock cap is not measured, its reason naming the steps,
+        and so is one whose evidence on some group ruled out every
+        answer, its reason naming the groups; its profile is kept.
     """
     from .clarity import score as clarity
     from .clarity.score import ASPECTS
@@ -602,6 +607,10 @@ def _clarity(fn, rows) -> tuple[Score, Clarity | None, bool]:
     if steps:
         return (Score(None, "not measured",
                       f"{CAPPED_REASON}: {', '.join(steps)}"), profile, True)
+    if fs.contradicted:
+        return (Score(None, "not measured",
+                      f"{CONTRADICTED_REASON} {', '.join(fs.contradicted)}"),
+                profile, True)
     return Score(fs.settled / fs.posed, "measured"), profile, True
 
 
@@ -609,10 +618,14 @@ def _left_out(score: Score) -> str | None:
     """Intent:
         Why the codebase's clarity leaves a function out that it would
         otherwise count: `"capped"` when its reading stopped at a
-        wall-clock cap; None otherwise.
+        wall-clock cap, `"with contradictory evidence"` when its evidence
+        on some group ruled out every answer; None otherwise.
     """
     if _is_capped(score):
         return "capped"
+    if score.state == "not measured" and (score.reason or "").startswith(
+            CONTRADICTED_REASON):
+        return "with contradictory evidence"
     return None
 
 
