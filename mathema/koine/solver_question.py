@@ -26,8 +26,9 @@ An expression has a value under a condition, read with it: a
 `value::map::` term where its operand is a map, `in_language` where it
 is a text, `value::value_of_present` where it is not absent, and a
 later part of an `and` or an `or` only where the earlier parts do not
-settle it. Equality follows the interpreter, in which a truth value
-equals the number 1 or 0.
+settle it. Equality follows the interpreter, in which values of
+different kinds are never equal: a truth value is not the number 1 or
+0.
 
 `find_member` asks for a value at which every document of one list
 returns true and every document of another returns false. `none` is a
@@ -353,13 +354,10 @@ class _Reading:
         if isinstance(constant, Str):
             same = z3.And(place.is_("kind::string"),
                           z3.InRe(place.text, self.texts.regex(_literal(constant.value))))
+        elif isinstance(constant, Bool):
+            same = z3.And(place.is_("kind::bool"), place.boolean == constant.value)
         else:
-            # a truth value equals the number 1 or 0, as in the interpreter
-            number = int(constant.value)
-            same = z3.And(place.a_number(), place.whole, place.number == number)
-            if number in (0, 1):
-                same = z3.Or(same, z3.And(place.is_("kind::bool"),
-                                          place.boolean == bool(number)))
+            same = z3.And(place.a_number(), place.whole, place.number == constant.value)
         same = z3.And(z3.Not(e.unset), same)
         return _Truth(same if head == EQUAL else z3.Not(same), e.defined)
 
@@ -442,7 +440,8 @@ class _Reading:
 
 def _checked(z3, solver, timeout_ms: int):
     """The solver's answer, with the wall clock interrupting it one
-    second past its own timeout."""
+    second past its own timeout and no interrupt reaching its context
+    after the answer."""
     import threading
     solver.set("timeout", int(timeout_ms))
     watchdog = threading.Timer(timeout_ms / 1000.0 + 1.0, solver.ctx.interrupt)
@@ -452,6 +451,7 @@ def _checked(z3, solver, timeout_ms: int):
         return solver.check()
     finally:
         watchdog.cancel()
+        watchdog.join()
 
 
 def _no_z3() -> Found:
