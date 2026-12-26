@@ -4,10 +4,10 @@
 annotation as with one: an interval, a number set or an integer domain
 makes it a number, so a collection is refused unless it is declared
 `for_each`; a space binding makes it a sequence; a string language makes
-it text. None and the missing values follow the domain's own rule as
-before: an unstated type leaves absence alone, a stated one refuses it,
-and `\\ {∅}` refuses a hole. A parameter with no annotation and no
-domain is not checked."""
+it text. No annotation declares nothing, so None is refused, as a whole
+argument and as a for_each element, unless the domain lists null. The
+missing values follow the domain's own rule: `\\ {∅}` refuses a hole. A
+parameter with no annotation and no domain is not checked."""
 import importlib.util
 import math
 
@@ -68,9 +68,28 @@ def test_a_bool_is_not_a_number_without_an_annotation():
         interval(True)
 
 
-def test_an_unstated_type_leaves_absence_and_holes_to_the_domain():
-    assert interval(None) is None
+def test_an_unstated_type_leaves_holes_to_the_domain():
     assert math.isnan(interval(float("nan")))
+
+
+def test_no_annotation_declares_no_none():
+    with pytest.raises(DomainError, match="x=None"):
+        interval(None)
+    with pytest.raises(DomainError, match="x=None"):
+        interval_for_each(None)
+    with pytest.raises(DomainError, match=r"has element 1 \(None\)"):
+        interval_for_each([0.5, None])
+
+
+@enforce_domain({"x": claim("for x in [0, 1] ∪ {null}, f(x) >= 0").domain["x"]},
+                for_each=True)
+def listing_null(x):
+    return x
+
+
+def test_a_domain_listing_null_takes_none_whole_and_as_an_element():
+    assert listing_null(None) is None
+    assert listing_null([0.5, None]) == [0.5, None]
 
 
 def test_a_stated_type_refuses_absence_as_before():
