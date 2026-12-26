@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
 """Regions of a function and their weights under the input measure."""
 import math
 from typing import Optional
