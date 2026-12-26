@@ -46,14 +46,15 @@ def test_excluding_missing_rejects_a_hole(build):
         f(float("nan"))
     with pytest.raises(ValueError, match=r"x=\[1, None\] is a sequence; x takes a number"):
         f([1, None])
-    assert f(None) is None   # absence is a different kind, left at its default
+    with pytest.raises(ValueError, match="x=None"):
+        f(None)
 
 
 @pytest.mark.parametrize("build", [_guarded_from_claim, _guarded_explicitly])
-def test_an_unstated_domain_admits_missing_and_a_stated_type_does_not(build):
-    assert build(PLAIN)(None) is None
+@pytest.mark.parametrize("text", [PLAIN, INTEGERS])
+def test_no_annotation_and_a_domain_not_listing_null_refuse_none(build, text):
     with pytest.raises(ValueError, match="x=None"):
-        build(INTEGERS)(None)
+        build(text)(None)
 
 
 @pytest.mark.parametrize("build", [_guarded_from_claim, _guarded_explicitly])
