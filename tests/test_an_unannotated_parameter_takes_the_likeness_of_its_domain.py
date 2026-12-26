@@ -138,3 +138,15 @@ def test_the_likeness_row_is_declared_for_an_unannotated_parameter():
     assert row.verdict == "proven", row
     assert row.meta["mathema.likeness"] == {"admits": ["number"], "coercions": [],
                                             "exempt": ["NA", "NaT", "missing", "nan", "numpy NaT"]}
+
+
+@enforce_domain({"x": (0.0, 1.0)}, for_each=True)
+def defaulting_to_none(x=None):
+    return x
+
+
+def test_a_none_default_declares_a_whole_none_and_no_none_element():
+    assert defaulting_to_none() is None
+    assert defaulting_to_none(None) is None
+    with pytest.raises(DomainError, match=r"has element 1 \(None\)"):
+        defaulting_to_none([0.5, None])

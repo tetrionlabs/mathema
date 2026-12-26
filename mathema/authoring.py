@@ -1043,8 +1043,8 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
         decides the likeness (`_domain_likeness`), then the annotation
         (`_annotation_likeness`); a parameter neither gives one is left
         out. A parameter whose annotation declares no likeness takes
-        what its domain holds and leaves None and the missing values to
-        the domain's own rule. A numeric domain on a sequence
+        what its domain holds, None only where the domain lists it, and
+        leaves the missing values to the domain's own rule. A numeric domain on a sequence
         parameter bounds its elements and leaves it a sequence. Where the
         domain holds no likeness the annotation declares, the domain
         decides and a `LikenessWarning` names the parameter. None is
@@ -1087,11 +1087,11 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
         lists_none = read is not None and read[1]
         if stated is None:
             # with no likeness from the annotation the domain alone fixes
-            # it, and None and the missing values are left to the
-            # domain's own rule
+            # it; None is admitted only where the domain lists it, and
+            # the missing values are left to the domain's own rule
             if read is None or not read[0] or "other" in read[0]:
                 continue
-            out[p] = _Held(read[0], True, False, lists_none, (), written)
+            out[p] = _Held(read[0], lists_none, False, lists_none, (), written)
             advice[p] = ("domain", _written_domain(p, bound, written_domain))
             continue
         if read is None or not read[0]:
