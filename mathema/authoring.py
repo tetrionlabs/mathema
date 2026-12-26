@@ -681,18 +681,34 @@ def _iterated(value) -> bool:
         hasattr(value, "__iter__") and not isinstance(value, (str, bytes, dict)))
 
 
+def _table(value) -> bool:
+    """Whether `value` is a pandas or polars value of more than one
+    axis (a DataFrame), which iterates over its column labels or its
+    columns rather than its values."""
+    if type(value).__module__.split(".", 1)[0] not in ("pandas", "polars"):
+        return False
+    ndim = getattr(value, "ndim", None)
+    if isinstance(ndim, int):
+        return ndim > 1
+    shape = getattr(value, "shape", ())
+    return isinstance(shape, tuple) and len(shape) > 1
+
+
 def _collection_elements(value) -> "list | None":
     """Intent:
         The elements one level down of a collection a for_each
         parameter takes: a list, a tuple, an `AbstractVec`, or an array
         or Series of numpy, pandas or polars (a 0-d array is its one
-        element, a 2-D array its rows). None for anything else.
+        element, a 2-D array its rows). None for anything else, a
+        DataFrame (`_table`) included.
     """
     from .runtime_types import AbstractVec
     if isinstance(value, AbstractVec):
         return list(value.values)
     if isinstance(value, (list, tuple)):
         return list(value)
+    if _table(value):
+        return None
     ndim = getattr(value, "ndim", None)
     if isinstance(ndim, int) and type(value).__module__.split(".", 1)[0] \
             in ("numpy", "pandas", "polars"):
@@ -1392,6 +1408,10 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             # missing element is exempt (allowed unless the domain
             # explicitly excludes it); this loop doesn't special-case
             # missingness at all, it's just one more value to check.
+            if _table(value):
+                return (f"={value!r} is a table; {name}'s domain judges a "
+                        f"collection element by element, and a table is "
+                        f"not read as one")
             elements = (_collection_elements(value) if held is not None and held.for_each
                         else list(value) if _iterated(value) else None)
             if elements is not None:
