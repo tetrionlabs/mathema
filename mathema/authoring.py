@@ -1043,8 +1043,9 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
         decides the likeness (`_domain_likeness`), then the annotation
         (`_annotation_likeness`); a parameter neither gives one is left
         out. A parameter whose annotation declares no likeness takes
-        what its domain holds, None only where the domain lists it, and
-        leaves the missing values to the domain's own rule. A numeric domain on a sequence
+        what its domain holds, None only where the domain lists it or,
+        as a whole argument, where the default is None, and leaves the
+        missing values to the domain's own rule. A numeric domain on a sequence
         parameter bounds its elements and leaves it a sequence. Where the
         domain holds no likeness the annotation declares, the domain
         decides and a `LikenessWarning` names the parameter. None is
@@ -1087,11 +1088,13 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
         lists_none = read is not None and read[1]
         if stated is None:
             # with no likeness from the annotation the domain alone fixes
-            # it; None is admitted only where the domain lists it, and
+            # it; None is admitted only where the domain lists it or the
+            # default is None (a whole None, not an element), and
             # the missing values are left to the domain's own rule
             if read is None or not read[0] or "other" in read[0]:
                 continue
-            out[p] = _Held(read[0], lists_none, False, lists_none, (), written)
+            out[p] = _Held(read[0], admits_none or lists_none, False, lists_none,
+                           (), written)
             advice[p] = ("domain", _written_domain(p, bound, written_domain))
             continue
         if read is None or not read[0]:
@@ -1258,9 +1261,8 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     number is not a flag; a numpy `datetime64` or `timedelta64` other
     than NaT is neither.
     None and absence are refused unless the annotation is `Optional[X]`
-    or `X | None`, the default is None, or the domain lists None; a
-    parameter whose annotation declares no likeness leaves None to its
-    domain's own rule. A parameter with neither a domain nor an
+    or `X | None`, the default is None, or the domain lists None, with
+    no annotation as with one. A parameter with neither a domain nor an
     annotation of a guarded likeness (`Any`, `object`, `bytes`, a
     `Literal` or a class alone, or a union with `Any`, `object`, a
     `Literal`, or a class a string annotation names that cannot be
