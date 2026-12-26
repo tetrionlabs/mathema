@@ -4617,12 +4617,22 @@ def writes_at_defaults(fn, effects: Effects) -> list:
 
 
 #: the effects a check never calls a function for (:draft): the file
-#: system changed, another computer or program reached, the environment
-#: or the working folder changed, and state the process keeps between
-#: calls changed
+#: system changed (a file or folder written, created, deleted, moved or
+#: its settings changed), another computer reached or looked up,
+#: another program started or signalled, the environment or the working
+#: folder changed, and state the process keeps between calls changed
 NOT_CALLED_EFFECTS = frozenset({
-    "files.write", "files.delete", "files.move", "net.connect",
-    "proc.start", "state.set_env", "state.chdir", "state.write"})
+    "files.write", "files.create", "files.delete", "files.move",
+    "files.settings", "net.connect", "net.lookup", "proc.start",
+    "state.set_env", "state.chdir", "state.write"})
+#: the effects a check calls a function with (:draft): reads of the file
+#: system, the process, the environment, the clock, the system and the
+#: input; printing and logging; draws of entropy; changes to its own
+#: arguments; waiting; and an exit, which the call reads as a raise
+ADMITTED_EFFECTS = frozenset({
+    "files.read", "state.read", "env.read_env", "env.read_system",
+    "env.clock", "msg.read_input", "msg.print", "msg.log", "env.random",
+    "state.args", "env.wait", "proc.exit"})
 #: the effects examine cannot read, which a check does not call either
 UNREAD_EFFECTS = frozenset({"unknown", "code.dynamic", "code.native"})
 #: the effects a child witness process admits: state its process keeps,
