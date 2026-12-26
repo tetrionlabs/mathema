@@ -101,3 +101,15 @@ def test_a_language_domain_follows_the_missing_policy(build, letters):
         build(LANGUAGE)(None)
     with pytest.raises(ValueError, match="x=None"):
         build(LANGUAGE_NO_MISSING)(None)
+
+
+@pytest.mark.parametrize("text", ["for x in L[letters]|None, f(x) == f(x)",
+                                  "for x in L[letters] ∪ {null}, f(x) == f(x)"],
+                         ids=["| None", "∪ {null}"])
+def test_none_written_beside_a_language_is_listed(text, letters):
+    @mathema.enforce_domain()
+    @mathema.claims_decorator(text)
+    def f(x: str):
+        return x
+    assert f(None) is None
+    assert _guarded_from_claim(text)(None) is None
