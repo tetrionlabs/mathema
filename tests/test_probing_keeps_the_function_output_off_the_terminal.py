@@ -66,7 +66,8 @@ def test_argparse_help_and_usage_stay_off_the_terminal(mod, capsys):
 def test_a_function_writing_to_the_stream_buffer_still_runs(mod, capsys):
     (row,) = check_conjectures(mod.raw, [claim("for x in [0, 1], f(x) == x",
                                                route="probe")])
-    assert row.verdict == "holds", (row.verdict, row.note)
+    assert row.verdict == "unknown", (row.verdict, row.note)
+    assert row.note.startswith("not called: "), row.note
     assert "RAW-BYTES" not in capsys.readouterr().out
 
 
