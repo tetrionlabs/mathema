@@ -42,7 +42,7 @@ A definition holds:
   ``writes_second`` (changes its first or second argument),
   ``unreadable`` (reaches objects by name or runs text), ``print`` and
   ``input`` (standard output and input), ``unread`` (examine reads it
-  as unknown);
+  as unknown), ``wait`` (waits for time to pass or for another thread);
 - `kinds`: what it does in the effect vocabulary, the default for its
   entry (`KINDS`) unless it names its own;
 - `readers`: the other readers that list it, by the list they read it
@@ -85,7 +85,7 @@ KINDS = {
     "subprocess": ("proc.start", "unknown"), "native": ("code.native",),
     "open": ("files.read", "files.write"), "unreadable": ("code.dynamic",),
     "print": ("msg.print",), "input": ("msg.read_input",),
-    "unread": ("unknown",), "": (),
+    "unread": ("unknown",), "wait": ("env.wait",), "": (),
 }
 
 
@@ -132,7 +132,7 @@ TABLE: "dict[str, _D]" = {
     'ast.parse': _D('pure'),
     'ast.unparse': _D('pure', returns='builtins.str'),
     'ast.walk': _D('pure'),
-    'asyncio.sleep': _D('pure', kinds=('env.wait',)),
+    'asyncio.sleep': _D('wait'),
     'atexit.register': _D('write'),
     'atexit.unregister': _D('write'),
     'bisect.bisect': _D('pure'),
@@ -1310,7 +1310,7 @@ TABLE: "dict[str, _D]" = {
     'secrets.token_bytes': _D('read', kinds=('env.random',)),
     'secrets.token_hex': _D('read', kinds=('env.random',)),
     'secrets.token_urlsafe': _D('read', kinds=('env.random',)),
-    'select.select': _D('pure', kinds=('env.wait',)),
+    'select.select': _D('wait'),
     'shutil.chown': _D('file_write', kinds=('files.settings',)),
     'shutil.copy': _D('file_write'),
     'shutil.copy2': _D('file_write'),
@@ -1490,7 +1490,7 @@ TABLE: "dict[str, _D]" = {
     'time.perf_counter': _D('read', kinds=('env.clock',)),
     'time.perf_counter_ns': _D('read', kinds=('env.clock',)),
     'time.process_time': _D('read', kinds=('env.clock',)),
-    'time.sleep': _D('pure', kinds=('env.wait',)),
+    'time.sleep': _D('wait'),
     'time.strftime': _D('read', kinds=('env.clock',)),
     'time.time': _D('read', kinds=('env.clock',)),
     'time.time_ns': _D('read', kinds=('env.clock',)),
@@ -4064,7 +4064,7 @@ TABLE: "dict[str, _D]" = {
     'pathlib.PurePath#with_stem': _D('pure'),
     'pathlib.PurePath#with_suffix': _D('pure'),
     'pathlib.WindowsPath#': _D('', flags=('alias',), returns='pathlib.Path'),
-    'queue.Queue#get': _D('mutates', kinds=('state.args', 'env.wait')),
+    'queue.Queue#get': _D('wait', kinds=('env.wait', 'state.args')),
     'random.Random#beta': _D('draw'),
     'random.Random#betavariate': _D('draw'),
     'random.Random#binomial': _D('draw'),
@@ -4322,8 +4322,8 @@ TABLE: "dict[str, _D]" = {
     'sympy.MatrixBase#xreplace': _D('pure'),
     'threading.Condition#__enter__': _D('pure'),
     'threading.Condition#__exit__': _D('pure'),
-    'threading.Condition#wait': _D('pure', kinds=('env.wait',)),
-    'threading.Event#wait': _D('pure', kinds=('env.wait',)),
+    'threading.Condition#wait': _D('wait'),
+    'threading.Event#wait': _D('wait'),
     'types.MappingProxyType#__contains__': _D('pure'),
     'types.MappingProxyType#__getitem__': _D('pure'),
     'types.MappingProxyType#__iter__': _D('pure'),

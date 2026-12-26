@@ -5,7 +5,7 @@ Notable changes to mathema are recorded here from its first public release onwar
 ## Unreleased
 
 ### Fixes
-- `check` and `check_conjectures` never call a function whose source, as mathema reads it, writes, deletes or renames a file, connects to another computer, starts another program, changes the environment, the working folder or state the process keeps between calls, or does what mathema cannot read, nor a function with no source mathema can read. A child witness process calls a function whose only such effects change state or the environment, which end with the child. A claim that needs a call reads `unknown`, its row naming the effect and where the source shows it (`meta["mathema.not_called"]`), and a verdict reached without a call stands.
+- `check` and `check_conjectures` never call a function whose source, as mathema reads it, writes, creates, deletes or renames a file or changes its settings, connects to or looks up another computer, starts or signals another program, ends the process at once, waits, changes the environment, the working folder or state the process keeps between calls, or does what mathema cannot read, nor a function with no source mathema can read. A child witness process calls a function whose only such effects change state or the environment, which end with the child. A claim that needs a call reads `unknown`, its row naming the effect and where the source shows it (`meta["mathema.not_called"]`), and a verdict reached without a call stands.
 
 ## 0.6.6.6
 
