@@ -293,3 +293,30 @@ def test_a_pure_function_is_probed_as_before(tmp_path, monkeypatch):
     assert rows["f_n_eq_n_1"].verdict == "proven"
     assert rows["f_n_eq_n_1[float]"].verdict == "holds"
     assert not any(_not_called(p) for p in [*record.probes, *explicit.probes])
+
+
+_late: list = []
+
+
+def doubles_and_keeps_large(x: float) -> float:
+    """Twice x; a value past 100 is also kept in a module-level list."""
+    if x > 100:
+        _late.append(x)
+    return 2 * x
+
+
+@pytest.mark.parametrize("route", ["derive", "best"])
+def test_a_proof_that_needs_no_call_stands(route):
+    rows = {p.name: p for p in check_conjectures(
+        doubles_and_keeps_large,
+        [claim("for x in [0, 1], f(x) == 2*x", name="d", route=route)],
+        float_companions=True)}
+
+    assert rows["d"].verdict == "proven", (rows["d"].verdict, rows["d"].note)
+    assert rows["d"].route == "derive", rows["d"].route
+    assert not _not_called(rows["d"])
+    line = rows["d[float]"]
+    assert line.verdict == "unknown", (line.verdict, line.note)
+    assert _not_called(line)["effect"] == "state.write"
+    assert line.note.startswith("not called: "), line.note
+    assert _late == []
