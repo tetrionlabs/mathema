@@ -445,19 +445,26 @@ def _premise_link_as_f(link, names: frozenset):
         A premise link (`_parse_assuming_relation`, `_disjunction_link`)
         as a new link with every call by one of `names` written as a
         call to `f` (`_spelled_as_f`), in its sides and, for a link
-        joined by `or`, in each link of every alternative. Every other
-        attribute is carried over unchanged, so the link states the
-        same relation over the same terms.
+        joined by `or`, in each link of every alternative. The new link
+        is of the link's own type, every other attribute carried over
+        unchanged, so it states the same relation over the same terms.
     """
-    from types import SimpleNamespace
-    fields = dict(vars(link))
+    import copy
+    import dataclasses
+    changed: dict = {}
     for side in ("lhs", "rhs"):
-        if isinstance(fields.get(side), str):
-            fields[side] = _spelled_as_f(fields[side], names)
-    if fields.get("disjuncts") is not None:
-        fields["disjuncts"] = [[_premise_link_as_f(d, names) for d in alt]
-                               for alt in fields["disjuncts"]]
-    return SimpleNamespace(**fields)
+        value = getattr(link, side, None)
+        if isinstance(value, str):
+            changed[side] = _spelled_as_f(value, names)
+    if getattr(link, "disjuncts", None) is not None:
+        changed["disjuncts"] = [[_premise_link_as_f(d, names) for d in alt]
+                                for alt in link.disjuncts]
+    if dataclasses.is_dataclass(link) and not isinstance(link, type):
+        return dataclasses.replace(link, **changed)
+    spelled = copy.copy(link)
+    for key, value in changed.items():
+        setattr(spelled, key, value)
+    return spelled
 
 
 def _named_value_call(ctx: "_ClaimContext", fn, facts, assumption, statement,
@@ -3721,6 +3728,34 @@ def _or_premise_refusal(cj, part: str) -> "Probe":  # :draft
                       f"(==, !=, >=, <=, >, <), chains of them, and `and` "
                       f"or `or` of these; {why}",
                  meta={"mathema.invalid_conjecture": True})
+
+
+def _premise_no_value_row(cj, statement: str, note: str, part: str,
+                          at: str, checked: int,
+                          meta: "dict | None" = None) -> "Probe":  # :draft
+    """The unknown row for a claim that fails, or cannot be read, at
+    `at`, where the premise part `part` has no value: the point is
+    neither inside nor outside the premise, so it is undecided."""
+    words = (f"the premise part {part} has no value at {at}, where the "
+             f"claim fails, so the point is undecided: the premise neither "
+             f"admits nor excludes it")
+    return Probe(cj.name, statement, "unknown", route="probe",
+                 n=max(0, checked), note=f"{note}; {words}".lstrip("; "),
+                 meta={**(meta or {}),
+                       "mathema.premise_no_value": {"part": part, "at": at}})
+
+
+def _premise_unvalued_family_row(cj, statement: str, note: str, part: str,
+                                 checked) -> "Probe":  # :draft
+    """The unknown row for a claim family's trials where the premise
+    part `part` had no value at a trial, which was set aside unrun."""
+    words = (f"the premise part {part} has no value at a point the "
+             f"family's trials drew, so that point is undecided: the "
+             f"premise neither admits nor excludes it")
+    return Probe(cj.name, statement, "unknown", route="probe",
+                 n=checked if isinstance(checked, int) else 0,
+                 note=f"{note}; {words}".lstrip("; "),
+                 meta={"mathema.premise_no_value": {"part": part}})
 
 
 def premise_link_holds(lhs: str, relation: str, rhs: str,
@@ -18078,6 +18113,13 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                     rerun=lambda text: _ran_family_text_witness(
                         family_fn, facts, str(family_cj.lhs or "").strip(),
                         text, cj_domain)), algo_result)
+            if guard is not None and guard.unvalued is not None \
+                    and verdict != "falsified":
+                # a trial the premise had no value at was set aside
+                # unrun, so the family's verdict rests on fewer points
+                # than the premise admits
+                return _premise_unvalued_family_row(
+                    cj, statement, note, guard.unvalued, checked)
             if by_statement is not None:
                 note = f"{note}; {_how_the_family_checks(by_statement[1])}".lstrip("; ")
             if algo_meta.get("mathema.sampled"):
@@ -18834,7 +18876,11 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # a draw is tallied when the row counted it
     tallied = checked
     main_rng = rng
+    # the premise part with no value at the current draw, None where
+    # every part read had one
+    trial_unvalued = None
     for trial in range(budget + len(pinned) + (smallest_trial is not None)):
+        trial_unvalued = None
         if checked > tallied:
             tally.add(dict(zip(kinds, args)))
             tallied = checked
@@ -19072,8 +19118,18 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
             for a_name in sorted(assum_eval.aux):
                 if a_name not in env:
                     env[a_name] = rng.uniform(-5, 5)
-            if not _premises.admits(assum_eval, {**env, **premise_words}):
+            decided = _premises.decides(assum_eval, {**env, **premise_words})
+            if decided is False or (isinstance(decided, str)
+                                    and at_missing(args)):
+                # outside the premise; at a missing input a premise part
+                # with no value is outside it too, as the missing input
+                # is classified, never judged
                 continue
+            if isinstance(decided, str):
+                # a premise part with no value at the draw neither admits
+                # nor excludes it: the draw passes where the claim holds,
+                # and is undecided where it fails
+                trial_unvalued = decided
         if not drew_critical and setup.is_critical_draw(
                 {p: env.get(p) for p in kinds}):
             drew_critical = True
@@ -20056,6 +20112,10 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     from ._timeout import FAST_TIMEOUT_SECONDS
     unread_words = _unread_side_words(unread_at, capped_at, undecided_at,
                                       FAST_TIMEOUT_SECONDS)
+    if cx is not None and trial_unvalued is not None:
+        return _premise_no_value_row(cj, statement, note, trial_unvalued,
+                                     _point_text(args), checked - 1,
+                                     missing_meta)
     if cx is not None:
         cx_words = _unread_side_words(unread_at, capped_at, None,
                                       FAST_TIMEOUT_SECONDS)

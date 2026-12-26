@@ -43,7 +43,7 @@ def _row(statement: str):
      "kr(x)"),
     ("for x in {0, 1, 2, 3}, assuming 1/(x-2) > -10, f(x) != 3", "-10"),
     ("for x in [0, 3], assuming x <= 1 or kr2(x) <= 5, f(x) < 3", "kr2(x)"),
-    ("for x in [0, 3], assuming kr2(x) <= 5, f(x) < 3", "kr2(x)"),
+    ("for x in [0, 3], assuming kr2(x) <= 5, f(x) < 3.5", "kr2(x)"),
     ("for x in {0, 1, 2, 3}, assuming x <= 1 or (x >= 2 and missing.lim <= 2), "
      "f(x) != 3", "missing"),
     ("for x in {0, 1, 2, 3}, assuming x <= 1 or x == 2 and nope.attr <= 2, "

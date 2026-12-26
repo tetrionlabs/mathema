@@ -1594,6 +1594,15 @@ def _raises_proof(cj, fn, facts, cj_domain, bound_funcs, budget: int,
                            executed))
 
 
+def _premise_no_value_words(part: str, at: str, held) -> str:  # :draft
+    """The words for a point where the premise part `part` has no value
+    and the claim, by `held`, fails (False) or cannot be read (None)."""
+    how = "fails" if held is False else "cannot be read"
+    return (f"the premise part {part} has no value at {at}, where the "
+            f"claim {how}, so the point is undecided: the premise neither "
+            f"admits nor excludes it")
+
+
 def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                       budget: int | None = None,
                       resolution: "dict | None" = None):
@@ -1742,9 +1751,22 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
             plan.coverage.stopped = True
             break
         if not admits(point):
-            # outside the region the claim covers (an exclusion, or a
-            # premise this point fails), so it is not ours to decide
-            continue
+            part = getattr(admits, "premise_no_value", lambda: None)()
+            if part is None:
+                # outside the region the claim covers (an exclusion, or a
+                # premise this point fails), so it is not ours to decide
+                continue
+            # a premise part with no value here neither admits nor
+            # excludes the point: it passes where the claim holds, and
+            # is undecided where the claim fails or cannot be read
+            held = evaluate(point)
+            if held is not True:
+                return ProofResult(
+                    "undecided",
+                    sketch=_premise_no_value_words(part, _where(point), held),
+                    meta={"mathema.derive_route": "brute_force",
+                          "mathema.premise_no_value": {
+                              "part": part, "at": _where(point)}})
         total += 1
         verdict = evaluate(point)
         if verdict is None and evaluate.learned_decimal():

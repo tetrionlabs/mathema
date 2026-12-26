@@ -104,8 +104,17 @@ def passed_not_called(lhs: str, rhs: "str | None", names) -> frozenset:
 
 
 class _PointRejected(Exception):
-    """A premise part with no value at a point, or one its comparison
-    cannot apply to: the point is outside the premise."""
+    """A premise part its comparison cannot apply to at a point: the
+    point is outside the premise."""
+
+
+class _PremiseNoValue(Exception):
+    """A premise part with no value at a point: a function it calls, or
+    its own arithmetic, raises there. `part` is the part's text."""
+
+    def __init__(self, part: str):
+        super().__init__(part)
+        self.part = part
 
 
 def _whole_tuples(bound) -> bool:
@@ -1159,7 +1168,12 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                         if any(k.startswith(n + ".") or k.startswith(n + "[")
                                for k in cj_domain)}
 
+    # the premise part with no value at the last point `admits` read,
+    # None when every part it read had one
+    premise_unvalued: list = [None]
+
     def admits(point):
+        premise_unvalued[0] = None
         for n in seq_names | table_names:
             # a sequence coordinate is a container of the shape its
             # binding states (a matrix a list of rows, a table a dict of
@@ -1230,13 +1244,20 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                is True,
                "!=": lambda x, y: values_differ(x, y, *premise_allowance)}
 
+        # at a missing input a premise part that raises is outside the
+        # premise, as the missing input is classified, never judged
+        at_missing = any(missing_class(point.get(n)) is not None
+                         for n in names if n in point)
+
         def _relation_holds(a_l, a_rel, a_r) -> bool:
             try:
                 env = {**base_env, **premise_words, **_typed(point)}
                 al = eval(compile(a_l, "<a>", "eval"), {"__builtins__": {}}, env)
                 ar = eval(compile(a_r, "<a>", "eval"), {"__builtins__": {}}, env)
             except Exception:
-                raise _PointRejected from None
+                if at_missing:
+                    raise _PointRejected from None
+                raise _PremiseNoValue(f"{a_l} {a_rel} {a_r}") from None
             try:
                 return bool(_premise_op(ops[a_rel], a_rel,
                                         *premise_allowance)(al, ar))
@@ -1248,6 +1269,9 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             try:
                 if not premise_link_holds(a_l, a_rel, a_r, _relation_holds):
                     return False
+            except _PremiseNoValue as e:
+                premise_unvalued[0] = e.part
+                return False
             except (_PointRejected, UnreadPremise):
                 return False
         return True
@@ -1566,6 +1590,9 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     evaluate.no_value = lambda: no_value[0]  # type: ignore[attr-defined]
     # the joint points at a tied dimension's least size, `_small_points`
     evaluate.small_points = _small_points  # type: ignore[attr-defined]
+    # the premise part with no value at the last point `admits` refused
+    # for that reason, None when it refused it for another or admitted it
+    admits.premise_no_value = lambda: premise_unvalued[0]  # type: ignore[attr-defined]
     return dict(evaluate=evaluate, probe_finite=probe_finite, admits=admits,
                 sample=sample, corners=corners, names=names)
 

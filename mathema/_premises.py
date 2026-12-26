@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 __all__ = ["PremiseRejected", "PremiseGuard", "compile_premises", "admits",
+           "decides",
            "premise_draws", "solve_equality", "place_solved", "active",
            "current", "unguarded"]
 
@@ -50,6 +51,7 @@ class Conjunct:
     right: Any
     op: Callable
     names: frozenset
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -245,22 +247,62 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
         aux.update(aux_l | aux_r)
         return Conjunct(
             code_l, code_r, _premise_op(scalar, acj.relation, tol, rel),
-            _names(acj.lhs) | _names(acj.rhs))
+            _names(acj.lhs) | _names(acj.rhs),
+            f"{acj.lhs} {acj.relation} {acj.rhs}")
     conjuncts = tuple(compiled(acj) for acj in assumption)
     return CompiledPremises(conjuncts, frozenset(aux))
+
+
+class _NoValue(Exception):
+    """A premise part whose sides have no value in the environment."""
+
+    def __init__(self, part: str):
+        super().__init__(part)
+        self.part = part
+
+
+def _holds_or_no_value(link, env: dict) -> bool:
+    """`holds`, with a side that raises reported as `_NoValue` naming
+    its part."""
+    if isinstance(link, Disjunct):
+        return any(all(_holds_or_no_value(part, env) for part in alternative)
+                   for alternative in link.alternatives)
+    try:
+        left = eval(link.left, {"__builtins__": {}}, env)
+        right = eval(link.right, {"__builtins__": {}}, env)
+    except Exception:
+        raise _NoValue(link.text) from None
+    return link.op(left, right)
+
+
+def decides(compiled: CompiledPremises, env: dict,
+            ignore: frozenset = frozenset()) -> "bool | str":
+    """Intent:
+        Whether the point bound in `env` satisfies every conjunct of
+        `compiled`, skipping a conjunct that reads a name in `ignore`:
+        True or False, or the text of the first part read whose sides
+        have no value there (a function it calls raises, its own
+        arithmetic divides by zero, or it reads a name the environment
+        does not bind), read left to right as Python reads `and` and
+        `or`. A comparison that cannot apply to the values is False.
+        `env` carries the parameters, the function vocabulary and the
+        exact premise words.
+    """
+    try:
+        return all(_holds_or_no_value(c, env) for c in compiled.conjuncts
+                   if not (c.names & ignore))
+    except _NoValue as e:
+        return e.part
+    except Exception:
+        return False
 
 
 def admits(compiled: CompiledPremises, env: dict,
            ignore: frozenset = frozenset()) -> bool:
     """Whether the point bound in `env` satisfies every conjunct of
-    `compiled`, skipping a conjunct that reads a name in `ignore`. An
-    evaluation error is a rejection. `env` carries the parameters, the
-    function vocabulary and the exact premise words."""
-    try:
-        return all(holds(c, env) for c in compiled.conjuncts
-                   if not (c.names & ignore))
-    except Exception:
-        return False
+    `compiled` (`decides` is True there), skipping a conjunct that reads
+    a name in `ignore`."""
+    return decides(compiled, env, ignore) is True
 
 
 _WORDS: dict = {}
@@ -619,7 +661,9 @@ class PremiseGuard:
         `admits_point` decides whether a point is inside the premises,
         and `wrap` returns the function guarded so a call outside them
         raises `PremiseRejected` without running. `admitted` and
-        `rejected` count the points decided.
+        `rejected` count the points decided. A point where a premise
+        part has no value is rejected, and `unvalued` holds the first
+        such part.
 
     Notes:
         `ignore` names parameters whose conjuncts are not applied: a
@@ -639,6 +683,7 @@ class PremiseGuard:
     seed: int = 0
     admitted: int = 0
     rejected: int = 0
+    unvalued: "str | None" = None
 
     def __post_init__(self):
         import random as _random
@@ -669,7 +714,10 @@ class PremiseGuard:
     def admits_point(self, point: dict) -> bool:
         """Whether `point` (parameter to value) is inside the premises;
         counted in `admitted` or `rejected`."""
-        ok = admits(self.compiled, self.env_for(point), self.ignore)
+        decided = decides(self.compiled, self.env_for(point), self.ignore)
+        if isinstance(decided, str) and self.unvalued is None:
+            self.unvalued = decided
+        ok = decided is True
         if ok:
             self.admitted += 1
         else:

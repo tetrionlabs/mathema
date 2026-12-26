@@ -3480,7 +3480,7 @@ def length_admitted(name: str, k: int, domain, assumption,
         fixed length (`R^3`) admits only itself, and a dimension name
         the claim binds to whole numbers (`n in [2, 5] subset Z`) admits
         those. A premise with no value at the list (`max(x) > 0` at the
-        empty list) excludes it.
+        empty list) neither admits nor excludes it: None.
     """
     import re
 
@@ -3520,13 +3520,12 @@ class _CannotTell(Exception):
 
 def _premises_hold(assumption, point: dict) -> "bool | None":
     """Whether every `assuming` conjunct holds at `point`: False when one
-    fails or has no value there (an index past the end, the maximum of
-    an empty list, a statistic that is nan), None when one cannot be
-    evaluated here. A conjunct joined by `or` holds when one of its
-    alternatives does, read as Python reads it
-    (`conjecture.premise_link_holds`); a part it reaches that has no
-    value makes it False, and one that cannot be evaluated makes it
-    None."""
+    fails there, None when one has no value there (an index past the
+    end, the maximum of an empty list, a division by zero), which
+    neither admits nor excludes the point, or cannot be evaluated here.
+    A conjunct joined by `or` holds when one of its alternatives does,
+    read as Python reads it (`conjecture.premise_link_holds`); a part it
+    reaches that has no value, or cannot be evaluated, makes it None."""
     from ..conjecture import UnreadPremise, premise_link_holds
     ops = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b,
            "<=": lambda a, b: a <= b, ">=": lambda a, b: a >= b,
@@ -3558,9 +3557,7 @@ def _premises_hold(assumption, point: dict) -> "bool | None":
                 if not premise_link_holds(str(lhs), rel, str(rhs),
                                           part_holds):
                     return False
-            except _NoValue:
-                return False
-            except (_CannotTell, UnreadPremise):
+            except (_NoValue, _CannotTell, UnreadPremise):
                 answer = None
             continue
         if rel not in ops:
@@ -3572,8 +3569,6 @@ def _premises_hold(assumption, point: dict) -> "bool | None":
             rv = eval(compile(str(rhs), "<premise>", "eval"),
                       {"__builtins__": {}}, env)
             holds = ops[rel](lv, rv)
-        except (IndexError, ValueError, ZeroDivisionError):
-            return False
         except Exception:
             answer = None
             continue
