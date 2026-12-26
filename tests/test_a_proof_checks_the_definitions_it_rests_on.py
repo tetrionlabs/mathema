@@ -126,7 +126,7 @@ def test_a_definition_holding_a_string_that_is_no_member_proves_nothing(served):
 
 def test_a_proven_row_lists_each_definition_it_read_and_how_it_stands(served):
     row = _row(check, "L[onlya] subset L[right]")
-    assert row.verdict == "proven", (row.verdict, row.note)
+    assert row.verdict == "holds", (row.verdict, row.note)
     assumptions = row.meta["mathema.assumptions"]
     assert set(assumptions["standard"]) == {"z3", "canonical form"}
     assert assumptions["standard"]["z3"]["version"]
@@ -139,17 +139,17 @@ def test_a_proven_row_lists_each_definition_it_read_and_how_it_stands(served):
         assert entry["artefact"]["members drawn"] >= 1
         assert isinstance(entry["artefact"]["seed"], int)
     assert row.sketch.endswith(
-        "proven, assuming L[onlya] == its stated definition (assumed), "
+        "holds, assuming L[onlya] == its stated definition (assumed), "
         "L[right] == its stated definition (assumed)")
 
 
 def test_a_validators_proof_lists_its_reading_as_an_assumption(served):
     row = _row(check, "for s in L[onlya], f(s) == s")
-    assert row.verdict == "proven", (row.verdict, row.note, row.sketch)
+    assert row.verdict == "holds", (row.verdict, row.note, row.sketch)
     statements = [a["statement"] for a in row.meta["mathema.assumptions"]["definitions"]]
     assert 'check accepts a text exactly when it is in L[onlya, spelled ("a*")]' in statements
     assert "L[onlya] == its stated definition" in statements
-    assert "proven, assuming " in row.sketch
+    assert "holds, assuming " in row.sketch
 
 
 def test_a_reading_the_function_does_not_bear_out_is_declined(served):
@@ -161,11 +161,31 @@ def test_a_reading_the_function_does_not_bear_out_is_declined(served):
     assert row.verdict != "proven", (row.verdict, row.sketch)
 
 
-def test_a_falsified_with_no_executed_string_says_what_it_assumes(served):
+def test_the_negation_of_a_relation_holding_on_stated_definitions_names_its_comparisons(served):
     row = _row(check, "L[onlya] not subset L[right]")
+    assert row.verdict == "unknown", (row.verdict, row.note)
+    assert "comparisons of the definitions of L[onlya] and L[right]" in row.note, row.note
+    assert "mathema.rests_on_membership" not in row.meta
+
+
+def _per_character(letters, name):
+    """Every string over `letters`, its definition built from its character test."""
+    return StringLanguage(name, char_ok=lambda c: c in letters, pool=letters,
+                          schema={"term": _exact(_star(*((ord(c), ord(c)) for c in letters)))})
+
+
+def test_a_falsified_with_no_executed_string_says_what_it_rests_on():
+    cd, abcd = _per_character("cd", "cd"), _per_character("abcd", "abcd")
+    for language in (cd, abcd):
+        register_language(language.name, language)
+    try:
+        row = _row(check, "L[cd] not subset L[abcd]")
+    finally:
+        for language in (cd, abcd):
+            unregister_language(language.name)
     assert row.verdict == "falsified", (row.verdict, row.note)
-    ending = ("falsified, assuming L[onlya] == its stated definition (assumed), "
-              "L[right] == its stated definition (assumed)")
+    ending = ("falsified, assuming L[cd] == its stated term (by construction), "
+              "L[abcd] == its stated term (by construction)")
     assert row.sketch.endswith(ending) and row.note.endswith(ending)
     assert len(row.meta["mathema.assumptions"]["definitions"]) == 2
     assert "mathema.rests_on_membership" not in row.meta

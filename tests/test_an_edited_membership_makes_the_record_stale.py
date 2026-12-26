@@ -47,7 +47,7 @@ def test_a_row_resting_on_a_checked_definition_stamps_the_membership(lowerdef):
     pytest.importorskip("z3")
     (row,) = check_conjectures(_same, [claim("L[lowerdef] subset L[lowerdef]",
                                              route="derive")])
-    assert row.verdict == "proven", (row.verdict, row.note)
+    assert row.verdict == "holds", (row.verdict, row.note)
     stamp = row.meta["mathema.language_memberships"]
     assert set(stamp) == {"L[lowerdef]"}
     assert stamp["L[lowerdef]"].startswith("cd:")
