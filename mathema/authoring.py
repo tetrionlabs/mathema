@@ -1257,7 +1257,7 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     parameter): it then also takes a list, a tuple, an `AbstractVec`,
     a 0-d or 1-d array or a Series whose every element is a number,
     each element judged against the domain; a set, a generator, a
-    range or a 2-D array is refused. A bool is not a number, and a
+    range, a 2-D array or a DataFrame is refused. A bool is not a number, and a
     number is not a flag; a numpy `datetime64` or `timedelta64` other
     than NaT is neither.
     None and absence are refused unless the annotation is `Optional[X]`
