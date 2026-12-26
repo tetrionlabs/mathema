@@ -827,13 +827,13 @@ def _domain_likeness(bound) -> "tuple[frozenset, bool] | None":
         set is the likenesses of its members; a union is each of its
         pieces'. A domain lists None when a finite set of it holds None
         or an absence, or when None is written as a member of the union
-        (`[0, 1] | None`, `[0, 1] ∪ {null}`). None when the domain says nothing about likeness: no
+        (`[0, 1] | None`, `[0, 1] ∪ {null}`, `L[letters] | None`). None when the domain says nothing about likeness: no
         domain, or a `Domain` with no pieces and no stated type (only
         values removed, such as every missing value).
     """
     from . import _shapes
     from .conjecture import _BASE_TYPE_KIND, language_kind
-    from .domain import Domain, LanguageRef, is_absent
+    from .domain import Domain, LanguageRef, _is_enumerated, is_absent
     if bound is None:
         return None
     if _shapes.dims_of(bound):
@@ -852,7 +852,13 @@ def _domain_likeness(bound) -> "tuple[frozenset, bool] | None":
         return (frozenset({number}), False) if bound.explicit_type and number \
             else None
     found: set = set()
-    lists_none = any(is_absent(v) for v in bound.listed)
+    # a domain completed from a parameter's defaults (`policy` set)
+    # takes its absence from them, a language's or a finite set's
+    # absence staying as written
+    written_absent = bound.absent and (bound.policy is None
+                                       or bound.base_type == "L"
+                                       or _is_enumerated(bound))
+    lists_none = written_absent or any(is_absent(v) for v in bound.listed)
     for piece in bound.pieces:
         if isinstance(piece, LanguageRef):
             found.add(_LANGUAGE_LIKENESS.get(language_kind(piece), "other"))
