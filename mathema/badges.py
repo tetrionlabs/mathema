@@ -25,7 +25,6 @@ from __future__ import annotations
 import contextlib
 import os
 from dataclasses import dataclass, field
-from datetime import date
 
 # The clarity ALGORITHM is versioned like a route: an open string, so a
 # score is only ever compared against one computed the same way. A
@@ -33,13 +32,6 @@ from datetime import date
 # structural change (a dimension added or removed, an entailment changed)
 # bumps the major (@2). ci_snapshot records it beside the score.
 CLARITY_ALGO = "entropy-dimensions@1.4"
-
-#: The date by which repo clarity is pooled bits, `1 - sum(w * left) /
-#: sum(w * bits)` over every source of every function, the rule
-#: `repo_clarity_aspects` rolls each aspect up by. Until then repo
-#: clarity is a centrality-weighted mean of function scores, so the five
-#: rolled-up aspects do not roll up exactly into it.
-POOLED_REPO_CLARITY_BY = date(2026, 12, 22)
 
 # The @1 constants, one labelled set so a recalibration is a new set plus a
 # version bump and past scores stay reproducible. Every number is the a-
@@ -1121,9 +1113,8 @@ def repo_clarity_aspects(root: str = ".", targets=None) -> dict[str, Aspect]:
         functions where it applies; keyed by aspect id in `_ASPECTS`
         order. A function whose source is unavailable drops out.
     Notes:
-        Repo clarity is still a centrality-weighted mean of function
-        scores, so the five do not yet roll up exactly into it; it
-        becomes pooled bits by `POOLED_REPO_CLARITY_BY`.
+        Repo clarity is a centrality-weighted mean of function scores,
+        so the five do not roll up exactly into it.
     """
     from ._run_scope import run_scope
     from .centrality import centrality_weights

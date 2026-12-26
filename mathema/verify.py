@@ -24,7 +24,7 @@ import copy
 import os
 from dataclasses import dataclass, field
 
-from .identity import namespaced_form, same_form
+from .identity import namespaced_form
 from .records import claim_row, classify_verdict
 
 
@@ -2196,8 +2196,9 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
     library_claims = load_library_claims(root)
     stub_premises = _external_premises(root, library_claims=library_claims)
     from .conjecture import CanonicalTextError, InvalidConjecture, _resolve_func_ref
-    from .inventory import chain_moved, function_dependencies
-    from .spec import (_dependency_state, dependencies_current_probe,
+    from ._freshness import LOCK_OUT_OF_STEP, LOCKED_CHANGED, record_freshness
+    from .inventory import chain_moved
+    from .spec import (dependencies_current_probe,
                        entry_claims, load_declared, load_verified,
                        record as write_record, write_yaml)
 
@@ -2621,7 +2622,6 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                 merged_entry = now["entry"]
                 out.grammars_seen.update(c.get("grammar", entry_grammar)
                                          for c in current_claims)
-                current_fp = now["fingerprint"]
             except CanonicalTextError as e:
                 # mathema cannot write a claim's stored text: its defect, and
                 # the record is left as it was
@@ -2662,11 +2662,15 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                                  "passed": False, "problems": [msg],
                                  "counts": {}, "claims": []})
                 continue
-            recorded_fp = (verified_entry.get("identity") or {}).get(
-                "claims_fingerprint")
             facts_now = analyze(fn)
-            state = lock_state(key, facts_now.form, locks, verified_entry)
-            if state == "changed":
+            freshness = record_freshness(
+                key, fn, facts_now, verified_entry, now, _conflicts,
+                verified=verified, locks=locks, premises=stub_premises,
+                root=root, library=key in library, forced=bool(all),
+                targeted=bool(only))
+            signals = freshness.signals
+            state = signals.lock
+            if freshness.state == LOCKED_CHANGED:
                 # the lock's whole point: the record is left exactly as it
                 # was (no re-adjudication, no baseline drift onto code a
                 # human never sanctioned), and the run fails naming the
@@ -2684,7 +2688,7 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                                 _risk_state(verified_entry), (),
                                 verified_info))
                 continue
-            if state in ("removed-outside", "moved-outside"):
+            if freshness.state == LOCK_OUT_OF_STEP:
                 # the meta entry no longer matches the record's lock stamp
                 # without `mathema unlock` having run. The record, stamp
                 # included, is left exactly as it was, so the finding
@@ -2706,111 +2710,17 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                            f"re-locks)")
                 out.problems.append(msg)
                 lock_messages[key] = msg
-                pending.append((key, "lock-" + state,
+                pending.append((key, freshness.why,
                                 verified_entry.get("claims") or [], None, None,
                                 _risk_state(verified_entry), (),
                                 verified_info))
                 continue
-            from .compendium import premise_state as _premise_state
-            premise_now = _premise_state(current_claims, stub_premises)
-            recorded_premises = (verified_entry.get("meta") or {}).get(
-                "mathema.premise_state")
-            defaults_moved = _defaults_moved(fn, merged_entry, verified_entry)
-            from .definitions import definition_state
-            try:
-                definitions_now = definition_state(fn, facts_now, root)
-            except TimeoutError:
-                raise
-            except Exception:
-                definitions_now = {}
-            definitions_moved = definitions_now != ((verified_entry.get("meta")
-                                                     or {}).get(
-                "mathema.definition_rows") or {})
-            pinf_moved = _pseudo_infinity_moved(fn, facts_now, merged_entry,
-                                                verified_entry)
-            version_moved = (_library_version_moved(merged_entry, verified_entry)
-                             if key in library else None)
-            body_moved = _provenance_moved(facts_now, verified_entry)
-            language_moved = _language_definition_moved(fn, merged_entry, verified_entry)
-            from .spec import recorded_claims_fingerprint
-            recorded_now = recorded_claims_fingerprint(verified_entry, fn)
-            # the record holds the claims as written, made under an
-            # earlier reasoning version, or differs from them only in a
-            # spelling an earlier release wrote: only the reasoning version moved
-            spelled_earlier = any(k == key for k, _c in
-                                  release_moved + quoting_moved + negation_moved
-                                  + named_moved)
-            from .spec import recorded_claims
-            same_names = ({c.get("name") for c in recorded_claims(verified_entry)}
-                          == {c.get("name") for c in current_claims})
-            reasoning_moved = recorded_fp != current_fp and (
-                recorded_now == current_fp
-                or (spelled_earlier and same_names
-                    and not supersessions.get(key)))
-            is_fresh = (bool(recorded_form) and same_form(facts_now.form, recorded_form)
-                        and recorded_fp == current_fp and not defaults_moved
-                        and version_moved is None and body_moved is None
-                        and language_moved is None
-                        and not pinf_moved and not definitions_moved
-                        and not stale_rows.get(key)
-                        and (premise_now == (recorded_premises or {})
-                             if premise_now or recorded_premises else True))
-            deps_now = function_dependencies(fn, facts_now) if is_fresh else None
-            dependency_changed = is_fresh and any(
-                _dependency_state(d, verified) == "invalidated"
-                for d in deps_now or [])
-            if is_fresh and not dependency_changed:
-                # a callee's form stored when this record was adjudicated
-                # against the callee's live form: a change re-adjudicates
-                # whether or not the callee has a record of its own
-                stored_forms = {d.get("key"): d.get("form") for d in
-                                verified_entry.get("dependencies") or []
-                                if d.get("kind") == "function"
-                                and d.get("key") and d.get("form")}
-                dependency_changed = any(
-                    d.get("key") in stored_forms and d.get("form")
-                    and not same_form(d.get("form"), stored_forms[d.get("key")])
-                    for d in deps_now or [] if d.get("kind") == "function")
-            if is_fresh and not dependency_changed:
-                dependency_changed = chain_moved(
-                    verified_entry.get("dependencies") or [], deps_now or [],
-                    first_listed_moves=False)
-            if is_fresh and not dependency_changed:
-                # a callee's body provenance stored when this record was
-                # adjudicated against the callee's live one: a body that
-                # moved under the same form re-adjudicates too
-                from .koine.facts import provenance_change
-                stored_bodies = {d.get("key"): d.get("provenance") for d in
-                                 verified_entry.get("dependencies") or []
-                                 if d.get("kind") == "function" and d.get("key")}
-                dependency_changed = any(
-                    d.get("key") in stored_bodies
-                    and provenance_change(d.get("provenance"),
-                                          stored_bodies[d.get("key")]) is not None
-                    for d in deps_now or [] if d.get("kind") == "function")
-            newly_read = False
-            if is_fresh and not dependency_changed \
-                    and _dependency_keys(verified_entry.get("dependencies")) \
-                    != _dependency_keys(deps_now):
-                # a dependency dropped or replaced (a callee swapped behind
-                # the same name) is a change; dependencies this release
-                # reads for the first time, with nothing dropped, are not
-                newly_read = _only_newly_read(verified_entry, fn, facts_now)
-                dependency_changed = not newly_read
-            if is_fresh and not dependency_changed:
-                # a module-level constant is compared by VALUE against this
-                # record's own stored dependency entry, the form hash
-                # cannot see a global change, so this check is what keeps
-                # an inlined constant honest
-                stored_deps = {d.get("name"): d for d in
-                               verified_entry.get("dependencies") or []
-                               if d.get("kind") == "constant"}
-                live_consts = {d["name"]: d for d in deps_now or []
-                               if d.get("kind") == "constant"}
-                dependency_changed = (set(stored_deps) != set(live_consts)
-                                      or any(stored_deps[n].get("value")
-                                             != live_consts[n].get("value")
-                                             for n in stored_deps))
+            premise_now = signals.premise_now
+            definitions_now = signals.definitions_now
+            is_fresh = signals.own_current
+            deps_now = signals.deps_now
+            dependency_changed = signals.dependency_changed
+            newly_read = signals.newly_read
             risk = _risk_state(verified_entry)
 
             # a key the user NAMED is always re-adjudicated: freshness is
@@ -2892,58 +2802,16 @@ def _verify_sweep(root: str = ".", *, all: bool = False,
                                                          claimed=claimed_keys,
                                                          own=key,
                                                          root=root))
-            from .transitions import REVERIFY_CAUSE, predates_form_scheme
-            # :draft
-            why = (REVERIFY_CAUSE if recorded_form
-                   and predates_form_scheme(verified_entry or {})
-                   else "dependency changed" if dependency_changed
-                   else (f"library version changed ({version_moved[0]} to "
-                         f"{version_moved[1]})") if version_moved is not None
-                   and recorded_form
-                   else "defaults changed" if defaults_moved
-                   and same_form(facts_now.form, recorded_form)
-                   and recorded_fp == current_fp
-                   else "pseudo-infinity changed" if pinf_moved
-                   and same_form(facts_now.form, recorded_form)
-                   and recorded_fp == current_fp
-                   else "definition rows changed" if definitions_moved
-                   and same_form(facts_now.form, recorded_form)
-                   and recorded_fp == current_fp
-                   else f"{body_moved} changed" if body_moved
-                   and same_form(facts_now.form, recorded_form)
-                   and recorded_fp == current_fp
-                   else language_moved if language_moved
-                   and same_form(facts_now.form, recorded_form)
-                   and recorded_fp == current_fp
-                   else "forced (--all)" if all and is_fresh
-                   else "targeted re-verify" if only and is_fresh
-                   else "no baseline record" if not recorded_form
-                   else "stored text unreadable" if stale_rows.get(key)
-                   and same_form(facts_now.form, recorded_form)
-                   and recorded_fp == current_fp
-                   else "mathema's claim rules changed" if reasoning_moved
-                   and same_form(facts_now.form, recorded_form)
-                   else "claims changed" if same_form(facts_now.form, recorded_form)
-                   else "form changed")
+            from .transitions import predates_form_scheme
+            why = freshness.why
             rec.meta = {**(getattr(rec, "meta", None) or {}),
                         "mathema.premise_state": premise_now}
             if recorded_form and predates_form_scheme(verified_entry or {}):
-                triggers = ["record-format"]
+                triggers = list(freshness.triggers)
                 rec.meta["mathema.invalidated_by"] = triggers
                 invalidated_keys.add(key)
             elif recorded_form:
-                triggers = _fired_triggers(
-                    form=not same_form(facts_now.form, recorded_form),
-                    claims=recorded_fp != current_fp and not reasoning_moved,
-                    defaults=defaults_moved,
-                    pseudo_infinity=pinf_moved, definitions=definitions_moved,
-                    provenance=body_moved, library_version=version_moved,
-                    premises=premise_now != (recorded_premises or {})
-                    if premise_now or recorded_premises else False,
-                    dependency=dependency_changed,
-                    language_definition=language_moved)
-                if reasoning_moved:
-                    triggers.append("reasoning-version")
+                triggers = list(freshness.triggers)
                 stored_deps = verified_entry.get("dependencies")
                 if not dependency_changed and _dependency_keys(stored_deps) \
                         != _dependency_keys(rec.dependencies) \

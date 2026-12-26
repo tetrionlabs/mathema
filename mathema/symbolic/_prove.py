@@ -922,7 +922,6 @@ def _try_case_split(lhs, rhs, relation: str, domain: dict, bound_context,
         return None
     free = _free_names(lhs) | _free_names(rhs)
     by_var: dict[str, list] = {}
-    kind_by_var: dict[str, str] = {}
     for p in points:
         if p["kind"] not in ("pole", "stationary", "domain_transition") or p["variable"] not in free:
             continue
@@ -935,10 +934,9 @@ def _try_case_split(lhs, rhs, relation: str, domain: dict, bound_context,
         if v != v or abs(v) == float("inf"):
             continue
         by_var.setdefault(p["variable"], []).append(v)
-        kind_by_var.setdefault(p["variable"], p["kind"])
     for var, split_points in by_var.items():
         result = _prove_relation_case_split(lhs, rhs, relation, domain, bound_context,
-                                            params, var, split_points, kind_by_var[var],
+                                            params, var, split_points,
                                             opaque=opaque, extensive=extensive)
         if result is not None:
             return result

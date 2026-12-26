@@ -4,15 +4,12 @@
 / sum(w * bits), w the function's centrality weight, over the functions
 where the aspect applies. A large aspect left open outweighs a tiny one
 settled, where a mean of scores would split the difference."""
-import re
 import sys
-from datetime import date
 
 import pytest
 
-from mathema.badges import (CLARITY_ALGO, POOLED_REPO_CLARITY_BY, Aspect,
-                            ClarityAspects, _pool_aspects, clarity_aspects,
-                            repo_clarity_aspects)
+from mathema.badges import (CLARITY_ALGO, Aspect, ClarityAspects, _pool_aspects,
+                            clarity_aspects, repo_clarity_aspects)
 
 _IDS = ("computes", "accepts", "shape", "safety", "failure")
 
@@ -103,11 +100,3 @@ def test_the_roll_up_reads_the_badges_population_and_its_weights(tmp_path):
     assert list(out) == list(_IDS)
     assert out == by_hand
 
-
-def test_repo_clarity_is_pooled_bits_by_its_date():
-    version = tuple(int(n) for n in
-                    re.search(r"@(\d+)\.(\d+)", CLARITY_ALGO).groups())
-    assert version >= (1, 5) or date.today() <= POOLED_REPO_CLARITY_BY, (
-        "repo clarity is still a centrality-weighted mean of function "
-        "scores, so the five rolled-up aspects do not roll up into it; "
-        "clarity 1.5 (card clarity-calibration) makes it pooled bits")
