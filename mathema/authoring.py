@@ -1346,7 +1346,9 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             numeric", not a special case of "not a number", so the
             numeric-only exemption above must never also silently
             exempt a missing value from a domain that explicitly
-            excludes it."""
+            excludes it. A number is missing only by the value it
+            holds (`_missing_marker`), so a float subclass holding 5.0
+            whose `!=` always answers True is the number 5.0."""
             if isinstance(bounds, frozenset):
                 try:
                     if value in bounds:
@@ -1355,7 +1357,7 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
                     pass
                 if is_absent(value) and any(is_absent(m) for m in bounds):
                     return True     # None where the set lists null
-            if is_missing(value):
+            if is_absent(value) or _missing_marker(value):
                 return domain_contains(value, bounds, slot=slot)
             if getattr(bounds, "base_type", None) == "L":
                 # a language domain judges every value, a string first
@@ -1370,6 +1372,10 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
             member = number_member(value, bounds)
             if member is not None:
                 return member
+            if is_missing(value):
+                # not a number, but unequal to itself or named like a
+                # missing-value type: judged as a missing value
+                return domain_contains(value, bounds, slot=slot)
             if numeric_only:
                 return True   # not a number: not a candidate, exempt
             return domain_contains(value, bounds)
