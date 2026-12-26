@@ -4614,3 +4614,53 @@ def writes_at_defaults(fn, effects: Effects) -> list:
     can make."""
     return [site for site in effects.writes
             if reachable_at_defaults(fn, effects, site)]
+
+
+#: the effects a check never calls a function for (:draft): the file
+#: system changed, another computer or program reached, the environment
+#: or the working folder changed, and state the process keeps between
+#: calls changed
+NOT_CALLED_EFFECTS = frozenset({
+    "files.write", "files.delete", "files.move", "net.connect",
+    "proc.start", "state.set_env", "state.chdir", "state.write"})
+#: the effects examine cannot read, which a check does not call either
+UNREAD_EFFECTS = frozenset({"unknown", "code.dynamic", "code.native"})
+
+
+def call_refusal(fn) -> "dict | None":
+    """Intent:
+        Why a check does not call `fn`: `{"effect": <effect id>,
+        "site": <what examine read>}` for the first effect of
+        `NOT_CALLED_EFFECTS` or `UNREAD_EFFECTS` its examination finds
+        at any site, sites that change something before those that
+        cannot be read; None when it finds none. A module-level value
+        the function only reads is no such effect. A library callable is
+        read from its entry in the effect table, and a function another
+        frontend read is called as its frontend runs it.
+    """
+    from .analysis import foreign_body
+    if foreign_body(fn):
+        return None
+    refused = NOT_CALLED_EFFECTS | UNREAD_EFFECTS
+    qualified = _qualified(_unwrapped(fn))
+    entry = _entry_of(fn, qualified or "")
+    if entry is not None:
+        found_def = _tables.definition(qualified or "")
+        kinds = (found_def.effect_kinds() if found_def is not None
+                 else _tables.KINDS.get(entry, ("unknown",)))
+        hit = next((k for k in kinds if k in refused), None)
+        if hit is None:
+            return None
+        return {"effect": hit, "site": f"{qualified} is listed as {hit}"}
+    name = getattr(fn, "__name__", "f")
+    try:
+        found = examine(fn)
+    except Exception:
+        return {"effect": "unknown",
+                "site": f"the effects of {name} could not be read"}
+    # a module-level value read, which other code can change, is a read
+    reads = {text for _module, _name, text in found.module_reads}
+    for site in (*found.writes, *found.unknown_writes, *found.unknowns):
+        if site.effect in refused and site.text not in reads:
+            return {"effect": site.effect, "site": site.text}
+    return None

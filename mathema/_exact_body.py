@@ -421,7 +421,8 @@ def _computed(fn, args: tuple, kwargs: dict) -> _Computed:
         unknown (`log` None). A `SystemExit` it raises is kept as the
         raise it is (`_exits.as_raise`).
     """
-    from ._exits import as_raise
+    from ._exits import admit, as_raise
+    admit()
     shadow = _shadow_of(fn)
     if shadow is None:
         try:
@@ -463,6 +464,9 @@ def _without_decimal_rounding(twin, args: tuple, kwargs: dict):
         two runs then differ and the point is not read exactly.
     """
     import decimal
+
+    from ._exits import admit
+    admit()
     with decimal.localcontext() as context:
         context.traps[decimal.Inexact] = True
         context.traps[decimal.Rounded] = True

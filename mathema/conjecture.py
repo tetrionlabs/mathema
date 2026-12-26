@@ -6505,13 +6505,18 @@ def check_conjectures(fn, conjectures: list[Conjecture],
     # the claims checked here state the empty policy their value claims
     # read; a nested check (a chain's links) keeps the outer ones too
     stated_token = STATED.set((*STATED.get(), *built))
+    from ._examine import call_refusal
     try:
-        out = _check_built(fn, built, values, stated, gates, scalar_empty,
-                           fn_mats, runtime_mats, domain, trials,
-                           trials_scale, facts, extensive, known_premises,
-                           float_companions, pseudo_infinity)
-        return _stamp_language_definitions(
-            out + [_adjudicate_domain_relation(c, fn) for c in between], built, fn)
+        # a function whose source shows an effect outside the call is
+        # not called: a claim that needs a call reads unknown
+        with _exits.refusing(call_refusal(fn)):
+            out = _check_built(fn, built, values, stated, gates, scalar_empty,
+                               fn_mats, runtime_mats, domain, trials,
+                               trials_scale, facts, extensive, known_premises,
+                               float_companions, pseudo_infinity)
+            return _stamp_language_definitions(
+                out + [_adjudicate_domain_relation(c, fn) for c in between],
+                built, fn)
     finally:
         STATED.reset(stated_token)
 
@@ -6770,7 +6775,10 @@ def _check_built(fn, built, values, stated, gates, scalar_empty, fn_mats,
                                            "mathema.surface": cj.source}))
                 stated = []
             for cj in stated:
-                row = _policy.adjudicate(cj, fn, facts, domain or {}, derived)
+                try:
+                    row = _policy.adjudicate(cj, fn, facts, domain or {}, derived)
+                except _exits.CallRefused as refused:
+                    row = _not_called_row(cj, refused.refusal)
                 row.grammar = cj.grammar
                 row.meta = {**(row.meta or {}), **(cj.meta or {})}
                 row.meta.setdefault("mathema.surface", cj.source)
@@ -6787,8 +6795,11 @@ def _check_built(fn, built, values, stated, gates, scalar_empty, fn_mats,
             guards = _policy.guard_policies(facts, fn)
             stated_rows = [p for p in out if (p.meta or {}).get("mathema.policy")]
             for cj in gates:
-                row = _policy.safety_gate(cj, fn, facts, domain or {}, stated_rows,
-                                          guards)
+                try:
+                    row = _policy.safety_gate(cj, fn, facts, domain or {},
+                                              stated_rows, guards)
+                except _exits.CallRefused as refused:
+                    row = _not_called_row(cj, refused.refusal)
                 row.grammar = cj.grammar
                 row.meta = {**(row.meta or {}), **(cj.meta or {})}
                 row.meta.setdefault("mathema.surface", cj.source)
@@ -7044,6 +7055,21 @@ def _copied_meta(meta: dict) -> dict:
             raise
         raise families._BrokenValue(f"a family probe's meta cannot be "  # :draft
                                     f"copied: {type(error).__name__}: {error}") from error
+
+
+def _not_called_row(cj, refusal: dict) -> "Probe":
+    """Intent:
+        The `unknown` row of a claim that needs a call of a function
+        check does not call, naming the effect and the site examine
+        read (`meta["mathema.not_called"]`).
+    """
+    statement = (_chain_statement(cj) if getattr(cj, "links", None) else
+                 statement_text(cj.relation, cj.lhs, cj.rhs))
+    return Probe(cj.name, statement, "unknown", route=None,
+                 note=(f"not called: {refusal['site']} "
+                       f"({refusal['effect']})"),
+                 meta={"mathema.not_called": dict(refusal),
+                       "mathema.surface": cj.source})
 
 
 def _package_raised_row(cj, raised) -> "Probe":
@@ -8226,6 +8252,10 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                     meta={"mathema.probe_gap": "input-synthesis"})))
         except TimeoutError:
             raise
+        except _exits.CallRefused as refused:
+            rewind()
+            del out[kept:]
+            out.append(_stamped(_not_called_row(claimed, refused.refusal), claimed))
         except families._PackageRaised as raised:
             if not owns_boundary:
                 raise

@@ -92,8 +92,9 @@ def finite_no_error(fn, *args):
     checking every element when the result is a list or tuple), 0
     otherwise. Any other exception propagates to the caller, where the
     probe route reads it as a raise at that point."""
+    from ._exits import call
     try:
-        r = fn(*args)
+        r = call(fn, *args)
     except (ZeroDivisionError, OverflowError, FloatingPointError):
         return 0
     vals = r if isinstance(r, (list, tuple)) else [r]
@@ -148,7 +149,8 @@ def accurate(fn, *args, tolerance=None):
             raises or returns a non-finite value, or there is no exact
             value to compare with.
     """
-    out = fn(*args)
+    from ._exits import call
+    out = call(fn, *args)
     if _is_nonfinite(out) or isinstance(out, bool) \
             or not isinstance(out, (int, float)):
         raise ValueError("no finite float result to compare")

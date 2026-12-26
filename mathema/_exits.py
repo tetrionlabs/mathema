@@ -12,11 +12,17 @@ like any other raise). Any other `BaseException` (`KeyboardInterrupt`,
 the wall-clock alarm) passes through unchanged. What the function
 writes to `sys.stdout` and `sys.stderr` during a `call` is kept off the
 terminal (`_callee_output`).
+
+While a check holds a refusal (`refusing`), `call` makes no call at
+all: it raises `CallRefused`, which names the effect the function's
+source shows (`_examine.call_refusal`).
 """
 from __future__ import annotations
 
 import ast
 import builtins
+import contextlib
+import contextvars
 import copy
 import functools
 import inspect
@@ -46,6 +52,54 @@ def as_raise(exc: SystemExit) -> ExitRaised:
     return out.with_traceback(exc.__traceback__)
 
 
+class CallRefused(BaseException):
+    """A call a check does not make, because the function under test's
+    source shows an effect outside the call. `refusal` is
+    `{"effect": <effect id>, "site": <what examine read>}`. It derives
+    from `BaseException`, so no handler that records a raise from the
+    function reads it as one."""
+
+    def __init__(self, refusal: dict):
+        super().__init__(refusal.get("site", ""))
+        self.refusal = refusal
+
+
+#: the refusal the check in hand holds, or None when it calls freely
+_REFUSAL: contextvars.ContextVar = contextvars.ContextVar(
+    "mathema_call_refusal", default=None)
+
+
+@contextlib.contextmanager
+def refusing(refusal: "dict | None"):
+    """Intent:
+        Within the block, every `call` raises `CallRefused` carrying
+        `refusal`; a refusal already held stays held when `refusal` is
+        None.
+    """
+    token = _REFUSAL.set(refusal or _REFUSAL.get())
+    try:
+        yield
+    finally:
+        _REFUSAL.reset(token)
+
+
+def refusal() -> "dict | None":
+    """The refusal the check in hand holds, or None."""
+    return _REFUSAL.get()
+
+
+def admit() -> None:
+    """Intent:
+        Returns when the check in hand calls freely.
+
+    Raises:
+        CallRefused: the check holds a refusal.
+    """
+    held = _REFUSAL.get()
+    if held is not None:
+        raise CallRefused(held)
+
+
 def call(fn, *args, **kwargs):
     """Intent:
         `fn(*args, **kwargs)`, with a `SystemExit` it raises turned
@@ -55,7 +109,10 @@ def call(fn, *args, **kwargs):
 
     Raises:
         ExitRaised: `fn` raised `SystemExit`.
+        CallRefused: the check in hand holds a refusal; `fn` is not
+            called.
     """
+    admit()
     from ._callee_output import kept_off_terminal
     try:
         with kept_off_terminal():

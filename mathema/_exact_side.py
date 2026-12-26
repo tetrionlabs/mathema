@@ -192,6 +192,8 @@ def wrap(callee, exact_calls: bool = False, opaque: bool = False):
     `_Inexact`). With `opaque`, a result holding no number (a string, a
     bool, None) is kept as it is: it has no rounding to lose."""
     def call(*args, **kwargs):
+        from ._exits import admit
+        admit()
         if any(getattr(a, "_reads_exactly", False)
                for a in (*args, *kwargs.values())):
             # a function handed to another as an argument is the object

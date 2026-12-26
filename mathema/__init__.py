@@ -842,7 +842,35 @@ def check(fn, claims: list | None = None, domain: dict | None = None,
     site claim is the most deliberate of the three; see
     authoring.declared_from_function's own decorator-over-docstring rule
     for the same reasoning one layer in).
+
+    check never calls a function whose source, as `examine` reads it,
+    changes the file system, connects to another computer, starts
+    another program, changes the environment, the working folder or
+    state the process keeps between calls, or does what examine cannot
+    read (`_examine.call_refusal`): a claim that needs a call reads
+    `unknown`, its `meta["mathema.not_called"]` naming the effect and
+    the site, the record's meta says the same, and a verdict reached
+    without a call stands.
     """
+    from . import _exits
+    from ._examine import call_refusal
+    from ._instance_callable import read_through
+    read, not_read = read_through(fn)
+    with _exits.refusing(call_refusal(read if not_read is None else fn)):
+        return _check(fn, claims, domain, trials, trials_downscale, extensive,
+                      declared, known_premises, pseudo_infinity, runtime_types,
+                      trials_scale)
+
+
+def _check(fn, claims, domain, trials, trials_downscale, extensive, declared,
+           known_premises, pseudo_infinity, runtime_types,
+           trials_scale) -> Record:
+    """Intent:
+        `check`'s adjudication of `fn`, inside the refusal `check`
+        holds for it (`_exits.refusing`).
+    """
+    from . import _exits
+    refused = _exits.refusal()
     from .probing import resolve_trials_downscale
     trials_scale = resolve_trials_downscale(trials_downscale, trials_scale)
     from .compendium import ensure_bundled
@@ -888,9 +916,11 @@ def check(fn, claims: list | None = None, domain: dict | None = None,
         return ps
 
     builtin = builtin_checks_on(_has_written_claim(fn, claims, declared))
+    # a function check does not call runs no battery and leaves no row
+    # for it, as for one established impure
     battery = (probe(fn, facts, domain=battery_domain or None,
                      trials=trials, trials_scale=trials_scale, extensive=extensive)
-               if builtin else [])
+               if builtin and refused is None else [])
     # a battery call mathema could not build is a check not run: it
     # leaves no row, and what it tried and why stays in the record meta
     not_run = [{"check": p.name, "statement": p.statement, "reason": p.note or "",
@@ -905,7 +935,7 @@ def check(fn, claims: list | None = None, domain: dict | None = None,
     if scale < 1.0:
         type_trials = max(_RISK.min_trials_floor_when_scaled, len(_SPECIALS),
                           round(type_trials * scale))
-    if builtin:
+    if builtin and refused is None:
         probes = probes + _stamp_surface(
             type_probes(fn, trials=type_trials, domain=battery_domain or None),
             "types")
@@ -991,13 +1021,14 @@ def check(fn, claims: list | None = None, domain: dict | None = None,
                       if not (p.meta or {}).get("mathema.policy")]
         misspecified_only = bool(value_rows) and all(
             p.verdict == "skipped:misspecified" for p in value_rows)
-        if builtin and not mathematics_only and not misspecified_only:
+        if builtin and not mathematics_only and not misspecified_only \
+                and refused is None:
             probes = probes + _policy.default_rows(
                 fn, facts, parent_domain or {}, covered, _policy.row_name,
                 optional_only=not written)
         from .conjecture import link_claim_groups
         link_claim_groups(probes)
-    if all_claims:
+    if all_claims and refused is None:
         # the split offer's own runs are not the record's claims: they
         # stay out of the calls the policy rows read
         _offer_splits(fn, facts, all_claims, probes,
@@ -1050,6 +1081,8 @@ def check(fn, claims: list | None = None, domain: dict | None = None,
         effects = effects_line(fn)
         if effects is not None:
             meta = {**meta, "mathema.effects": effects}
+    if refused is not None:
+        meta = {**meta, "mathema.not_called": refused}
     from .compendium import uninstalled_project_note
     try:
         not_read = uninstalled_project_note(fn)

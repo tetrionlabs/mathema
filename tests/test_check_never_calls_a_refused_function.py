@@ -206,6 +206,10 @@ def untouched(tmp_path, monkeypatch):
     assert TOTAL == total
 
 
+def _states_identity(row) -> bool:
+    return row.statement.strip() in ("f(n) = n", "f(n) == n")
+
+
 def _not_called(row) -> dict:
     return (row.meta or {}).get("mathema.not_called") or {}
 
@@ -227,7 +231,7 @@ def test_check_with_suggested_claims_leaves_everything_as_it_was(fn, untouched):
 def test_a_written_claim_that_needs_a_call_reads_unknown(fn, untouched):
     record = mathema.check(fn, claims=["f(n) == n"])
 
-    row = next(p for p in record.probes if p.statement.strip() == "f(n) == n")
+    row = next(p for p in record.probes if _states_identity(p))
     assert row.verdict == "unknown"
     assert _not_called(row)["effect"] == REFUSED[fn]
     assert _not_called(row)["site"]
@@ -238,7 +242,7 @@ def test_a_written_claim_that_needs_a_call_reads_unknown(fn, untouched):
 def test_check_conjectures_does_not_call_it(fn, untouched):
     rows = check_conjectures(fn, [claim("f(n) == n")])
 
-    main = next(p for p in rows if p.statement.strip() == "f(n) == n")
+    main = next(p for p in rows if _states_identity(p))
     assert main.verdict == "unknown"
     assert _not_called(main)["effect"] == REFUSED[fn]
     assert all(p.verdict == "unknown" for p in rows
@@ -248,21 +252,21 @@ def test_check_conjectures_does_not_call_it(fn, untouched):
 def test_the_site_a_project_callee_writes_at_is_named(untouched):
     record = mathema.check(through_helper, claims=["f(n) == n"])
 
-    row = next(p for p in record.probes if p.statement.strip() == "f(n) == n")
+    row = next(p for p in record.probes if _states_identity(p))
     assert "_write_helper opens a file for writing" in _not_called(row)["site"]
 
 
 def test_text_run_through_exec_is_named_as_unreadable(untouched):
     record = mathema.check(run_text, claims=["f(n) == n"])
 
-    row = next(p for p in record.probes if p.statement.strip() == "f(n) == n")
+    row = next(p for p in record.probes if _states_identity(p))
     assert "exec" in _not_called(row)["site"]
 
 
 def test_a_function_with_no_source_is_not_called(untouched):
     record = mathema.check(no_source, claims=["f(n) == n"])
 
-    row = next(p for p in record.probes if p.statement.strip() == "f(n) == n")
+    row = next(p for p in record.probes if _states_identity(p))
     assert "source" in _not_called(row)["site"]
 
 

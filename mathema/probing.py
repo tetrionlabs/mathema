@@ -892,6 +892,8 @@ class LastCall:
 
     def wrap(self, fn):
         def recorded(*a, **k):
+            from ._exits import admit
+            admit()
             try:
                 out = fn(*a, **k)
             except Exception as exc:
