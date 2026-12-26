@@ -6700,6 +6700,16 @@ def _adjudicate_domain_relation(cj, fn=None) -> "Probe":
             "definitions": decision.assumptions, "texts": decision.texts or []}
         assumed = "; " + domain_relations.assuming_text(decision.assumptions,
                                                         decision.verdict)
+    if decision.verdict == "holds":
+        # the terms decide it, and a term stated beside its code agreed
+        # with the code at every value sampled: evidence, not a proof
+        compared = sum(a["corroboration"].get("values compared", 0)
+                       for a in decision.assumptions or ()
+                       if isinstance(a, dict) and isinstance(a.get("corroboration"), dict))
+        return Probe(cj.name, statement, "holds", route="probe", n=compared,
+                     note=f"{decision.reason}{assumed}",
+                     sketch=f"{path}: {decision.reason}{assumed}", meta=meta,
+                     grammar=cj.grammar)
     if decision.verdict == "proven":
         return Probe(cj.name, statement, "proven", route="derive",
                      sketch=f"{path}: {decision.reason}{assumed}", meta=meta,
@@ -15157,10 +15167,14 @@ def _validator_proof(cj, fn, cj_domain):
         (<pattern>)]`, which is resolved as a claim written in that
         text would be. The claim then asks whether the texts it calls
         the function on are all, or are none, members of that language,
-        and the solver answers over the regular-language definitions:
-        no separating text is a proof, and a text the solver finds is
-        run through the real function before it falsifies. An undecided
-        answer says why in its sketch.
+        and the solver answers over the regular-language definitions.
+        No separating text is a proof where the domain language and the
+        statement language each have a basis checked when the claim is
+        decided (`domain_relations.with_bases`, on the definitions the
+        solver was given); otherwise the claim holds, its sketch naming
+        the comparisons of each stated definition with its language. A
+        text the solver finds is run through the real function before it
+        falsifies. An undecided answer says why in its sketch.
 
     Notes:
         The membership statement refines the parameter's own language,
@@ -15218,13 +15232,20 @@ def _validator_proof(cj, fn, cj_domain):
     domain = domain_relations.defined_bound(bound)
     if domain is None:
         return undecided(f"the domain of {param} states no regular-language definition")
-    try:
-        document = _term_of(resolve_language(stated))
-    except Exception as e:
-        return undecided(f"{stated!r} does not resolve ({e})")
-    if not regular.is_definition(document):
-        return undecided(f"definition-unread({stated!r}): the language states no "
-                         f"regular-language definition")
+    # the definition decided on is the one read with the language, once
+    stated_defined = domain_relations.defined_bound(stated)
+    document = (stated_defined.stated.get(repr(stated)) if stated_defined is not None
+                else None)
+    if document is None:
+        try:
+            unread = _term_of(resolve_language(stated))
+        except Exception as e:
+            return undecided(f"{stated!r} does not resolve ({e})")
+        if not regular.is_definition(unread):
+            return undecided(f"definition-unread({stated!r}): the language states no "
+                             f"regular-language definition")
+        return undecided(f"{stated!r} states no regular-language definition read as a "
+                         f"domain")
     at_most, at_least = regular.bounds(document)
     # the text the claim adds is part of every text the function is
     # called on, so its characters are in the question's alphabet
@@ -15236,7 +15257,6 @@ def _validator_proof(cj, fn, cj_domain):
             {"op": "literal", "codes": [ord(c) for c in prefix]}, node,
             {"op": "literal", "codes": [ord(c) for c in suffix]}]}
     over, stated_text = None, repr(stated)
-    stated_defined = domain_relations.defined_bound(stated)
     if prefix or suffix:
         beyond = regular.find_member(alphabet, [called_on(domain.at_least)], [domain.at_most])
         if beyond.status != "none":
@@ -15256,7 +15276,7 @@ def _validator_proof(cj, fn, cj_domain):
             stated_defined = domain_relations._Defined(
                 at_most, at_least, regular.alphabet_of(document),
                 {stated_text: regular.term_hash(document)},
-                ((stated_text, over, at_most, at_least),))
+                ((stated_text, over, at_most, at_least),), (), {stated_text: document})
     # a text that breaks the claim is one the claim calls the function
     # on that is outside the stated language (when the claim says all
     # are accepted) or inside it (when it says none is)
@@ -15293,19 +15313,30 @@ def _validator_proof(cj, fn, cj_domain):
                        _validator_reading_check(fn, validator, stated_text, domain,
                                                 over=over, around=(prefix, suffix)))
             refuted = refuted or reading.get("disagreement")
+            # proven only where each language read has a basis checked
+            # here, on the definition the solver was given
+            assumptions, every, apart = domain_relations.with_bases(
+                assumptions, tuple(filter(None, [domain, stated_defined])), alphabet)
+            refuted = refuted or apart
             if refuted is not None:
                 return undecided(f"{refuted}, so nothing is proven from it")
+            said = (f"{path}, read from {validator.described()}: no text {param} "
+                    f"in the domain{' where f is defined' if defined else ''} "  # :draft
+                    f"makes {cj.lhs.strip()} a text "
+                    f"{'outside' if accepted else 'in'} that language")
+            held = "" if every else (
+                f" at every value sampled, {domain_relations.sampled_words(assumptions)}")
+            compared = domain_relations.compared_count(assumptions)
             assumptions.append(reading)
+            verdict = "proven" if every else "holds"
             return ProofResult(
-                "proven",
+                verdict,
                 meta={**meta, "mathema.assumptions": {
                     "standard": domain_relations.standard_assumptions(),
-                    "definitions": assumptions, "texts": texts}},
-                sketch=(f"{path}, read from {validator.described()}: no text {param} "
-                        f"in the domain{' where f is defined' if defined else ''} "  # :draft
-                        f"makes {cj.lhs.strip()} a text "
-                        f"{'outside' if accepted else 'in'} that language; "
-                        f"{domain_relations.assuming_text(assumptions)}"))
+                    "definitions": assumptions, "texts": texts},
+                    **({} if every else {"mathema.comparisons": compared})},  # :draft
+                sketch=(f"{said}{held}; "
+                        f"{domain_relations.assuming_text(assumptions, verdict)}"))
         if found.status == "unknown":
             why = why or found.reason
         if found.status != "member":
@@ -16496,7 +16527,14 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
         # is still swept point by point by the brute-force fallback
         # below, which is the one derive mechanism it admits
         from .symbolic._proof_support import ProofResult
-        proof = _validator_proof(cj, fn, cj_domain) \
+        proof = _validator_proof(cj, fn, cj_domain)
+        if proof is not None and proof.status == "holds":
+            # the claim holds on stated definitions: evidence, not a proof
+            meta = dict(proof.meta)
+            return Probe(cj.name, statement, "holds", route="probe",
+                         n=meta.pop("mathema.comparisons", 0), note=proof.sketch,
+                         sketch=proof.sketch, condition=proof.quantifier, meta=meta)
+        proof = proof \
             or _language_strategy_proof(cj, fn, bound_funcs, cj_domain,
                                         extensive) or ProofResult(
             "unliftable",

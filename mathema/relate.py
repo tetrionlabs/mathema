@@ -27,16 +27,39 @@ The verdicts:
   are broken. A value counts as breaking only when both languages' own
   `contains` place it so; it is then the witness, and the relation is
   `falsified` (`proven` for `not subset` and `!=`).
-- A universal relation (`subset`, `disjoint`, `=`) is `proven` (`not
-  subset` and `!=` `falsified`) when the solver finds no value
-  breaking it between the terms' bounds, and each term agrees with its
-  language at every probe (the definition check, below), and a member
-  of each language the relation is about was drawn. A disagreement at
-  any probe leaves the relation `unknown`, naming the value; every
-  probe is also tried as a breaking value. What the probes leave
-  unchecked, that the term holds the language's members beyond them, is
-  recorded on the proof as an assumption on each language, of kind
-  `definition`.
+- The terms decide a universal relation (`subset`, `disjoint`, `=`)
+  when the solver finds no value breaking it between the terms' bounds,
+  each term agrees with its language at every probe (the definition
+  check, below), and a member of each language the relation is about
+  was drawn. It is then `proven` (`not subset` and `!=` `falsified`)
+  only where every side's term is its language from one source checked
+  here when the relation is decided: its `contains` is `term_contains`
+  of that very term (a finite set written in claim text is read so);
+  or it is the own, unreplaced `contains` of a core `StringLanguage` of
+  a per-character test whose term is every text over exactly the
+  characters the test admits, checked at every code point when the
+  relation is decided, the test taken to give a character the same
+  answer each time it is asked; or it is the
+  own `contains` of a core `StringLanguage` of a whole-text test that
+  is one pattern match (`read_validator`), which the registered
+  predicate word reading the match states over every text, and the
+  solver finds no value apart between that lifted definition and the
+  exact stated term, either way. The word's reading is assumed, and
+  the test and its pattern must be unchanged when the decision ends.
+  Each such side's entry among the assumptions says which, with status
+  `by construction` or `lifted`, and its artefact names what is
+  `assumed`. What a caller or a persisted form says
+  of a term is no basis. Where a side's term is stated beside its code,
+  the relation `holds` (`not subset` and `!=` are `unknown`): its
+  reason says how many comparisons of the stated terms with their
+  languages' own membership were made and how far the length check
+  reached, and
+  each such side carries an assumption of kind `definition`, `assumed`,
+  that the term holds the language's members beyond the probes. A
+  disagreement at any probe, or a value the lift and the stated term
+  place apart that the language's `contains` bears out, leaves the
+  relation `unknown`, naming the value; every such value is also tried
+  as a breaking value.
 - Otherwise the relation is `unknown`, with the reason: a declined
   term (its own reason), a term the format refuses, a term this version
   has no membership for, bounds that leave the relation open, no
@@ -63,10 +86,12 @@ values `multipleOf` does and does not divide, a member of each `format`
 and a text just outside it, and the texts each `pattern`'s literals
 make and the lengths its repeats bound); the values a form's `const`
 and `enum` keywords name under property names, all at their places
-together; and, for a proof, a text of every length from zero, at each
-place that holds a text, for as long as its share of the budget lasts
-(`LENGTH_SHARE`). No probe text is longer than `LONGEST_PROBE` code
-points. A relation the terms prove is `unknown` when the persisted form
+together; and, where a side's term is stated, a text of every length
+from zero, at each place that holds a text, for as long as its share of
+the budget lasts (`LENGTH_SHARE`). Where the share runs out first, the
+reason of a relation that holds says so, with the longest length
+checked, and the record's `length check` carries `unfinished`, that
+sentence. No probe text is longer than `LONGEST_PROBE` code points. A relation the terms decide is `unknown` when the persisted form
 names a length past that, holds a pattern that sets an inline flag
 (`(?i)`), which a term does not state, or holds a pattern that ends a
 match at `$`, which also matches before a final newline.
@@ -105,6 +130,8 @@ and nothing is proven.
 from __future__ import annotations
 
 import copy
+import functools
+import inspect
 import hashlib
 import json
 import math
@@ -119,6 +146,10 @@ from typing import Callable
 
 from . import record_term, regular
 from .domain_relations import Decision, _said, corroboration_record
+from .languages import StringLanguage as _StringLanguage
+
+#: the membership test of a core `StringLanguage` as this module found it
+_STRING_CONTAINS = _StringLanguage.__dict__["contains"]
 
 WORDS = ("subset", "not subset", "disjoint", "=", "!=")  # :draft
 _UNIVERSAL = {"subset": "subset", "not subset": "subset", "disjoint": "disjoint",
@@ -249,6 +280,219 @@ class _Unknown(Exception):
 
 class _Spent(_Unknown):
     """The budget ran out before the solver answered."""
+
+
+def _definition_text(definition) -> "str | None":
+    """The canonical text of an exact definition, as the record-language
+    definition of what it holds, or None for any other."""
+    try:
+        record = _as_record_definition(definition)
+        if record.get("exact") is not True:
+            return None
+        return record_term.canonical_text(record)
+    except Exception:
+        return None
+
+
+@functools.lru_cache(maxsize=256)
+def _membership_document(text: str):
+    """The membership document of the exact definition whose canonical
+    text is `text`."""
+    from .koine import record_membership
+    record = {"kind": record_term.KIND, **json.loads(text)}
+    return record_membership.membership_documents(record)[0]
+
+
+class _TermContains:
+    """The membership of an exact definition: a value is a member
+    exactly when it is a JSON value the definition's term holds. It
+    holds only the definition's canonical text, which nothing may set
+    after it is built, and reads membership from that text alone."""
+    __slots__ = ("_text",)
+
+    def __init__(self, text: str) -> None:
+        object.__setattr__(self, "_text", text)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("a term's membership test is not changed once built")
+
+    def __delattr__(self, name):
+        raise AttributeError("a term's membership test is not changed once built")
+
+    def __call__(self, value) -> bool:
+        return is_value(value) and _membership_of(_membership_document(self._text),
+                                                  value) is True
+
+
+def term_contains(definition: dict) -> Callable:  # :draft
+    """Intent:
+        The membership test of an exact record-language or
+        regular-language definition: true of a value exactly when it is
+        a JSON value the term holds. A language whose `contains` is this
+        test, built of the term its persisted form states, has that term
+        by construction.
+
+    Raises:
+        regular.InvalidTerm: the definition is not exact, or has no
+            membership in this version.
+    """
+    text = _definition_text(definition)
+    if text is None:
+        raise regular.InvalidTerm("only an exact record-language or regular-language "
+                                  "definition is a membership test")
+    try:
+        _membership_document(text)
+    except Exception as e:
+        raise regular.InvalidTerm(f"the definition has no membership: {e}") from None
+    return _TermContains(text)
+
+
+def _per_character_ranges(definition) -> "list | None":
+    """The character ranges of an exact regular-language definition of
+    every text over them (`repeat` of `chars`, from zero, unbounded,
+    over the whole alphabet; a single character is read in canonical
+    form as a one-character `literal`), or None for any other
+    definition."""
+    if not isinstance(definition, dict) or definition.get("kind") != regular.KIND \
+            or definition.get("exact") is not True:
+        return None
+    try:
+        regular.validate(definition)
+        node = regular.canonical(definition["language"])
+        alphabet = regular.alphabet_of(definition)
+    except Exception:
+        return None
+    if [list(r) for r in alphabet] != [[0, regular.MAX_CODE_POINT]] \
+            or node.get("op") != "repeat" \
+            or node.get("min") != 0 or node.get("max") is not None:
+        return None
+    arg = node.get("arg", {})
+    if arg.get("op") == "literal" and len(arg.get("codes") or ()) == 1:
+        return [[arg["codes"][0], arg["codes"][0]]]
+    if arg.get("op") != "chars":
+        return None
+    return [list(r) for r in arg["ranges"]]
+
+
+def _every_code_point_agrees(char_ok, ranges: list) -> bool:
+    """Whether `char_ok` admits exactly the code points of `ranges`, at
+    every code point from 0 to U+10FFFF."""
+    bounds = sorted((lo, hi) for lo, hi in ranges)
+    at = 0
+    for code in range(regular.MAX_CODE_POINT + 1):
+        while at < len(bounds) and bounds[at][1] < code:
+            at += 1
+        inside = at < len(bounds) and bounds[at][0] <= code
+        try:
+            if bool(char_ok(chr(code))) is not inside:
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def _string_language_of(contains):
+    """The core `StringLanguage` of which `contains` is the membership
+    test `StringLanguage` defines, as this module found it when it was
+    imported, or None."""
+    if not inspect.ismethod(contains) or contains.__func__ is not _STRING_CONTAINS:
+        return None
+    language = contains.__self__
+    return language if type(language) is _StringLanguage else None
+
+
+def _basis_of(contains, definition) -> "str | None":
+    """How a membership test is the exact `definition` by construction,
+    checked here: `interpreter` when it is `term_contains` of that
+    definition, `code points` when it is the own `contains` of a core
+    `StringLanguage` of a per-character test that admits exactly the
+    characters of a definition of every text over them, checked at
+    every code point; else None."""
+    if type(contains) is _TermContains:
+        text = _definition_text(definition)
+        return "interpreter" if text is not None and contains._text == text else None
+    language = _string_language_of(contains)
+    if language is None or language.accepts is not None or language.char_ok is None:
+        return None
+    ranges = _per_character_ranges(definition)
+    if ranges is None:
+        return None
+    return "code points" if _every_code_point_agrees(language.char_ok, ranges) else None
+
+
+def _lift_of(contains) -> "dict | None":
+    """The exact regular-language definition a membership test lifts to,
+    or None: the own `contains` of a core `StringLanguage` of a
+    whole-text test that `read_validator` reads as a predicate of one
+    pattern match, stated over every text by the registered predicate
+    word that reads the match. The word's reading is trusted. The lift
+    keeps what it was read from, for `_lift_unchanged`."""
+    language = _string_language_of(contains)
+    if language is None or language.accepts is None:
+        return None
+    try:
+        from ._validators import read_validator
+        from .conjecture import _every_text_language
+        from .languages import _term_of, word_reading_call
+        test = language.accepts
+        validator = read_validator(test)
+        if isinstance(validator, str) or validator.raises is not None or validator.negated \
+                or validator.or_empty:
+            return None
+        reading = word_reading_call(validator.accepts)
+        if reading is None:
+            return None
+        word, arguments = reading
+        every = _every_text_language()
+        if word.applies is not None and not word.applies(every):
+            return None
+        document = _term_of(word.refine(every, arguments, False))
+        if not regular.is_definition(document) or document.get("exact") is not True:
+            return None
+        pattern = validator.pattern
+        return {"definition": document, "read": validator.described(), "read by": word.word,
+                "language": language, "test": test, "pattern": pattern,
+                "source": (pattern.pattern, pattern.flags)}
+    except Exception:
+        return None
+
+
+def _lift_unchanged(lift: dict) -> bool:
+    """Whether the test a lift was read from is still the one its
+    language calls, matching the same pattern object, pattern and
+    flags."""
+    try:
+        from ._validators import read_validator
+        if lift["language"].accepts is not lift["test"]:
+            return False
+        validator = read_validator(lift["test"])
+        return (not isinstance(validator, str) and validator.pattern is lift["pattern"]
+                and (validator.pattern.pattern, validator.pattern.flags) == lift["source"])
+    except Exception:
+        return False
+
+
+def _basis_entry(name: str, term: "str | None", basis: str,
+                 lift: "dict | None" = None) -> dict:
+    """The entry of a language whose term is its language: by
+    construction (`interpreter`, `code points`), or `lifted`, its
+    membership code lifted to a definition the stated term agrees
+    with."""
+    artefact: dict = {"term": term}
+    if basis == "lifted":
+        assert lift is not None
+        artefact.update({"lifted from": lift["read"], "read by": lift["read by"],  # :draft
+                         "lifted term": _term_hash(lift["definition"]),  # :draft
+                         "assumed": f"the predicate word {lift['read by']} states the texts "
+                                    f"the match accepts"})  # :draft
+    else:
+        artefact["by construction"] = basis  # :draft
+        if basis == "code points":
+            artefact["assumed"] = ("the character test gives a character the same answer "
+                                   "each time it is asked")  # :draft
+    return {"language": name, "kind": "definition", "statement": f"{name} == its stated term",
+            "status": "lifted" if basis == "lifted" else "by construction",  # :draft
+            "artefact": artefact}
 
 
 # ---- values -----------------------------------------------------------
@@ -1006,20 +1250,24 @@ def _check_term_values(check: _SideCheck, truths: dict, places: list, probes: li
     return None
 
 
-def _enumerate_lengths(checks: list, truths: dict, places: list) -> "str | None":
+def _enumerate_lengths(checks: list, truths: dict, places: list) -> tuple:
     """Intent:
         Hold each term to its language at a text of every length from
         zero, at each place that holds a text, in the term's `at_most`
         and outside its `at_least`, length by length across every side
         and place, for as long as its share of the budget lasts
-        (`LENGTH_SHARE`). Returns the first disagreement, or None, and
-        records the share, what it spent and the longest text reached.
+        (`LENGTH_SHARE`). Returns `(disagreement, finished)`: the first
+        disagreement or None, and whether the check finished, by a
+        disagreement or by closing every ask. It records the share,
+        what it spent and the longest text reached, and for a check its
+        share cut short, `unfinished`, the sentence saying so. A check
+        with nothing to ask has not finished.
 
     Raises:
         _Unknown: the backstop stops it, or the solver gives no answer.
     """
     if not checks or checks[0].d.solving is None:
-        return None
+        return None, False
     solving = checks[0].d.solving
     z3 = solving.z3
     asks = []
@@ -1036,32 +1284,48 @@ def _enumerate_lengths(checks: list, truths: dict, places: list) -> "str | None"
     started = d.spent
     d.ceiling = started + share
     try:
-        return _lengths_until_spent(asks, solving, z3)
+        disagreement, finished = _lengths_until_spent(asks, solving, z3)
     finally:
         d.ceiling = None
         # at each place, the length every ask there completed: an ask
         # closed at a length holds no longer text, so it bounds nothing
         seen: dict = {}
         for check, _, _, open_, done, where in asks:
-            seen.setdefault(check.side.name, {}).setdefault(where, []).append((open_, done))
+            seen.setdefault(id(check), {}).setdefault(where, []).append((open_, done))
         completed: dict = {}
-        for name, at in seen.items():
-            completed[name] = {}
-            for where, entries in at.items():
-                still_open = [done for open_, done in entries if open_]
-                completed[name][where] = (min(still_open) if still_open
-                                          else max(done for _, done in entries))
         for check in checks:
-            check.completed = completed.get(check.side.name, {})
+            check.completed = {}
+            for where, entries in seen.get(id(check), {}).items():
+                still_open = [done for open_, done in entries if open_]
+                check.completed[where] = (min(still_open) if still_open
+                                          else max(done for _, done in entries))
+            completed[check.side.name] = check.completed
         d.length_record = {"share": share, "spent": d.spent - started,
                            "completed": completed,
-                           "longest": max((n for at in completed.values() for n in at.values()),
+                           "longest": max((n for check in checks for n in check.completed.values()),
                                           default=-1)}
+    if not finished:
+        d.length_record["unfinished"] = _unfinished(d.budget, share, d.spent,
+                                                    d.length_record["longest"])
+    return disagreement, finished
 
 
-def _lengths_until_spent(asks: list, solving, z3) -> "str | None":
+def _unfinished(budget: int, share: int, spent: int, longest: int) -> str:
+    """The sentence for a length check the budget cut short: the limit
+    it reached, and the longest text length it checked."""
+    limit = (f"ran out of the budget of {budget} resource units before its share of {share} "
+             f"was spent" if spent >= budget else
+             f"ran out of its share of {share} of the budget of {budget} resource units")
+    reached = (f"after checking texts to length {longest}" if longest >= 0 else
+               "before it checked a text of any length")
+    return f"the length check {limit} {reached}"  # :draft
+
+
+def _lengths_until_spent(asks: list, solving, z3) -> tuple:
     """The length check's loop: each length from zero across every ask,
-    until every ask is closed or the share is spent."""
+    until a disagreement, every ask is closed, or the share is spent.
+    Returns `(disagreement, finished)`, `finished` False where the share
+    ran out first."""
     n = 0
     try:
         while any(ask[3] for ask in asks):
@@ -1084,20 +1348,43 @@ def _lengths_until_spent(asks: list, solving, z3) -> "str | None":
                 check.longest = max(check.longest, n)
                 why = check.compare(value)
                 if why is not None:
-                    return why
+                    return why, True
             n += 1
     except _Spent:
-        return None
-    return None
+        return None, False
+    return None, True
 
 
-def _assumption(d: _Decision, check: _SideCheck, record: dict) -> dict:
+def _sampled_reason(d: _Decision, checks: list, bases: list) -> str:
+    """Why a relation the terms decide reads `holds` and not `proven`:
+    how many comparisons of a stated term with its language were made,
+    how far the length check reached, and which terms are stated beside
+    their code."""
+    stated = [check for check, basis in zip(checks, bases) if basis is None]
+    compared = sum(check.compared for check in stated)
+    lengths = d.length_record
+    if lengths is None:
+        reached = "no length check ran"
+    elif "unfinished" in lengths:
+        reached = lengths["unfinished"]
+    else:
+        reached = f"the length check closed every place by length {lengths['longest']}"
+    names = " and ".join(check.side.name for check in stated)
+    of = (f"the term of {names} with its language's" if len(stated) == 1 else
+          f"the terms of {names} with their languages'")
+    return (f"{_nothing_breaks(d.q.word, d.left.name, d.right.name)} at every value sampled, "
+            f"{compared} comparisons of {of} own membership, and {reached}; "
+            f"{'it is' if len(stated) == 1 else 'they are'} stated beside the code, so this "
+            f"is not a proof")  # :draft
+
+
+def _assumption(d: _Decision, check: _SideCheck, record: dict, term: "str | None") -> dict:
     side = check.side
     name = side.name
     statement = f"{name} == its stated term beyond the probes"  # :draft
     entry: dict = {"language": name, "kind": "definition", "statement": statement,
                    "status": "assumed",
-                   "artefact": {"term": d.hashes.get(name), "seed": side.seed,
+                   "artefact": {"term": term, "seed": side.seed,
                                 "values drawn": len(side.draws),
                                 "every member checked": side.members is not None,
                                 "term draws": check.term_draws, "probes": check.probes,
@@ -1196,10 +1483,30 @@ def _decide_from(question: Question, left: Side, right: Side, spend: int, backst
 def _decide(d: _Decision) -> Decision:
     sides = ((d.q.left, d.left), (d.q.right, d.right))
     read = []
+    digests = []
     for definition, side in sides:
         record, documents, digest = _read(definition, side.name)
-        d.hashes[side.name] = digest
+        digests.append(digest)
         read.append((record, documents))
+    names = [side.name for _, side in sides]
+    if names[0] == names[1] and digests[0] != digests[1]:
+        d.hashes.update({f"{names[0]} (left)": digests[0], f"{names[1]} (right)": digests[1]})
+    else:
+        d.hashes.update(zip(names, digests))
+    # each side's basis, by position: its term is its language by
+    # construction, or its membership code lifts to a definition read now
+    bases: list = [_basis_of(side.contains, definition) for definition, side in sides]
+    lift_of = [None if basis is not None else _lift_of(side.contains)
+               for basis, (_, side) in zip(bases, sides)]
+    lifts = []
+    for side, lift in zip((d.left, d.right), lift_of):
+        lifted = None
+        if lift is not None:
+            try:
+                lifted = _read(lift["definition"], f"the lift of {side.name}")[1]
+            except _Unknown:
+                lifted = None
+        lifts.append(lifted)
     # a value drawn from a language breaks the relation with no solver
     witness = d.value_breaking(d.drawn())
     if witness is not None:
@@ -1236,7 +1543,8 @@ def _decide(d: _Decision) -> Decision:
         for at, value in side.placed:
             if isinstance(at, tuple) and not any(same(value, v) for v in joint.get(at, [])):
                 joint.setdefault(at, []).append(value)
-    documents = [doc for _, pair in read for doc in pair]
+    documents = [doc for _, pair in read for doc in pair] + [
+        doc for pair in lifts if pair is not None for doc in pair]
     unique = list({id(doc): doc for doc in documents}.values())
     ctx = z3.Context()
     try:
@@ -1301,14 +1609,35 @@ def _decide(d: _Decision) -> Decision:
     checks = [_SideCheck(d, side, documents, found) for (_, documents), (_, side)
               in zip(read, sides)]
     disagreement = None
+    # a lift agrees with a stated exact term where no value is in one and
+    # outside the other; a value that is, is held to the language as a
+    # probe is
+    for at, (check, (record, (most, least)), pair) in enumerate(zip(checks, read, lifts)):
+        if pair is None or record.get("exact") is not True:
+            continue
+        lift_most, lift_least = pair
+        apart = False
+        for question in (([most], [lift_least]), ([lift_most], [least])):
+            value = solved(question, *pair_rule)
+            if value is None:
+                continue
+            apart = True
+            found.append(value)
+            disagreement = disagreement or check.compare(value)
+        if not apart:
+            bases[at] = "lifted"
+    witness = d.value_breaking(found)
+    if witness is not None:
+        return d.broken(witness)
+    every = all(bases)
     for check in checks:
         disagreement = (disagreement or _check_language_values(check)
                         or _check_term_values(check, truths, places, probes, joint))
         witness = d.value_breaking(found)
         if witness is not None:
             return d.broken(witness)
-    if disagreement is None and proof:
-        disagreement = _enumerate_lengths(checks, truths, places)
+    if disagreement is None and proof and not every:
+        disagreement, _ = _enumerate_lengths(checks, truths, places)
     witness = d.value_breaking(found)
     if witness is not None:
         return d.broken(witness)
@@ -1344,9 +1673,19 @@ def _decide(d: _Decision) -> Decision:
         return d.decision("unknown", f"the pattern {pattern!r} of {name} sets the flag "
                                      f"{pattern_flags(pattern)}, which a term does not state, so "
                                      f"the terms' answer is not taken as a proof")
-    assumptions = [_assumption(d, check, record) for check, (record, _) in zip(checks, read)]
-    reason = _nothing_breaks(d.q.word, d.left.name, d.right.name)
-    return d.decision(holds, reason, None, assumptions)
+    # a lift stands only where the test it was read from is unchanged
+    bases = [None if basis == "lifted" and not _lift_unchanged(lift) else basis
+             for basis, lift in zip(bases, lift_of)]
+    every = all(bases)
+    assumptions = [_basis_entry(check.side.name, digest, basis, lift) if basis
+                   else _assumption(d, check, record, digest)
+                   for check, (record, _), basis, lift, digest
+                   in zip(checks, read, bases, lift_of, digests)]
+    if every:
+        return d.decision(holds, _nothing_breaks(d.q.word, d.left.name, d.right.name), None,
+                          assumptions)
+    return d.decision("holds" if holds == "proven" else "unknown",
+                      _sampled_reason(d, checks, bases), None, assumptions)
 
 
 # ---- languages --------------------------------------------------------
@@ -1488,4 +1827,4 @@ __all__ = ["DECLINED", "DEFAULT_BUDGET", "FORMAT_PROBES", "LONGEST_PROBE", "NO_Z
            "decide", "is_value", "pattern_ends_at_dollar", "pattern_flags", "pattern_texts",
            "relate", "same",
            "schema_probes", "side_of",
-           "standard_assumptions"]
+           "standard_assumptions", "term_contains"]

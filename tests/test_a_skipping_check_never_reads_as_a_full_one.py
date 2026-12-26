@@ -40,16 +40,16 @@ def _same(s: str) -> str:
 
 
 @pytest.fixture
-def proven():
+def held():
     record = mathema.check(_same, claims=["L[overab] subset L[partial]"])
     (row,) = record.probes
-    assert row.verdict == "proven", (row.verdict, row.note)
+    assert row.verdict == "holds", (row.verdict, row.note)
     stated = {a["language"]: a for a in row.meta["mathema.assumptions"]["definitions"]}
     return record, row, stated["L[overab]"], stated["L[partial]"]
 
 
-def test_the_records_tell_a_skipping_check_from_a_full_one(proven):
-    _, _, full, partly = proven
+def test_the_records_tell_a_skipping_check_from_a_full_one(held):
+    _, _, full, partly = held
     assert full["corroboration"]["values skipped"] == 0
     assert full["corroboration"]["values compared"] > 0
     assert partly["corroboration"]["values skipped"] > 0
@@ -57,28 +57,30 @@ def test_the_records_tell_a_skipping_check_from_a_full_one(proven):
     assert not domain_relations.agreed_on_every_value(partly)
 
 
-def test_the_outline_tells_a_skipping_check_from_a_full_one(proven):
-    _, row, full, partly = proven
+def test_the_outline_tells_a_skipping_check_from_a_full_one(held):
+    _, row, full, partly = held
     assert domain_relations.assumption_entry_text(full) == f"{FULL} (assumed)"
     record = partly["corroboration"]
     assert domain_relations.assumption_entry_text(partly) == (
         f"{PARTLY} (assumed, {record['values skipped']} of {record['values drawn']} "
         f"values skipped)")
     assert row.sketch.endswith(
-        f"proven, assuming {FULL} (assumed), {PARTLY} (assumed, {record['values skipped']} "
+        f"holds, assuming {FULL} (assumed), {PARTLY} (assumed, {record['values skipped']} "
         f"of {record['values drawn']} values skipped)"), row.sketch
     assert f"{PARTLY} (assumed)" not in row.sketch
 
 
-def test_the_printed_record_names_only_the_skipping_check(proven):
-    record, _, _, _ = proven
+def test_the_printed_record_names_only_the_skipping_check(held):
+    record, _, _, partly = held
     printed = str(record)
-    assert f"assuming {PARTLY} (assumed)" in printed, printed
+    counts = partly["corroboration"]
+    assert (f"assuming {PARTLY} (assumed, {counts['values skipped']} of "
+            f"{counts['values drawn']} values skipped)") in printed, printed
     assert FULL not in printed, printed
 
 
-def test_status_alone_does_not_tell_them_apart(proven):
-    _, _, full, partly = proven
+def test_status_alone_does_not_tell_them_apart(held):
+    _, _, full, partly = held
     assert full["status"] == partly["status"] == "assumed"
     assert domain_relations.assumption_entry_text(full).removeprefix(FULL) != \
         domain_relations.assumption_entry_text(partly).removeprefix(PARTLY)

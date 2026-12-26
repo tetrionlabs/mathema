@@ -152,4 +152,5 @@ def test_a_definition_skipped_on_a_string_is_assumed_and_shown():
     def same(s: str) -> str:
         return s
     printed = str(mathema.check(same, claims=["L[overab] subset L[partial]"]))
-    assert "assuming L[partial] == its stated definition (assumed)" in printed, printed
+    assert ("assuming L[partial] == its stated definition (assumed, 194 of 9627 values "
+            "skipped)") in printed, printed

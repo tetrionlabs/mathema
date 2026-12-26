@@ -17,6 +17,7 @@ import warnings
 
 import pytest
 
+from mathema import relate
 from mathema.conjecture import check_conjectures, claim
 from mathema.languages import (PredicateWord, StringLanguage, register_language,
                                register_predicate, unregister_language, unregister_predicate)
@@ -91,6 +92,16 @@ class Defined:
         return {"name": self.name, "term": self._definition}
 
 
+class Built(Defined):
+    """A language of strings whose membership is the interpreter of the
+    definition it states (`relate.term_contains`), so the definition is
+    the language by construction."""
+
+    def __init__(self, name, definition):
+        super().__init__(name, None, definition)
+        self.contains = relate.term_contains(definition)
+
+
 #: the whole-text language each bound method accepts, by pattern and mode
 _DEFINITIONS = {
     (_SLUG.pattern, "match"): SLUG_THEN_NEWLINE,
@@ -114,21 +125,22 @@ def _begins_as(language, arguments, negated):
     pattern = _COMPILED[json.loads(arguments[0])]
     node = _DEFINITIONS.get((pattern.pattern, "match"))
     base = language.to_json().get("term")
-    definition = None
     if node is not None and base is not None:
-        definition = _exact({"op": "inter", "args": [base["language"], node]})
+        if negated:
+            node = {"op": "complement", "arg": node}
+        return Built(f"{language.name}, begins as ({arguments[0]})",
+                     _exact({"op": "inter", "args": [base["language"], node]}))
     return Defined(f"{language.name}, begins as ({arguments[0]})",
                    lambda s: language.contains(s) and (pattern.match(s) is not None) != negated,
-                   definition)
+                   None)
 
 
 BEGINS_AS = PredicateWord("begins as", _begins_as, reads_call=_reads_match)
 
 
-ANYTEXT = Defined("anytext", lambda s: True, _exact(ANY))
-LINES = Defined("lines", lambda s: s.endswith("\n"),
-                _exact({"op": "concat", "args": [ANY, NEWLINE]}))
-SLUGS = Defined("slugs", lambda s: _SLUG_FIXED.match(s), _exact(SLUG))
+ANYTEXT = Built("anytext", _exact(ANY))
+LINES = Built("lines", _exact({"op": "concat", "args": [ANY, NEWLINE]}))
+SLUGS = Built("slugs", _exact(SLUG))
 PLAIN = StringLanguage("plain", char_ok=lambda c: True, pool="ab")
 
 

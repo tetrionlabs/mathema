@@ -395,12 +395,12 @@ class Row:
     def expect(self) -> str:
         """The verdict relate gives the row: `unknown` where a term is
         refused or has no membership in this version, or where no breaking
-        value is a JSON value; `proven` where the relation holds; else
+        value is a JSON value; `holds` where the relation holds; else
         `falsified`."""
         if "refused" in self.tags or self.scope == "lists" or "no_value" in self.tags:
             return "unknown"
         if self.holds:
-            return "proven"
+            return "holds"
         return "unknown" if self.witness is NO_WITNESS else "falsified"
 
     @property

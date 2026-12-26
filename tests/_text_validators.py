@@ -18,7 +18,7 @@ import json
 import re
 import warnings
 
-from mathema import regular
+from mathema import regular, relate
 from mathema.conjecture import check_conjectures, claim
 from mathema.languages import (PredicateWord, StringLanguage, register_language,
                                register_predicate, unregister_language, unregister_predicate)
@@ -85,6 +85,16 @@ class Defined:
         return {"name": self.name, "term": self._definition}
 
 
+class Built(Defined):
+    """A language of strings whose membership is the interpreter of the
+    definition it states (`relate.term_contains`), so the definition is
+    the language by construction."""
+
+    def __init__(self, name, definition):
+        super().__init__(name, None, definition)
+        self.contains = relate.term_contains(definition)
+
+
 def _reads(callee):
     pattern = getattr(callee, "__self__", None)
     if not isinstance(pattern, re.Pattern):
@@ -99,20 +109,19 @@ def _spelled_as(language, arguments, negated):
     (mode,) = [m for p, m in PATTERNS if p == pattern.pattern]
     node = PATTERNS[(pattern.pattern, mode)]
     base = language.to_json()["term"]["language"]
-    call = getattr(pattern, mode)
-    return Defined(f"{language.name}, spelled as ({arguments[0]})",
-                   lambda s: language.contains(s) and (call(s) is not None) != negated,
-                   exact({"op": "inter", "args": [base, node]}))
+    if negated:
+        node = {"op": "complement", "arg": node}
+    return Built(f"{language.name}, spelled as ({arguments[0]})",
+                 exact({"op": "inter", "args": [base, node]}))
 
 
 SPELLED_AS = PredicateWord("spelled as", _spelled_as, reads_call=_reads)
 
 LANGUAGES = (
-    Defined("anytext", lambda s: True, exact(ANY)),
-    Defined("alnums", lambda s: all(c.isascii() and c.isalnum() for c in s), exact(ALNUM)),
-    Defined("twodigits", lambda s: len(s) == 2 and all("0" <= c <= "9" for c in s),
-            exact(rep(DIGIT, 2, 2))),
-    Defined("slugs", lambda s: SLUG.match(s) is not None, exact(SLUG_NODE)),
+    Built("anytext", exact(ANY)),
+    Built("alnums", exact(ALNUM)),
+    Built("twodigits", exact(rep(DIGIT, 2, 2))),
+    Built("slugs", exact(SLUG_NODE)),
 )
 #: a language of texts stating no definition
 PLAIN = StringLanguage("plaintext", char_ok=lambda c: True, pool="ab")

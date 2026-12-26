@@ -95,14 +95,14 @@ def test_the_reading_of_a_validator_is_assumed_with_its_corroboration():
     assert record["disagreed"] == 0
 
 
-def test_no_assumption_of_a_proven_row_is_checked():
+def test_no_assumption_of_a_held_row_is_checked():
     (row,) = mathema.check(_same, claims=["L[overab] subset L[overab]"]).probes
-    assert row.verdict == "proven", (row.verdict, row.note)
+    assert row.verdict == "holds", (row.verdict, row.note)
     assumptions = row.meta["mathema.assumptions"]
     for entry in [*assumptions["definitions"], *assumptions["texts"]]:
         assert entry["status"] == "assumed", entry
         assert entry["corroboration"]["values compared"] > 0
-    assert row.sketch.endswith("proven, assuming L[overab] == its stated definition (assumed)")
+    assert row.sketch.endswith("holds, assuming L[overab] == its stated definition (assumed)")
 
 
 def test_each_assumption_carries_its_axiom():
@@ -134,7 +134,7 @@ def test_a_definition_that_agreed_on_every_value_prints_no_line():
     assert entry["corroboration"]["values skipped"] == 0
     assert domain_relations.agreed_on_every_value(entry)
     assert str(record).split("\n")[1:] == [
-        "  proven    L_overab_subset_L_overab: L[overab] subset L[overab]"]
+        "  holds     L_overab_subset_L_overab: L[overab] subset L[overab] (9667 comparisons)"]
 
 
 def test_a_definition_with_a_skipped_value_prints_its_line():
@@ -144,8 +144,9 @@ def test_a_definition_with_a_skipped_value_prints_its_line():
     assert stated["L[partial]"]["corroboration"]["values skipped"] > 0
     assert not domain_relations.agreed_on_every_value(stated["L[partial]"])
     assert str(record).split("\n")[1:] == [
-        "  proven    L_overab_subset_L_partial: L[overab] subset L[partial]",
-        "           assuming L[partial] == its stated definition (assumed)"]
+        "  holds     L_overab_subset_L_partial: L[overab] subset L[partial] (19100 comparisons)",
+        "           assuming L[partial] == its stated definition (assumed, 194 of 9627 values "
+        "skipped)"]
 
 
 @pytest.mark.parametrize("record,agreed", [
@@ -189,7 +190,7 @@ def test_a_stored_assumption_with_the_status_checked_reads_as_fully_compared():
     (stored,) = STORED["definitions"]
     row.meta = {**row.meta, "mathema.assumptions": STORED}
     assert str(record).split("\n")[1:] == [
-        "  proven    L_overab_subset_L_overab: L[overab] subset L[overab]"]
+        "  holds     L_overab_subset_L_overab: L[overab] subset L[overab] (9667 comparisons)"]
     assert domain_relations.agreed_on_every_value(stored)
     assert domain_relations.assumption_status(stored) == "assumed"
     assert domain_relations.assumption_entry_text(stored) == \
@@ -204,5 +205,6 @@ def test_a_stored_assumed_entry_with_no_record_still_prints_its_line():
     (row,) = record.probes
     stored = {**STORED["definitions"][0], "status": "assumed"}
     row.meta = {**row.meta, "mathema.assumptions": {**STORED, "definitions": [stored]}}
-    assert "assuming L[overab] == its stated definition (assumed)" in str(record)
+    assert "assuming L[overab] == its stated definition (assumed, no corroboration record)" \
+        in str(record)
     assert not domain_relations.agreed_on_every_value(stored)
