@@ -7057,6 +7057,22 @@ def _copied_meta(meta: dict) -> dict:
                                     f"copied: {type(error).__name__}: {error}") from error
 
 
+def _not_called_companion(proven, ctx, facts, refusal: dict) -> "Probe":
+    """Intent:
+        The `unknown` computation line of a proof whose function check
+        does not call, named and tagged as the line the call would have
+        given, naming the effect and the site (`mathema.not_called`).
+    """
+    from .gates import FLOAT_FAMILY, companion_name, companion_representation
+    descriptor = companion_representation(ctx.cj_domain, facts)[0]
+    return Probe(companion_name(proven.name, descriptor), proven.statement,
+                 "unknown", route="probe",
+                 note=f"not called: {refusal['site']} ({refusal['effect']})",
+                 meta={"mathema.not_called": dict(refusal),
+                       "mathema.companion_of": proven.name,
+                       "mathema.family": FLOAT_FAMILY})
+
+
 def _not_called_row(cj, refusal: dict) -> "Probe":
     """Intent:
         The `unknown` row of a claim that needs a call of a function
@@ -15622,6 +15638,11 @@ def _spawn_float_companion(ctx: "_ClaimContext", proven: "Probe", fn,
         proven.meta = {**(proven.meta or {}),
                        "mathema.float_companion": f"none ({refused})"}
         return
+    except _exits.CallRefused as refused:
+        # the computation line needs a call check does not make; the
+        # proof, which needed none, stands
+        companion = _not_called_companion(proven, ctx, facts,
+                                          refused.refusal)
 
     def run_with(bound):
         line = run(_with_infinity(ctx.cj, bound))
