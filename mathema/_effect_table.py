@@ -1359,6 +1359,9 @@ TABLE: "dict[str, _D]" = {
     'string.Formatter': _D('pure'),
     'string.Template': _D('pure'),
     'string.capwords': _D('pure'),
+    'struct.calcsize': _D('pure'),
+    'struct.pack': _D('pure'),
+    'struct.unpack': _D('pure'),
     'subprocess.Popen': _D('subprocess'),
     'subprocess.call': _D('subprocess'),
     'subprocess.check_call': _D('subprocess'),
@@ -4440,10 +4443,10 @@ TYPE_ALIASES = {n[:-1]: d.returns for n, d in TABLE.items()
 IMPORT_PURE_MODULES = frozenset({
     "abc", "bisect", "cmath", "collections", "collections.abc", "copy",
     "dataclasses", "datetime", "decimal", "enum", "fractions",
-    "functools", "heapq", "itertools", "json", "math", "numbers",
+    "functools", "hashlib", "heapq", "itertools", "json", "math", "numbers",
     "operator", "os", "os.path", "posixpath", "ntpath", "random", "re",
-    "secrets", "statistics", "string", "sys", "textwrap", "time", "types",
-    "typing", "warnings",
+    "secrets", "statistics", "string", "struct", "sys", "textwrap", "time",
+    "types", "typing", "warnings",
     "numpy", "numpy.linalg", "numpy.random", "pandas", "sympy",
 })
 

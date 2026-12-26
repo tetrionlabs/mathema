@@ -7057,6 +7057,37 @@ def _copied_meta(meta: dict) -> dict:
                                     f"copied: {type(error).__name__}: {error}") from error
 
 
+def _bound_refusal(cj, fn) -> "dict | None":
+    """Intent:
+        The refusal (`_examine.call_refusal`) of the first function the
+        claim binds beside `f` that a check does not call: a callable
+        bound in `funcs`, a name of `f`'s module the claim calls, or a
+        dotted reference; None when it binds none such. `f` itself and
+        mathema's own functions are not read here.
+    """
+    from ._examine import call_refusal
+    scope = getattr(fn, "__globals__", None) or {}
+    for value in (getattr(cj, "funcs", None) or {}).values():
+        if callable(value):
+            target = value
+        elif isinstance(value, str) and "." not in value:
+            target = scope.get(value)
+        else:
+            try:
+                target = _resolve_bound_ref(value)
+            except Exception:
+                target = None
+        if target is None or not callable(target) or _is_under_test(target, fn):
+            continue
+        module = getattr(target, "__module__", "") or ""
+        if not isinstance(module, str) or module.split(".")[0] == "mathema":
+            continue
+        refusal = call_refusal(target)
+        if refusal is not None:
+            return refusal
+    return None
+
+
 def _not_called_companion(proven, ctx, facts, refusal: dict) -> "Probe":
     """Intent:
         The `unknown` computation line of a proof whose function check
@@ -7589,6 +7620,12 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             _outside_remit.set(outer_remit or cj.route == MATH_ONLY_ROUTE)
             if adjudicating is not None:
                 adjudicating["cj"] = cj
+            bound_refused = _bound_refusal(cj, fn)
+            if bound_refused is not None:
+                # a function the claim binds beside f is not called, so the
+                # claim, which calls it, is not adjudicated
+                out.append(_stamped(_not_called_row(cj, bound_refused), cj))
+                continue
             if overflow_links and not cj.overflow_safe \
                     and "is_defined" in (region_row_kind(cj.name),
                                          cj.relation):

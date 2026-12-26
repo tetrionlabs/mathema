@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import functools
 import importlib
 import importlib.util
 import inspect
@@ -282,9 +283,18 @@ def _draws_shared_generator(obj) -> bool:
 
 def _module_named(name: str):
     """The module `name` names when the process has loaded it, else
-    None. The examination never loads a module: loading runs its top
-    level."""
-    return sys.modules.get(name) if name else None
+    None. The examination loads no module except one on the list whose
+    import runs nothing observable (`_effect_table.IMPORT_PURE_MODULES`),
+    which it reads as a top-level import of it would."""
+    if not name:
+        return None
+    held = sys.modules.get(name)
+    if held is None and name in _tables.IMPORT_PURE_MODULES:
+        try:
+            held = importlib.import_module(name)
+        except Exception:
+            return None
+    return held
 
 
 #: a module's own namespace, read without its type's attribute lookup
@@ -734,13 +744,14 @@ def _installed_paths() -> tuple:
 _INSTALLED = _installed_paths()
 
 
-def _project_source(fn) -> "ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None":
+def _project_source(fn, python_body: bool = False) -> "ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None":
     """The parsed definition of a project function (Python source outside
     the standard library and the installed packages), or None, as for a
     callable standing for a function another frontend read
-    (`analysis.foreign_body`)."""
+    (`analysis.foreign_body`) unless `python_body` asks for its own
+    Python body."""
     from .analysis import foreign_body
-    if foreign_body(fn):
+    if not python_body and foreign_body(fn):
         return None
     code = getattr(fn, "__code__", None)
     if code is None:
@@ -1858,8 +1869,11 @@ _LITERAL_TYPES = {ast.List: list, ast.Tuple: tuple, ast.Set: set,
 class _Examiner:
     """One function's examination (see `examine`)."""
 
-    def __init__(self, fn, generator, constructing: bool = False):
+    def __init__(self, fn, generator, constructing: bool = False,
+                 python_body: bool = False):
         self.constructing = constructing
+        #: read the Python body of a function another frontend read
+        self.python_body = python_body
         self.fn = _unwrapped(fn)
         self.name = getattr(self.fn, "__name__", "f")
         self.generator = generator
@@ -1884,7 +1898,7 @@ class _Examiner:
     # entry
 
     def run(self) -> Effects:
-        tree = _project_source(self.fn)
+        tree = _project_source(self.fn, python_body=self.python_body)
         if tree is None:
             self.effects.add(Site("unknown", f"{self.name} has no Python "
                                   f"source mathema can read"))
@@ -1986,6 +2000,13 @@ class _Examiner:
             if base[0] == "value" and isinstance(
                     base[1], types.ModuleType):
                 obj = _module_attribute(base[1], node.attr)
+                if obj is _ABSENT:
+                    # a submodule the list says loads with no observable
+                    # effect (numpy.random) reads as its own import
+                    held = _module_named(f"{_MODULE_DICT.__get__(base[1]).get('__name__')}.{node.attr}")
+                    if held is not None and _module_attribute(
+                            base[1], node.attr) is held:
+                        obj = held
                 if obj is _ABSENT:
                     self.effects.add(Site("unknown", f"{self.name} reads "
                                           f"{base[2]}.{node.attr}, which "
@@ -2991,6 +3012,8 @@ class _Examiner:
                         func=target, args=[value], keywords=[]),
                         bound=target.value)
                 return
+        if self._function_attribute(target):
+            return
         if isinstance(target, (ast.Subscript, ast.Attribute)):
             self._target_parts(target)
             self._write_through(target, f"{self._shown(target)} = ...")
@@ -3018,12 +3041,30 @@ class _Examiner:
                 else:
                     self._store(inner, ast.Constant(None))
 
+    def _function_attribute(self, target) -> bool:
+        """An attribute set on a function the body reaches by name
+        (`f.calls = ...`): state the function object keeps between
+        calls."""
+        if not isinstance(target, ast.Attribute):
+            return False
+        owner = self._origin_of(target.value)
+        if owner[0] != "value" or not isinstance(
+                owner[1], (types.FunctionType, types.MethodType)):
+            return False
+        self.effects.add(Site("write", f"{self.name} sets "
+                              f"{self._shown(target)}, an attribute the "
+                              f"function {owner[2]} keeps between calls",
+                              "state.write"))
+        return True
+
     def _augmented(self, node: ast.AugAssign) -> None:
         target = node.target
         if isinstance(target, ast.Name):
             self.narrowed.pop(target.id, None)
         if self._decimal(target) or self._decimal(node.value):
             self._decimal_flags(node)
+        if self._function_attribute(target):
+            return
         if isinstance(target, (ast.Subscript, ast.Attribute)):
             self._target_parts(target)
             root = target
@@ -4564,7 +4605,10 @@ class _Examiner:
         a module attribute), or "" for an argument."""
         if changed == "os.environ":
             return "state.set_env"
-        if owner[0] in ("value", "global"):
+        if owner[0] in ("value", "global") or (
+                owner[0] == "param" and self._shared_default(owner[1])):
+            # a default every call that leaves it out shares outlives
+            # the call
             return "state.write"
         return "state.args"
 
@@ -4795,13 +4839,39 @@ def call_refusal(fn) -> "dict | None":
         the first, sites that change something before those that cannot
         be read; None when it finds none. A module-level value
         the function only reads is no such effect. A library callable is
-        read from its entry in the effect table, and a function another
-        frontend read is called as its frontend runs it.
+        read from its entry in the effect table. A function another
+        frontend read is refused when its facts say it is not pure or
+        name such an effect, and its own Python body is read as well,
+        unless it is mathema's own. A callable instance is read through
+        its class's `__call__`, a `functools.partial` through the
+        function it calls; an argument either holds that the call
+        changes is state kept between calls.
     """
-    from .analysis import foreign_body
-    if foreign_body(fn):
-        return None
+    from .analysis import Facts, written_elsewhere
     refused = NOT_CALLED_EFFECTS | UNREAD_EFFECTS
+    name = getattr(fn, "__name__", "f")
+    stated = _static_value(fn, "__mathema_facts__")
+    if isinstance(stated, Facts) and written_elsewhere(stated):
+        ids = [e for e in (stated.effects or []) if e in refused]
+        if ids or stated.is_pure is False:
+            return {"effect": ids[0] if ids else "unknown",
+                    "site": f"{name}'s frontend states it is not pure",
+                    "effects": sorted(set(ids) or {"unknown"})}
+        code = _static_value(fn, "__code__")
+        if code is None or os.path.abspath(code.co_filename).startswith(
+                _MATHEMA_DIR + os.sep):
+            return None
+        return _site_refusal(_Examiner(fn, None, python_body=True).run(),
+                             refused)
+    if type(fn) is functools.partial:
+        return _bound_refusal(fn.func, [*fn.args, *fn.keywords.values()],
+                              _signature_params(fn.func)[:len(fn.args)]
+                              + list(fn.keywords))
+    own_call = _instance_call(fn)
+    if own_call is not None:
+        params = _signature_params(own_call)
+        return _bound_refusal(types.MethodType(own_call, fn), [fn],
+                              params[:1], examined=own_call)
     qualified = _qualified(_unwrapped(fn))
     entry = _entry_of(fn, qualified or "")
     if entry is not None:
@@ -4813,13 +4883,17 @@ def call_refusal(fn) -> "dict | None":
             return None
         return {"effect": hit, "site": f"{qualified} is listed as {hit}",
                 "effects": sorted({k for k in kinds if k in refused})}
-    name = getattr(fn, "__name__", "f")
     try:
         found = examine(fn)
     except Exception:
         return {"effect": "unknown",
                 "site": f"the effects of {name} could not be read",
                 "effects": ["unknown"]}
+    return _site_refusal(found, refused)
+
+
+def _site_refusal(found: Effects, refused: frozenset) -> "dict | None":
+    """The refusal `call_refusal` gives for the sites of an examination."""
     # a module-level value read, which other code can change, is a read
     reads = {text for _module, _name, text in found.module_reads}
     hits = [site for site in (*found.writes, *found.unknown_writes,
@@ -4832,3 +4906,42 @@ def call_refusal(fn) -> "dict | None":
                   if site.effect not in CHILD_STATE_EFFECTS), hits[0])
     return {"effect": named.effect, "site": named.text,
             "effects": sorted({site.effect for site in hits})}
+
+
+def _instance_call(obj) -> "types.FunctionType | None":
+    """The plain `__call__` a project class defines for its instance
+    `obj`, read without running code; None for anything else."""
+    cls = type(obj)
+    if isinstance(obj, (types.FunctionType, types.MethodType,
+                        types.BuiltinFunctionType)) or issubclass(cls, type) \
+            or _reads_run_code(cls) or not _project_class(cls):
+        return None
+    found = next((_TYPE_DICT.__get__(k)["__call__"] for k in _mro(cls)
+                  if "__call__" in _TYPE_DICT.__get__(k)), None)
+    return found if isinstance(found, types.FunctionType) else None
+
+
+def _bound_refusal(target, held: list, params: list,
+                   examined=None) -> "dict | None":
+    """Intent:
+        The refusal of a call of `target` with `held` already bound to
+        `params`: the call's own, else, where the call changes one of
+        `params` and what it holds is not immutable, a write to state the
+        binding keeps between calls.
+    """
+    found = call_refusal(target)
+    if found is not None:
+        return found
+    held_mutable = {p for p, v in zip(params, held) if not _immutable(v)}
+    if not held_mutable:
+        return None
+    try:
+        effects = examine(examined if examined is not None else target)
+    except Exception:
+        return None
+    for param, site in effects.arg_writes:
+        if param in held_mutable:
+            return {"effect": "state.write",
+                    "site": f"{site.text}, which the binding keeps between "
+                            f"calls", "effects": ["state.write"]}
+    return None
