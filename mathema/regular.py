@@ -1038,7 +1038,8 @@ def find_member(alphabet: list, inside: list, outside: list, *, timeout_ms: "int
     for node in outside:
         solver.add(z3.Not(z3.InRe(x, lowering.regex(node))))
     # the solver's own timeout is not always honoured inside one long
-    # step, so the wall clock also interrupts it from outside
+    # step, so the wall clock also interrupts it from outside, and no
+    # interrupt reaches the context once the check has returned
     import threading
     interrupted = threading.Event()
 
@@ -1053,6 +1054,7 @@ def find_member(alphabet: list, inside: list, outside: list, *, timeout_ms: "int
         outcome = solver.check()
     finally:
         watchdog.cancel()
+        watchdog.join()
     if outcome == z3.unsat:
         return Found("none")
     if outcome != z3.sat:
