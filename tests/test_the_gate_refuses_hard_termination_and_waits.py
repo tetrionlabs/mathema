@@ -4,8 +4,10 @@
 sends it a signal (`signal.raise_signal`, `signal.pthread_kill`) is not
 called by a check, and the refusal names the call. A function that
 exits through `SystemExit` (`sys.exit`) is called, and the exit is read
-as the raise it is. Waiting (`asyncio.sleep`, an `Event` or a
-`Condition` waited on, a `Queue` read, `select.select`) is admitted."""
+as the raise it is. A function that waits (`time.sleep`,
+`asyncio.sleep`, an `Event` or a `Condition` waited on, a `Queue` read,
+`select.select`) is not called either, and its claims read unknown
+naming the wait."""
 import asyncio
 import os
 import queue
@@ -13,6 +15,7 @@ import select
 import signal
 import sys
 import threading
+import time
 
 import pytest
 
@@ -62,6 +65,11 @@ def test_an_exit_through_systemexit_is_called_and_read_as_a_raise():
     assert row.verdict in ("proven", "holds"), (row.verdict, row.note)
 
 
+def sleeps(x: float) -> float:
+    time.sleep(0.01)
+    return x
+
+
 def sleeps_async(x: float) -> float:
     asyncio.sleep(0.01)
     return x
@@ -92,7 +100,22 @@ def selects(x: float) -> float:
     return x
 
 
-@pytest.mark.parametrize("fn", [sleeps_async, waits_on_an_event,
-                                waits_on_a_condition, reads_a_queue, selects])
-def test_a_wait_is_admitted(fn):
-    assert call_refusal(fn) is None
+@pytest.mark.parametrize("fn, called", [
+    (sleeps, "time.sleep"), (sleeps_async, "asyncio.sleep"),
+    (waits_on_an_event, "wait"), (waits_on_a_condition, "wait"),
+    (reads_a_queue, "get"), (selects, "select.select")])
+def test_a_wait_is_refused_naming_the_wait(fn, called):
+    refusal = call_refusal(fn)
+
+    assert refusal is not None
+    assert refusal["effect"] == "env.wait", refusal
+    assert called in refusal["site"], refusal
+
+
+@pytest.mark.parametrize("fn", [sleeps, sleeps_async, waits_on_an_event])
+def test_a_claim_over_a_waiting_function_reads_unknown(fn):
+    (row,) = check_conjectures(fn, [claim("for x in [0, 1], f(x) == x")])
+
+    assert row.verdict == "unknown", (row.verdict, row.note)
+    assert row.note.startswith("not called: "), row.note
+    assert "env.wait" in row.note, row.note
