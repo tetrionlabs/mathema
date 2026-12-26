@@ -6,7 +6,7 @@ Notable changes to mathema are recorded here from its first public release onwar
 
 ### Fixes
 - A claim that calls the function by its own name, in the claim or in its `assuming` premise, is read with its premises as the same claim written with `f(...)` is. A function a premise calls is found in f's module or the calling scope, as one the claim calls is.
-- A point where a part of a premise names nothing bound is never counted as outside the premise: such a premise, `or` alternatives included, leaves the claim `unknown` and names the call it could not read. A claim false at a point its premise admits is falsified, never proven over the points that remain.
+- A premise with no value at a point (a function it calls raises there, its own arithmetic has no value there, or it reads a name nothing binds), alone or as a part of `and` and `or` alternatives read as Python reads them, neither admits nor excludes the point, on every route. Where the claim holds there the point passes; where the claim fails or cannot be read there the point is undecided, never a counterexample, and the claim reads `unknown`, naming the premise part that had no value, never proven or holds over the points that remain. At a missing input the claim's domain admits, such a premise leaves the point outside it. A claim false at a point its premise admits is falsified.
 - A claim in a dialect of the grammar (`mathema/language`, `mathema/linalg`) has the identity of the same claim with no grammar named, so its record reads as written under the rules in force and a change of rules is reported as one. A record whose claim names its dialect in the claims file is checked again once, as a change of rules. A null `grammar` reads as none given.
 
 ## 0.6.6.6
