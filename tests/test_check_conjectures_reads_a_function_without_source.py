@@ -55,7 +55,8 @@ def test_both_entries_agree_on_a_sourceless_function(fn_name, text):
 def test_a_sourceless_function_reads_its_kinds_from_the_signature():
     (row,) = check_conjectures(_sourceless("double"),
                                [claim("for x in [0, 1], f(x) <= 1")])
-    assert row.verdict == "falsified", (row.verdict, row.note)
+    assert row.verdict == "unknown", (row.verdict, row.note)
+    assert row.note.startswith("not called: "), row.note
 
 
 def test_a_method_a_dataclass_generates_is_read_from_its_signature():

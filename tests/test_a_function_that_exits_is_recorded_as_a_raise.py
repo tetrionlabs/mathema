@@ -56,16 +56,17 @@ def _one(fn, claim, **kw):
     return p
 
 
-def test_a_value_claim_at_an_exiting_input_is_falsified_naming_the_exit():
+def test_a_value_claim_at_an_exiting_input_is_not_called():
     p = _one(parse, 'f(["--n", "x"]) == {"n": 0}')
-    assert p.verdict == "falsified"
-    assert "raised SystemExit (exit code 2)" in p.counterexample, p
+    assert p.verdict == "unknown"
+    assert p.note.startswith("not called: "), p
 
 
 def test_raises_systemexit_is_decided_like_any_other_raise():
     exiting = _one(parse, 'raises(f(["--n", "x"]), SystemExit)')
     raising = _one(parse_raising, 'raises(f(["--n", "x"]), ValueError)')
-    assert exiting.verdict in ("proven", "holds"), exiting
+    assert exiting.verdict == "unknown", exiting
+    assert exiting.note.startswith("not called: "), exiting
     assert exiting.verdict == raising.verdict, (exiting, raising)
 
 

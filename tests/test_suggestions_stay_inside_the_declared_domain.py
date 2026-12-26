@@ -167,7 +167,8 @@ def test_a_space_in_a_guard_bounds_the_suggested_transforms_entrywise():
 def test_every_entry_drawn_lies_in_the_space_enforce_dimensions_guards():
     SEEN.clear()
     check(share_total_30)
-    assert SEEN
+    # it changes module-level state, so check never calls it
+    assert SEEN == []
     # the round-off estimate of a value comparison recomputes a draw
     # with its entries moved by a few units in the last place, and
     # never moves one out of the space

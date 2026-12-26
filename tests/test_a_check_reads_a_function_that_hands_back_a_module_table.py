@@ -84,11 +84,12 @@ def test_a_ground_claim_on_select_codes_gets_a_verdict():
     assert rows["g"].verdict == "proven", (rows["g"].verdict, rows["g"].note)
 
 
-def test_a_ground_claim_on_to_latex_gets_a_verdict():
+def test_a_ground_claim_on_to_latex_is_not_called():
     text = r'f("f(x) <= 1") == r"f{\left(x \right)} \leq 1"'
     rows = {p.name: p for p in check(mathema.grammar.to_latex,
                                      claims=[claim(text, name="g")]).probes}
-    assert rows["g"].verdict == "holds", (rows["g"].verdict, rows["g"].note)
+    assert rows["g"].verdict == "unknown", (rows["g"].verdict, rows["g"].note)
+    assert rows["g"].note.startswith("not called: "), rows["g"].note
 
 
 def test_an_examination_that_stops_leaves_no_empty_reading_behind(monkeypatch):
