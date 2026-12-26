@@ -2087,7 +2087,9 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
         this parameter, rejection by construction, the wrapper checks
         every call before the body runs, the wrapper being one those
         decorators built (`authoring._built_by_enforcement`), not any
-        function carrying their attributes. Undecided (None) otherwise:
+        function carrying their attributes. An instance of a class of
+        the parameter's union annotation (`float | Unset`) is let
+        through whole, and the sketch says so. Undecided (None) otherwise:
         the trials at concrete out-of-domain values decide empirically.
 
     Notes:
@@ -2118,10 +2120,17 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
                        f"declared domain")
         else:
             checked = f"checks {param} against its declared domain"
+        aside = ""
+        if held is not None and held[2]:
+            # an instance of a class of the union is let through whole;
+            # the domain bounds the union's other members
+            aside = ("; an instance of " + " or ".join(
+                c.__name__ for c in held[2]) + ", which the annotation's "
+                "union admits, is let through")
         return ProofResult(
             "proven",
             sketch=f"rejection by construction: the enforce_domain "
-                   f"wrapper {checked} before the body ever runs")
+                   f"wrapper {checked} before the body ever runs{aside}")
     shaped = getattr(fn, "__mathema_enforced_dimensions__", None)
     if shaped is not None and param in shaped:
         from ._shapes import expected

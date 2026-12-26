@@ -970,9 +970,11 @@ def _takes(likeness: frozenset, given: str) -> bool:
 def _taken_words(likeness: frozenset, for_each: bool, classes: tuple = ()) -> str:
     """What a parameter takes, as a refusal names it: "a number",
     "a number or text", "a number or an instance of Unset", or
-    `_FOR_EACH_WORDS`."""
+    `_FOR_EACH_WORDS` with each class after it ("a number, or numbers
+    for each, or an instance of Unset")."""
     if for_each:
-        return _FOR_EACH_WORDS
+        return ", or ".join([_FOR_EACH_WORDS]
+                            + [f"an instance of {c.__name__}" for c in classes])
     order = list(_LIKENESS_WORDS)
     return " or ".join([_LIKENESS_WORDS[held]
                         for held in sorted(likeness, key=order.index)]
@@ -1267,7 +1269,8 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
     (`float | str`, `Union[float, str]`, inside `Optional` or written
     as a string) takes the likeness of each member, and an instance of
     each member that is a class of no likeness (`float | Unset`,
-    `float | bytes`), a subclass included. Where
+    `float | bytes`), a subclass included, with a domain as without
+    one: the domain bounds the union's other members. Where
     the domain holds none of the likenesses the annotation declares, the domain
     decides and a `LikenessWarning` names the parameter; a numeric
     domain on a sequence parameter bounds its elements. A number
