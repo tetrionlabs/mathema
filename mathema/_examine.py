@@ -4625,15 +4625,20 @@ NOT_CALLED_EFFECTS = frozenset({
     "proc.start", "state.set_env", "state.chdir", "state.write"})
 #: the effects examine cannot read, which a check does not call either
 UNREAD_EFFECTS = frozenset({"unknown", "code.dynamic", "code.native"})
+#: the effects a child witness process admits: state its process keeps,
+#: which ends with the child (`_contained`)
+CHILD_STATE_EFFECTS = frozenset({"state.write", "state.set_env"})
 
 
 def call_refusal(fn) -> "dict | None":
     """Intent:
         Why a check does not call `fn`: `{"effect": <effect id>,
-        "site": <what examine read>}` for the first effect of
-        `NOT_CALLED_EFFECTS` or `UNREAD_EFFECTS` its examination finds
-        at any site, sites that change something before those that
-        cannot be read; None when it finds none. A module-level value
+        "site": <what examine read>, "effects": <every such id>}` for
+        the effects of `NOT_CALLED_EFFECTS` or `UNREAD_EFFECTS` its
+        examination finds at any site, naming the first site whose
+        effect a child process refuses too (`CHILD_STATE_EFFECTS`), else
+        the first, sites that change something before those that cannot
+        be read; None when it finds none. A module-level value
         the function only reads is no such effect. A library callable is
         read from its entry in the effect table, and a function another
         frontend read is called as its frontend runs it.
@@ -4651,16 +4656,24 @@ def call_refusal(fn) -> "dict | None":
         hit = next((k for k in kinds if k in refused), None)
         if hit is None:
             return None
-        return {"effect": hit, "site": f"{qualified} is listed as {hit}"}
+        return {"effect": hit, "site": f"{qualified} is listed as {hit}",
+                "effects": sorted({k for k in kinds if k in refused})}
     name = getattr(fn, "__name__", "f")
     try:
         found = examine(fn)
     except Exception:
         return {"effect": "unknown",
-                "site": f"the effects of {name} could not be read"}
+                "site": f"the effects of {name} could not be read",
+                "effects": ["unknown"]}
     # a module-level value read, which other code can change, is a read
     reads = {text for _module, _name, text in found.module_reads}
-    for site in (*found.writes, *found.unknown_writes, *found.unknowns):
-        if site.effect in refused and site.text not in reads:
-            return {"effect": site.effect, "site": site.text}
-    return None
+    hits = [site for site in (*found.writes, *found.unknown_writes,
+                              *found.unknowns)
+            if site.effect in refused and site.text not in reads]
+    if not hits:
+        return None
+    # the site named is one a child process refuses too, where there is one
+    named = next((site for site in hits
+                  if site.effect not in CHILD_STATE_EFFECTS), hits[0])
+    return {"effect": named.effect, "site": named.text,
+            "effects": sorted({site.effect for site in hits})}

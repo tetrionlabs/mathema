@@ -88,15 +88,19 @@ def refusal() -> "dict | None":
     return _REFUSAL.get()
 
 
-def admit() -> None:
+def admit(allowed: frozenset = frozenset()) -> None:
     """Intent:
-        Returns when the check in hand calls freely.
+        Returns when the check in hand calls freely, or when every
+        effect its refusal lists (`refusal["effects"]`, else its one
+        `effect`) is among `allowed`.
 
     Raises:
-        CallRefused: the check holds a refusal.
+        CallRefused: the check holds a refusal naming an effect outside
+            `allowed`.
     """
     held = _REFUSAL.get()
-    if held is not None:
+    if held is not None and not set(
+            held.get("effects") or (held["effect"],)) <= allowed:
         raise CallRefused(held)
 
 
