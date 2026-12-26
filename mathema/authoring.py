@@ -1103,6 +1103,7 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
         elif "sequence" in stated and stated <= {"sequence", "number"} \
                 and read[0] == {"number"}:
             likeness = stated
+            advice[p] = ("annotation", annotation)
         else:
             likeness, listed = read
             admits_none = admits_none or listed
@@ -1148,7 +1149,6 @@ def _default_violation(name: str, default, by: str, held_by, held: tuple) -> "st
     """
     import inspect
 
-    from ._annotation_text import annotation_text
     from .domain import is_absent
     if default is inspect.Parameter.empty or is_absent(default):
         return None
@@ -1161,7 +1161,21 @@ def _default_violation(name: str, default, by: str, held_by, held: tuple) -> "st
         return (f"{stated}the domain {held_by} takes {taken}. Add it to the "
                 f"domain or change the default")
     return (f"{stated}{name} takes {taken}. Widen the annotation: "
-            f"{name}: {annotation_text(held_by)} | {type(default).__name__}")
+            f"{name}: {_union_text(held_by)} | {type(default).__name__}")
+
+
+def _union_text(annotation) -> str:
+    """An annotation's text with a union written as its members joined
+    by `|` (`float | str`, `float | None`), so a member added after it
+    reads as one union; any other annotation as `annotation_text`
+    gives it."""
+    import types
+
+    from ._annotation_text import annotation_text
+    if typing.get_origin(annotation) in (typing.Union, types.UnionType):
+        return " | ".join("None" if m is type(None) else _union_text(m)
+                          for m in typing.get_args(annotation))
+    return annotation_text(annotation)
 
 
 def _written_domain(name: str, bound, written: "dict | None") -> str:
