@@ -293,6 +293,7 @@ _MODULE_DICT = types.ModuleType.__dict__["__dict__"]
 _TYPE_MRO = type.__dict__["__mro__"]
 _TYPE_MODULE = type.__dict__["__module__"]
 _TYPE_QUALNAME = type.__dict__["__qualname__"]
+_TYPE_DICT = type.__dict__["__dict__"]
 
 
 def _mro(cls) -> tuple:
@@ -426,6 +427,29 @@ def _static_value(obj, name: str, default=None):
     return default if found is _ABSENT or found is _UNREAD else found
 
 
+def _enum_member(obj, name: str):
+    """Intent:
+        Without running code, a member of an enum class read by its name
+        (`Side.BUY`, from the class's own `_member_map_`), or the `value`
+        or `name` of an enum member where the enum module's own property
+        answers it; `_ABSENT` for anything else.
+    """
+    import enum
+    if isinstance(obj, type) and issubclass(type(obj), enum.EnumMeta):
+        members = _TYPE_DICT.__get__(obj).get("_member_map_")
+        if isinstance(members, dict) and name in members:
+            return members[name]
+        return _ABSENT
+    if name in ("value", "name") and issubclass(type(type(obj)),
+                                                 enum.EnumMeta):
+        found = next((vars(k)[name] for k in _mro(type(obj))
+                      if name in vars(k)), None)
+        if found is not None and found is vars(enum.Enum).get(name):
+            own = object.__getattribute__(obj, "__dict__")
+            return own.get(f"_{name}_", _ABSENT)
+    return _ABSENT
+
+
 def _static_member(obj, name: str):
     """The value `obj.name` has, read without running any code: from
     the namespaces `inspect.getattr_static` reads, a plain function
@@ -469,6 +493,9 @@ def _static_member(obj, name: str):
             else _UNREAD
     if type(obj) is types.ModuleType or isinstance(obj, types.ModuleType):
         return _module_attribute(obj, name)
+    member = _enum_member(obj, name)
+    if member is not _ABSENT:
+        return member
     if _hooks_attributes(type(obj)) or (
             isinstance(obj, type) and _reads_run_code(obj)):
         return _UNREAD
@@ -597,13 +624,28 @@ def _hint_node(node, names: dict, depth: int):
     return None
 
 
+def _loaded_project_module(name: str, module) -> bool:
+    """Whether the project module `module` is the one the process holds
+    under `name`, and finished loading it."""
+    try:
+        held = _MODULE_DICT.__get__(module)
+    except Exception:
+        return False
+    spec = held.get("__spec__")
+    return sys.modules.get(name) is module and held.get("__name__") == name \
+        and not getattr(spec, "_initializing", False)
+
+
 def _import_pure(name: str, module) -> bool:
     """Whether a body import of `name`, bound to `module`, is read
     through that module: it is on the list of modules whose import runs
     nothing observable (`_effect_table.IMPORT_PURE_MODULES`), the
     process has loaded it under that name, and it is a module of the
     standard library or an installed package with a file, or one built
-    into the interpreter."""
+    into the interpreter; or it is a project module the process has
+    finished loading under that name, whose import then runs nothing."""
+    if type(module) is types.ModuleType and _project_module(module):
+        return _loaded_project_module(name, module)
     if name not in _tables.IMPORT_PURE_MODULES or \
             type(module) is not types.ModuleType:
         return False
@@ -851,10 +893,19 @@ def _qualified(obj) -> "str | None":
     module = _static_value(obj, "__module__") or ""
     name = _static_value(obj, "__qualname__") or _static_value(
         obj, "__name__", "")
+    if isinstance(obj, type) and not (module and name):
+        # a class whose metaclass hooks lookup: the names type itself keeps
+        module, name = _TYPE_MODULE.__get__(obj), _TYPE_QUALNAME.__get__(obj)
     if not isinstance(module, str) or not isinstance(name, str):
         return None
     if module in ("posix", "nt"):
         module = "os"
+    if module in ("_operator", "_bisect", "_heapq") and \
+            sys.modules.get(module[1:]) is not None and _module_attribute(
+                sys.modules[module[1:]], name) is obj:
+        # the C module behind operator, bisect and heapq, read under the
+        # public name that holds the same callable
+        module = module[1:]
     if module in ("posixpath", "ntpath", "genericpath"):
         module = "os.path"
     if module in ("_py_warnings", "_warnings"):
@@ -1186,6 +1237,37 @@ def _class_entry(cls, method: str) -> "str | None":
             return None
         return table[method]
     return None
+
+
+def _signature_params(fn) -> list:
+    """The names of `fn`'s parameters as its code lists them."""
+    code = getattr(fn, "__code__", None)
+    if code is None:
+        return []
+    count = code.co_argcount + code.co_kwonlyargcount
+    return list(code.co_varnames[:count])
+
+
+def _project_methods(classes: tuple, method: str) -> "list | None":
+    """Intent:
+        The plain functions `method` names on each of `classes`, read
+        without running code, when every class is a project class whose
+        lookup runs no code of its own and every such function has
+        project source; None otherwise.
+    """
+    found: list = []
+    for cls in classes:
+        if not isinstance(cls, type) or not _project_class(cls) or \
+                _reads_run_code(cls):
+            return None
+        value = next((_TYPE_DICT.__get__(k)[method] for k in _mro(cls)
+                      if method in _TYPE_DICT.__get__(k)), None)
+        if not isinstance(value, types.FunctionType) or \
+                _project_source(value) is None:
+            return None
+        if value not in found:
+            found.append(value)
+    return found
 
 
 def _method_entry(classes: tuple, method: str) -> "str | None":
@@ -1772,7 +1854,8 @@ class _Examiner:
         except (TypeError, ValueError):
             pass
         for key, value in list(self.scope.items()):
-            if _type_tests_run_code(value):
+            if _type_tests_run_code(value) and _entry_of(
+                    value, _qualified(value) or key) != "pure":
                 self.scope[key] = _Unreadable(key)
         self.module = self.scope.get("__name__", "")
         self.origin: dict = {}      # local name -> ("param", p) | ("global", n)
@@ -1896,6 +1979,11 @@ class _Examiner:
                 return ("value", obj, f"{base[2]}.{node.attr}")
             if base[0] == "value" and isinstance(node, ast.Attribute):
                 obj = _static_member(base[1], node.attr)
+                if obj is _UNREAD and _entry_of(base[1], _qualified(
+                        base[1]) or base[2]) == "pure":
+                    # an attribute of an object the table lists as pure
+                    # (sympy.S.Reals): a value, read by its name alone
+                    return ("value", None, f"{base[2]}.{node.attr}")
                 if obj is _UNREAD:
                     self.effects.add(Site("unknown", f"{self.name} reads "
                                           f"{base[2]}.{node.attr}, which "
@@ -2254,8 +2342,27 @@ class _Examiner:
                     named = _ANNOTATION_WORDS.get(word.rsplit(".", 1)[-1])
                     cls = _type_named(named) if named else None
                     found = (cls,) if cls is not None else None
+            if found is None:
+                found = self._own_class(name)
             self.param_types[name] = found
         return self.param_types[name]
+
+    def _own_class(self, name: str) -> "tuple | None":
+        """The classes the first parameter of a plain method of a project
+        class defined at module level holds: that class and every class
+        defined so far that inherits from it; None for any other
+        parameter."""
+        parts = (getattr(self.fn, "__qualname__", "") or "").split(".")
+        params = list(_signature_params(self.fn))
+        if len(parts) != 2 or not params or params[0] != name:
+            return None
+        cls = self.scope.get(parts[0])
+        if not isinstance(cls, type) or not _project_class(cls) or \
+                _reads_run_code(cls) or _TYPE_DICT.__get__(cls).get(
+                    parts[1]) is not self.fn:
+            return None
+        subclasses = _subclasses(cls)
+        return None if subclasses is None else (cls, *subclasses)
 
     def _param_hint(self, name: str):
         return _static_hint(self.fn, name)
@@ -3517,6 +3624,11 @@ class _Examiner:
     def _callee(self, obj, shown: str, node: ast.Call, owner=None,
                 written: "str | None" = None) -> None:
         exits = sys.modules.get("mathema._exits")
+        if type(obj) is not _Unreadable and _reads_run_code(obj) and \
+                _entry_of(obj, _qualified(obj) or shown, written) == "pure":
+            # a library callable the table lists as pure, read by its
+            # name alone: nothing of its own is looked up
+            return
         if type(obj) is _Unreadable or (
                 not (exits is not None and type(obj) is exits._ExitsAsRaise)
                 and _reads_run_code(obj)):
@@ -4318,6 +4430,13 @@ class _Examiner:
                 self._datetime_cast(dtype, [node.func.value], shown)
         changed = self._outside(owner)
         classes = self._receiver_classes(node.func.value)
+        methods = _project_methods(classes, method) if classes else None
+        if methods is not None:
+            # a project class's own method: its source is read, for every
+            # class the object may be
+            for found in methods:
+                self._reach(found, node, bound=node.func.value)
+            return
         if classes is not None:
             entry = _method_entry(classes, method)
             if entry is None:
