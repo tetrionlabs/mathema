@@ -4761,12 +4761,13 @@ def writes_at_defaults(fn, effects: Effects) -> list:
 #: the effects a check never calls a function for (:draft): the file
 #: system changed (a file or folder written, created, deleted, moved or
 #: its settings changed), another computer reached or looked up,
-#: another program started or signalled, the environment or the working
-#: folder changed, and state the process keeps between calls changed
+#: another program started or signalled, the process ended at once or
+#: signalled, the environment or the working folder changed, and state
+#: the process keeps between calls changed
 NOT_CALLED_EFFECTS = frozenset({
     "files.write", "files.create", "files.delete", "files.move",
     "files.settings", "net.connect", "net.lookup", "proc.start",
-    "state.set_env", "state.chdir", "state.write"})
+    "proc.terminate", "state.set_env", "state.chdir", "state.write"})
 #: the effects a check calls a function with (:draft): reads of the file
 #: system, the process, the environment, the clock, the system and the
 #: input; printing and logging; draws of entropy; changes to its own
