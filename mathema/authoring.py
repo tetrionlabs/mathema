@@ -1123,9 +1123,8 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
                     f"takes what the domain holds", LikenessWarning, stacklevel=3)
         if "other" in likeness:
             continue
-        by_domain = advice.get(p, ("",))[0] == "domain"
         out[p] = _Held(likeness, admits_none, False, declares_none or lists_none,
-                       () if by_domain else classes, written)
+                       classes, written)
     if for_each is not False and for_each is not None:
         _mark_for_each(fn, out, for_each)
     for p, (by, held_by) in advice.items():
@@ -1408,6 +1407,10 @@ def enforce_domain(domain: dict | None = None, key: str | None = None,
                 problem = _likeness_violation(name, value, held)
                 if problem is not None:
                     return problem
+                if held.classes and isinstance(value, held.classes):
+                    # an instance of a class of the union: the domain
+                    # bounds the union's other members
+                    return None
             bounds = merged_domain.get(name)
             if bounds is None:
                 return None
