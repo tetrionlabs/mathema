@@ -44,16 +44,17 @@ def test_excluding_missing_rejects_a_hole(build):
     f = build(NO_MISSING)
     with pytest.raises(ValueError, match="x=nan"):
         f(float("nan"))
-    with pytest.raises(ValueError, match="element 1"):
+    with pytest.raises(ValueError, match=r"x=\[1, None\] is a sequence; x takes a number"):
         f([1, None])
-    assert f(None) is None   # absence is a different kind, left at its default
+    with pytest.raises(ValueError, match="x=None"):
+        f(None)
 
 
 @pytest.mark.parametrize("build", [_guarded_from_claim, _guarded_explicitly])
-def test_an_unstated_domain_admits_missing_and_a_stated_type_does_not(build):
-    assert build(PLAIN)(None) is None
+@pytest.mark.parametrize("text", [PLAIN, INTEGERS])
+def test_no_annotation_and_a_domain_not_listing_null_refuse_none(build, text):
     with pytest.raises(ValueError, match="x=None"):
-        build(INTEGERS)(None)
+        build(text)(None)
 
 
 @pytest.mark.parametrize("build", [_guarded_from_claim, _guarded_explicitly])
@@ -89,7 +90,7 @@ def test_a_language_domain_rejects_a_value_outside_the_language(build, letters):
     assert f("abc") == "abc"
     with pytest.raises(ValueError, match=r"outside its declared domain L\[letters\]"):
         f("ab1")
-    with pytest.raises(ValueError, match="outside its declared domain"):
+    with pytest.raises(ValueError, match="x=3 is a number; x takes text"):
         f(3)
 
 
@@ -100,3 +101,15 @@ def test_a_language_domain_follows_the_missing_policy(build, letters):
         build(LANGUAGE)(None)
     with pytest.raises(ValueError, match="x=None"):
         build(LANGUAGE_NO_MISSING)(None)
+
+
+@pytest.mark.parametrize("text", ["for x in L[letters]|None, f(x) == f(x)",
+                                  "for x in L[letters] ∪ {null}, f(x) == f(x)"],
+                         ids=["| None", "∪ {null}"])
+def test_none_written_beside_a_language_is_listed(text, letters):
+    @mathema.enforce_domain()
+    @mathema.claims_decorator(text)
+    def f(x: str):
+        return x
+    assert f(None) is None
+    assert _guarded_from_claim(text)(None) is None

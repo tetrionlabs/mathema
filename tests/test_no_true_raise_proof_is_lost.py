@@ -176,7 +176,7 @@ def domain_lists_none(x, y):
 
 
 @enforce_domain({"y": "[0, 2]"})
-def domain_says_nothing_of_none(x, y):
+def domain_says_nothing_of_none(x, y: float | None):
     if x < 0:
         raise KeyError("n")
     return x
