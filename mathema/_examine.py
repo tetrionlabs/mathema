@@ -435,7 +435,7 @@ def _enum_member(obj, name: str):
         answers it; `_ABSENT` for anything else.
     """
     import enum
-    if isinstance(obj, type) and issubclass(type(obj), enum.EnumMeta):
+    if issubclass(type(obj), enum.EnumMeta):
         members = _TYPE_DICT.__get__(obj).get("_member_map_")
         if isinstance(members, dict) and name in members:
             return members[name]
@@ -624,28 +624,13 @@ def _hint_node(node, names: dict, depth: int):
     return None
 
 
-def _loaded_project_module(name: str, module) -> bool:
-    """Whether the project module `module` is the one the process holds
-    under `name`, and finished loading it."""
-    try:
-        held = _MODULE_DICT.__get__(module)
-    except Exception:
-        return False
-    spec = held.get("__spec__")
-    return sys.modules.get(name) is module and held.get("__name__") == name \
-        and not getattr(spec, "_initializing", False)
-
-
 def _import_pure(name: str, module) -> bool:
     """Whether a body import of `name`, bound to `module`, is read
     through that module: it is on the list of modules whose import runs
     nothing observable (`_effect_table.IMPORT_PURE_MODULES`), the
     process has loaded it under that name, and it is a module of the
     standard library or an installed package with a file, or one built
-    into the interpreter; or it is a project module the process has
-    finished loading under that name, whose import then runs nothing."""
-    if type(module) is types.ModuleType and _project_module(module):
-        return _loaded_project_module(name, module)
+    into the interpreter."""
     if name not in _tables.IMPORT_PURE_MODULES or \
             type(module) is not types.ModuleType:
         return False
@@ -893,7 +878,7 @@ def _qualified(obj) -> "str | None":
     module = _static_value(obj, "__module__") or ""
     name = _static_value(obj, "__qualname__") or _static_value(
         obj, "__name__", "")
-    if isinstance(obj, type) and not (module and name):
+    if issubclass(type(obj), type) and not (module and name):
         # a class whose metaclass hooks lookup: the names type itself keeps
         module, name = _TYPE_MODULE.__get__(obj), _TYPE_QUALNAME.__get__(obj)
     if not isinstance(module, str) or not isinstance(name, str):
@@ -1239,6 +1224,31 @@ def _class_entry(cls, method: str) -> "str | None":
     return None
 
 
+def _pure_class(obj) -> "str | None":
+    """Intent:
+        The qualified name of `obj` when it is a class the effect table
+        lists as pure, read through the slots `type` keeps, so that
+        nothing its metaclass defines runs; None otherwise.
+    """
+    if not issubclass(type(obj), type):
+        return None
+    module, name = _TYPE_MODULE.__get__(obj), _TYPE_QUALNAME.__get__(obj)
+    if type(module) is not str or type(name) is not str:
+        return None
+    qualified = f"{_public_module(obj, module, name)}.{name}"
+    return qualified if _ENTRIES.get(qualified) == "pure" else None
+
+
+def _held_pure(obj, dotted: str) -> bool:
+    """Whether `obj` is the object the loaded module named before the
+    last dot of `dotted` holds under the last part, and the effect table
+    lists `dotted` as pure."""
+    prefix, _, last = dotted.rpartition(".")
+    held = sys.modules.get(prefix) if prefix else None
+    return type(held) is types.ModuleType and _ENTRIES.get(dotted) == \
+        "pure" and _module_attribute(held, last) is obj
+
+
 def _signature_params(fn) -> list:
     """The names of `fn`'s parameters as its code lists them."""
     code = getattr(fn, "__code__", None)
@@ -1252,13 +1262,19 @@ def _project_methods(classes: tuple, method: str) -> "list | None":
     """Intent:
         The plain functions `method` names on each of `classes`, read
         without running code, when every class is a project class whose
-        lookup runs no code of its own and every such function has
-        project source; None otherwise.
+        lookup runs no code of its own, defines no property or other
+        descriptor whose reading may run code, and every such function
+        has project source; None otherwise.
     """
     found: list = []
     for cls in classes:
-        if not isinstance(cls, type) or not _project_class(cls) or \
-                _reads_run_code(cls):
+        if not issubclass(type(cls), type) or _reads_run_code(cls) or \
+                not _project_class(cls) or any(
+                    hasattr(type(v), "__get__") and not isinstance(
+                        v, (types.FunctionType, staticmethod, classmethod,
+                            *_C_DESCRIPTORS))
+                    for k in _mro(cls) if k is not object
+                    for v in _TYPE_DICT.__get__(k).values()):
             return None
         value = next((_TYPE_DICT.__get__(k)[method] for k in _mro(cls)
                       if method in _TYPE_DICT.__get__(k)), None)
@@ -1854,8 +1870,7 @@ class _Examiner:
         except (TypeError, ValueError):
             pass
         for key, value in list(self.scope.items()):
-            if _type_tests_run_code(value) and _entry_of(
-                    value, _qualified(value) or key) != "pure":
+            if _type_tests_run_code(value) and _pure_class(value) is None:
                 self.scope[key] = _Unreadable(key)
         self.module = self.scope.get("__name__", "")
         self.origin: dict = {}      # local name -> ("param", p) | ("global", n)
@@ -1979,8 +1994,7 @@ class _Examiner:
                 return ("value", obj, f"{base[2]}.{node.attr}")
             if base[0] == "value" and isinstance(node, ast.Attribute):
                 obj = _static_member(base[1], node.attr)
-                if obj is _UNREAD and _entry_of(base[1], _qualified(
-                        base[1]) or base[2]) == "pure":
+                if obj is _UNREAD and _held_pure(base[1], base[2]):
                     # an attribute of an object the table lists as pure
                     # (sympy.S.Reals): a value, read by its name alone
                     return ("value", None, f"{base[2]}.{node.attr}")
@@ -2342,8 +2356,6 @@ class _Examiner:
                     named = _ANNOTATION_WORDS.get(word.rsplit(".", 1)[-1])
                     cls = _type_named(named) if named else None
                     found = (cls,) if cls is not None else None
-            if found is None:
-                found = self._own_class(name)
             self.param_types[name] = found
         return self.param_types[name]
 
@@ -2354,11 +2366,12 @@ class _Examiner:
         parameter."""
         parts = (getattr(self.fn, "__qualname__", "") or "").split(".")
         params = list(_signature_params(self.fn))
-        if len(parts) != 2 or not params or params[0] != name:
+        if len(parts) != 2 or not params or params[0] != name or \
+                name not in self.effects.fixed_params:
             return None
         cls = self.scope.get(parts[0])
-        if not isinstance(cls, type) or not _project_class(cls) or \
-                _reads_run_code(cls) or _TYPE_DICT.__get__(cls).get(
+        if not issubclass(type(cls), type) or _reads_run_code(cls) or \
+                not _project_class(cls) or _TYPE_DICT.__get__(cls).get(
                     parts[1]) is not self.fn:
             return None
         subclasses = _subclasses(cls)
@@ -3624,10 +3637,12 @@ class _Examiner:
     def _callee(self, obj, shown: str, node: ast.Call, owner=None,
                 written: "str | None" = None) -> None:
         exits = sys.modules.get("mathema._exits")
-        if type(obj) is not _Unreadable and _reads_run_code(obj) and \
-                _entry_of(obj, _qualified(obj) or shown, written) == "pure":
-            # a library callable the table lists as pure, read by its
-            # name alone: nothing of its own is looked up
+        pure = _pure_class(obj) if type(obj) is not _Unreadable and \
+            _reads_run_code(obj) else None
+        if pure is not None:
+            # a library class the table lists as pure, read by its name
+            # alone: nothing its metaclass defines is looked up
+            self._sympy_text(pure, written, node)
             return
         if type(obj) is _Unreadable or (
                 not (exits is not None and type(obj) is exits._ExitsAsRaise)
@@ -3677,6 +3692,20 @@ class _Examiner:
             return
         self._library(obj, _qualified(obj) or shown, node, shown=shown,
                       owner=owner, written=written)
+
+    def _sympy_text(self, qualified: str, written, node) -> None:
+        """A sympy callable given what may be text reads it as code."""
+        if node is None or not (qualified.startswith("sympy.") or (
+                written or "").startswith("sympy.")) or \
+                qualified in _SYMPY_NAMES:
+            return
+        text = next((a for a in self._arguments(node)
+                     if self._may_be_text(a)), None)
+        if text is not None:
+            self.effects.add(Site(
+                "unknown", f"{self.name} passes {self._shown(text)} to "
+                f"{qualified}, which reads text as code (sympify)",
+                "code.dynamic"))
 
     def _construction_read(self, cls, unread: "str | None") -> bool:
         """Whether building `cls` is read by its `__init__`; when not,
@@ -3823,16 +3852,7 @@ class _Examiner:
                 dtype = ast.Name(id="_template_dtype_", ctx=ast.Load())
             if dtype is not None:
                 self._datetime_cast(dtype, list(node.args), qualified)
-            if (qualified.startswith("sympy.") or (
-                    written or "").startswith("sympy.")) and \
-                    qualified not in _SYMPY_NAMES:
-                text = next((a for a in self._arguments(node)
-                             if self._may_be_text(a)), None)
-                if text is not None:
-                    self.effects.add(Site(
-                        "unknown", f"{self.name} passes "
-                        f"{self._shown(text)} to {qualified}, which reads "
-                        f"text as code (sympify)", "code.dynamic"))
+            self._sympy_text(qualified, written, node)
         module = qualified.rsplit(".", 1)[0] if "." in qualified else ""
         if entry is None and isinstance(obj, type) and issubclass(
                 obj, BaseException):
@@ -4430,7 +4450,10 @@ class _Examiner:
                 self._datetime_cast(dtype, [node.func.value], shown)
         changed = self._outside(owner)
         classes = self._receiver_classes(node.func.value)
-        methods = _project_methods(classes, method) if classes else None
+        own = self._own_class(node.func.value.id) if classes is None and \
+            isinstance(node.func.value, ast.Name) else None
+        methods = _project_methods(classes or own, method) \
+            if classes or own else None
         if methods is not None:
             # a project class's own method: its source is read, for every
             # class the object may be
