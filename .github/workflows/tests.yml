@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, "maint/**"]
     # Keep this list to files that CANNOT affect a test outcome: a
     # skipped run is a commit with no verdict. Documentation is not on
     # it: the suite runs every documented example and compares its
