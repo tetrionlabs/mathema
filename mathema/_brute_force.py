@@ -599,8 +599,10 @@ class _Precision:
             within = (f", and within float64's precision at every point "
                       f"with no exact value (a miss of {delta_text(miss)} "
                       f"against {delta_text(bound)}, {words}, at {where})")
+        held = "held at each" if not self.miss else \
+            "held at each within its allowance"
         return (f"{ran} in float64 "
-                f"and the claim held at each; the largest delta was {delta} "
+                f"and the claim {held}; the largest delta was {delta} "
                 f"against an allowance of {delta_text(self.allowance)}"
                 f"{within}. The "
                 f"value at {point} could not be computed exactly ({call}), "
