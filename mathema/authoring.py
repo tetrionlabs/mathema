@@ -1006,6 +1006,19 @@ def _likeness_violation(name: str, value, held: tuple) -> "str | None":
             f"{name} takes {_taken_words(likeness, for_each, classes)}")
 
 
+def _written_hints(fn) -> dict:
+    """`fn`'s annotations resolved as `typing.get_type_hints` resolves
+    them where `fn` is defined, each as written: Python before 3.11
+    reads `x: float = None` as `Optional[float]`, and here it stays
+    `float`, the default of None read apart from the annotation."""
+    import inspect
+    import types
+    written = types.SimpleNamespace(
+        __annotations__=dict(getattr(fn, "__annotations__", None) or {}),
+        __globals__=getattr(inspect.unwrap(fn), "__globals__", {}))
+    return typing.get_type_hints(written)
+
+
 def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
                         written_domain: "dict | None" = None) -> dict:
     """Intent:
@@ -1039,7 +1052,7 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
     from ._annotation_text import annotation_text
     from .analysis import LikenessWarning
     try:
-        hints = typing.get_type_hints(fn)
+        hints = _written_hints(fn)
     except Exception:
         hints = {}
     out: dict = {}
