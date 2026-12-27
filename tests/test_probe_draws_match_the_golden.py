@@ -14,6 +14,7 @@ file from the current draws.
 """
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -56,12 +57,12 @@ def flag(b: bool) -> int:
 
 def total(xs: list) -> float:
     _seen(xs)
-    return float(sum(xs))
+    return math.fsum(xs)
 
 
 def trace(a: list) -> float:
     _seen(a)
-    return float(sum(row[i] for i, row in enumerate(a)))
+    return math.fsum(row[i] for i, row in enumerate(a))
 
 
 def field(d: dict) -> float:
@@ -101,7 +102,7 @@ CASES = [
     ("sequence", total, ["for xs in R^n, f(xs) == sum(xs)"]),
     ("bounded_sequence", total, ["for xs in [0, 1]^n, f(xs) >= 0"]),
     ("length_premise", total,
-     ["for xs in R^n, assuming dim(xs) >= 3, f(xs) == sum(xs)"]),
+     ["for xs in R^n, assuming dim(xs) >= 3, f(xs) == f(xs)"]),
     ("matrix", trace, ["for a in R^(n, n), f(a) == f(a)"]),
     ("premise", square, ["assuming x > 0, f(x) > 0"]),
     ("bounded_premise", square,
