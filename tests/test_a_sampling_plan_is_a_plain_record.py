@@ -96,3 +96,20 @@ def test_the_text_of_each_kind_of_source():
         "xs ~ Seq(len 1 to 8; elements U(-10, 10)), holes at p = .15",
         "period held at 'daily'", "z ~ U{-1000, ..., 1000}",
         "seed 20260718", "200 drawn (10 forced), 196 called"])
+
+
+class _Node:
+    def __init__(self, child=None):
+        self.child = child
+
+    def __repr__(self):
+        return f"Node({self.child!r})"
+
+
+def test_a_value_too_deep_to_repr_is_named_by_its_type():
+    deep = None
+    for _ in range(100_000):
+        deep = _Node(deep)
+    plan = _plan(sources={"t": Source("held", {"value": deep})}, order=("t",))
+    data = to_json(plan)
+    assert data["sources"]["t"]["args"]["value"] == {"repr": "<_Node>"}

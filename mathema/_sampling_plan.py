@@ -102,7 +102,22 @@ def _value_json(v: Any) -> Any:
         return [_value_json(x) for x in v]
     if isinstance(v, Mapping):
         return {"map": [[_value_json(k), _value_json(x)] for k, x in v.items()]}
-    return {"repr": repr(v)}
+    return {"repr": _short_repr(v)}
+
+
+def _short_repr(v: Any) -> str:
+    """Intent:
+        `repr(v)` when it is short, else the value's type in angle
+        brackets: a plan describes its draws and does not hold a large
+        or deeply nested value.
+    """
+    try:
+        text = repr(v)
+    except Exception:
+        text = None
+    if text is None or len(text) > 200:
+        return f"<{type(v).__name__}>"
+    return text
 
 
 def _value_back(v: Any) -> Any:
