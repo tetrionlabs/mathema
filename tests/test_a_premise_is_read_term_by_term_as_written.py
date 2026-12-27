@@ -61,3 +61,16 @@ def test_a_comparison_that_cannot_apply_falsifies_where_the_claim_fails():
 def test_a_comparison_that_cannot_apply_passes_where_the_claim_holds():
     row = _row("for x in {-1, 0, 1}, assuming x**0.5 >= 0, f(x) >= 0")
     assert row.verdict == "proven", (row.verdict, row.route, row.note)
+
+
+def test_a_complex_power_and_a_raising_root_read_differently():
+    # at x = -1, x**0.5 is a complex value its comparison cannot apply
+    # to, so the claim judges the point and fails there; sqrt(-1) raises,
+    # so the premise has no value there and the point is undecided
+    power = _row("for x in {-1, 0, 1}, assuming x**0.5 >= 0, f(x) >= 1")
+    assert power.verdict == "falsified", (power.verdict, power.note)
+    assert "x = -1" in (power.counterexample or ""), power.counterexample
+    words = f"{power.counterexample} {power.sketch} {power.note}"
+    assert "assuming x >= 0" in words or "complex" in words, words
+    root = _row("for x in {-1, 0, 1}, assuming sqrt(x) >= 0, f(x) >= 1")
+    assert root.verdict == "unknown", (root.verdict, root.note)
