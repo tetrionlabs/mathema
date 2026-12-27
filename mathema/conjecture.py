@@ -66,6 +66,7 @@ from ._allowance import (ABSOLUTE, exact_side_at, float_miss, largest_miss,
                          reference_side, relation_within)
 from . import _corrections
 from ._exact_side import F_CALL, exact_sides, f_slot
+from ._stream import Counted as _Counted
 from .corroboration import unrun_witness_meta, witness_was_run
 from ._tolerance import ToleranceKind, written_tolerance
 from ._tolerance import number_text as _number_text
@@ -17957,6 +17958,22 @@ def _null_is_a_hole(facts) -> bool:
     return False
 
 
+def _claim_stream_seed(cj, statement: str) -> int:
+    """Intent:
+        The seed of a claim's own random stream on the probe route, read
+        off the base seed and the claim's canonical text (`_stream.claim_seed`);
+        the rendered statement stands in for a claim with no canonical text.
+    """
+    from ._sampling import _RNG_SEED
+    from ._stream import claim_seed
+    from .spec import canonical_claim_text
+    try:
+        text = canonical_claim_text(cj)
+    except Exception:
+        text = statement
+    return claim_seed(_RNG_SEED, text)
+
+
 def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                           sampling) -> "Probe":
     """Intent:
@@ -18060,8 +18077,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
             algo_result = families._guarded(
                 algo_route, "route", algo_route,
                 guard.wrap(family_fn) if guard is not None else family_fn,
-                facts, family_cj, {**cj_domain, **ctx.receiver}, setup.rng,
-                setup.budget)
+                facts, family_cj, {**cj_domain, **ctx.receiver},
+                _Counted(_claim_stream_seed(cj, statement)), setup.budget)
         premise_unmet = (guard is not None and guard.admitted == 0
                          and guard.rejected > 0)
         if algo_result is not None:
@@ -18292,7 +18309,12 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                         shape_hi.get(key, max(8, 4 * shape_lo.get(key, 2))),
                         ListAdapter.SIZE_CAP)
     setup = sampling()
-    rng, specials = setup.rng, setup.specials
+    # the claim's own stream, seeded from its text: its draws are the
+    # same whichever claims are checked before it
+    from .probing import _SpecialCycle as _Lap
+    stream_seed = _claim_stream_seed(cj, statement)
+    rng = _Counted(stream_seed)
+    specials = _Lap(rng)
     from .probing import claim_sampling_budget
     risk, budget = claim_sampling_budget(
         setup, facts, cj_domain,
@@ -18301,7 +18323,10 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         # the claim's own trials, which may exceed the usual limit
         budget = cj.trials
     critical_hints, truncated_hints = setup.critical_hints, setup.truncated_hints
-    extra_cycles, probe_route = setup.extra_cycles, setup.route
+    probe_route = setup.route
+    # each parameter's critical-point lap, on the claim's own stream
+    extra_cycles = {p: _Lap(rng, values=critical_hints[p])
+                    for p in setup.extra_cycles}
     if ctx.wrapped_witness:  # :draft
         # the point derive names on the function a catching wrapper
         # wraps is among the first draws of its parameter
