@@ -4002,7 +4002,8 @@ def premise_link_value(lhs: str, relation: str, rhs: str,
         raise UnreadPremise(f"not a premise joined by or: {lhs!r}")
     return premise_links_value(
         [lambda alternative=alternative: premise_links_value(
-            [lambda link=link: premise_link_value(*link, holds)
+            [lambda link=link: premise_link_value(link[0], link[1], link[2],
+                                                  holds)
              for link in alternative], conjunction=True)
          for alternative in alternatives], conjunction=False)
 
