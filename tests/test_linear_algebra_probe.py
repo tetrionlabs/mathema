@@ -12,6 +12,8 @@ combines with a relation premise, and the identity and skew-symmetric
 premises carry to the derive route.
 """
 from __future__ import annotations
+from fractions import Fraction
+
 import pytest
 
 pytest.importorskip("numpy")
@@ -65,6 +67,32 @@ def _one(fn, law, route="probe"):
     return p
 
 
+def _witness(fn, law, p) -> dict:
+    # the falsifying point is the last point the probe called f at: its
+    # loop stops there; the plan's draws are made again to read it
+    from mathema.testing import regenerate
+    return regenerate(p.meta["mathema.sampling_plan"], fn,
+                      claim(law, route="probe")).called()[-1]
+
+
+def _exact_det(M) -> Fraction:
+    # the determinant of the exact numbers M holds, by elimination
+    rows = [[Fraction(float(v)) for v in row] for row in np.asarray(M, float)]
+    det = Fraction(1)
+    for c in range(len(rows)):
+        pivot = next((r for r in range(c, len(rows)) if rows[r][c] != 0), None)
+        if pivot is None:
+            return Fraction(0)
+        if pivot != c:
+            rows[c], rows[pivot] = rows[pivot], rows[c]
+            det = -det
+        det *= rows[c][c]
+        for r in range(c + 1, len(rows)):
+            k = rows[r][c] / rows[c][c]
+            rows[r] = [a - k * b for a, b in zip(rows[r], rows[c])]
+    return det
+
+
 def _holds(p):
     return p.verdict in ("proven", "holds")
 
@@ -76,7 +104,7 @@ def _holds(p):
     (transpose, "f(f(A)) == A", True),
     (inverse, "assuming det(A) != 0, f(A) @ A ~= I(n)", "ill-conditioned"),
     (inverse, "assuming det(A) != 0, f(A) @ A ~= 2 * I(n)", False),
-    (inverse, "assuming det(A) != 0, det(f(A)) ~= 1 / det(A)", True),
+    (inverse, "assuming det(A) != 0, det(f(A)) ~= 1 / det(A)", "missed exactly"),
     (inverse, "assuming det(A) != 0, det(f(A)) ~= det(A)", False),
     (trace_loop, "f(A) == trace(A)", True),
     (trace_loop, "f(A) == trace(A @ A)", False),
@@ -94,6 +122,16 @@ def test_the_plain_probe_evaluates_the_matrix_vocabulary(fn, law, true):
         # the note (ruling of 2026-10-06 on G94)
         assert p.verdict == "falsified", (law, p.verdict, p.note)
         assert "ill-conditioned here (κ ≈" in p.note, p.note
+        return
+    if true == "missed exactly":
+        # true of the exact inverse, but at the witness the inverse f
+        # returns, read exactly, has a determinant past the tolerance
+        # from 1 / det(A): a finding the computation's own output shows
+        assert p.verdict == "falsified", (law, p.verdict, p.note)
+        A = _witness(fn, law, p)["A"]
+        lhs, rhs = _exact_det(fn(A)), 1 / _exact_det(A)
+        assert abs(lhs - rhs) > Fraction(1, 10**9) + Fraction(1, 10**7) * max(
+            abs(lhs), abs(rhs)), (float(lhs), float(rhs))
         return
     assert _holds(p) is true, (law, p.verdict, p.note, p.counterexample)
 

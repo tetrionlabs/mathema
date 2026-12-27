@@ -174,18 +174,31 @@ def test_a_false_sibling_is_falsified(fn, law):
 
 
 @pytest.mark.needs_full_proof_budget
-def test_solve_is_undecided_and_its_row_is_stated_over_a_matrix_and_a_vector():
+def test_solve_is_falsified_at_a_near_singular_matrix_and_its_row_is_stated_over_a_matrix_and_a_vector():
     law = ("for A in R^(n,n), b in [-1e6, 1e6]^n, assuming det(A) != 0, "
            "A @ f(A, b) == b")
     p = _one(fn=solve_for, law=law)
-    # numpy.linalg.solve definition carries this on derive once the
-    # matrix route reads a row with a vector parameter; until then each
-    # draw meets b only within the computation's allowance, and numpy's
-    # result has no exact reading, so no draw is counted
-    assert p.verdict == "unknown", (p.verdict, p.note)
-    assert "could not be evaluated in exact arithmetic" in p.note, p.note
+    # at a nearly singular A the solution numpy returns, read exactly,
+    # misses b by more than the allowance: the falsifying point is the
+    # last point the probe called f at, its draws made again from the plan
+    assert p.verdict == "falsified", (p.verdict, p.note)
+    from fractions import Fraction
+
+    from mathema.testing import regenerate
+    point = regenerate(p.meta["mathema.sampling_plan"], solve_for,
+                       claim(law, route="best")).called()[-1]
+    A, b = np.asarray(point["A"], float), np.asarray(point["b"], float)
+    assert np.linalg.cond(A) > 1e13, np.linalg.cond(A)
+    x = [Fraction(float(v)) for v in solve_for(A, b)]
+    residual = max(abs(sum(Fraction(float(a)) * xi for a, xi in zip(row, x))
+                       - Fraction(float(bi))) for row, bi in zip(A, b))
+    scale = max(abs(Fraction(float(bi))) for bi in b)
+    assert residual > Fraction(1, 10**9) + Fraction(1, 10**7) * scale, \
+        (float(residual), float(scale))
+    # on derive the definition row is stated over vectors, so the probe
+    # stands in and meets the same near-singular point
     p = _one(solve_for, law, route="derive")
-    assert p.verdict == "unknown", (p.verdict, p.note)
+    assert p.verdict == "falsified", (p.verdict, p.note)
     assert "numpy.linalg.solve definition is stated over vectors" in p.note
 
 
