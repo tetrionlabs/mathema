@@ -91,8 +91,8 @@ def test_the_text_of_each_kind_of_source():
             length={"lo": 1, "hi": 8}, mix=(("holes", 0.15),)),
         "period": Source("held", {"value": "daily"}),
         "z": Source("integers", {"lo": -1000, "hi": 1000})})
-    parts = plan_text(plan).split("; ")
-    assert parts[:6] == [
+    assert plan_text(plan) == "; ".join([
         "x ~ N(0, 2)", "n ~ U{1, 2, 3}", "b ~ U{False, True}",
         "xs ~ Seq(len 1 to 8; elements U(-10, 10)), holes at p = .15",
-        "period held at 'daily'", "z ~ U{-1000, ..., 1000}"]
+        "period held at 'daily'", "z ~ U{-1000, ..., 1000}",
+        "seed 20260718", "200 drawn (10 forced), 196 called"])
