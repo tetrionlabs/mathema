@@ -58,7 +58,7 @@ def test_a_proof_names_each_term_it_assumes_and_the_budget_it_spent():
     row = corpus.BY_ID["kinds_one_is_one_point_zero"]
     first = relate.relate(row.word, row.left, row.right)
     again = relate.relate(row.word, row.left, row.right)
-    assert first.verdict == "proven"
+    assert first.verdict == "holds"
     assert [a["statement"] for a in first.assumptions] == [
         "L[ko_a] == its stated term beyond the probes",
         "L[ko_b] == its stated term beyond the probes"]
@@ -79,7 +79,7 @@ def test_a_relation_through_claim_text_states_the_record_route_and_its_assumptio
     finally:
         for language in (row.left, row.right):
             unregister_language(language.name)
-    assert probe.verdict == "proven"
+    assert probe.verdict == "holds"
     assert probe.meta["mathema.derive_route"] == "relate"
     assert probe.sketch.startswith("smt: membership, record language: ")
     assert "text reading" in probe.meta["mathema.assumptions"]["standard"]
@@ -96,7 +96,7 @@ def test_a_regular_language_definition_is_read_as_the_texts_it_holds():
     texts = relate.Side("L[texts]", lambda v: isinstance(v, str), ("", "A"))
     decided = relate.decide(relate.Question("subset", regular_definition, corpus.exact(corpus.TEXT)),
                             lower, texts)
-    assert decided.verdict == "proven", decided.reason
+    assert decided.verdict == "holds", decided.reason
     back = relate.decide(relate.Question("subset", corpus.exact(corpus.TEXT), regular_definition),
                          texts, lower)
     assert back.verdict == "falsified"
@@ -152,7 +152,7 @@ def test_a_finite_set_is_related_to_a_record_language_through_claim_text():
         (outside,) = check_conjectures(_f, [claim('{"ab", "AB"} subset L[f7_b]')])
     finally:
         unregister_language(row.right.name)
-    assert inside.verdict == "proven", inside.note
+    assert inside.verdict == "holds", inside.note
     assert outside.verdict == "falsified"
     assert outside.meta["mathema.domain_relation"]["witness"]["member"] == "AB"
 

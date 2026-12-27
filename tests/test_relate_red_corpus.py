@@ -145,10 +145,10 @@ def test_a_proof_never_rests_on_a_budget_too_small_to_finish():
     assert "budget of 1 resource units" in decided.reason
 
 
-def test_a_relation_that_holds_with_a_drawn_non_member_is_proven():
+def test_a_relation_that_holds_with_a_drawn_non_member_reads_holds():
     pytest.importorskip("z3")
     row = corpus.BY_ID["f6b_draw_outside"]
-    assert _relate(row).verdict == "proven"
+    assert _relate(row).verdict == "holds"
 
 
 def test_a_breaking_value_drawn_from_the_language_needs_no_budget():

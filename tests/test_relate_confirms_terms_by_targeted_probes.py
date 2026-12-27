@@ -165,7 +165,7 @@ def test_a_proof_records_the_term_as_an_assumption_on_the_language():
     pytest.importorskip("z3")
     row = corpus.BY_ID["kinds_one_is_one_point_zero"]
     decided = relate.relate(row.word, row.left, row.right)
-    assert decided.verdict == "proven"
+    assert decided.verdict == "holds"
     for entry in decided.assumptions:
         assert entry["kind"] == "definition"
         assert entry["statement"].endswith("== its stated term beyond the probes")
@@ -245,7 +245,7 @@ def test_a_text_reading_that_is_no_name_is_unknown_rather_than_raising(reading):
 def test_a_language_whose_members_are_no_listing_is_read_as_listing_none():
     weird = _ListsBadly("weird", lambda v: True, exact(corpus.ANY), pool=(1, "a"))
     decided = relate.relate("subset", weird, weird)
-    assert decided.verdict in ("proven", "unknown")
+    assert decided.verdict in ("holds", "unknown")
 
 
 # ---- the same decision in every process --------------------------------
@@ -287,7 +287,7 @@ def test_the_length_check_spends_only_its_share_of_the_budget():
     pytest.importorskip("z3")
     row = corpus.BY_ID["kinds_one_is_one_point_zero"]
     decided = relate.relate(row.word, row.left, row.right)
-    assert decided.verdict == "proven"
+    assert decided.verdict == "holds"
     lengths = decided.budget["length check"]
     assert lengths["share"] == int(relate.LENGTH_SHARE * relate.DEFAULT_BUDGET)
     # z3 stops at the first step past its resource limit, so the share
@@ -716,7 +716,7 @@ def test_a_repeat_bound_a_dropped_pattern_names_is_probed_as_a_length():
 def test_a_number_no_neighbour_can_be_taken_of_never_raises(schema):
     side = _lang("big", corpus.is_text, exact(TEXT), ["a"], schema=schema)
     decided = relate.relate("=", side, _lang("bigb", corpus.is_text, exact(TEXT), ["a"]))
-    assert decided.verdict in ("proven", "unknown", "falsified")
+    assert decided.verdict in ("holds", "unknown", "falsified")
 
 
 def test_a_length_past_the_longest_probe_text_is_not_built_and_a_proof_is_unknown():
