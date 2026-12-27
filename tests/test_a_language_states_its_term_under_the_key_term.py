@@ -64,7 +64,7 @@ def test_the_term_is_read_and_decides_a_relation(name):
     assert defined.hashes == {f"L[{name}]": regular.term_hash(LOWER)}
     (row,) = check_conjectures(lambda s: s, [claim(f"L[{name}] subset L[{name}]",
                                                    route="derive")])
-    assert row.verdict == "proven", (row.verdict, row.note)
+    assert row.verdict == "holds", (row.verdict, row.note)
     statuses = {a["status"] for a in row.meta["mathema.assumptions"]["definitions"]}
     assert statuses == {"assumed"}
     assert all(_agreed_on_every_value(a)

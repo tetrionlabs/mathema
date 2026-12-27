@@ -28,7 +28,7 @@ leaves the relation undecided.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 
 from ._scan import mask_strings, unmask_strings
@@ -688,6 +688,8 @@ class _Defined:
     #: the strings the domain writes out: its listed members and the
     #: strings it excludes
     literals: tuple = ()
+    #: each language piece's definition as it was read, by its text
+    stated: dict = field(default_factory=dict)
 
 
 def _literals(values) -> "dict | None":
@@ -725,6 +727,7 @@ def defined_bound(bound) -> "_Defined | None":
     least: list = []
     alphabet: list = []
     hashes: dict = {}
+    stated: dict = {}
     read: list = []
     written: dict = {v: None for v in excluded if isinstance(v, str)}
     for piece in pieces:
@@ -742,11 +745,12 @@ def defined_bound(bound) -> "_Defined | None":
         if not isinstance(piece, LanguageRef):
             return None
         try:
-            document = _term_of(resolve_language(piece))
             language = resolve_language(piece)
+            document = _term_of(language)
             piece_most, piece_least = regular.bounds(document)
             alphabet.extend(regular.alphabet_of(document))
             hashes[repr(piece)] = regular.term_hash(document)
+            stated[repr(piece)] = document
             read.append((repr(piece), language, piece_most, piece_least))
         except Exception:
             return None
@@ -763,7 +767,7 @@ def defined_bound(bound) -> "_Defined | None":
             node = {"op": "inter", "args": [node, {"op": "complement", "arg": removed}]}
         return node
     return _Defined(joined(most), joined(least), alphabet, hashes, tuple(read),
-                    tuple(written))
+                    tuple(written), stated)
 
 
 #: how many values a guard draws from a language's own sampler
@@ -1240,14 +1244,110 @@ def _decide_languages(rel: Relation) -> Decision:
         # so each is checked against its language's own membership first
         assumptions, refuted = check_definitions(left, right)
         texts, admitted = check_holds_only_texts(left, right)
-        refuted = refuted or admitted
+        entries, every, apart = with_bases(assumptions, (left, right), alphabet)
+        refuted = refuted or admitted or apart
         if refuted is not None:
             return Decision("unknown", f"{refuted}, so the definitions decide nothing here",
                             None, "smt", definitions)
         decided = _from_counter_set(rel, True, None)
-        return Decision(decided.verdict, decided.reason, None, "smt", definitions,
-                        assumptions, texts)
+        if every:
+            return Decision(decided.verdict, decided.reason, None, "smt", definitions,
+                            entries, texts)
+        reason = f"{decided.reason} at every value sampled, {sampled_words(entries)}"
+        return Decision("holds" if decided.verdict == "proven" else "unknown", reason, None,
+                        "smt", definitions, entries, texts)
     return Decision("unknown", why or UNCONFIRMED, None, "smt", definitions)
+
+
+def compared_count(entries) -> int:
+    """How many comparisons of a stated definition with its language's
+    own membership the `assumed` entries among `entries` made."""
+    return sum((a.get("corroboration") or {}).get("values compared", 0) for a in entries
+               if isinstance(a, dict) and a.get("status") == "assumed")
+
+
+def sampled_words(entries) -> str:
+    """What a verdict that holds on stated definitions sampled: the
+    comparisons of each stated definition among `entries` with its
+    language's own membership, and that they are stated beside the
+    code."""
+    stated = [a for a in entries if isinstance(a, dict) and a.get("status") == "assumed"]
+    names = " and ".join(a["language"] for a in stated)
+    of = (f"the definition of {names} with its language's" if len(stated) == 1 else
+          f"the definitions of {names} with their languages'")
+    return (f"{compared_count(stated)} comparisons of {of} own membership; "  # :draft
+            f"{'it is' if len(stated) == 1 else 'they are'} stated beside the code, so this "
+            f"is not a proof")
+
+
+def with_bases(entries: list, defined: tuple, alphabet: list) -> tuple:
+    """Intent:
+        `(entries, every, disagreement)`: the definition entries of the
+        language pieces `defined` reads, each whose piece has a basis
+        (`_language_bases`) replaced by its basis entry, whether every
+        piece has one, and the first string a lift and a stated
+        definition set apart that the language bears out, or None.
+    """
+    from . import relate
+    bases, lifts, disagreement = _language_bases(defined, alphabet)
+    # a lift stands only where the test it was read from is unchanged
+    for text, lift in lifts.items():
+        if not relate._lift_unchanged(lift):
+            bases[text] = None
+    hashes = {k: v for domain in defined for k, v in domain.hashes.items()}
+    out = [relate._basis_entry(a["language"], hashes.get(a["language"]), bases[a["language"]],
+                               lifts.get(a["language"]))
+           if isinstance(a, dict) and bases.get(a.get("language")) else a for a in entries]
+    return out, all(bases.values()), disagreement
+
+
+def _language_bases(defined: tuple, alphabet: list) -> tuple:
+    """Intent:
+        `(bases, lifts, disagreement)` for every language piece the
+        domains read, by its text: its basis as `relate._basis_of` finds
+        it for the definition read when the domain was read, else `lifted` where its membership code lifts
+        (`relate._lift_of`) to a definition the solver finds no string
+        apart from its exact stated one, either way, else None; the
+        lifts that agreed; and the first string a lift and the stated
+        definition set apart that the language's own membership bears
+        out, as a sentence, or None.
+    """
+    from . import regular, relate
+    bases: dict = {}
+    lifts: dict = {}
+    disagreement = None
+    for domain in defined:
+        for text, language, most, least in domain.read:
+            if text in bases:
+                continue
+            contains = getattr(language, "contains", None)
+            document = domain.stated.get(text)
+            basis = relate._basis_of(contains, document)
+            lift = None
+            if basis is None and isinstance(document, dict) and document.get("exact") is True:
+                lift = relate._lift_of(contains)
+            if lift is not None:
+                lift_most, lift_least = regular.bounds(lift["definition"])
+                letters = alphabet + regular.alphabet_of(lift["definition"])
+                apart = False
+                for inside, outside, member in (([most], [lift_least], False),
+                                                ([lift_most], [least], True)):
+                    found = regular.find_member(letters, inside, outside)
+                    if found.status == "none":
+                        continue
+                    apart = True
+                    if found.status == "member" and disagreement is None \
+                            and _is_member(language, found.member) is member:
+                        disagreement = (
+                            f"{found.member!r} is a member of {text} and is outside its "  # :draft
+                            f"stated definition" if member else
+                            f"{found.member!r} is in the stated definition of {text} and is "  # :draft
+                            f"not a member")
+                if not apart:
+                    basis = "lifted"
+                    lifts[text] = lift
+            bases[text] = basis
+    return bases, lifts, disagreement
 
 
 def _relate_side(term: Term) -> "tuple | None":
@@ -1268,9 +1368,8 @@ def _relate_side(term: Term) -> "tuple | None":
         definition = {"kind": "record_language", "version": 1, "exact": True,
                       "language": {"op": "choice", "values": values}}
         held = tuple(values)
-        return definition, relate.Side(term.text,
-                                       lambda v: any(relate.same(v, x) for x in held),
-                                       held, held)
+        # the set's membership is the interpreter of the choice built here
+        return definition, relate.Side(term.text, relate.term_contains(definition), held, held)
     if isinstance(bound, Domain) and bound.base_type == "L" and len(bound.pieces) == 1 \
             and not bound.excluded and isinstance(bound.pieces[0], LanguageRef):
         bound = bound.pieces[0]
@@ -1394,7 +1493,8 @@ def decide(statement: Statement, written: "str | None" = None) -> Decision:
     """Intent:
         Decide a statement: its one relation, or, for a proper subset,
         both of its relations (falsified when either is, proven when
-        both are, the witness of the inequality kept). `written` is the
+        both are, `holds` when both are proven or hold and one holds,
+        the witness of the inequality kept). `written` is the
         statement as its author wrote it; a relation between number
         domains whose written numbers the domains do not hold exactly
         (`not_as_written`) is not decided.
@@ -1415,7 +1515,9 @@ def decide(statement: Statement, written: "str | None" = None) -> Decision:
     witness = next((d.witness for d in decisions if d.witness), None)
     definitions = {k: v for d in decisions for k, v in (d.definitions or {}).items()}
     assumptions = [a for d in decisions for a in (d.assumptions or [])]
-    return Decision("proven", "; ".join(d.reason for d in decisions), witness,
+    held = any(d.verdict == "holds" for d in decisions)
+    return Decision("holds" if held else "proven", "; ".join(d.reason for d in decisions),
+                    witness,
                     decisions[0].route, definitions or None, assumptions or None)
 
 

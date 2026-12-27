@@ -4,8 +4,9 @@
 the earlier key `definition` still refines the language of every text
 core builds: that language states its term under `term` and, for the
 release the earlier key is read, under `definition` as well. A claim
-decided over all text through such a word is proven as it is through a
-word reading `term`, from the same definitions with the same hashes."""
+decided over all text through such a word, its terms stated beside the
+languages' own membership, holds as it does through a word reading `term`,
+from the same definitions with the same hashes."""
 import json
 import re
 
@@ -81,24 +82,24 @@ def key(request):
         unregister_language(base.name)
 
 
-def _proven(key):
+def _holds(key):
     text = f'for s in L[{BASES[key].name}], raises(f(s + "1"), ValueError)'
     (row,) = check_conjectures(check, [claim(text, route="derive")])
-    assert row.verdict == "proven", (key, row.verdict, row.note, row.sketch)
+    assert row.verdict == "holds", (key, row.verdict, row.note, row.sketch)
     return sorted(row.meta["mathema.smt"]["definitions"].values())
 
 
-def test_text_added_around_the_variable_is_proven_through_either_key(key):
-    assert _proven(key)
+def test_text_added_around_the_variable_holds_through_either_key(key):
+    assert _holds(key)
 
 
-def test_both_keys_prove_from_definitions_with_the_same_hashes():
+def test_both_keys_hold_from_definitions_with_the_same_hashes():
     hashes = {}
     for key, base in BASES.items():
         register_language(base.name, base)
         register_predicate(PredicateWord("lowercase", _refining(key), reads_call=_reads))
         try:
-            hashes[key] = _proven(key)
+            hashes[key] = _holds(key)
         finally:
             unregister_predicate("lowercase")
             unregister_language(base.name)
