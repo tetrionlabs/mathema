@@ -585,3 +585,69 @@ def test_the_childs_own_watch_is_not_a_call_of_user_code(monkeypatch):
         return _child_run._STATE["refused"]
 
     assert _child_run.run(a_long_call, "long") == ("ok", None)
+
+
+def test_a_thread_of_mathemas_own_is_not_a_call_of_user_code(tmp_path):
+    import threading
+    from mathema import _child_run
+    written = tmp_path / "helper.txt"
+
+    def helps_during_a_call():
+        go, done = threading.Event(), threading.Event()
+
+        def helper():
+            go.wait()
+            with open(written, "w") as fh:
+                fh.write("x")
+            done.set()
+
+        threading.Thread(target=helper, name="helper").start()
+        _child_run.enter_call()
+        try:
+            go.set()
+            done.wait(10)
+        finally:
+            _child_run.leave_call()
+        return _child_run._STATE["refused"]
+
+    assert _child_run.run(helps_during_a_call, "helps") == ("ok", None)
+    assert written.read_text() == "x"
+
+
+THREADED = {
+    "threading": ("import threading\n"
+                  "t = threading.Thread(target=lambda: open(target + "
+                  "'/t.txt', 'w').write('x'))\n"
+                  "t.start()\n"
+                  "t.join()\n"),
+    "a thread it starts starts": (
+        "import threading\n"
+        "def inner():\n"
+        "    open(target + '/t.txt', 'w').write('x')\n"
+        "def outer():\n"
+        "    t = threading.Thread(target=inner)\n"
+        "    t.start()\n"
+        "    t.join()\n"
+        "t = threading.Thread(target=outer)\n"
+        "t.start()\n"
+        "t.join()\n"),
+    "_thread": ("import _thread\n"
+                "lock = _thread.allocate_lock()\n"
+                "lock.acquire()\n"
+                "def w():\n"
+                "    try:\n"
+                "        open(target + '/t.txt', 'w').write('x')\n"
+                "    finally:\n"
+                "        lock.release()\n"
+                "_thread.start_new_thread(w, ())\n"
+                "lock.acquire()\n"),
+}
+
+
+@pytest.mark.parametrize("name", list(THREADED))
+def test_a_thread_the_function_starts_is_watched(name, target):
+    row = _identity_row(check_conjectures(_unseen(THREADED[name]),
+                                          [claim("f(n) == n")]))
+
+    assert row.verdict == "unknown", (row.verdict, row.note)
+    assert _not_called(row)["effect"] == "files.write", _not_called(row)

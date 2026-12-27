@@ -9,13 +9,17 @@ temporary folder, which is also its HOME and TMPDIR, with the
 environment `_contained` keeps for an isolated child, which is also the
 process's own environment, the one native code reads; mathema's own
 work between calls keeps the folder and `os.environ` the check started
-with, and hands that environment to a program it starts. Module state the function changes ends with the child. While a call of user code runs in the child (`user_call`), an
-audit hook refuses the effects a check never calls a function for: a
-file changed outside the child's folder (its path resolved, symlinks
-and `..` followed), a connection, a bind or a name lookup (loopback
-included), a program started, the working folder changed, or a wait.
-The first refusal is the child's answer, whatever the code under test
-does with the `CallRefused` it raises.
+with, and hands that environment to a program it starts. Module state
+the function changes ends with the child.
+
+On the thread a call of user code runs on (`_exits.user_call`), while it
+runs, and on every thread such a call starts, an audit hook refuses the
+effects a check never calls a function for: a file changed outside the
+child's folder (its path resolved, symlinks and `..` followed), a
+connection, a bind or a name lookup (loopback included), a program
+started, the working folder changed, or a wait. mathema's own threads
+are not watched. The first refusal is the child's answer, whatever the
+code under test does with the `CallRefused` it raises.
 
 The child sends back what the check returned or raised in a bounded
 plain-data form (`_plain_answer`), with the warnings it issued and what
@@ -38,6 +42,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading
 import time
 import warnings
 from typing import Any
@@ -59,7 +64,8 @@ MAX_ANSWER_DEPTH = 64
 
 _STATE: "dict[str, Any]" = {"child": False, "calls": 0, "home": "",
                            "refused": None, "started": "", "own_env": {},
-                           "call_env": {}}
+                           "call_env": {}, "call_thread": None,
+                           "user_threads": set()}
 
 
 def in_child() -> bool:
@@ -88,7 +94,45 @@ def enter_call() -> None:
     a child the call runs in the child's folder and environment."""
     if _STATE["child"] and not _STATE["calls"]:
         _swap(_STATE["home"], _STATE["call_env"])
+        _STATE["call_thread"] = threading.get_ident()
     _STATE["calls"] += 1
+
+
+def _attributed() -> bool:
+    """Whether the running thread acts for user code: it runs a call of
+    user code, or a call of user code started it (`_watch_threads`)."""
+    ident = threading.get_ident()
+    return ident in _STATE["user_threads"] or (
+        _STATE["calls"] > 0 and ident == _STATE["call_thread"])
+
+
+def _watch_threads() -> None:
+    """Make every thread a thread acting for user code starts, through
+    `threading` or `_thread`, act for it too, from its first line; a
+    thread whose name begins `mathema-` is mathema's own."""
+    import _thread
+    started = threading.Thread.start
+    start_new = _thread.start_new_thread
+
+    def registered(run):
+        def acting(*args, **kwargs):
+            _STATE["user_threads"].add(threading.get_ident())
+            return run(*args, **kwargs)
+        return acting
+
+    def start(self):
+        if _attributed() and not str(self.name).startswith("mathema-"):
+            self.run = registered(self.run)
+        return started(self)
+
+    def start_new_thread(function, args, kwargs=None):
+        if _attributed():
+            function = registered(function)
+        return start_new(function, args, *(() if kwargs is None
+                                           else (kwargs,)))
+
+    threading.Thread.start = start  # type: ignore[method-assign]
+    _thread.start_new_thread = start_new_thread
 
 
 def calls_running() -> bool:
@@ -266,8 +310,6 @@ def _refusal(value) -> dict:
 def _watch_parent(parent: int) -> None:
     """Start a thread that ends the child's process group once the
     process that forked it has ended."""
-    import threading
-
     # it waits on an event rather than sleeping: a sleep is an audited
     # wait, which the child's hook refuses while a call of user code runs
     tick = threading.Event()
@@ -381,6 +423,7 @@ def _serve(thunk, fd: int, parent: int) -> None:
                           os.environ._data),  # type: ignore[attr-defined]
                       call_env=_encoded(env))
         _scrub_process_environment(_STATE["call_env"])
+        _watch_threads()
         sys.addaudithook(_audit)
         out, err = io.StringIO(), io.StringIO()
         sys.stdout, sys.stderr = out, err
@@ -455,9 +498,10 @@ _WRITE_FLAGS = (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND
 
 
 def _audit(event: str, args: tuple) -> None:
-    """The child's audit hook: while a call of user code runs, an event
-    `_refused_event` names is recorded and refused."""
-    if not _STATE["calls"]:
+    """The child's audit hook: on a thread acting for user code
+    (`_attributed`), an event `_refused_event` names is recorded and
+    refused; mathema's own threads are not watched."""
+    if not _attributed():
         return
     found = _refused_event(event, args)
     if found is None:
