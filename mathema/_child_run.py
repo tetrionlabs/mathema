@@ -179,6 +179,8 @@ def _serve(thunk, fd: int) -> None:
         os.environ.clear()
         os.environ.update(env)
         tempfile.tempdir = home
+        # an import the code under test makes writes no bytecode cache
+        sys.dont_write_bytecode = True
         _STATE.update(child=True, calls=0, home=home, refused=None)
         sys.addaudithook(_audit)
         out, err = io.StringIO(), io.StringIO()
