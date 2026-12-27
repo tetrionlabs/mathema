@@ -18833,14 +18833,16 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # a draw is tallied when the row counted it
     tallied = checked
     main_rng = rng
-    for trial in range(budget + len(pinned) + (smallest_trial is not None)):
-        if checked > tallied:
-            tally.add(dict(zip(kinds, args)))
-            tallied = checked
+
+    def draw_trial(trial: int, env: dict) -> list:
+        # one trial's point, every random draw of the trial made here:
+        # the sizes, then the parameters in `kinds` order (a recorded
+        # point replayed, or each drawn by its kind), the premise's own
+        # draws, then the claim's free names, which a point a path
+        # binding leaves outside never draws
+        nonlocal rng
         if trial == smallest_trial:
             rng = _random_mod.Random(_RNG_SEED + 2)
-        f_call.record(executed_record, dict(zip(kinds, args)))
-        call_raised[0] = call_nan[0] = call_inf[0] = call_hole[0] = None
         outside_draw[0] = False
         # the first sampled trials are a claim's guaranteed small draws:
         # length 1 and a 1-by-1 matrix, then 1-by-n, then n-by-1
@@ -18854,11 +18856,6 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
             trial_sizes = {k: (max(1, (shape_lo or {}).get(k, 1))
                                if k in smallest_keys else size)
                            for k, size in trial_sizes.items()}
-        # MATH_CONSTANTS before the per-trial parameter assignment
-        # below, so a parameter named `e`/`pi` overrides the constant
-        # (precedence identical to the derive route)
-        env = {"f": fn_tagged, F_CALL: fn_tagged, **_SAFE_FUNCS,
-               **_linalg_eval.FUNCTIONS, **MATH_CONSTANTS, **bound_tagged}
         args = []
         if trial < len(pinned):
             # a counterexample already on record replays before any
@@ -19008,9 +19005,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 env[p] = v
                 args[list(kinds).index(p)] = v
         if outside_draw[0]:
-            # a path binding no draw satisfied: the point is outside the
-            # claim's domain, so it neither confirms nor denies anything
-            continue
+            return args
         for a_name in aux:
             # eps/epsilon/ε resolve to the claim's own declared
             # tolerance, not a random aux value, same convention as
@@ -19041,6 +19036,30 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 env[a_name] = _synth("float", rng, cj_domain[a_name], specials=specials)
             else:
                 env[a_name] = rng.uniform(-5, 5)
+        return args
+
+    def draw_premise_aux(env: dict) -> None:
+        # the names only the assuming clause reads, each a free draw
+        for a_name in sorted(assum_eval.aux):
+            if a_name not in env:
+                env[a_name] = rng.uniform(-5, 5)
+
+    for trial in range(budget + len(pinned) + (smallest_trial is not None)):
+        if checked > tallied:
+            tally.add(dict(zip(kinds, args)))
+            tallied = checked
+        f_call.record(executed_record, dict(zip(kinds, args)))
+        call_raised[0] = call_nan[0] = call_inf[0] = call_hole[0] = None
+        # MATH_CONSTANTS before the per-trial parameter assignment
+        # below, so a parameter named `e`/`pi` overrides the constant
+        # (precedence identical to the derive route)
+        env = {"f": fn_tagged, F_CALL: fn_tagged, **_SAFE_FUNCS,
+               **_linalg_eval.FUNCTIONS, **MATH_CONSTANTS, **bound_tagged}
+        args = draw_trial(trial, env)
+        if outside_draw[0]:
+            # a path binding no draw satisfied: the point is outside the
+            # claim's domain, so it neither confirms nor denies anything
+            continue
         if not all(_sample_in_domain(env[p], cj_domain.get(p))
                    for p in [*kinds, *aux] if p in env and p not in literal_args):
             # a point outside the declared domain says nothing about the
@@ -19068,9 +19087,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
             # the claim only quantifies over the region the assuming
             # clause carves out: a sample violating ANY conjunct
             # neither confirms nor denies anything (rejection sampling)
-            for a_name in sorted(assum_eval.aux):
-                if a_name not in env:
-                    env[a_name] = rng.uniform(-5, 5)
+            draw_premise_aux(env)
             if not _premises.admits(assum_eval, {**env, **premise_words}):
                 continue
         if not drew_critical and setup.is_critical_draw(
