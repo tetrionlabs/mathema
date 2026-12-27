@@ -910,6 +910,8 @@ def refusal_likenesses(fn: Callable[..., object], posed: Posed,
         bounds = enforced.get(p)
         if qid in stems and p in proven and isinstance(bounds, frozenset):
             admits = set_admits(bounds, iterated=True)
+            if _let_through(rows, p) and "other" not in admits:
+                admits = (*admits, "other")
             evidence += on_question(
                 posed, qid, GUARD, admits,
                 f"@enforce_domain holds {p} to a set of {len(bounds)}, "
@@ -952,6 +954,21 @@ def _no_value(value: object) -> bool:
     return value is None or (isinstance(value, float) and value != value)
 
 
+def _let_through(rows: Sequence[object], p: str) -> tuple[str, ...]:
+    """What the `excluded_outside_domain[p]` row says the domain guard
+    lets through whole besides the domain (`meta["mathema.excluded"]
+    ["let_through"]`, e.g. `instance of Unset`); empty when it names
+    none."""
+    for r in rows:
+        if str(getattr(r, "name", "")) == f"excluded_outside_domain[{p}]":
+            held = (getattr(r, "meta", None) or {}).get("mathema.excluded")
+            found = held.get("let_through") if isinstance(held, Mapping) \
+                else None
+            if isinstance(found, (list, tuple)):
+                return tuple(str(x) for x in found)
+    return ()
+
+
 def finite_runs(fn: Callable[..., object], posed: Posed,
                 rows: Sequence[object], where: Location,
                 check_seconds: int = 60,
@@ -979,6 +996,12 @@ def finite_runs(fn: Callable[..., object], posed: Posed,
             or len(bounds) > FINITE_RUN_LIMIT \
             or verdicts.get(f"excluded_outside_domain[{p}]") != "proven":
         return Reading()
+    let_through = _let_through(rows, p)
+    if let_through:
+        return Reading(notes=(f"enforced finite domain of {p} not run: the "
+                              f"guard also lets {', '.join(let_through)} "
+                              f"through, so the members are not every "
+                              f"input",))
     if verdicts.get("is_deterministic") != "proven" \
             or verdicts.get("is_state_safe") != "proven":
         return Reading(notes=(f"enforced finite domain of {p} not run: f is "
