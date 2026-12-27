@@ -3510,23 +3510,16 @@ def length_admitted(name: str, k: int, domain, assumption,
     return _premises_hold(reading, {name: [0.0] * k})
 
 
-class _NoValue(Exception):
-    """A premise part with no value at the point."""
-
-
-class _CannotTell(Exception):
-    """A premise part that cannot be evaluated here."""
-
-
 def _premises_hold(assumption, point: dict) -> "bool | None":
     """Whether every `assuming` conjunct holds at `point`: False when one
-    fails there, None when one has no value there (an index past the
-    end, the maximum of an empty list, a division by zero), which
-    neither admits nor excludes the point, or cannot be evaluated here.
-    A conjunct joined by `or` holds when one of its alternatives does,
-    read as Python reads it (`conjecture.premise_link_holds`); a part it
-    reaches that has no value, or cannot be evaluated, makes it None."""
-    from ..conjecture import UnreadPremise, premise_link_holds
+    fails there, else None when one has no value there (an index past
+    the end, the maximum of an empty list, a division by zero), which
+    neither admits nor excludes the point, or cannot be evaluated here,
+    else True. A conjunct joined by `or` is read three ways
+    (`conjecture.premise_link_value`): true where any alternative is
+    true, false where every one is false, else of no value."""
+    from ..conjecture import (PremiseNoValue, UnreadPremise,
+                              premise_link_value)
     ops = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b,
            "<=": lambda a, b: a <= b, ">=": lambda a, b: a >= b,
            "<": lambda a, b: a < b, ">": lambda a, b: a > b}
@@ -3539,41 +3532,22 @@ def _premises_hold(assumption, point: dict) -> "bool | None":
 
     def part_holds(lhs, rel, rhs):
         if rel not in ops:
-            raise _CannotTell
+            raise PremiseNoValue(f"{lhs} {rel} {rhs}")
         try:
             lv = eval(compile(str(lhs), "<premise>", "eval"),
                       {"__builtins__": {}}, env)
             rv = eval(compile(str(rhs), "<premise>", "eval"),
                       {"__builtins__": {}}, env)
             return bool(ops[rel](lv, rv))
-        except (IndexError, ValueError, ZeroDivisionError):
-            raise _NoValue from None
         except Exception:
-            raise _CannotTell from None
+            raise PremiseNoValue(f"{lhs} {rel} {rhs}") from None
     answer: "bool | None" = True
     for lhs, rel, rhs in assumption or ():
-        if rel == "or":
-            try:
-                if not premise_link_holds(str(lhs), rel, str(rhs),
-                                          part_holds):
-                    return False
-            except (_NoValue, _CannotTell, UnreadPremise):
-                answer = None
-            continue
-        if rel not in ops:
-            answer = None
-            continue
         try:
-            lv = eval(compile(str(lhs), "<premise>", "eval"),
-                      {"__builtins__": {}}, env)
-            rv = eval(compile(str(rhs), "<premise>", "eval"),
-                      {"__builtins__": {}}, env)
-            holds = ops[rel](lv, rv)
-        except Exception:
+            if not premise_link_value(str(lhs), rel, str(rhs), part_holds):
+                return False
+        except (PremiseNoValue, UnreadPremise):
             answer = None
-            continue
-        if not holds:
-            return False
     return answer
 
 

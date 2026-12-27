@@ -103,18 +103,6 @@ def passed_not_called(lhs: str, rhs: "str | None", names) -> frozenset:
     return frozenset((passed - called) & set(names or ()))
 
 
-class _PointRejected(Exception):
-    """A premise part its comparison cannot apply to at a point: the
-    point is outside the premise."""
-
-
-class _PremiseNoValue(Exception):
-    """A premise part with no value at a point: a function it calls, or
-    its own arithmetic, raises there. `part` is the part's text."""
-
-    def __init__(self, part: str):
-        super().__init__(part)
-        self.part = part
 
 
 def _whole_tuples(bound) -> bool:
@@ -447,8 +435,9 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
         f_calls.reset()
         executed.last_classified = False
 
-    from .conjecture import (UnreadPremise, _lists_sentinel, _names_missing,
-                             premise_link_holds)
+    from .conjecture import (PremiseNoValue, UnreadPremise, _lists_sentinel,
+                             _names_missing, premise_link_value,
+                             premise_links_value)
 
     policies: list = []
 
@@ -1250,31 +1239,31 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                          for n in names if n in point)
 
         def _relation_holds(a_l, a_rel, a_r) -> bool:
+            # a part whose comparison cannot apply to its values is false
             try:
                 env = {**base_env, **premise_words, **_typed(point)}
                 al = eval(compile(a_l, "<a>", "eval"), {"__builtins__": {}}, env)
                 ar = eval(compile(a_r, "<a>", "eval"), {"__builtins__": {}}, env)
             except Exception:
                 if at_missing:
-                    raise _PointRejected from None
-                raise _PremiseNoValue(f"{a_l} {a_rel} {a_r}") from None
+                    return False
+                raise PremiseNoValue(f"{a_l} {a_rel} {a_r}") from None
             try:
                 return bool(_premise_op(ops[a_rel], a_rel,
                                         *premise_allowance)(al, ar))
             except TypeError:
-                raise _PointRejected from None
-        for a_l, a_rel, a_r in assum:
-            if a_rel not in ops and a_rel != "or":
-                continue
-            try:
-                if not premise_link_holds(a_l, a_rel, a_r, _relation_holds):
-                    return False
-            except _PremiseNoValue as e:
-                premise_unvalued[0] = e.part
                 return False
-            except (_PointRejected, UnreadPremise):
-                return False
-        return True
+        links = [(a_l, a_rel, a_r) for a_l, a_rel, a_r in assum
+                 if a_rel in ops or a_rel == "or"]
+        try:
+            return premise_links_value(
+                [lambda link=link: premise_link_value(*link, _relation_holds)
+                 for link in links], conjunction=True)
+        except PremiseNoValue as e:
+            premise_unvalued[0] = e.part
+            return False
+        except UnreadPremise:
+            return False
 
     def _endpoint(name, which):
         # the domain's edge in one direction, at the cap/reach when that
@@ -2282,21 +2271,56 @@ def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
     from .conjecture import _inside_as_written
 
     past_the_end: list = []
+    # the points tried where a premise part has no value, with the part
+    unvalued: list = []
 
     def admits(point) -> bool:
         # a witness of the mathematics lies inside the ends as written;
         # a double past a written end is judged at that end below
         if not deps["admits"](point):
+            part = getattr(deps["admits"], "premise_no_value", lambda: None)()
+            if part is not None and len(unvalued) < 16:
+                unvalued.append((dict(point), part))
             return False
         if _inside_as_written(cj, point):
             return True
         if len(past_the_end) < 16 and point not in past_the_end:
             past_the_end.append(dict(point))
         return False
-    result = C.corroborate_disproof(deps["evaluate"], deps["names"],
+
+    def fails(point) -> "bool | None":
+        # a point where the float run fails the claim counts only where
+        # the claim, read exactly, fails there too: a failure of the
+        # float computation alone is the computation line's
+        held = deps["evaluate"](point)
+        if held is not False:
+            return held
+        exact, _record, _disagreement = _exact_reading(
+            cj, deps, cj_domain, point, "mathematics")
+        return True if exact is True else False
+    result = C.corroborate_disproof(fails, deps["names"],
                                     sample=deps["sample"], admits=admits,
                                     witness=_sequence_witness(proof.witness,
                                                               seq_names))
+    if result.point is None:
+        undecided = next(((pt, part) for pt, part in unvalued
+                          if deps["evaluate"](pt) is not True), None)
+        if undecided is not None:
+            # derive's witness lies where the premise has no value: the
+            # point is neither inside nor outside the premise, so it is
+            # undecided and the claim is unknown
+            at = _fmt_point(undecided[0], deps["names"])
+            falsified.verdict = "unknown"
+            falsified.counterexample = None
+            falsified.meta = {**(falsified.meta or {}),
+                              "mathema.premise_no_value": {
+                                  "part": undecided[1], "at": at}}
+            falsified.note = (
+                f"{falsified.note}; the premise part {undecided[1]} has no "  # :draft
+                f"value at {at}, where the claim fails, so the point is "
+                f"undecided: the premise neither admits nor excludes "
+                f"it").lstrip("; ")
+            return falsified
     if result.point is None:
         at_end = _failing_at_the_written_end(cj, fn, facts, assum,
                                              past_the_end)

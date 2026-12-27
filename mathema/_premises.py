@@ -253,26 +253,27 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
     return CompiledPremises(conjuncts, frozenset(aux))
 
 
-class _NoValue(Exception):
-    """A premise part whose sides have no value in the environment."""
-
-    def __init__(self, part: str):
-        super().__init__(part)
-        self.part = part
-
-
 def _holds_or_no_value(link, env: dict) -> bool:
-    """`holds`, with a side that raises reported as `_NoValue` naming
-    its part."""
+    """`holds`, read three ways where a side has no value: a side that
+    raises is `conjecture.PremiseNoValue` naming its part, and a
+    `Disjunct` is true where any alternative is true and false where
+    every one is false (`conjecture.premise_links_value`)."""
+    from .conjecture import PremiseNoValue, premise_links_value
     if isinstance(link, Disjunct):
-        return any(all(_holds_or_no_value(part, env) for part in alternative)
-                   for alternative in link.alternatives)
+        return premise_links_value(
+            [lambda alternative=alternative: premise_links_value(
+                [lambda part=part: _holds_or_no_value(part, env)
+                 for part in alternative], conjunction=True)
+             for alternative in link.alternatives], conjunction=False)
     try:
         left = eval(link.left, {"__builtins__": {}}, env)
         right = eval(link.right, {"__builtins__": {}}, env)
     except Exception:
-        raise _NoValue(link.text) from None
-    return link.op(left, right)
+        raise PremiseNoValue(link.text) from None
+    try:
+        return bool(link.op(left, right))
+    except Exception:
+        return False
 
 
 def decides(compiled: CompiledPremises, env: dict,
@@ -283,18 +284,20 @@ def decides(compiled: CompiledPremises, env: dict,
         True or False, or the text of the first part read whose sides
         have no value there (a function it calls raises, its own
         arithmetic divides by zero, or it reads a name the environment
-        does not bind), read left to right as Python reads `and` and
-        `or`. A comparison that cannot apply to the values is False.
-        `env` carries the parameters, the function vocabulary and the
-        exact premise words.
+        does not bind) where the parts with a value do not decide it.
+        `and` is false where any part is false and `or` true where any
+        part is true, whatever the order of the parts. A comparison that
+        cannot apply to the values is false. `env` carries the
+        parameters, the function vocabulary and the exact premise words.
     """
+    from .conjecture import PremiseNoValue, premise_links_value
     try:
-        return all(_holds_or_no_value(c, env) for c in compiled.conjuncts
-                   if not (c.names & ignore))
-    except _NoValue as e:
+        return premise_links_value(
+            [lambda c=c: _holds_or_no_value(c, env)
+             for c in compiled.conjuncts if not (c.names & ignore)],
+            conjunction=True)
+    except PremiseNoValue as e:
         return e.part
-    except Exception:
-        return False
 
 
 def admits(compiled: CompiledPremises, env: dict,

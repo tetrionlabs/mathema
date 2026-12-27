@@ -3781,6 +3781,153 @@ def premise_link_holds(lhs: str, relation: str, rhs: str,
                for alternative in alternatives)
 
 
+#: the premise words with a value at every real argument, or every
+#: sequence the claim binds
+_TOTAL_PREMISE_WORDS = frozenset({
+    "abs", "min", "max", "len", "dim", "exp", "sin", "cos", "atan",
+    "sinh", "cosh", "tanh", "floor", "ceil", "round", "sign", "erf",
+    "sum", "count", "norm", "transpose", "int", "float"})
+
+
+def _premise_part_maybe_unvalued(assumption, cj_domain) -> "str | None":
+    """Intent:
+        The text of the first premise part that may have no value at
+        some point of the domain, None when every part has one at every
+        point. A part may lack one where it calls a function other than
+        the total premise words, divides by something other than a
+        nonzero number, raises to a power other than a whole number, or
+        indexes; a part over one real variable bound to an interval is
+        cleared where sympy finds it continuous over the whole interval.
+    """
+    for lhs, relation, rhs in assumption or ():
+        for side in (lhs, rhs):
+            if side and _maybe_unvalued(str(side), cj_domain):
+                return f"{lhs} {relation} {rhs}"
+    return None
+
+
+def _maybe_unvalued(text: str, cj_domain) -> bool:
+    """Whether the premise side `text` may have no value at some point
+    of the domain (`_premise_part_maybe_unvalued`)."""
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        return True
+    partial = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = node.func.id if isinstance(node.func, ast.Name) else None
+            if name not in _TOTAL_PREMISE_WORDS:
+                partial = True
+        elif isinstance(node, ast.Subscript):
+            partial = True
+        elif isinstance(node, ast.BinOp) and isinstance(
+                node.op, (ast.Div, ast.FloorDiv, ast.Mod)):
+            right = node.right
+            if not (isinstance(right, ast.Constant)
+                    and isinstance(right.value, (int, float))
+                    and not isinstance(right.value, bool) and right.value != 0):
+                partial = True
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+            power = node.right
+            if not (isinstance(power, ast.Constant)
+                    and isinstance(power.value, int)
+                    and not isinstance(power.value, bool) and power.value >= 0):
+                partial = True
+    if not partial:
+        return False
+    return not _continuous_over_the_interval(text, cj_domain)
+
+
+def _continuous_over_the_interval(text: str, cj_domain) -> bool:
+    """Whether `text`, an expression of one real variable bound to an
+    interval, is continuous, and so has a value, over the whole
+    interval, as sympy reads it; False whenever that is not shown."""
+    try:
+        import sympy
+        from sympy.calculus.util import continuous_domain
+
+        from .domain import bound_to_sympy_set
+        names = sorted({n.id for n in ast.walk(ast.parse(text, mode="eval"))
+                        if isinstance(n, ast.Name)} & set(cj_domain or {}))
+        if len(names) != 1:
+            return False
+        symbol = sympy.Symbol(names[0], real=True)
+        region = bound_to_sympy_set(cj_domain[names[0]])
+        if not isinstance(region, sympy.Interval):
+            return False
+        expr = sympy.sympify(text, locals={names[0]: symbol})
+        if any(isinstance(f, sympy.core.function.AppliedUndef)
+               for f in expr.atoms(sympy.Function)):
+            return False
+        return bool(region.is_subset(continuous_domain(expr, symbol, region)))
+    except Exception:
+        return False
+
+
+class PremiseNoValue(Exception):
+    """A premise part with no value at the point: `part` is its text."""
+
+    def __init__(self, part: str):
+        super().__init__(part)
+        self.part = part
+
+
+def premise_link_value(lhs: str, relation: str, rhs: str,
+                       holds: Callable[[str, str, str], bool]) -> bool:
+    """Intent:
+        Whether one premise link holds, read three ways where a part has
+        no value: `holds(lhs, relation, rhs)` decides a plain relation,
+        or raises `PremiseNoValue` where its part has none. A link of
+        relation `"or"` is true where any alternative is true, false
+        where every alternative is false; an alternative is false where
+        any of its links is false, true where every link is true. A part
+        with no value decides nothing, so the order of the parts never
+        changes the answer.
+
+    Raises:
+        PremiseNoValue: the link has no value at the point; `part` names
+            the first part read that had none.
+        UnreadPremise: an `"or"` link whose text does not read as one.
+    """
+    if relation != "or":
+        return holds(lhs, relation, rhs)
+    alternatives = _disjunction_alternatives(lhs)
+    if alternatives is None:
+        raise UnreadPremise(f"not a premise joined by or: {lhs!r}")
+    return premise_links_value(
+        [lambda alternative=alternative: premise_links_value(
+            [lambda link=link: premise_link_value(*link, holds)
+             for link in alternative], conjunction=True)
+         for alternative in alternatives], conjunction=False)
+
+
+def premise_links_value(parts, conjunction: bool) -> bool:
+    """Intent:
+        The three-valued `and` (`conjunction`) or `or` of `parts`, each a
+        callable giving True or False or raising `PremiseNoValue`, read
+        in turn until one decides. A conjunction is False where any part
+        is False, an alternation True where any part is True; otherwise
+        a part with no value leaves the whole with none.
+
+    Raises:
+        PremiseNoValue: the whole has no value; `part` names the first
+            part read that had none.
+    """
+    unvalued = None
+    for part in parts:
+        try:
+            value = bool(part())
+        except PremiseNoValue as e:
+            unvalued = unvalued or e
+            continue
+        if value is not conjunction:
+            return value
+    if unvalued is not None:
+        raise unvalued
+    return conjunction
+
+
 @functools.lru_cache(maxsize=1024)
 def _disjunction_alternatives(text: str) -> "tuple | None":
     """The alternatives of the premise `text` joined by `or`, each a
@@ -9975,6 +10122,11 @@ def _arbitrate_empirical_fallback(probed: "Probe", ctx: "_ClaimContext") -> "Pro
               else fallback)
     capped = ((fallback.meta or {}).get("mathema.witness_exact_run") in (
         "not reproduced", "cannot run") and probed.verdict == "holds")
+    if (fallback.meta or {}).get("mathema.premise_no_value") \
+            and probed.verdict in ("proven", "holds"):
+        # derive found the claim failing where the premise has no value:
+        # draws that pass elsewhere do not settle that point
+        winner = fallback
     if capped:
         # a certified disproof no exact run reproduced and a sample with
         # no failure disagree: the claim stays unknown, the draws in the note
@@ -16637,6 +16789,27 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                               assumption=assumption,
                               assume_defined=ctx.assume_defined,
                               exclude_own_guards=ctx.exclude_own_guards)
+        if proof.status == "proven" and assumption:
+            unvalued = _premise_part_maybe_unvalued(assumption, cj_domain)
+            if unvalued is not None:
+                with _lengths_scope(cj, family, facts):
+                    bare = try_prove(fn, facts, exact_literal_text(cj.lhs),
+                                     exact_literal_text(cj.rhs), cj.relation,
+                                     domain=written_domain,
+                                     tolerance=cj.tolerance,
+                                     extensive=extensive,
+                                     funcs=bound_funcs or None,
+                                     assume_defined=ctx.assume_defined,
+                                     exclude_own_guards=ctx.exclude_own_guards)
+                if bare.status != "proven":
+                    from .symbolic._proof_support import ProofResult
+                    proof = ProofResult(
+                        "undecided",
+                        sketch=f"derive read the premise where it has a "  # :draft
+                               f"value, and the premise part {unvalued} "
+                               f"may have none at some point of the "
+                               f"domain, where the claim is not shown to "
+                               f"hold, so it is decided point by point")
         if definitions_hint is not None \
                 and proof.status in ("undecided", "unliftable"):
             from .symbolic._proof_support import ProofResult
