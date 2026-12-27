@@ -563,3 +563,25 @@ def test_the_environment_a_call_changes_is_its_own(untouched, monkeypatch):
     assert kind == "ok"
     assert inside == "1"
     assert outside == (None, "kept for mathema", "kept for mathema")
+
+
+def test_the_childs_own_watch_is_not_a_call_of_user_code(monkeypatch):
+    import time
+    from mathema import _child_run
+    real_sleep = time.sleep
+
+    def audited_sleep(seconds):
+        # as Python 3.13 and later raise it
+        sys.audit("time.sleep", seconds)
+        real_sleep(seconds)
+    monkeypatch.setattr(time, "sleep", audited_sleep)
+
+    def a_long_call():
+        _child_run.enter_call()
+        try:
+            time_spent(2.0)
+        finally:
+            _child_run.leave_call()
+        return _child_run._STATE["refused"]
+
+    assert _child_run.run(a_long_call, "long") == ("ok", None)

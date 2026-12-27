@@ -268,9 +268,13 @@ def _watch_parent(parent: int) -> None:
     process that forked it has ended."""
     import threading
 
+    # it waits on an event rather than sleeping: a sleep is an audited
+    # wait, which the child's hook refuses while a call of user code runs
+    tick = threading.Event()
+
     def watch():
         while os.getppid() == parent:
-            time.sleep(0.5)
+            tick.wait(0.5)
         os.killpg(0, signal.SIGKILL)
     threading.Thread(target=watch, name="mathema-child-parent",
                      daemon=True).start()
