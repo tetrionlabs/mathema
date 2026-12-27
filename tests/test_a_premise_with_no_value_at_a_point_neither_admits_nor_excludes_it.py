@@ -2,7 +2,8 @@
 # Copyright 2026 Tetrion Ltd
 """A premise with no value at a point (a function it calls raises
 there, its own arithmetic divides by zero, or it reads a name bound
-nowhere) neither admits nor excludes the point. Where the claim holds
+nowhere) neither admits nor excludes the point; a name nothing
+declares at all is misspecified. Where the claim holds
 there the point passes; where it fails, or cannot be read, the point
 is undecided: never a counterexample, and the claim reads unknown
 naming the premise part, never proven or holds over the points that
@@ -46,10 +47,6 @@ def _row(statement: str):
     ("for x in [0, 3], assuming kr2(x) <= 5, f(x) < 3.5", "kr2(x)"),
     ("for x in {0, 1, 2, 3}, assuming x <= 1 or (x >= 2 and missing.lim <= 2), "
      "f(x) != 3", "missing"),
-    ("for x in {0, 1, 2, 3}, assuming x <= 1 or x == 2 and nope.attr <= 2, "
-     "f(x) != 3", "nope"),
-    ("for x in [0, 3], assuming x <= 1 or (x >= 2 and nope.attr <= 2), "
-     "f(x) < 3", "nope"),
 ])
 def test_a_claim_failing_where_its_premise_has_no_value_is_unknown(
         statement, part):
@@ -57,6 +54,18 @@ def test_a_claim_failing_where_its_premise_has_no_value_is_unknown(
     assert row.verdict == "unknown", (row.verdict, row.route, row.note)
     assert row.counterexample is None, row.counterexample
     assert part in (row.note or ""), row.note
+
+
+@pytest.mark.parametrize("statement", [
+    "for x in {0, 1, 2, 3}, assuming x <= 1 or x == 2 and nope.attr <= 2, "
+    "f(x) != 3",
+    "for x in [0, 3], assuming x <= 1 or (x >= 2 and nope.attr <= 2), "
+    "f(x) < 3",
+])
+def test_a_name_nothing_declares_in_an_or_premise_is_misspecified(statement):
+    row = _row(statement)
+    assert row.verdict == "skipped:misspecified", (row.verdict, row.note)
+    assert "nope" in (row.note or ""), row.note
 
 
 @pytest.mark.parametrize("statement", [
