@@ -435,7 +435,8 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
         f_calls.reset()
         executed.last_classified = False
 
-    from .conjecture import (PremiseNoValue, UnreadPremise, _lists_sentinel,
+    from .conjecture import (PremiseCannotApply, PremiseNoValue,
+                             UnreadPremise, _lists_sentinel,
                              _names_missing, premise_link_value,
                              premise_links_value)
 
@@ -1160,9 +1161,13 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # the premise part with no value at the last point `admits` read,
     # None when every part it read had one
     premise_unvalued: list = [None]
+    # `(part, why)` for the premise part that could not compare its
+    # values at the last point `admits` admitted for that reason
+    premise_cannot_apply: list = [None]
 
     def admits(point):
         premise_unvalued[0] = None
+        premise_cannot_apply[0] = None
         for n in seq_names | table_names:
             # a sequence coordinate is a container of the shape its
             # binding states (a matrix a list of rows, a table a dict of
@@ -1252,13 +1257,26 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                 return bool(_premise_op(ops[a_rel], a_rel,
                                         *premise_allowance)(al, ar))
             except TypeError:
-                return False
+                if at_missing:
+                    return False
+                complex_side = any(isinstance(v, complex) or getattr(
+                    v, "is_real", True) is False for v in (al, ar))
+                raise PremiseCannotApply(
+                    f"{a_l} {a_rel} {a_r}",
+                    "a side is complex there" if complex_side else
+                    f"{type(al).__name__} against "
+                    f"{type(ar).__name__}") from None
         links = [(a_l, a_rel, a_r) for a_l, a_rel, a_r in assum
                  if a_rel in ops or a_rel == "or"]
         try:
             return premise_links_value(
                 [lambda link=link: premise_link_value(*link, _relation_holds)
                  for link in links], conjunction=True)
+        except PremiseCannotApply as e:
+            # a comparison that cannot apply is not false: the point is
+            # judged by the claim
+            premise_cannot_apply[0] = (e.part, e.why)
+            return True
         except PremiseNoValue as e:
             premise_unvalued[0] = e.part
             return False
@@ -1582,6 +1600,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # the premise part with no value at the last point `admits` refused
     # for that reason, None when it refused it for another or admitted it
     admits.premise_no_value = lambda: premise_unvalued[0]  # type: ignore[attr-defined]
+    admits.premise_cannot_apply = lambda: premise_cannot_apply[0]  # type: ignore[attr-defined]
     return dict(evaluate=evaluate, probe_finite=probe_finite, admits=admits,
                 sample=sample, corners=corners, names=names)
 

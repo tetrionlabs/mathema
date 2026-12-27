@@ -1767,6 +1767,10 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                     meta={"mathema.derive_route": "brute_force",
                           "mathema.premise_no_value": {
                               "part": part, "at": _where(point)}})
+        # the premise part that could not compare its values here, if
+        # one did: the point is judged by the claim
+        cannot_apply = getattr(admits, "premise_cannot_apply",
+                               lambda: None)()
         total += 1
         verdict = evaluate(point)
         if verdict is None and evaluate.learned_decimal():
@@ -1842,6 +1846,7 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                 _corrections.record_miss(evaluate.sides(), point)
             literal = _literal_arguments(cj, facts.params, names)
             shown_point, shown_names = {**point, **literal}, [*names, *literal]
+            from .conjecture import cannot_apply_words
             return ProofResult(
                 "disproven",
                 sketch=f"the claim fails at {_fmt_point(shown_point, shown_names)}"
@@ -1852,7 +1857,9 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                        + (", found by checking every point of a finite domain"
                           if plan is None else
                           f", found among the points run "
-                          f"{plan.coverage.words(checked + 1)}"),
+                          f"{plan.coverage.words(checked + 1)}")
+                       + (f"; {cannot_apply_words(cannot_apply[0], _where(point), cannot_apply[1])}"
+                          if cannot_apply else ""),
                 counterexample=_witness_at(shown_point, shown_names, evaluate.sides(),
                                            evaluate.no_value()),
                 witness=dict(point),

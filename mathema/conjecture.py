@@ -3800,10 +3800,8 @@ def _premise_part_maybe_unvalued(assumption, cj_domain, fn=None,
         indexes. A call to `f`, or to `fn` by one of `own_names`, is
         total where the body of `fn` raises and asserts nothing and does
         none of those itself. A part is
-        cleared where sympy shows every root's argument nonnegative,
-        every logarithm's positive and every divisor nonzero over the
-        domain, or, for one real variable bound to an interval, the part
-        continuous over the whole interval.
+        cleared where each such term, read as written, has a value over
+        the whole domain (`_valued_term_by_term`).
     """
     own: frozenset = frozenset()
     if fn is not None and _body_is_total(fn):
@@ -3875,8 +3873,102 @@ def _maybe_unvalued(text: str, cj_domain,
         return True
     if not _partial_nodes(tree, total_calls):
         return False
-    return not (_valued_by_sign(text, cj_domain)
-                or _continuous_over_the_interval(text, cj_domain))
+    return not _valued_term_by_term(tree, cj_domain, total_calls)
+
+
+def _valued_term_by_term(tree, cj_domain, total_calls: frozenset) -> bool:
+    """Intent:
+        Whether every term of the premise side `tree` has a value at
+        every point of the domain, read as written, term by term: each
+        root's argument nonnegative, each logarithm's positive, each
+        divisor nonzero, each base of a fractional power nonnegative
+        (positive under a negative power), as `_holds_over_the_domain`
+        shows. A call to anything else that is not a total premise word
+        or in `total_calls`, an index, or a power that is not a number,
+        is not shown.
+    """
+    def number(node):
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            inner = number(node.operand)
+            return None if inner is None else -inner
+        if isinstance(node, ast.Constant) and isinstance(
+                node.value, (int, float)) and not isinstance(node.value, bool):
+            return node.value
+        return None
+    needs: list = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = node.func.id if isinstance(node.func, ast.Name) else None
+            if name in _TOTAL_PREMISE_WORDS | total_calls:
+                continue
+            if name == "sqrt" and len(node.args) == 1:
+                needs.append((node.args[0], ">="))
+            elif name in ("log", "log10", "log2") and len(node.args) == 1:
+                needs.append((node.args[0], ">"))
+            else:
+                return False
+        elif isinstance(node, ast.Subscript):
+            return False
+        elif isinstance(node, ast.BinOp) and isinstance(
+                node.op, (ast.Div, ast.FloorDiv, ast.Mod)):
+            if number(node.right) in (None, 0):
+                needs.append((node.right, "!="))
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+            power = number(node.right)
+            if power is None:
+                return False
+            if float(power).is_integer():
+                if power < 0:
+                    needs.append((node.left, "!="))
+            else:
+                needs.append((node.left, ">" if power < 0 else ">="))
+    return all(_holds_over_the_domain(ast.unparse(term), relation, cj_domain)
+               for term, relation in needs)
+
+
+def _holds_over_the_domain(text: str, relation: str, cj_domain) -> bool:
+    """Whether the term `text` is nonnegative (`>=`), positive (`>`) or
+    nonzero (`!=`) at every point of the domain, as sympy shows it from
+    the signs the domain gives its variables, or, for one variable
+    bound to an interval or a finite set, from the term's values over
+    it; False whenever that is not shown."""
+    try:
+        import sympy
+        from sympy.calculus.util import function_range
+
+        from .domain import bound_to_sympy_set
+        names = sorted({n.id for n in ast.walk(ast.parse(text, mode="eval"))
+                        if isinstance(n, ast.Name)} & set(cj_domain or {}))
+        symbols = _domain_symbols(names, cj_domain)
+        if symbols is None:
+            return False
+        expr = sympy.sympify(text, locals=dict(symbols))
+        if expr.atoms(sympy.core.function.AppliedUndef) or expr.free_symbols \
+                - set(symbols.values()):
+            return False
+        sign = {">=": expr.is_nonnegative, ">": expr.is_positive,
+                "!=": expr.is_nonzero}[relation]
+        if sign is True:
+            return True
+        if len(names) != 1:
+            return False
+        region = bound_to_sympy_set(cj_domain[names[0]])
+        symbol = symbols[names[0]]
+        if isinstance(region, sympy.FiniteSet):
+            values = [expr.subs(symbol, v) for v in region]
+        elif isinstance(region, sympy.Interval):
+            span = function_range(expr, symbol, region)
+            wanted = {">=": sympy.Interval(0, sympy.oo),
+                      ">": sympy.Interval.open(0, sympy.oo),
+                      "!=": sympy.S.Reals - sympy.FiniteSet(0)}[relation]
+            return bool(span.is_subset(wanted))
+        else:
+            return False
+        test = {">=": lambda v: v >= 0, ">": lambda v: v > 0,
+                "!=": lambda v: v != 0}[relation]
+        return all(v.is_real and bool(test(v)) for v in values)
+    except Exception:
+        return False
 
 
 def _domain_symbols(names, cj_domain) -> "dict | None":
@@ -3904,78 +3996,58 @@ def _domain_symbols(names, cj_domain) -> "dict | None":
     return symbols
 
 
-def _valued_by_sign(text: str, cj_domain) -> bool:
-    """Whether sympy shows the premise side `text` has a value at every
-    point of the domain: every root's argument nonnegative, every
-    logarithm's positive and every divisor nonzero, from the signs the
-    domain gives its variables; False whenever that is not shown."""
-    try:
-        import sympy
-        names = sorted({n.id for n in ast.walk(ast.parse(text, mode="eval"))
-                        if isinstance(n, ast.Name)} & set(cj_domain or {}))
-        symbols = _domain_symbols(names, cj_domain)
-        if symbols is None:
-            return False
-        expr = sympy.sympify(text, locals=dict(symbols))
-        for sub in sympy.preorder_traversal(expr):
-            if isinstance(sub, sympy.core.function.AppliedUndef):
-                return False
-            if isinstance(sub, sympy.Pow):
-                base, power = sub.as_base_exp()
-                if power.is_integer and power.is_nonnegative:
-                    continue
-                if power.is_integer and base.is_nonzero is not True:
-                    return False
-                if not power.is_integer and base.is_nonnegative is not True:
-                    return False
-                if power.is_negative and base.is_nonzero is not True:
-                    return False
-            elif isinstance(sub, sympy.log):
-                if sub.args[0].is_positive is not True:
-                    return False
-            elif isinstance(sub, sympy.Function) and not isinstance(
-                    sub, (sympy.exp, sympy.sin, sympy.cos, sympy.atan,
-                          sympy.sinh, sympy.cosh, sympy.tanh, sympy.Abs,
-                          sympy.Min, sympy.Max, sympy.floor,
-                          sympy.ceiling, sympy.sign)):
-                return False
-        return True
-    except Exception:
-        return False
-
-
-def _continuous_over_the_interval(text: str, cj_domain) -> bool:
-    """Whether `text`, an expression of one real variable bound to an
-    interval, is continuous, and so has a value, over the whole
-    interval, as sympy reads it; False whenever that is not shown."""
-    try:
-        import sympy
-        from sympy.calculus.util import continuous_domain
-
-        from .domain import bound_to_sympy_set
-        names = sorted({n.id for n in ast.walk(ast.parse(text, mode="eval"))
-                        if isinstance(n, ast.Name)} & set(cj_domain or {}))
-        if len(names) != 1:
-            return False
-        symbol = sympy.Symbol(names[0], real=True)
-        region = bound_to_sympy_set(cj_domain[names[0]])
-        if not isinstance(region, sympy.Interval):
-            return False
-        expr = sympy.sympify(text, locals={names[0]: symbol})
-        if any(isinstance(f, sympy.core.function.AppliedUndef)
-               for f in expr.atoms(sympy.Function)):
-            return False
-        return bool(region.is_subset(continuous_domain(expr, symbol, region)))
-    except Exception:
-        return False
-
-
 class PremiseNoValue(Exception):
     """A premise part with no value at the point: `part` is its text."""
 
     def __init__(self, part: str):
         super().__init__(part)
         self.part = part
+
+
+class PremiseCannotApply(PremiseNoValue):
+    """A premise part whose comparison cannot apply to its values at the
+    point (a complex value against a number, text against a number):
+    `part` is its text, `why` what its values were."""
+
+    def __init__(self, part: str, why: str = ""):
+        super().__init__(part)
+        self.why = why
+
+
+def cannot_apply_words(part: str, at: str, why: str = "") -> str:  # :draft
+    """The words for a point where the premise part `part` cannot
+    compare its values, naming how to leave the point out: an assuming
+    clause that excludes it (the base of a fractional power kept
+    nonnegative, where the part has one), or reading the value as
+    complex."""
+    clause = None
+    try:
+        for node in ast.walk(ast.parse(_premise_side_text(part),
+                                       mode="eval")):
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow) \
+                    and isinstance(node.right, ast.Constant) \
+                    and isinstance(node.right.value, float) \
+                    and not node.right.value.is_integer():
+                clause = f"assuming {ast.unparse(node.left)} >= 0"
+                break
+    except SyntaxError:
+        clause = None
+    exclude = (f"add an assuming clause that excludes it ({clause})" if clause
+               else f"add an assuming clause that excludes {at}")
+    return (f"the premise part {part} cannot compare its values at {at}"
+            + (f" ({why})" if why else "")
+            + f", so the point is judged by the claim; to leave it out, "
+              f"{exclude}, or treat the value as complex")
+
+
+def _premise_side_text(part: str) -> str:
+    """The text of the premise part `part` with its relation removed,
+    both sides joined by `+` so each reads as one expression."""
+    for op in ("<=", ">=", "!=", "==", "<", ">"):
+        if f" {op} " in part:
+            left, right = part.split(f" {op} ", 1)
+            return f"({left}) + ({right})"
+    return part
 
 
 def premise_link_value(lhs: str, relation: str, rhs: str,
@@ -4018,14 +4090,18 @@ def premise_links_value(parts, conjunction: bool) -> bool:
 
     Raises:
         PremiseNoValue: the whole has no value; `part` names the first
-            part read that had none.
+            part read that had none, a `PremiseCannotApply` only where
+            no part raised.
     """
     unvalued = None
     for part in parts:
         try:
             value = bool(part())
         except PremiseNoValue as e:
-            unvalued = unvalued or e
+            # a part with no value outweighs one that cannot compare
+            if unvalued is None or (isinstance(unvalued, PremiseCannotApply)
+                                    and not isinstance(e, PremiseCannotApply)):
+                unvalued = e
             continue
         if value is not conjunction:
             return value
@@ -4364,11 +4440,36 @@ def _declared_names(cj, cj_domain: dict, facts, fn) -> set:
     return declared
 
 
+def _premise_part_sides(part: str) -> "list | None":
+    """The side texts of the assuming conjunct `part`: those of its
+    plain relations, and for a conjunct joined by `or` those of every
+    link of every alternative; None when it reads as neither."""
+    links = _parse_assuming_links(part)
+    if links is not None:
+        return [side for link in links for side in (link.lhs, link.rhs)]
+    if not _joined_by_or(part):
+        return None
+    alternatives = _disjunction_alternatives(normalize(part.strip()))
+    if alternatives is None:
+        return None
+    sides: list = []
+    for alternative in alternatives:
+        for lhs, relation, rhs in alternative:
+            if relation == "or":
+                inner = _premise_part_sides(lhs)
+                if inner is None:
+                    return None
+                sides += inner
+            else:
+                sides += [lhs, rhs]
+    return sides
+
+
 def _undeclared_names(cj, declared: set) -> list[str]:
     """Intent:
         The names a claim's statement, chain links and relational
-        premise use as values that nothing declares, in the order they
-        first appear. A name used as a subscript (`f(n)[i]`) is an
+        premise, its `or` alternatives included, use as values that
+        nothing declares, in the order they first appear. A name used as a subscript (`f(n)[i]`) is an
         index, quantified over the valid positions, and so is bound. Empty for a claim whose statement is not a
         relation (a safety predicate, `f =:= g`), whose operands are
         read differently.
@@ -4382,10 +4483,9 @@ def _undeclared_names(cj, declared: set) -> list[str]:
         sides += [link[0], link[2]]
     premise = re.sub(r"^assuming\s+", "", (cj.assuming or "").strip())
     if premise and "-->" not in premise:
-        parts = [_parse_assuming_links(p) for p in _split_top_and(premise)]
+        parts = [_premise_part_sides(p) for p in _split_top_and(premise)]
         if all(p is not None for p in parts):
-            sides += [s for links in parts for p in links
-                      for s in (p.lhs, p.rhs)]
+            sides += [side for part in parts for side in part]
     trees = []
     for src in sides:
         if not src:
@@ -19197,8 +19297,12 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # the premise part with no value at the current draw, None where
     # every part read had one
     trial_unvalued = None
+    # the premise part that could not compare its values at the current
+    # draw, None where none
+    trial_cannot_apply = None
     for trial in range(budget + len(pinned) + (smallest_trial is not None)):
         trial_unvalued = None
+        trial_cannot_apply = None
         if checked > tallied:
             tally.add(dict(zip(kinds, args)))
             tallied = checked
@@ -19443,7 +19547,11 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 # with no value is outside it too, as the missing input
                 # is classified, never judged
                 continue
-            if isinstance(decided, str):
+            if isinstance(decided, _premises.CannotApply):
+                # a comparison that cannot apply to its values is not
+                # false: the draw is judged by the claim
+                trial_cannot_apply = str(decided)
+            elif isinstance(decided, str):
                 # a premise part with no value at the draw neither admits
                 # nor excludes it: the draw passes where the claim holds,
                 # and is undecided where it fails
@@ -20434,6 +20542,9 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         return _premise_no_value_row(cj, statement, note, trial_unvalued,
                                      _point_text(args), checked - 1,
                                      missing_meta)
+    if cx is not None and trial_cannot_apply is not None:
+        note = (f"{note}; " + cannot_apply_words(
+            trial_cannot_apply, _point_text(args))).lstrip("; ")
     if cx is not None:
         cx_words = _unread_side_words(unread_at, capped_at, None,
                                       FAST_TIMEOUT_SECONDS)

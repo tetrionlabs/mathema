@@ -258,7 +258,8 @@ def _holds_or_no_value(link, env: dict) -> bool:
     raises is `conjecture.PremiseNoValue` naming its part, and a
     `Disjunct` is true where any alternative is true and false where
     every one is false (`conjecture.premise_links_value`)."""
-    from .conjecture import PremiseNoValue, premise_links_value
+    from .conjecture import (PremiseCannotApply, PremiseNoValue,
+                             premise_links_value)
     if isinstance(link, Disjunct):
         return premise_links_value(
             [lambda alternative=alternative: premise_links_value(
@@ -272,8 +273,15 @@ def _holds_or_no_value(link, env: dict) -> bool:
         raise PremiseNoValue(link.text) from None
     try:
         return bool(link.op(left, right))
+    except TypeError:
+        raise PremiseCannotApply(link.text) from None
     except Exception:
         return False
+
+
+class CannotApply(str):
+    """The text of a premise part whose comparison cannot apply to its
+    values at a point (a complex value against a number)."""
 
 
 def decides(compiled: CompiledPremises, env: dict,
@@ -284,18 +292,24 @@ def decides(compiled: CompiledPremises, env: dict,
         True or False, or the text of the first part read whose sides
         have no value there (a function it calls raises, its own
         arithmetic divides by zero, or it reads a name the environment
-        does not bind) where the parts with a value do not decide it.
+        does not bind) where the parts with a value do not decide it, a
+        `CannotApply` where the part that leaves it undecided is a
+        comparison that cannot apply to its values, which admits the
+        point, to be judged by the claim.
         `and` is false where any part is false and `or` true where any
         part is true, whatever the order of the parts. A comparison that
-        cannot apply to the values is false. `env` carries the
+        `env` carries the
         parameters, the function vocabulary and the exact premise words.
     """
-    from .conjecture import PremiseNoValue, premise_links_value
+    from .conjecture import (PremiseCannotApply, PremiseNoValue,
+                             premise_links_value)
     try:
         return premise_links_value(
             [lambda c=c: _holds_or_no_value(c, env)
              for c in compiled.conjuncts if not (c.names & ignore)],
             conjunction=True)
+    except PremiseCannotApply as e:
+        return CannotApply(e.part)
     except PremiseNoValue as e:
         return e.part
 
@@ -718,9 +732,10 @@ class PremiseGuard:
         """Whether `point` (parameter to value) is inside the premises;
         counted in `admitted` or `rejected`."""
         decided = decides(self.compiled, self.env_for(point), self.ignore)
-        if isinstance(decided, str) and self.unvalued is None:
+        if isinstance(decided, str) and not isinstance(decided, CannotApply) \
+                and self.unvalued is None:
             self.unvalued = decided
-        ok = decided is True
+        ok = decided is True or isinstance(decided, CannotApply)
         if ok:
             self.admitted += 1
         else:
