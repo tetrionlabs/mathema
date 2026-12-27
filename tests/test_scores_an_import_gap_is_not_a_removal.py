@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright 2026 Tetrion Ltd
+"""A submodule that fails to import on the head leaves its functions out
+of the head's population. Those functions are not removed: the head could
+not enumerate them. The measurement lists the module under `could not
+import`, on root discovery and on targeted discovery alike, and compare
+refuses (`could not run`, exit 2), naming the module, rather than read
+the missing rows as removals.
+
+Each case runs the real measure, round trips the measurement through
+JSON, and compares. Only the import's availability varies between the
+sides, through `sys.modules`, unless a case edits the sources."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+import pytest
+
+from mathema.scores import measure
+from mathema.scores.compare import Policy, compare
+from mathema.scores.measurement import Measurement
+
+DATA = os.path.join(os.path.dirname(__file__), "data")
+
+GEOMETRY = {"relpkg.geometry.doubled", "relpkg.geometry.half_sum",
+            "relpkg.geometry.Norms.taxicab", "relpkg.geometry.Norms.weighted"}
+
+PACKAGE = "gapkg"
+
+HELPERS = ("def scale(x: float, k: float) -> float:\n"
+           "    return x * k\n")
+
+SHAPES = ("from .helpers import scale\n\n\n"
+          "def doubled(x: float) -> float:\n"
+          "    return scale(x, 2.0)\n\n\n"
+          "def half_sum(a: float, b: float) -> float:\n"
+          "    return scale(a + b, 0.5)\n")
+
+
+def _measured(root: str, targets=None) -> Measurement:
+    m = measure.measure(root, targets=targets, cache=False, budget=0)
+    return Measurement.from_dict(json.loads(json.dumps(m.to_dict())))
+
+
+def _kinds(verdict) -> dict[str, str]:
+    return {r.key: r.kind for r in verdict.functions}
+
+
+@pytest.fixture
+def project(tmp_path):
+    pkg = tmp_path / PACKAGE
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "helpers.py").write_text(HELPERS)
+    (pkg / "shapes.py").write_text(SHAPES)
+    yield tmp_path
+    for name in [n for n in sys.modules if n == PACKAGE or n.startswith(PACKAGE + ".")]:
+        del sys.modules[name]
+
+
+def _drop(name: str) -> None:
+    sys.modules.pop(name, None)
+
+
+# --- the reviewer's reproduction: tests/data, targets relpkg -------------
+
+
+def test_a_submodule_failing_to_import_under_a_target_is_listed_and_not_removed(monkeypatch):
+    base = _measured(DATA, ["relpkg"])
+    assert GEOMETRY <= set(base.functions)
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, "relpkg.geometry", None)
+        head = _measured(DATA, ["relpkg"])
+    assert not GEOMETRY & set(head.functions)
+    assert "relpkg.geometry" in head.population.excluded["could not import"]
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit) == ("could not run", 2)
+    assert "removed" not in _kinds(v).values()
+    assert any("relpkg.geometry" in r for r in v.reasons)
+
+
+def test_with_the_import_restored_the_reproduction_compares_clean():
+    base = _measured(DATA, ["relpkg"])
+    head = _measured(DATA, ["relpkg"])
+    assert set(head.functions) == set(base.functions)
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit, v.functions) == ("passes", 0, ())
+
+
+# --- a scratch project, root and targeted discovery ----------------------
+
+
+@pytest.mark.parametrize("targets", [None, [PACKAGE]], ids=["root", "targeted"])
+def test_a_submodule_failing_to_import_is_not_removed(project, monkeypatch, targets):
+    base = _measured(str(project), targets)
+    assert {f"{PACKAGE}.shapes.doubled", f"{PACKAGE}.shapes.half_sum"} <= set(base.functions)
+    _drop(f"{PACKAGE}.shapes")
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, f"{PACKAGE}.shapes", None)
+        head = _measured(str(project), targets)
+    assert f"{PACKAGE}.shapes.doubled" not in head.functions
+    failed = head.population.excluded["could not import"]
+    assert f"{PACKAGE}.shapes" in failed and "ModuleNotFoundError" in failed[f"{PACKAGE}.shapes"]
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit) == ("could not run", 2)
+    assert "removed" not in _kinds(v).values()
+    assert any(f"{PACKAGE}.shapes" in r for r in v.reasons)
+
+
+@pytest.mark.parametrize("targets", [None, [PACKAGE]], ids=["root", "targeted"])
+def test_a_function_deleted_from_its_source_still_reads_removed(project, targets):
+    base = _measured(str(project), targets)
+    (project / PACKAGE / "shapes.py").write_text(SHAPES.split("\n\n\ndef half_sum")[0] + "\n")
+    _drop(f"{PACKAGE}.shapes")
+    head = _measured(str(project), targets)
+    assert head.population.excluded == {}
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit) == ("passes", 0)
+    assert _kinds(v) == {f"{PACKAGE}.shapes.half_sum": "removed"}
+
+
+@pytest.mark.parametrize("targets", [None, [PACKAGE]], ids=["root", "targeted"])
+def test_the_same_sources_compare_clean(project, targets):
+    base = _measured(str(project), targets)
+    head = _measured(str(project), targets)
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit, v.functions) == ("passes", 0, ())
+
+
+def test_a_narrower_target_set_reads_the_functions_outside_it_as_removed(project):
+    base = _measured(str(project), [PACKAGE])
+    head = _measured(str(project), [f"{PACKAGE}.helpers"])
+    assert head.population.excluded == {}
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit) == ("passes", 0)
+    assert _kinds(v) == {f"{PACKAGE}.shapes.doubled": "removed",
+                         f"{PACKAGE}.shapes.half_sum": "removed"}
+
+
+def test_the_same_targets_in_another_order_compare_clean(project):
+    base = _measured(str(project), [f"{PACKAGE}.shapes", f"{PACKAGE}.helpers"])
+    head = _measured(str(project), [f"{PACKAGE}.helpers", f"{PACKAGE}.shapes"])
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit, v.functions) == ("passes", 0, ())
