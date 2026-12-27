@@ -202,3 +202,158 @@ def test_an_error_check_raises_in_the_child_is_raised_here(untouched):
     with pytest.raises(ValueError, match="could not convert"):
         check_conjectures(keep_each, [claim("f(n) == n")],
                           domain={"n": "bogus"})
+
+
+#: the folder the next test names to the child, outside the child's own
+TARGET_VARIABLE = "MATHEMA_CHILD_TARGET"
+
+
+def _unseen(text: str):
+    """A function examine cannot read into, running `text` with the
+    target folder bound to `target`."""
+    def hidden(n: int) -> int:
+        exec(text, {"target": os.environ[TARGET_VARIABLE]})
+        return n
+    hidden.__name__ = hidden.__qualname__ = "hidden"
+    return hidden
+
+
+OUTSIDE_FILE = {
+    "open_write": ("open(target + '/a.txt', 'w').write('x')", "files.write"),
+    "open_append": ("open(target + '/kept.txt', 'a').write('x')",
+                    "files.write"),
+    "open_dotdot": ("import os; open(os.path.relpath(target + '/a.txt'), "
+                    "'w')", "files.write"),
+    "os_open": ("import os; os.close(os.open(target + '/a.txt', "
+                "os.O_WRONLY | os.O_CREAT))", "files.write"),
+    "remove": ("import os; os.remove(target + '/kept.txt')", "files.delete"),
+    "unlink": ("import os; os.unlink(target + '/kept.txt')", "files.delete"),
+    "rename": ("import os; os.rename(target + '/kept.txt', target + "
+               "'/b.txt')", "files.move"),
+    "replace": ("import os; os.replace(target + '/kept.txt', target + "
+                "'/b.txt')", "files.move"),
+    "mkdir": ("import os; os.mkdir(target + '/d')", "files.create"),
+    "makedirs": ("import os; os.makedirs(target + '/d/e')", "files.create"),
+    "rmdir": ("import os; os.rmdir(target + '/sub')", "files.delete"),
+    "symlink": ("import os; os.symlink(target + '/kept.txt', target + "
+                "'/l')", "files.create"),
+    "link": ("import os; os.link(target + '/kept.txt', target + '/l')",
+             "files.create"),
+    "chmod": ("import os; os.chmod(target + '/kept.txt', 0o600)",
+              "files.settings"),
+    "utime": ("import os; os.utime(target + '/kept.txt', (0, 0))",
+              "files.settings"),
+    "copy": ("import shutil; shutil.copy(target + '/kept.txt', target + "
+             "'/c.txt')", "files.write"),
+    "move": ("import shutil; shutil.move(target + '/kept.txt', target + "
+             "'/c.txt')", "files.move"),
+    "copy_up_and_over": ("import shutil; shutil.copy(target + "
+                       "'/kept.txt', target + '/../outside/c.txt')",
+                       "files.write"),
+}
+
+
+@pytest.fixture
+def target(tmp_path, monkeypatch):
+    """A folder outside the child's own holding one kept file and an
+    empty sub-folder, named to the child through the environment; the
+    fixture asserts it is unchanged after the test."""
+    folder = tmp_path / "target"
+    folder.mkdir()
+    (folder / "kept.txt").write_text("kept")
+    (folder / "sub").mkdir()
+    (tmp_path / "outside").mkdir()
+    os.chmod(folder / "kept.txt", 0o644)
+    before = os.stat(folder / "kept.txt")
+    monkeypatch.chdir(tmp_path)
+    import mathema._contained as contained
+    monkeypatch.setattr(contained, "_KEPT_VARIABLES",
+                        contained._KEPT_VARIABLES | {TARGET_VARIABLE})
+    monkeypatch.setenv(TARGET_VARIABLE, str(folder))
+    yield folder
+    assert sorted(os.listdir(folder)) == ["kept.txt", "sub"]
+    assert os.listdir(folder / "sub") == []
+    assert os.listdir(tmp_path / "outside") == []
+    assert (folder / "kept.txt").read_text() == "kept"
+    after = os.stat(folder / "kept.txt")
+    assert (after.st_mode, after.st_mtime) == (before.st_mode, before.st_mtime)
+
+
+@pytest.mark.parametrize("name", list(OUTSIDE_FILE))
+def test_a_file_change_outside_the_child_folder_is_refused(name, target):
+    text, effect = OUTSIDE_FILE[name]
+
+    row = _identity_row(check_conjectures(_unseen(text), [claim("f(n) == n")]))
+
+    assert row.verdict == "unknown", (row.verdict, row.note)
+    assert _not_called(row)["effect"] == effect, _not_called(row)
+    assert os.path.realpath(target.parent) in _not_called(row)["site"], \
+        _not_called(row)
+
+
+def test_a_file_written_inside_the_child_folder_is_admitted(target):
+    text = ("import os; open('mine.txt', 'w').write('x'); "
+            "os.makedirs('d/e'); os.rename('mine.txt', 'd/e/m.txt')")
+
+    row = _identity_row(check_conjectures(_unseen(text), [claim("f(n) == n")]))
+
+    assert row.verdict in ("holds", "proven"), (row.verdict, row.note)
+
+
+def test_a_file_read_outside_the_child_folder_is_admitted(target):
+    text = "open(target + '/kept.txt').read()"
+
+    row = _identity_row(check_conjectures(_unseen(text), [claim("f(n) == n")]))
+
+    assert row.verdict in ("holds", "proven"), (row.verdict, row.note)
+
+
+CONNECTIONS = {
+    "connect": "import socket; s = socket.socket(); s.connect(('127.0.0.1', 9))",
+    "connect_ex": "import socket; socket.socket().connect_ex(('127.0.0.1', 9))",
+    "sendto": ("import socket; socket.socket(socket.AF_INET, "
+               "socket.SOCK_DGRAM).sendto(b'x', ('127.0.0.1', 9))"),
+    "bind": "import socket; socket.socket().bind(('127.0.0.1', 0))",
+    "getaddrinfo": "import socket; socket.getaddrinfo('localhost', 9)",
+    "gethostbyname": "import socket; socket.gethostbyname('localhost')",
+    "urlopen": ("import urllib.request; urllib.request.urlopen("
+                "'http://127.0.0.1:9/', timeout=0.1)"),
+    "http_client": ("import http.client; http.client.HTTPConnection("
+                    "'127.0.0.1', 9, timeout=0.1).request('GET', '/')"),
+}
+
+
+@pytest.mark.parametrize("name", list(CONNECTIONS))
+def test_a_connection_is_refused_loopback_included(name, target):
+    row = _identity_row(check_conjectures(_unseen(CONNECTIONS[name]),
+                                          [claim("f(n) == n")]))
+
+    assert row.verdict == "unknown", (row.verdict, row.note)
+    assert _not_called(row)["effect"] in ("net.connect", "net.lookup"), \
+        _not_called(row)
+    assert "127.0.0.1" in _not_called(row)["site"] \
+        or "localhost" in _not_called(row)["site"], _not_called(row)
+
+
+PROCESSES = {
+    "subprocess_run": "import subprocess; subprocess.run(['true'])",
+    "system": "import os; os.system('true')",
+    "execv": "import os; os.execv('/bin/true', ['true'])",
+    "spawnv": "import os; os.spawnv(os.P_WAIT, '/bin/true', ['true'])",
+    "posix_spawn": ("import os; os.waitpid(os.posix_spawn('/bin/true', "
+                    "['true'], {}), 0)"),
+    "fork": "import os; pid = os.fork(); pid == 0 and os._exit(0)",
+    "pytest_main": ("open('test_starts.py', 'w').write('import subprocess"
+                    "\\ndef test_x():\\n    subprocess.run([\\'true\\'])\\n'); "
+                    "import pytest; pytest.main(['-q', '-p', "
+                    "'no:cacheprovider', 'test_starts.py'])"),
+}
+
+
+@pytest.mark.parametrize("name", list(PROCESSES))
+def test_a_process_start_is_refused(name, target):
+    row = _identity_row(check_conjectures(_unseen(PROCESSES[name]),
+                                          [claim("f(n) == n")]))
+
+    assert row.verdict == "unknown", (row.verdict, row.note)
+    assert _not_called(row)["effect"] == "proc.start", _not_called(row)
