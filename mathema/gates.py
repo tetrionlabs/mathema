@@ -2350,6 +2350,15 @@ def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
         falsified.meta = {**(falsified.meta or {}),
                           "mathema.corroboration": "reproduced"}
         pt = _fmt_point(result.point, deps["names"])
+        deps["admits"](result.point)
+        cannot_apply = getattr(deps["admits"], "premise_cannot_apply",
+                               lambda: None)()
+        if cannot_apply is not None:
+            # the witness is a point where a premise comparison cannot
+            # apply to its values: the note names how to leave it out
+            from .conjecture import cannot_apply_words
+            falsified.note = (f"{falsified.note}; " + cannot_apply_words(
+                cannot_apply[0], pt, cannot_apply[1])).lstrip("; ")
         named = bool(pt)
         if not named:
             # a claim with no coordinate is witnessed by its own calls,

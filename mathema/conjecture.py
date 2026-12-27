@@ -4024,12 +4024,11 @@ def cannot_apply_words(part: str, at: str, why: str = "") -> str:  # :draft
     try:
         for node in ast.walk(ast.parse(_premise_side_text(part),
                                        mode="eval")):
-            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow) \
-                    and isinstance(node.right, ast.Constant) \
-                    and isinstance(node.right.value, float) \
-                    and not node.right.value.is_integer():
-                clause = f"assuming {ast.unparse(node.left)} >= 0"
-                break
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+                power = _constant_number(node.right)
+                if power is not None and not float(power).is_integer():
+                    clause = f"assuming {ast.unparse(node.left)} >= 0"
+                    break
     except SyntaxError:
         clause = None
     exclude = (f"add an assuming clause that excludes it ({clause})" if clause
@@ -4038,6 +4037,30 @@ def cannot_apply_words(part: str, at: str, why: str = "") -> str:  # :draft
             + (f" ({why})" if why else "")
             + f", so the point is judged by the claim; to leave it out, "
               f"{exclude}, or treat the value as complex")
+
+
+def _constant_number(node) -> "float | None":
+    """The number the syntax tree `node` writes with numbers alone
+    (`0.5`, `1/3`, `-(2/3)`), None when it writes anything else."""
+    if isinstance(node, ast.Constant) and isinstance(
+            node.value, (int, float)) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub,
+                                                              ast.UAdd)):
+        inner = _constant_number(node.operand)
+        if inner is None:
+            return None
+        return -inner if isinstance(node.op, ast.USub) else inner
+    if isinstance(node, ast.BinOp) and isinstance(
+            node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+        left, right = _constant_number(node.left), _constant_number(node.right)
+        if left is None or right is None:
+            return None
+        if isinstance(node.op, ast.Div):
+            return None if right == 0 else left / right
+        return {ast.Add: left + right, ast.Sub: left - right,
+                ast.Mult: left * right}[type(node.op)]
+    return None
 
 
 def _premise_side_text(part: str) -> str:
