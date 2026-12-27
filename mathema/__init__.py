@@ -326,7 +326,8 @@ class Record:
                 for assumed in ((p.meta or {}).get("mathema.assumptions") or {}).get(
                         "definitions") or ():
                     from .domain_relations import agreed_on_every_value, assumption_status
-                    if isinstance(assumed, dict) and not agreed_on_every_value(assumed):
+                    if isinstance(assumed, dict) and assumption_status(assumed) == "assumed" \
+                            and not agreed_on_every_value(assumed):
                         line += (f"\n           assuming {assumed.get('statement')} "  # :draft
                                  f"({assumption_status(assumed)})")
             else:
@@ -345,7 +346,22 @@ class Record:
                     said = within_float64_words(p.meta)
                     if said:
                         line += f"  ({said})"
-                if p.verdict == "holds" and p.n:
+                stated = ((p.meta or {}).get("mathema.assumptions") or {}).get("definitions")
+                if p.verdict == "holds" and stated:
+                    # a row resting on stated definitions counts the
+                    # comparisons made, and names each that skipped
+                    from .domain_relations import (agreed_on_every_value,
+                                                   assumption_entry_text)
+                    line += f" ({p.n} comparisons)"  # :draft
+                    detail = "; ".join(t for t in (p.condition, missing.get("means")) if t)
+                    if detail:
+                        line += f"\n           {detail}"
+                    for assumed in stated:
+                        if isinstance(assumed, dict) and assumed.get("status") == "assumed" \
+                                and not agreed_on_every_value(assumed):
+                            line += (f"\n           assuming "  # :draft
+                                     f"{assumption_entry_text(assumed)}")
+                elif p.verdict == "holds" and p.n:
                     from ._missing_words import count_words
                     line += f" ({count_words(p.n, (p.meta or {}).get('mathema.drawn'))})"
             if p.verdict != "proven" and p.note and (
