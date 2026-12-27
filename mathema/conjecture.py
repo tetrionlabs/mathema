@@ -17906,7 +17906,9 @@ def _probe_stage(ctx: "_ClaimContext", fn, facts, kinds: dict,
             replay.found = ctx.sampling_plan
         row.meta = {**(row.meta or {}),
                     "mathema.sampling_plan": to_json(ctx.sampling_plan)}  # :draft
-        if row.sketch is None:
+        if row.sketch is None and row.verdict in ("holds", "falsified"):
+            # an undecided or skipped probe row's sketch is the reason it
+            # gave (`_probe_said`), so only a decided row states the plan
             row.sketch = plan_text(ctx.sampling_plan)
     if ctx.assumed_float or ctx.string_seen:
         from ._shape_evidence import assumed_float_text, string_seen_text
