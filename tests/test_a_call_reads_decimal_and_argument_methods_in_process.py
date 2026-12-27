@@ -68,10 +68,11 @@ def test_a_call_leaves_the_decimal_context_as_it_was(fn, no_fork):
 
 def test_decimal_arithmetic_keeps_its_verdict(no_fork):
     (row,) = [p for p in check_conjectures(
-        third_back, [claim("for x in [1, 9], f(x) == x", name="t",
-                           route="probe")]) if p.name == "t"]
+        third_back, [claim("for x in {1, 3}, f(x) < x", name="t")])
+        if p.name == "t"]
 
     assert row.verdict == "falsified", (row.verdict, row.note)
+    assert "x = 3" in (row.counterexample or ""), row.counterexample
 
 
 def test_a_method_on_an_argument_is_read_from_the_drawn_type(no_fork):
