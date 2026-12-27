@@ -307,13 +307,18 @@ class ContainerDraws:
         return len(self.floor)
 
     def next(self, base, rng):
-        """The value this trial draws, from the random draw `base`."""
-        while self.floor:
-            made = self.floor.pop(0)(base)
+        """The value this trial draws, from the random draw `base`: the
+        first floor item that can be built from `base`, which leaves the
+        floor; an item that cannot (a draw too short for it) waits for a
+        later trial. With no item built, the random draw carrying holes."""
+        for i, item in enumerate(self.floor):
+            made = item(base)
+            if made is None:
+                continue
+            del self.floor[i]
             if made is _ABSENT:
                 return None
-            if made is not None:
-                return made
+            return made
         if self.shape == "vec":
             out, self.turn = gapped(base, self.holes, rng, self.turn)
             return out
