@@ -1012,6 +1012,17 @@ def _subclasses(cls) -> "list | None":
     return found
 
 
+#: the dunder a comparison calls on its left operand, and the one it
+#: calls on its right operand when that is reflected
+_COMPARE_DUNDERS = {
+    ast.Eq: ("__eq__", "__eq__"), ast.NotEq: ("__ne__", "__ne__"),
+    ast.Lt: ("__lt__", "__gt__"), ast.LtE: ("__le__", "__ge__"),
+    ast.Gt: ("__gt__", "__lt__"), ast.GtE: ("__ge__", "__le__")}
+#: builtins that iterate their first argument
+_ITERATING_BUILTINS = frozenset({
+    "iter", "list", "tuple", "set", "frozenset", "sorted", "sum", "min",
+    "max", "any", "all", "enumerate", "zip", "dict", "map", "filter"})
+
 #: the name of the dunder each binary operator calls, without its
 #: underscores
 _BINARY_DUNDERS = {
@@ -2663,6 +2674,15 @@ class _Examiner:
             if returned is not None and isinstance(node, ast.FunctionDef):
                 self.origin[node.name] = ("local_fn", returned)
             return
+        if isinstance(node, ast.ClassDef):
+            self._class_made(node)
+            return
+        if isinstance(node, ast.Assert):
+            self.expr(node.test)
+            self._truth(node.test)
+            if node.msg is not None:
+                self.expr(node.msg)
+            return
         if isinstance(node, ast.Delete):
             for target in node.targets:
                 if isinstance(target, (ast.Subscript, ast.Attribute)):
@@ -2670,6 +2690,7 @@ class _Examiner:
             return
         if isinstance(node, ast.If):
             self.expr(node.test)
+            self._truth(node.test)
             test = ast.unparse(node.test)
             (self.effects.nested_tests if self.nesting
              else self.effects.own_tests).add(test)
@@ -2722,6 +2743,7 @@ class _Examiner:
         if isinstance(node, (ast.For, ast.AsyncFor)):
             self.expr(node.iter)
             self._iterated(node.iter)
+            self._dunder(node.iter, "__iter__", [], node)
             before = dict(self.origin)
             self._bind(node.target, self._part_of(self._origin_of(node.iter)))
             self._decimal_elements(node.target, node.iter)
@@ -2733,6 +2755,7 @@ class _Examiner:
             return
         if isinstance(node, ast.While):
             self.expr(node.test)
+            self._truth(node.test)
             before = dict(self.origin)
             for stmt in (*node.body, *node.body, *node.orelse):
                 self.visit(stmt)
@@ -2741,6 +2764,8 @@ class _Examiner:
         if isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
                 self.expr(item.context_expr)
+                for dunder in ("__enter__", "__exit__"):
+                    self._dunder(item.context_expr, dunder, [], node)
                 if item.optional_vars is not None:
                     self._bind(item.optional_vars,
                                self._entered(item.context_expr))
@@ -2764,6 +2789,31 @@ class _Examiner:
                         self.visit(sub)
                     elif isinstance(sub, ast.expr):
                         self.expr(sub)
+
+    def _class_made(self, node: ast.ClassDef) -> None:
+        """A class the body defines: its decorators, bases and keywords
+        are read, its body runs now, and each project base's
+        `__init_subclass__` runs on it."""
+        for part in (*node.decorator_list, *node.bases,
+                     *(k.value for k in node.keywords)):
+            self.expr(part)
+        for stmt in node.body:
+            if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.visit(stmt)
+        for base in node.bases:
+            origin = self._origin_of(base)
+            cls = origin[1] if origin[0] == "value" else None
+            if not isinstance(cls, type) or not _project_class(cls):
+                continue
+            owner = next((k for k in _mro(cls)
+                          if "__init_subclass__" in vars(k)), None)
+            if owner is None or owner is object:
+                continue
+            hook = vars(owner)["__init_subclass__"]
+            self._member_code(getattr(hook, "__func__", hook), base,
+                              "__init_subclass__", [],
+                              f"{cls.__name__}.__init_subclass__")
+        self.origin[node.name] = ("opaque", f"the class {node.name}")
 
     def _bind_import(self, node) -> None:
         """Bind the names an `import` in the body binds. The examination
@@ -3196,6 +3246,7 @@ class _Examiner:
                 return
             if isinstance(node.ctx, ast.Load):
                 self._enum_member_read(node)
+                self._attribute_code(node)
             self.expr(node.value)
             return
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp,
@@ -3270,6 +3321,7 @@ class _Examiner:
                                       f"mathema cannot read"))
         if isinstance(node, ast.BinOp):
             self._operator_dunders(node)
+        self._protocol_uses(node)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.MatMult):
             self.effects.add(Site("order", f"{self.name} computes "
                                   f"{self._shown(node)}, a threaded reduction "
@@ -3280,6 +3332,34 @@ class _Examiner:
                 self.expr(child)
             elif isinstance(child, ast.comprehension):
                 self.expr(child.iter)
+
+    def _protocol_uses(self, node) -> None:
+        """The special methods an expression runs on its operands: a
+        comparison's, a truth test's, an item read's, a format's and a
+        starred iteration's."""
+        if isinstance(node, ast.Compare):
+            left = node.left
+            for op, right in zip(node.ops, node.comparators):
+                if isinstance(op, (ast.In, ast.NotIn)):
+                    self._dunder(right, "__contains__", [left], node)
+                elif type(op) in _COMPARE_DUNDERS:
+                    mine, theirs = _COMPARE_DUNDERS[type(op)]
+                    self._dunder(left, mine, [right], node)
+                    self._dunder(right, theirs, [left], node)
+                left = right
+        elif isinstance(node, ast.BoolOp):
+            for value in node.values:
+                self._truth(value)
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            self._truth(node.operand)
+        elif isinstance(node, ast.IfExp):
+            self._truth(node.test)
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            self._dunder(node.value, "__getitem__", [node.slice], node)
+        elif isinstance(node, ast.FormattedValue):
+            self._text_of(node.value)
+        elif isinstance(node, ast.Starred):
+            self._dunder(node.value, "__iter__", [], node)
 
     def _operator_dunders(self, node: ast.BinOp) -> None:
         """A binary operator on an instance of a project class runs the
@@ -3294,29 +3374,85 @@ class _Examiner:
         for operand, other, dunder in (
                 (node.left, node.right, f"__{name}__"),
                 (node.right, node.left, f"__r{name}__")):
-            made = self._origin_of(operand)[0] in ("instance", "value")
-            for cls in self._receiver_classes(operand) or \
-                    self._declared_return(operand) or ():
-                if not (isinstance(cls, type) and any(
-                        _project_class(k) for k in _mro(cls))):
-                    continue
-                shown = f"{cls.__name__}.{dunder}"
-                below = None if made else _subclasses(cls)
-                if not made and (below is None or any(
-                        dunder in vars(k) for k in below)):
-                    self.effects.add(Site(
-                        "unknown", f"{self.name} computes "
-                        f"{self._shown(node)}, where a subclass of "
-                        f"{cls.__name__} may run its own {dunder}"))
-                    continue
-                owner = next((k for k in _mro(cls) if dunder in vars(k)),
-                             None)
-                if owner is None or not _project_class(owner) and \
-                        dunder in _tables.TYPE_METHODS.get(
-                            _type_key(owner), ()):
-                    continue
-                self._member_code(vars(owner)[dunder], operand, dunder,
-                                  [other], shown)
+            self._dunder(operand, dunder, [other], node)
+
+    def _dunder(self, operand, dunder: str, args: list, node) -> None:
+        """The special method `dunder` a use of `operand` runs (`node`
+        shows the use): for each project class the operand is known to
+        be, the method its class has is read, `operand` as its self;
+        one a type `_effect_table` lists that method for changes
+        nothing; any other is unknown. When the class is only declared
+        (an annotation, a declared return), not made in the body, a
+        subclass may override the method: one that does, or subclasses
+        that cannot be listed, make the use unknown."""
+        for cls in self._project_classes(operand, dunder, node):
+            shown = f"{cls.__name__}.{dunder}"
+            owner = next((k for k in _mro(cls) if dunder in vars(k)), None)
+            if owner is None or not _project_class(owner) and \
+                    dunder in _tables.TYPE_METHODS.get(_type_key(owner), ()):
+                continue
+            if owner is object:
+                # object's own methods compare, format and look up by
+                # identity and run no code of the class's
+                continue
+            self._member_code(vars(owner)[dunder], operand, dunder, args,
+                              shown)
+
+    def _project_classes(self, operand, name: str, node) -> list:
+        """The project classes `operand` is known to be, whose `name` a
+        use of it (`node`) runs: each class made in the body, and each
+        declared one no subclass overrides `name` in; a declared class
+        whose subclasses override it, or cannot be listed, makes the use
+        unknown."""
+        made = self._origin_of(operand)[0] in ("instance", "value")
+        found = []
+        for cls in self._receiver_classes(operand) or \
+                self._declared_return(operand) or ():
+            if not (isinstance(cls, type) and any(
+                    _project_class(k) for k in _mro(cls))):
+                continue
+            below = None if made else _subclasses(cls)
+            if not made and (below is None or any(
+                    name in vars(k) for k in below)):
+                self.effects.add(Site(
+                    "unknown", f"{self.name} uses {self._shown(node)}, "
+                    f"where a subclass of {cls.__name__} may run its own "
+                    f"{name}"))
+                continue
+            found.append(cls)
+        return found
+
+    def _truth(self, node) -> None:
+        """A truth test of `node`: its class's `__bool__`, else `__len__`."""
+        self._dunder(node, "__bool__", [], node)
+        self._dunder(node, "__len__", [], node)
+
+    def _text_of(self, node, conversion: int = -1) -> None:
+        """Making text of `node` (`str`, `print`, a format, an f-string):
+        its class's `__format__`, `__str__` and `__repr__`."""
+        for dunder in ("__format__", "__str__", "__repr__"):
+            self._dunder(node, dunder, [], node)
+
+    def _attribute_code(self, node: ast.Attribute) -> None:
+        """An attribute read on an instance of a project class: a
+        property's getter or a descriptor's `__get__` the class holds is
+        read, and `__getattr__` where the class holds no such name."""
+        for cls in self._project_classes(node.value, node.attr, node):
+            held = next((vars(k)[node.attr] for k in _mro(cls)
+                         if node.attr in vars(k)), _ABSENT)
+            shown = f"{cls.__name__}.{node.attr}"
+            if isinstance(held, property):
+                if held.fget is not None:
+                    self._member_code(held.fget, node.value, node.attr, [],
+                                      shown)
+            elif held is _ABSENT:
+                self._dunder(node.value, "__getattr__",
+                             [ast.Constant(node.attr)], node)
+            elif not isinstance(held, (types.FunctionType, staticmethod,
+                                       classmethod, *_C_DESCRIPTORS)) and \
+                    hasattr(type(held), "__get__"):
+                getter = getattr(type(held), "__get__")
+                self._member_code(getter, node.value, "__get__", [], shown)
 
     def _declared_return(self, node) -> "tuple | None":
         """The types the return annotation of the project function `node`
@@ -3491,6 +3627,7 @@ class _Examiner:
             self.expr(keyword.value)
         func = node.func
         self._decimal_callable(node)
+        self._builtin_protocols(node)
         if isinstance(func, ast.Name) and func.id in (
                 *_ORDERED_CONSUMERS, "str", "repr", "format") \
                 and node.args and func.id not in self.origin:
@@ -3749,6 +3886,35 @@ class _Examiner:
                 "unknown", f"{self.name} passes {self._shown(text)} to "
                 f"{qualified}, which reads text as code (sympify)",
                 "code.dynamic"))
+
+    def _builtin_protocols(self, node: ast.Call) -> None:
+        """The special methods a builtin runs on what it is given: `len`'s
+        `__len__`, an iterating builtin's `__iter__`, `bool`'s truth
+        test, and the text `str`, `repr`, `format`, `print` and a
+        string's `format` make."""
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "format" and \
+                isinstance(func.value, ast.Constant) and \
+                isinstance(func.value.value, str):
+            for arg in (*node.args, *(k.value for k in node.keywords)):
+                self._text_of(arg)
+            return
+        if not isinstance(func, ast.Name) or func.id in self.origin or \
+                func.id in self.scope or not node.args:
+            return
+        first = node.args[0]
+        if func.id == "len":
+            self._dunder(first, "__len__", [], node)
+        elif func.id in _ITERATING_BUILTINS:
+            for arg in node.args:
+                self._dunder(arg, "__iter__", [], node)
+        elif func.id == "bool":
+            self._truth(first)
+        elif func.id in ("str", "repr", "format"):
+            self._text_of(first)
+        elif func.id == "print":
+            for arg in node.args:
+                self._text_of(arg)
 
     def _construction_read(self, cls, unread: "str | None") -> bool:
         """Whether building `cls` is read by its `__init__`; when not,
