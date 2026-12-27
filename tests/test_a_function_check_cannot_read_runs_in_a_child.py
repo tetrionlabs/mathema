@@ -631,6 +631,23 @@ THREADED = {
         "t = threading.Thread(target=outer)\n"
         "t.start()\n"
         "t.join()\n"),
+    "named as mathema's own": (
+        "import threading\n"
+        "t = threading.Thread(name='mathema-watch', target=lambda: "
+        "open(target + '/t.txt', 'w').write('x'))\n"
+        "t.start()\n"
+        "t.join()\n"),
+    "renamed after it starts": (
+        "import threading\n"
+        "go = threading.Event()\n"
+        "def w():\n"
+        "    go.wait()\n"
+        "    open(target + '/t.txt', 'w').write('x')\n"
+        "t = threading.Thread(target=w)\n"
+        "t.start()\n"
+        "t.name = 'mathema-x'\n"
+        "go.set()\n"
+        "t.join()\n"),
     "_thread": ("import _thread\n"
                 "lock = _thread.allocate_lock()\n"
                 "lock.acquire()\n"

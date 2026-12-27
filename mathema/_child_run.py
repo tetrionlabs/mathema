@@ -108,8 +108,9 @@ def _attributed() -> bool:
 
 def _watch_threads() -> None:
     """Make every thread a thread acting for user code starts, through
-    `threading` or `_thread`, act for it too, from its first line; a
-    thread whose name begins `mathema-` is mathema's own."""
+    `threading` or `_thread`, act for it too, from its first line,
+    whatever its name; a thread started by one that does not act for
+    user code is mathema's own."""
     import _thread
     started = threading.Thread.start
     start_new = _thread.start_new_thread
@@ -121,7 +122,7 @@ def _watch_threads() -> None:
         return acting
 
     def start(self):
-        if _attributed() and not str(self.name).startswith("mathema-"):
+        if _attributed():
             self.run = registered(self.run)
         return started(self)
 
