@@ -671,10 +671,12 @@ class _Realising:
         return getattr(self.__dict__["_fn"], name)
 
     def __call__(self, *args, **kwargs):
+        from .._exits import admit
         fn = self._fn
         try:
             bound = self._sig.bind(*args, **kwargs)
         except TypeError:
+            admit(fn, args, kwargs)
             return fn(*args, **kwargs)
         for name, element in self._elements.items():
             if name in bound.arguments:
@@ -694,6 +696,8 @@ class _Realising:
             if name in bound.arguments:
                 bound.arguments[name] = as_annotated(bound.arguments[name],
                                                      container)
+        # the call is read with the types of the values it is given
+        admit(fn, bound.args, bound.kwargs)
         if not self._bindings and not self._enums:
             return fn(*bound.args, **bound.kwargs)
         return observed_plain(fn(*bound.args, **bound.kwargs))

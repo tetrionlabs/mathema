@@ -652,7 +652,7 @@ def witness(fn, kind: str, points: list, watched: list,
         `fn` must be importable (`not_importable(fn) is None`). Values
         are compared by `snapshot`.
     """
-    _exits.admit(CHILD_STATE_EFFECTS)
+    _exits.admit(allowed=CHILD_STATE_EFFECTS)
     module = sys.modules[fn.__module__]
     try:
         packed = base64.b64encode(
@@ -734,7 +734,7 @@ def raised_at(fn, points: list, declared: "dict | None" = None) -> dict:
     Notes:
         `fn` must be importable (`not_importable(fn) is None`).
     """
-    _exits.admit(CHILD_STATE_EFFECTS)
+    _exits.admit(allowed=CHILD_STATE_EFFECTS)
     import shutil
     import tempfile
     module = sys.modules[fn.__module__]
@@ -810,7 +810,7 @@ def reproduce_gap(fn, cj, domain: dict, assumption: list, point: dict,
     Notes:
         `fn` must be importable (`not_importable(fn) is None`).
     """
-    _exits.admit(CHILD_STATE_EFFECTS)
+    _exits.admit(allowed=CHILD_STATE_EFFECTS)
     module = sys.modules[fn.__module__]
     try:
         packed = base64.b64encode(pickle.dumps({

@@ -6507,9 +6507,7 @@ def check_conjectures(fn, conjectures: list[Conjecture],
     stated_token = STATED.set((*STATED.get(), *built))
     from ._examine import call_refusal
     try:
-        # a function whose source shows an effect outside the call is
-        # not called: a claim that needs a call reads unknown
-        with _exits.refusing(call_refusal(fn)):
+        def run():
             out = _check_built(fn, built, values, stated, gates, scalar_empty,
                                fn_mats, runtime_mats, domain, trials,
                                trials_scale, facts, extensive, known_premises,
@@ -6517,6 +6515,7 @@ def check_conjectures(fn, conjectures: list[Conjecture],
             return _stamp_language_definitions(
                 out + [_adjudicate_domain_relation(c, fn) for c in between],
                 built, fn)
+        return _exits.gated(fn, call_refusal(fn), run)
     finally:
         STATED.reset(stated_token)
 
@@ -7073,8 +7072,14 @@ def _bound_refusal(cj, fn) -> "dict | None":
         claim binds beside `f` that a check does not call: a callable
         bound in `funcs`, a name of `f`'s module the claim calls, or a
         dotted reference; None when it binds none such. `f` itself and
-        mathema's own functions are not read here.
+        mathema's own functions are not read here. One a child process
+    calls (`_child_run.runs_in_child`) is no refusal inside a child.
+
+    Raises:
+        NeedsChild: such a function is bound, outside a child, while
+            `f` itself is called here.
     """
+    from . import _child_run
     from ._examine import call_refusal
     scope = getattr(fn, "__globals__", None) or {}
     for value in (getattr(cj, "funcs", None) or {}).values():
@@ -7093,8 +7098,16 @@ def _bound_refusal(cj, fn) -> "dict | None":
         if not isinstance(module, str) or module.split(".")[0] == "mathema":
             continue
         refusal = call_refusal(target)
-        if refusal is not None:
-            return refusal
+        if refusal is None:
+            continue
+        if _child_run.runs_in_child(refusal):
+            if _child_run.in_child():
+                continue
+            held = _exits.refusal()
+            if _child_run.available() and (held is None or held.get("typed")):
+                # the check moves to a child process, where it is called
+                raise _exits.NeedsChild()
+        return refusal
     return None
 
 

@@ -17,7 +17,6 @@ the checking process running, and the claims read `unknown`, naming
 how the child ended. Warnings the child issues are issued in the
 checking process too."""
 import os
-import sys
 import warnings
 
 import mathema
@@ -293,7 +292,8 @@ def test_a_file_change_outside_the_child_folder_is_refused(name, target):
 
 def test_a_file_written_inside_the_child_folder_is_admitted(target):
     text = ("import os; open('mine.txt', 'w').write('x'); "
-            "os.makedirs('d/e'); os.rename('mine.txt', 'd/e/m.txt')")
+            "os.makedirs('d/e', exist_ok=True); "
+            "os.replace('mine.txt', 'd/e/m.txt')")
 
     row = _identity_row(check_conjectures(_unseen(text), [claim("f(n) == n")]))
 
@@ -357,3 +357,28 @@ def test_a_process_start_is_refused(name, target):
 
     assert row.verdict == "unknown", (row.verdict, row.note)
     assert _not_called(row)["effect"] == "proc.start", _not_called(row)
+
+
+_late: list = []
+
+
+def doubles_and_keeps_large(x: float) -> float:
+    """Twice x; a value past 100 is also kept in a module-level list."""
+    if x > 100:
+        _late.append(x)
+    return 2 * x
+
+
+@pytest.mark.parametrize("route", ["derive", "best"])
+def test_a_proof_keeps_its_computation_line_from_the_child(route):
+    rows = {p.name: p for p in check_conjectures(
+        doubles_and_keeps_large,
+        [claim("for x in [0, 1], f(x) == 2*x", name="d", route=route)],
+        float_companions=True)}
+
+    assert rows["d"].verdict == "proven", (rows["d"].verdict, rows["d"].note)
+    assert rows["d"].route == "derive", rows["d"].route
+    line = rows["d[float]"]
+    assert line.verdict in ("holds", "proven"), (line.verdict, line.note)
+    assert not _not_called(line)
+    assert _late == []

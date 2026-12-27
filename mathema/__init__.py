@@ -860,22 +860,25 @@ def check(fn, claims: list | None = None, domain: dict | None = None,
     for the same reasoning one layer in).
 
     check never calls a function whose source, as `examine` reads it,
-    changes the file system, connects to another computer, starts
-    another program, changes the environment, the working folder or
-    state the process keeps between calls, or does what examine cannot
-    read (`_examine.call_refusal`): a claim that needs a call reads
+    changes the file system, connects to another computer, starts or
+    ends a program, waits, or changes the environment or the working
+    folder (`_examine.call_refusal`): a claim that needs a call reads
     `unknown`, its `meta["mathema.not_called"]` naming the effect and
     the site, the record's meta says the same, and a verdict reached
-    without a call stands.
+    without a call stands. A function whose effects examine cannot
+    read, or that changes state the process keeps between calls, is
+    checked in a child process, where that state ends with the child
+    (`_child_run`).
     """
     from . import _exits
     from ._examine import call_refusal
     from ._instance_callable import read_through
     read, not_read = read_through(fn)
-    with _exits.refusing(call_refusal(read if not_read is None else fn)):
-        return _check(fn, claims, domain, trials, trials_downscale, extensive,
-                      declared, known_premises, pseudo_infinity, runtime_types,
-                      trials_scale)
+    return _exits.gated(
+        fn, call_refusal(read if not_read is None else fn),
+        lambda: _check(fn, claims, domain, trials, trials_downscale,
+                       extensive, declared, known_premises, pseudo_infinity,
+                       runtime_types, trials_scale))
 
 
 def _check(fn, claims, domain, trials, trials_downscale, extensive, declared,

@@ -367,12 +367,12 @@ def law_callable(fn, plain_args: bool = True):
 
     @functools.wraps(fn)
     def call(*args, **kwargs):
-        from ._exits import admit
-        admit()
+        from ._exits import user_call
         if plain_args:
             args = tuple(from_law(a) for a in args)
             kwargs = {k: from_law(v) for k, v in kwargs.items()}
-        return to_law(fn(*args, **kwargs))
+        with user_call(fn, args, kwargs):
+            return to_law(fn(*args, **kwargs))
     return call
 
 

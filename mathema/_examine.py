@@ -65,11 +65,17 @@ class Site:
     "proc.start", "state.set_env", "state.chdir", "state.write" (state
     the whole process keeps between calls), "state.args" (an argument),
     or "unknown". `path` is the path a file effect touches, as the body
-    writes it, when the body shows it."""
+    writes it, when the body shows it. `param` names the argument a
+    method of unknown type is called on, whose type at the call would
+    say which method it is. `per_call` marks state each call is given
+    afresh and that ends with it: the decimal context (`_exits.user_call`).
+    """
     kind: str
     text: str
     effect: str = ""
     path: str = ""
+    param: str = ""
+    per_call: bool = False
 
 
 #: marks a label for an object that may come from outside the call
@@ -4169,7 +4175,8 @@ class _Examiner:
             found = _tables.definition(qualified) or (
                 _tables.definition(written) if written else None)
             self._effect(entry, f"{self.name} calls {name}", path,
-                         found.effect_kinds() if found else None)
+                         found.effect_kinds() if found else None,
+                         per_call=qualified in _PER_CALL_STATE)
             return
         self.effects.add(Site("unknown", f"{self.name} calls {name}, which "
                               f"mathema has no purity entry for"))
@@ -4322,7 +4329,7 @@ class _Examiner:
         self.effects.assumes.add("decimal's default context")
         self.effects.add(Site("write", f"{self.name} computes "
                               f"{self._shown(node)}, which sets decimal's "
-                              f"context flags", "state.write"))
+                              f"context flags", "state.write", per_call=True))
 
     def _dtype_kind(self, dtype, depth: int = 0) -> str:
         """Whether a dtype the body gives is datetime64 ("datetime"),
@@ -4431,14 +4438,16 @@ class _Examiner:
                         found.effect_kinds()[0]))
 
     def _effect(self, entry: str, said: str, path: str = "",
-                kinds: "tuple | None" = None) -> None:
+                kinds: "tuple | None" = None, per_call: bool = False) -> None:
         """Add the site of an effect `entry` (`_SAID`), `said` opening
         its sentence; `kinds`, the definition's vocabulary ids, name the
-        site's effect where they are more precise than the entry's."""
+        site's effect where they are more precise than the entry's;
+        `per_call` as `Site` has it."""
         kind, effect, words = _SAID[entry]
         if kinds:
             effect = kinds[0]
-        self.effects.add(Site(kind, f"{said}, which {words}", effect, path))
+        self.effects.add(Site(kind, f"{said}, which {words}", effect, path,
+                              per_call=per_call))
         if entry == "network":
             self.effects.add(Site("hidden_read", f"{said}, which reads what "
                                   f"another computer sends", effect))
@@ -4719,7 +4728,8 @@ class _Examiner:
                                   f"be the same on every run"))
             return
         self.effects.add(Site("unknown", f"{self.name} calls {shown} on "
-                              f"{changed}, an object of unknown type"))
+                              f"{changed}, an object of unknown type",
+                              param=owner[1] if owner[0] == "param" else ""))
 
     def _method_out(self, classes: tuple, method: str,
                     node: ast.Call) -> None:
@@ -4991,6 +5001,9 @@ ADMITTED_EFFECTS = frozenset({
     "state.args", "proc.exit"})
 #: the effects examine cannot read, which a check does not call either
 UNREAD_EFFECTS = frozenset({"unknown", "code.dynamic", "code.native"})
+#: the callables that change only the decimal context, which each call
+#: of user code is given afresh (`_exits.user_call`)
+_PER_CALL_STATE = frozenset({"decimal.localcontext", "decimal.setcontext"})
 #: the effects a child witness process admits: state its process keeps,
 #: which ends with the child (`_contained`)
 CHILD_STATE_EFFECTS = frozenset({"state.write", "state.set_env"})
@@ -5068,14 +5081,65 @@ def _site_refusal(found: Effects, refused: frozenset) -> "dict | None":
     reads = {text for _module, _name, text in found.module_reads}
     hits = [site for site in (*found.writes, *found.unknown_writes,
                               *found.unknowns)
-            if site.effect in refused and site.text not in reads]
+            if site.effect in refused and site.text not in reads
+            and not site.per_call]
     if not hits:
         return None
     # the site named is one a child process refuses too, where there is one
     named = next((site for site in hits
                   if site.effect not in CHILD_STATE_EFFECTS), hits[0])
-    return {"effect": named.effect, "site": named.text,
-            "effects": sorted({site.effect for site in hits})}
+    out = {"effect": named.effect, "site": named.text,
+           "effects": sorted({site.effect for site in hits})}
+    # what the types of the call's arguments may settle: a method on an
+    # argument, and what such methods return
+    if any(site.param for site in hits) and all(
+            site.effect == "unknown" and site.kind == "unknown"
+            for site in hits):
+        out["typed"] = True
+    return out
+
+
+#: `typed_refusal`'s readings, by function and argument types
+_TYPED: dict = {}
+
+
+def typed_refusal(fn, args: tuple, kwargs: dict) -> "dict | None":
+    """Intent:
+        `call_refusal` of a call of `fn` with `args` and `kwargs`, each
+        parameter read as having the type of the value the call gives
+        it; cached by function and types.
+    """
+    try:
+        bound = inspect.signature(fn).bind_partial(*args, **kwargs)
+    except (TypeError, ValueError):
+        return call_refusal(fn)
+    spread = _var_params(fn)
+    types_of = tuple(sorted(((name, type(value))
+                             for name, value in bound.arguments.items()
+                             if name not in spread), key=lambda pair: pair[0]))
+    key = (getattr(fn, "__code__", fn), types_of)
+    if key not in _TYPED:
+        examiner = _Examiner(fn, None)
+        examiner.param_types.update(
+            {name: (cls,) for name, cls in types_of})
+        try:
+            found = examiner.run()
+        except Exception:
+            _TYPED[key] = call_refusal(fn)
+        else:
+            _TYPED[key] = _site_refusal(found, NOT_CALLED_EFFECTS
+                                        | UNREAD_EFFECTS)
+    return _TYPED[key]
+
+
+def _var_params(fn) -> frozenset:
+    """The names of `fn`'s `*args` and `**kwargs` parameters."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return frozenset()
+    return frozenset(p.name for p in params
+                     if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD))
 
 
 def _instance_call(obj) -> "types.FunctionType | None":
