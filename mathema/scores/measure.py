@@ -219,7 +219,8 @@ def _import_error(exc: BaseException) -> str:
 def _population(targets: Sequence[str] | None, root: str,
                 failed: dict[str, str] | None = None) -> dict[str, Any]:
     """Intent:
-        `{key: fn}`: every function defined under `targets`; with none,
+        `{key: fn}`: every function defined under `targets`, a package
+        target walked into its submodules (`audit.discover`); with none,
         every function defined under `root`: each key the declared and
         verified stores hold that resolves to a live function defined
         under `root`, and every function defined in the project's
@@ -232,8 +233,11 @@ def _population(targets: Sequence[str] | None, root: str,
     failed = {} if failed is None else failed
     if targets:
         from ..audit import discover
+        skipped: list[tuple[str, str]] = []
         with _source_on_path(root):
-            return dict(discover(list(targets)))
+            found = dict(discover(list(targets), skipped))
+        failed.update(dict(skipped))
+        return found
     from ..conjecture import _resolve_func_ref
     from ..spec import load_declared, load_verified
     keys = sorted(set(load_declared(root)) | set(load_verified(root)))

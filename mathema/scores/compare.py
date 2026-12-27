@@ -26,7 +26,11 @@ Notes:
       claims and retirement rows.
 
     compare refuses (`could not run`, exit 2) when the base measurement
-    is not of the tree asked for, or when a function it would grade (new,
+    is not of the tree asked for, when a function the base has and the
+    head does not lies in a module the head lists under `could not
+    import` (or under a package it lists there): the head could not
+    enumerate that module, so the function is not known to be removed;
+    or when a function it would grade (new,
     edited, moved, affected or claims changed) is not current on the
     head or verify failed on it in the head's own run, naming each, and
     naming a function verify failed on as such with verify's error.
@@ -445,6 +449,33 @@ def classify(base: Measurement, head: Measurement) -> dict[str, Change]:
 # --- refusal -------------------------------------------------------------
 
 
+def unenumerated(base: Measurement, head: Measurement) -> dict[str, tuple[str, ...]]:
+    """Intent:
+        Each module the head lists under `could not import` mapped to
+        the keys, sorted, the base has and the head does not that lie in
+        it or under it; modules no such key lies under are left out.
+    """
+    failed = head.population.excluded.get("could not import") or {}
+    gone = sorted(set(base.functions) - set(head.functions))
+    out: dict[str, tuple[str, ...]] = {}
+    for module in sorted(failed):
+        keys = tuple(k for k in gone if k.startswith(module + "."))
+        if keys:
+            out[module] = keys
+    return out
+
+
+def _gap(module: str, error: Any, keys: tuple[str, ...]) -> str:
+    """Intent:
+        Why the functions `keys`, missing from the head under `module`,
+        which the head could not import with `error`, cannot be read as
+        removed.
+    """
+    return (f"the head could not import {module} ({error}), so "
+            f"{', '.join(keys)} cannot be read as removed: fix the import "
+            f"on the head, then compare again")  # :draft
+
+
 def _not_current(key: str, row: FunctionRow) -> str:
     """Intent:
         Why the function `key` cannot be graded on the head, and what to
@@ -663,8 +694,12 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
     if base.identity.tree != base_tree:
         return _refused([f"the base measurement is of tree {base.identity.tree}, "
                          f"not of the base asked for, tree {base_tree}"])
+    failed = head.population.excluded.get("could not import") or {}
+    missing = unenumerated(base, head)
+    gaps = [_gap(module, failed[module], keys) for module, keys in missing.items()]
+    unknown = {k for keys in missing.values() for k in keys}
     changes = classify(base, head)
-    refusals = [_not_current(key, head.functions[key])
+    refusals = gaps + [_not_current(key, head.functions[key])
                 for key, ch in sorted(changes.items())
                 if ch.kind in GRADED and (head.functions[key].state == "not current"
                                           or head.functions[key].verify_failed)]
@@ -672,7 +707,8 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
         rows = tuple(FunctionGrade(key, ch.kind, ch.base_key,
                                    head.functions[key].state if key in head.functions
                                    else None, ch.reasons)
-                     for key, ch in sorted(changes.items()) if ch.kind != "untouched")
+                     for key, ch in sorted(changes.items())
+                     if ch.kind != "untouched" and key not in unknown)
         return _refused(refusals, rows)
 
     clarity_unlike = _unlike("clarity", base, head)
