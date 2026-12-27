@@ -436,6 +436,31 @@ def _exact_sum(values) -> float:
         return total
 
 
+#: the share of its own row a near-singular draw's row k keeps
+NEAR_SINGULAR_SHARE = 1e-14
+
+
+def _near_singular(m, k: int):
+    """Intent:
+        `m` with row `k` replaced by the next row plus
+        `NEAR_SINGULAR_SHARE` of row `k` itself: still invertible when
+        `m` is, its determinant scaled by that share and its condition
+        number about 1e14 times `m`'s own, near 1e15 for an ordinary
+        draw. `m` unchanged when an entry is not a finite number.
+    """
+    try:
+        rows = [[float(v) for v in row] for row in m]
+    except (TypeError, ValueError):
+        return m
+    if not all(math.isfinite(v) for row in rows for v in row):
+        return m
+    j = (k + 1) % len(rows)
+    out = [list(row) for row in rows]
+    out[k] = [rows[j][c] + NEAR_SINGULAR_SHARE * rows[k][c]
+              for c in range(len(rows[k]))]
+    return out
+
+
 def rank_edge(m, draw: int):
     """The matrix `m` with one row zeroed when `draw` is one of the
     rank-deficient draws (every `RANK_EDGE_EVERY`-th, the row chosen by
@@ -445,7 +470,10 @@ def rank_edge(m, draw: int):
     with probability one, so a claim false only where the rank drops
     (`det(A @ A.T) > 0`) or the trace vanishes (`A / trace(A)`) needs
     its edge drawn on purpose, the way the scalar probe draws its
-    boundary values."""
+    boundary values. A square `m` is also drawn nearly singular, its
+    condition number about 1e15 (`_near_singular`), on the draw two
+    before each rank-deficient one: invertible, but past what float64
+    inverts or solves accurately."""
     if not m or not isinstance(m, list) or not isinstance(m[0], list):
         return m
     phase = draw % RANK_EDGE_EVERY
@@ -463,6 +491,8 @@ def rank_edge(m, draw: int):
         residue = _exact_sum(out[i][i] for i in range(len(m)))
         out[-1][-1] -= residue
         return out
+    if phase == RANK_EDGE_EVERY - 3 and len(m) == len(m[0]) and len(m) > 1:
+        return _near_singular(m, (draw // RANK_EDGE_EVERY) % len(m))
     if phase != RANK_EDGE_EVERY - 1:
         return m
     k = (draw // RANK_EDGE_EVERY) % len(m)
