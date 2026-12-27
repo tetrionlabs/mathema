@@ -10,6 +10,11 @@ false, and has no value otherwise, whatever the order of the parts."""
 import pytest
 
 from mathema.conjecture import check_conjectures, claim
+from mathema.symbolic import _smt
+
+#: a case decided through derive's solver, which needs the optional z3
+_NEEDS_Z3 = pytest.mark.skipif(not _smt.available(),
+                               reason="needs the optional z3 dependency")
 
 
 def g(x):
@@ -62,7 +67,8 @@ def test_an_and_with_a_false_part_excludes_where_another_has_no_value(
 @pytest.mark.parametrize("statement, part", [
     ("for x in {0, 1, 2, 3}, assuming (x <= 1 or kr(x) <= 9) and x != 3, "
      "f(x) != 3", "kr(x)"),
-    ("for x in [0, 3], assuming kband(x) <= 9, f(x) != 2.55", "kband(x)"),
+    pytest.param("for x in [0, 3], assuming kband(x) <= 9, f(x) != 2.55",
+                 "kband(x)", marks=_NEEDS_Z3),
     ("for x in {-1, 0, 1}, assuming sqrt(x) >= 0, f(x) >= 1", "sqrt(x)"),
     ("for x in [-1, 1], assuming sqrt(x) > 1/2, f(x) > 1", "sqrt(x)"),
     ("for x in [-1, 1], assuming sqrt(x) >= 0, f(x) >= 1", "sqrt(x)"),
@@ -89,7 +95,8 @@ def test_a_claim_holding_where_its_premise_has_no_value_holds(statement):
 
 
 @pytest.mark.parametrize("statement", [
-    "for x in [0, 1], assuming sqrt(x) > 1/2, f(x) > 1",
+    pytest.param("for x in [0, 1], assuming sqrt(x) > 1/2, f(x) > 1",
+                 marks=_NEEDS_Z3),
     "for x in {0, 1}, assuming sqrt(x) >= 0, f(x) >= 1",
 ])
 def test_a_premise_with_a_value_everywhere_still_proves(statement):
