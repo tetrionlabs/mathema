@@ -382,3 +382,28 @@ def test_a_proof_keeps_its_computation_line_from_the_child(route):
     assert line.verdict in ("holds", "proven"), (line.verdict, line.note)
     assert not _not_called(line)
     assert _late == []
+
+
+def test_only_calls_of_user_code_run_in_the_childs_folder(tmp_path,
+                                                          monkeypatch):
+    from mathema import _child_run
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MATHEMA_CHILD_SECRET", "kept for mathema")
+
+    def seen():
+        outside = (os.getcwd(), os.environ.get("MATHEMA_CHILD_SECRET"))
+        _child_run.enter_call()
+        try:
+            inside = (os.getcwd(), os.environ.get("MATHEMA_CHILD_SECRET"),
+                      os.environ.get("HOME"))
+        finally:
+            _child_run.leave_call()
+        after = (os.getcwd(), os.environ.get("MATHEMA_CHILD_SECRET"))
+        return outside, inside, after
+
+    kind, (outside, inside, after) = _child_run.run(seen, "seen")
+
+    assert kind == "ok"
+    assert outside == after == (str(tmp_path), "kept for mathema")
+    assert inside[0] != str(tmp_path) and inside[1] is None
+    assert inside[2] == inside[0]

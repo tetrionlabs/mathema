@@ -4,10 +4,11 @@
 
 A function whose effects examine cannot read, or that changes state the
 process keeps between calls, is checked in a fork of the checking
-process (`run`). The child works in a fresh temporary folder, which is
-also its HOME and TMPDIR, with the environment `_contained` keeps for
-an isolated child; module state the function changes ends with the
-child. While a call of user code runs in the child (`user_call`), an
+process (`run`). Each call of user code in the child runs in a fresh
+temporary folder, which is also its HOME and TMPDIR, with the
+environment `_contained` keeps for an isolated child; mathema's own
+work between calls keeps the folder and the environment the check
+started with. Module state the function changes ends with the child. While a call of user code runs in the child (`user_call`), an
 audit hook refuses the effects a check never calls a function for: a
 file changed outside the child's folder (its path resolved, symlinks
 and `..` followed), a connection, a bind or a name lookup (loopback
@@ -47,7 +48,9 @@ CHILD_RUN_EFFECTS = frozenset({"unknown", "code.dynamic", "code.native",
 # such limit, so the child's only stops one that never ends
 CHECK_FAILSAFE_SECONDS = 600.0
 
-_STATE: "dict[str, Any]" = {"child": False, "calls": 0, "home": "", "refused": None}
+_STATE: "dict[str, Any]" = {"child": False, "calls": 0, "home": "",
+                           "refused": None, "started": "", "own_env": {},
+                           "call_env": {}}
 
 
 def in_child() -> bool:
@@ -72,7 +75,10 @@ def runs_in_child(refusal: "dict | None") -> bool:
 
 
 def enter_call() -> None:
-    """A call of user code starts: the child's hook watches it."""
+    """A call of user code starts: the child's hook watches it, and in
+    a child the call runs in the child's folder and environment."""
+    if _STATE["child"] and not _STATE["calls"]:
+        _swap(_STATE["home"], _STATE["call_env"])
     _STATE["calls"] += 1
 
 
@@ -82,8 +88,19 @@ def calls_running() -> bool:
 
 
 def leave_call() -> None:
-    """A call of user code ends."""
+    """A call of user code ends; in a child, mathema's own work goes on
+    in the folder and environment the check started with."""
     _STATE["calls"] -= 1
+    if _STATE["child"] and not _STATE["calls"]:
+        _swap(_STATE["started"], _STATE["own_env"])
+
+
+def _swap(folder: str, env: dict) -> None:
+    """Make `folder` the working folder and `env` the environment."""
+    os.chdir(folder)
+    if dict(os.environ) != env:
+        os.environ.clear()
+        os.environ.update(env)
 
 
 def run(thunk, name: str) -> tuple:
@@ -170,18 +187,17 @@ def _serve(thunk, fd: int) -> None:
     code = 0
     try:
         home = os.path.realpath(tempfile.mkdtemp(prefix="mathema-child-"))
-        os.chdir(home)
         from ._contained import scrubbed_environment
         env = scrubbed_environment(dict(os.environ), home)
         # no proxy: the platform's own proxy lookup is not safe in a fork
         # (macOS), and a child reaches no other computer
         env["no_proxy"] = "*"
-        os.environ.clear()
-        os.environ.update(env)
         tempfile.tempdir = home
         # an import the code under test makes writes no bytecode cache
         sys.dont_write_bytecode = True
-        _STATE.update(child=True, calls=0, home=home, refused=None)
+        _STATE.update(child=True, calls=0, home=home, refused=None,
+                      started=os.getcwd(), own_env=dict(os.environ),
+                      call_env=env)
         sys.addaudithook(_audit)
         out, err = io.StringIO(), io.StringIO()
         sys.stdout, sys.stderr = out, err
