@@ -747,14 +747,25 @@ def _likeness_guard(posed: Posed, row: object,
 def _admits(row: object) -> tuple[str, ...]:
     """The likenesses a likeness guard admits for its parameter, read
     from the row's record (`meta["mathema.likeness"]["admits"]`, or
-    `meta["admits"]`); empty when the record names none."""
+    `meta["admits"]`); empty when the record names none. An `instance
+    of C` entry, a class of the parameter's union, admits "other", the
+    likeness of a value of no likeness of its own; an entry naming no
+    likeness admits nothing the reader can name, so the guard settles
+    nothing (empty)."""
     meta = getattr(row, "meta", None) or {}
     held = meta.get("mathema.likeness")
     found = (held.get("admits") if isinstance(held, Mapping) else None) \
         or meta.get("admits")
     if not isinstance(found, (list, tuple)):
         return ()
-    return tuple(str(x) for x in found if str(x) in LIKENESSES)
+    admits: list[str] = []
+    for entry in (str(x) for x in found):
+        likeness = "other" if entry.startswith("instance of ") else entry
+        if likeness not in LIKENESSES:
+            return ()
+        if likeness not in admits:
+            admits.append(likeness)
+    return tuple(admits)
 
 
 # The likeness a refusal entails
@@ -1328,17 +1339,24 @@ def likeness_of_annotation(tp: object) -> str | None:
     bare, and the collection ABCs that are not mappings; mappings are
     dict and the mapping ABCs. bool is a flag. A Literal takes the
     likeness of its values when they share one, and an Optional the
-    likeness of what it wraps. None, an Enum and everything else are
-    "other".
+    likeness of what it wraps. A union names the likeness its members
+    share, and None when they have several (`float | str`, `float |
+    Unset`), since it declares no single likeness. None, an Enum and
+    everything else are "other".
     """
     import collections.abc as cabc
     import numbers
+    import types
     if tp is inspect.Parameter.empty or tp is inspect.Signature.empty:
         return None
     if isinstance(tp, str):
         return None
     tp = _strip_optional(tp)
     origin = typing.get_origin(tp)
+    if origin is typing.Union or origin is types.UnionType:
+        members = {likeness_of_annotation(m) for m in typing.get_args(tp)
+                   if m is not type(None)}
+        return members.pop() if len(members) == 1 else None
     if origin is typing.Literal:
         found = {likeness_of_annotation(type(v))
                  for v in typing.get_args(tp)}
