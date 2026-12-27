@@ -181,14 +181,14 @@ Among the results, all found with no claims written:
 
 <!-- example: finds output match=subset -->
 ```text
-  bounded_lower  min(x) <= f(x, alpha)   falsified at x = [3.39795039513268, 3.3979503951326806, 3.39795039513268, 3.3979503951326806, 3.39795039513268, 3.3979503951326806, 3.39795039513268], alpha = -1.9849565326553186e+115
-    falsified  computation  min(x) <= f(x, alpha)   63 entries across 14 draws, sizes (1, 1) to (7, 1); counterexample x = [3.39795039513268, 3.3979503951326806, 3.39795039513268, 3.3979503951326806, 3.39795039513268, 3.3979503951326806, 3.39795039513268], alpha = -1.9849565326553186e+115: f returned -inf, and an infinity for a finite input is no value; and x = [1.7976931348623157e+308, -1.7976931348623157e+308, 1.7976931348623157e+308, -1.7976931348623157e+308, 1.7976931348623157e+308, -1.7976931348623157e+308], alpha = -1.8642753322018042e+135: f returned nan
+  bounded_lower  min(x) <= f(x, alpha)   falsified at x = [4.444657941552702, -4.926563879485572, -6.587678720293213, -2.4149019893672747, 9.458920020668508, -4.930020677254047], alpha = 1e+06
+    falsified  computation  min(x) <= f(x, alpha)   counterexample x = [4.444657941552702, -4.926563879485572, -6.587678720293213, -2.4149019893672747, 9.458920020668508, -4.930020677254047], alpha = 1e+06: -6.587678720293213 vs -9.371173303910511e+30
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
                               (ii) guard the empty input at entry
-  permutation_invariant  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   falsified at x = [8.6338492787308, 4.71865260026944, -2.6880969810273942, -9.949931458213397, 0.18213495115984912, 5.228217794578978, 8.329741555874289, -5.381751396732593], alpha = 2.9581766625133312
-    falsified  computation  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   counterexample x = [8.6338492787308, 4.71865260026944, -2.6880969810273942, -9.949931458213397, 0.18213495115984912, 5.228217794578978, 8.329741555874289, -5.381751396732593], alpha = 2.9581766625133312: -378.93676851822386 vs 1734.7013930509886
+  permutation_invariant  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   falsified at x = [-9.54951475165779, -9.692737340048147, 7.98134226034454, 0.5623168136194714, -8.251334521270062, -1.7558211096060425, -8.677686527853668, -7.647589637753869], alpha = -1e+06
+    falsified  computation  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   counterexample x = [-9.54951475165779, -9.692737340048147, 7.98134226034454, 0.5623168136194714, -8.251334521270062, -1.7558211096060425, -8.677686527853668, -7.647589637753869], alpha = -1e+06: 1.432059167732579e+41 vs 1.0300971788992071e+42
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
@@ -197,17 +197,17 @@ Among the results, all found with no claims written:
     proven     mathematics  let g = mathema.f.scale_seq, let c be [-5.0, 5.0], c*f(x, alpha) = f(g(x, c), alpha)
     falsified  computation  let g = mathema.f.scale_seq, let c be [-5.0, 5.0], c*f(x, alpha) = f(g(x, c), alpha)   counterexample x = [-1.7976931348623157e+308, -1.7976931348623157e+308, -1.7976931348623157e+308], alpha = -1.7976931348623157e+308, c = -5
                             [mathematics sound, implementation:numerical-instability]
-    falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
+                            no conditioning was read at its witness, so whether the loss is inherent is not decided
                             possible fixes:
-                              (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
-                              (ii) guard the empty input at entry
+                              (i) fix the code
+                              (ii) if inputs this large are out of scope, bound the computation alone (the claim keeps its domain): let |inf| be 10
   translation_equivariant  let g = mathema.f.shift_seq, let c be [-5.0, 5.0], c + f(x, alpha) = f(g(x, c), alpha)   falsified at x = [0.0, 0.0, 0.0], alpha = -1.7976931348623157e+308, c = -5
     proven     mathematics  let g = mathema.f.shift_seq, let c be [-5.0, 5.0], c + f(x, alpha) = f(g(x, c), alpha)
     falsified  computation  let g = mathema.f.shift_seq, let c be [-5.0, 5.0], c + f(x, alpha) = f(g(x, c), alpha)   counterexample x = [0.0, 0.0, 0.0], alpha = -1.7976931348623157e+308, c = -5
                             [mathematics sound, implementation:numerical-instability]
-    falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
+                            no conditioning was read at its witness, so whether the loss is inherent is not decided
                             possible fixes:
-                              (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
+                              (i) fix the code
 ```
 
 Scaling or shifting every input scales or shifts the average the same way:

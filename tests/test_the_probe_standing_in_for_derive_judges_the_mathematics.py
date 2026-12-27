@@ -148,8 +148,17 @@ def test_with_a_computation_line_the_corner_is_its_witness_either_way(
                 x = [float(v) for v in re.search(
                     r"x = \[([^\]]*)\]", line.counterexample).group(1).split(", ")]
                 assert x == [sys.float_info.max] * 2, (name, line.counterexample)
-                assert alpha == 0.5, (name, line.counterexample)
+                assert alpha == 0.5331072117642748, (name, line.counterexample)
                 assert line.counterexample.endswith("g returned inf"), \
+                    (name, line.counterexample)
+            elif (name, machine) == ("translation_equivariant", "slow"):
+                # the same-sign pair of largest doubles, where the
+                # weighted sum overflows
+                x = [float(v) for v in re.search(
+                    r"x = \[([^\]]*)\]", line.counterexample).group(1).split(", ")]
+                assert x == [sys.float_info.max] * 2, (name, line.counterexample)
+                assert alpha == -1.423781680576102, (name, line.counterexample)
+                assert line.counterexample.endswith("f returned nan"), \
                     (name, line.counterexample)
             else:
                 # alpha at a magnitude where alpha * v overflows

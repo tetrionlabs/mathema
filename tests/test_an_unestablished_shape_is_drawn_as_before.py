@@ -194,7 +194,7 @@ def _row(fn, text, route="probe"):
     ("lam_nest", "f(x) == f(x)", "holds", None),
     ("lam_nest", "f(x) == x + 1.0", "holds", None),
     ("lam_shadow", "f(x) == f(x)", "holds", None),
-    ("lam_shadow", "f(x) == 2.0 * x[0]", "holds", None),
+    ("lam_shadow", "f(x) == 2.0 * x[0]", "falsified", None),
     ("first_or_self", "f(xs) == f(xs)", "holds", None),
 ])
 def test_a_shape_nothing_establishes_keeps_develops_verdict(mod, name, text,

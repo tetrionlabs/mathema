@@ -295,7 +295,7 @@ for fn in (parity, parity_by_hand):
 parity excluded_outside_domain[s] holds
 parity is_language_defined[s] holds
 parity_by_hand excluded_outside_domain[s] falsified
-    s = 'á' (outside L[count] at [0]: count alphabet) is outside the declared domain and was not refused the way the language declares (SystemExit (exit code 2)): the call raised ValueError
+    s = '\n' (outside L[count] at [0]: count alphabet) is outside the declared domain and was not refused the way the language declares (SystemExit (exit code 2)): the call raised ValueError
 parity_by_hand is_language_defined[s] falsified
     s = '' (outside L[count] \ {""}) raised ValueError, where a non-member is refused (SystemExit (exit code 2))
 ```

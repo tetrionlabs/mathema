@@ -90,11 +90,11 @@ grep -m1 counterexample .mathema/verified/numpy.ptp.yaml
 
 <!-- example: ptp output -->
 ```text
-      counterexample: "a = [-100, -100], axis = None, out = None, keepdims = <no value>: 0.0 vs -100.0"
+      counterexample: "a = [-70.2619151795565], axis = None, out = None, keepdims = <no value>: 0.0 vs -70.2619151795565"
 ```
 
-Two values, both negative: the range of `[-100, -100]` is 0, and the
-largest value is -100. Whenever every value is negative the range sits
+One value, and it is negative: the range of `[-70.2619151795565]` is 0,
+and the largest value is -70.26. Whenever every value is negative the range sits
 above the largest value. The test's own first array says the same in
 another way, since its range of 15 is above its largest value of 10; the
 claim found a case without anyone choosing the array. The other
@@ -117,13 +117,13 @@ mathema accept numpy.ptp at_most_the_largest --as discovery --corrected "for a i
 <!-- example: ptp output match=subset wrap=80 -->
 ```text
 accept numpy.ptp :: at_most_the_largest as a discovery, by Ada Lovelace
-  falsified at a = [-100, -100], axis = None, out = None, keepdims = <no value>:
-      0.0 vs -100.0
+  falsified at a = [-70.2619151795565], axis = None, out = None, keepdims = <no
+      value>: 0.0 vs -70.2619151795565
   the claim moves to discoveries with that witness, out of
       claims/numpy.claims.yaml
   the corrected claim takes its place: at_most_the_largest_corrected [probe]:
       for a in [-100, 100]^n, f(a) == max(a) - min(a), checked now: holds over
-      131 trials
+      134 trials
 written.
 ```
 

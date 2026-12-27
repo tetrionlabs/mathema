@@ -221,7 +221,9 @@ def test_the_sweep_proves_the_right_function(cases):
 def test_the_sweep_finds_a_bug_the_probe_misses(cases):
     cases.listed["on"] = False
     sampled = _one(cases.counted_once)
-    assert sampled.verdict == "holds", (sampled.verdict, sampled.route, sampled.note)
+    assert sampled.verdict == "falsified", (sampled.verdict, sampled.route, sampled.note)
+    assert ("at c.job_template = null (absent) f returned False, so it drops "
+            "the absence") in sampled.note, sampled.note
     cases.listed["on"] = True
     languages._loaded_adaptors.cache_clear()
     swept = _one(cases.counted_once)

@@ -461,7 +461,7 @@ mathema.Record(total_exposure) · source, no side effects · form py:1c2f5995869
     holds      policy       f([..., nan, ...])   no missing policy stated; assumed propagates
 mathema.Record(average_return) · source, no side effects · form py:0c3229e6186a
   unit  for returns in ([0.0, 1.0] | {missing})^n : float, 0 <= average_return(returns) <= 1   holds
-    holds      computation  for returns in ([0.0, 1.0])^n : float, 0 <= average_return(returns) <= 1   418 entries across 102 draws, sizes (1, 1) to (8, 1)
+    holds      computation  for returns in ([0.0, 1.0])^n : float, 0 <= average_return(returns) <= 1   425 entries across 101 draws, sizes (1, 1) to (8, 1)
     holds      policy       f([..., nan, ...])   propagates, from numpy.mean's own policy row, which f calls
 ```
 
@@ -547,7 +547,7 @@ print(mathema.check(delivery_note, claims=[mathema.claim(
 ```text
 mathema.Record(delivery_note) · source, no side effects · form py:098a891945f3
   has_text  for order.note in {"leave at the door", "ring twice", absent} \ {null}, len(delivery_note(order)) >= 1   falsified at f(order) with order.note unset
-    holds      computation  for order.note in {"leave at the door", "ring twice", absent} \ {null}, len(delivery_note(order)) >= 1   87 draws
+    holds      computation  for order.note in {"leave at the door", "ring twice", absent} \ {null}, len(delivery_note(order)) >= 1   90 draws
     falsified  policy       f(order) at order.note unset   f(order) with order.note unset raises KeyError
                             no absent policy stated
                             possible fixes:

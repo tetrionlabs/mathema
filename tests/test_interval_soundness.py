@@ -197,7 +197,9 @@ def test_the_cauchy_schwarz_trio_resolves_the_way_the_algebra_does(
                 name="cs")])
             head = next(line for line in repr(rec).splitlines()
                         if line.startswith("  cs  "))
-            assert "falsified at x = [1e+300" in head, head
+            assert ("falsified at x = [0.3944684276741288, 0.13647749460501046, "
+                    "0.5527475541643785], y = [1e+300, -1e+300, "
+                    "-1.2485776285982464]") in head, head
         else:
             true_v, note = verdict("f(x, y) <= 0", route)
             # true over the reals; the loop's float products overflow at

@@ -44,32 +44,32 @@ has a block like these for every claim:
 <!-- example: ema output match=subset -->
 ```text
 mathema.Record(ema) · source, no side effects · form py:72e6a357d7bb
-  monotonic_increasing[alpha]  d(f(x, alpha), alpha) >= 0   falsified at alpha = 8.459992498903986 -> -4.930559650170467e+304, alpha = 8.70201321389522 -> -5.772547268351122e+304 at x = [1e+300, -1e+300, -2.7255878198803085, 1.4703849054783387, 4.922577492583454, -8.999703650149867] (not increasing)
-    falsified  computation  d(f(x, alpha), alpha) >= 0   counterexample alpha = 8.459992498903986 -> -4.930559650170467e+304, alpha = 8.70201321389522 -> -5.772547268351122e+304 at x = [1e+300, -1e+300, -2.7255878198803085, 1.4703849054783387, 4.922577492583454, -8.999703650149867] (not increasing)
+  monotonic_increasing[alpha]  d(f(x, alpha), alpha) >= 0   falsified at alpha = -10 -> 303116039.9860356, alpha = 0 -> 7.249652689362531 at x = [7.249652689362531, -9.21683000341098, 1.7396086570062774, -9.454465218990615, 1.4590314167647307, 3.1981431688531394, 2.1538435651009316, -0.7830756893876138] (not increasing)
+    falsified  computation  d(f(x, alpha), alpha) >= 0   counterexample alpha = -10 -> 303116039.9860356, alpha = 0 -> 7.249652689362531 at x = [7.249652689362531, -9.21683000341098, 1.7396086570062774, -9.454465218990615, 1.4590314167647307, 3.1981431688531394, 2.1538435651009316, -0.7830756893876138] (not increasing)
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
                               (ii) guard the empty input at entry
-  proven    is_deterministic: f(x, alpha) = f(x, alpha)
-  proven    is_state_safe: f(x, alpha) = f(x, alpha)
-  unknown   is_numerically_stable: let g = mathema.f.accurate, g(f, x, alpha) = 1
-           derive could not decide it; the probe could not decide it either (accuracy against the exact value is read for scalar parameters only)
-  holds     is_representation_safe[alpha]: is_representation_safe(alpha) (20 draws)
-  bounded_lower  min(x) <= f(x, alpha)   falsified at x = [222791.29884554766, -852156.6094995309, -647122.5636467072, -772598.9379420548, 854595.3224724911, 999998], alpha = 4.542301584683122
-    falsified  computation  min(x) <= f(x, alpha)   counterexample x = [222791.29884554766, -852156.6094995309, -647122.5636467072, -772598.9379420548, 854595.3224724911, 999998], alpha = 4.542301584683122: -852156.6094995309 vs -656298366.2095869
+  monotonic_decreasing[alpha]  d(f(x, alpha), alpha) <= 0   falsified at alpha = -2.386804160626122 -> 2.5727509150207318e+303, alpha = 9.99998 -> 1.1219161722216485e+306 at x = [1e+300, -1e+300, 8.454915568197393, 5.247213135720269, -9.829768537411798, -2.6452085202485076, 4.012734876468837] (not decreasing)
+    falsified  computation  d(f(x, alpha), alpha) <= 0   counterexample alpha = -2.386804160626122 -> 2.5727509150207318e+303, alpha = 9.99998 -> 1.1219161722216485e+306 at x = [1e+300, -1e+300, 8.454915568197393, 5.247213135720269, -9.829768537411798, -2.6452085202485076, 4.012734876468837] (not decreasing)
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
                               (ii) guard the empty input at entry
-  permutation_invariant  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   falsified at x = [850043.9278135903, 905210.656449008, 782687.5954072354], alpha = 6.752137638609439
-    falsified  computation  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   counterexample x = [850043.9278135903, 905210.656449008, 782687.5954072354], alpha = 6.752137638609439: -1747388.2882860936 vs -3521213.9192287754
+  affine[alpha]  d(f(x, alpha), alpha, alpha) = 0   falsified at alpha = 7.963487827410969, h = 0.00796
+    falsified  computation  d(f(x, alpha), alpha, alpha) = 0   counterexample alpha = 7.963487827410969, h = 0.00796: curvature estimate -479173 does not settle affine
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
                               (ii) guard the empty input at entry
-  scale_equivariant  let g = mathema.f.scale_seq, let c be [-5.0, 5.0], c*f(x, alpha) = f(g(x, c), alpha)   falsified at x = [], alpha = 5.159088058806049
-    proven     mathematics  let g = mathema.f.scale_seq, let c be [-5.0, 5.0], c*f(x, alpha) = f(g(x, c), alpha)
-    holds      computation  let g = mathema.f.scale_seq, let c be [-5.0, 5.0], c*f(x, alpha) = f(g(x, c), alpha)   288 entries across 68 draws, sizes (1, 1) to (8, 1); differs by 0.00131 at x = [1000000.0, 1000000.0, 1000000.0, 1000000.0, -1000000.0, 1000000.0, 1000000.0, 1000000.0], alpha = -9.99998, c = -1.4095238757810247, within the default tolerance (3.75e+03)
+  convex[alpha]  d(f(x, alpha), alpha, alpha) >= 0   falsified at alpha = 8.249000704380336, h = 0.00825
+    falsified  computation  d(f(x, alpha), alpha, alpha) >= 0   counterexample alpha = 8.249000704380336, h = 0.00825: curvature estimate -36165.2 does not settle convex
+    falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
+                            possible fixes:
+                              (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
+                              (ii) guard the empty input at entry
+  concave[alpha]  d(f(x, alpha), alpha, alpha) <= 0   falsified at alpha = 8.91195371879471, h = 0.00891
+    falsified  computation  d(f(x, alpha), alpha, alpha) <= 0   counterexample alpha = 8.91195371879471, h = 0.00891: curvature estimate 14797.9 does not settle concave
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
@@ -153,8 +153,8 @@ the picture, not just the wording (an excerpt, from the bounds on):
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
                               (ii) guard the empty input at entry
-  permutation_invariant  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   falsified at x = [924900.393424673, 1e+06, 1e+06, -839686.100553984], alpha = 0.5
-    falsified  computation  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   counterexample x = [924900.393424673, 1e+06, 1e+06, -839686.100553984], alpha = 0.5: 70769.4989010921 vs 732489.4341430885
+  permutation_invariant  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   falsified at x = [-999998, 643593.38975751, 387321.2680612832, -678609.2183438649, 929607.9252856679, -114426.58702004142], alpha = 0.4829238765631716
+    falsified  computation  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   counterexample x = [-999998, 643593.38975751, 387321.2680612832, -678609.2183438649, 929607.9252856679, -114426.58702004142], alpha = 0.4829238765631716: 100364.64434302876 vs -289646.2548931878
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 0.7579544029403025 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
@@ -191,7 +191,7 @@ print(mathema.check(ema, claims=["excluding"], domain={"alpha": (0, 1)}))
 ```text
 mathema.Record(ema) · source, no side effects · form py:72e6a357d7bb
   falsified excluded_outside_domain[alpha]: excluded_outside_domain(alpha)
-           counterexample alpha = -0.5 is outside the declared domain but was accepted (returned 1.0125000000000001e+301); the exclusion is asserted, not enforced
+           counterexample alpha = -0.5 is outside the declared domain but was accepted (returned 2e+300); the exclusion is asserted, not enforced
 ```
 
 `ema` has no guard at all, so this is falsified, and the message says
@@ -223,7 +223,7 @@ print(mathema.check(ema, claims=collapses))
 ```text
 mathema.Record(ema) · source, no side effects · form py:72e6a357d7bb
   collapses_probed  assuming len(x) >= 1, f(x, 1.0) = x[-1]   holds
-    holds      computation  assuming len(x) >= 1, f(x, 1.0) = x[-1]   628 entries across 132 draws, sizes (1, 1) to (8, 1)
+    holds      computation  assuming len(x) >= 1, f(x, 1.0) = x[-1]   608 entries across 135 draws, sizes (1, 1) to (8, 1)
     holds      policy       f(x=[..., nan, ...])   no missing policy stated; assumed propagates
   collapses_derived  assuming len(x) >= 1, f(x, 1.0) = x[-1]   holds
     proven     mathematics  assuming len(x) >= 1, f(x, 1.0) = x[-1]
@@ -295,53 +295,53 @@ ema:
       sketch: "when L = 1: x[0]; otherwise x[L - 1] and x[L - 1] simplify identically"
       condition: "∀ x ∈ Seq(ℝ)"
       route: "derive"
+      authored:
+        surface: "claims-file"
+        route: "derive"
+      meta:
+        mathema.float_companion: "collapses_derived[float]"
+        mathema.missing:
+          admitted:
+            x:
+              absent: false
+              missing:
+                - "nan"
+          means: "missing for x (list[float]) means nan"
+          origin:
+            x:
+              missing: "type"
+        mathema.surface: "declared"
     - name: "collapses_derived[float]"
       statement: "assuming len(x) >= 1, f(x, 1.0) = x[-1]"
       verdict: "holds"
       n: 47
       note: "the float64 computation of collapses_derived ran at 47 points: every corner and 40 interior points; unbounded directions (x) run to magnitude 1.79769e+308, sampled log-uniformly (no |inf| declared)"
       route: "probe"
-    - name: "collapses_probed"
-      statement: "assuming len(x) >= 1, f(x, 1.0) = x[-1]"
-      verdict: "holds"
-      n: 132
-      note: "inferred alpha=1 from the claim's own literal argument; at x = [nan, nan, nan, nan, nan, nan, ...] f gave nan back"
-      route: "probe"
-    - name: "missing[x]"
-      statement: "missing(f, x) propagates"
-      verdict: "holds"
-      n: 37
-      note: "default for a list[float] slot that may be nan; confirmed on the draws of collapses_probed and collapses_derived[float]. Change the word to raises or drops if f should do otherwise; to keep it, run: mathema claims ema --write"
-      route: "probe:counterfactual"
-  concepts:
-    - "summation"
-    - "folded-sum"
-  references: {}
-  reasoning:
-    - step: "intent"
-      claim: "Exponentially weighted moving average."
-      basis: "documented; the author's stated purpose"
-    - step: "structure"
-      claim: "a left fold over x[1:] with accumulator 'y'"
-      basis: "read off the AST"
-    - step: "evidence"
-      claim: "assuming len(x) >= 1, f(x, 1.0) = x[-1]"
-      basis: "probed, n=132"
-    - step: "derivation"
-      claim: "assuming len(x) >= 1, f(x, 1.0) = x[-1]"
-      basis: "when L = 1: x[0]; otherwise x[L - 1] and x[L - 1] simplify identically"
-    - step: "evidence"
-      claim: "assuming len(x) >= 1, f(x, 1.0) = x[-1]"
-      basis: "probed, n=47"
-    - step: "evidence"
-      claim: "missing(f, x) propagates"
-      basis: "probed, n=37"
-    - step: "situating"
-      claim: "instantiates: summation, folded-sum"
-      basis: "deterministic concept tagging"
-  lineage:
-    generated_by: "mathema 0.6.6.6"
-    CDD_spec_version: "0.3.0"
+      authored:
+        surface: "claims-file"
+      meta:
+        mathema.missing:
+          admitted:
+            x:
+              absent: false
+              missing:
+                - "nan"
+          tried:
+            x:
+              - "nan"
+          executed:
+            x:
+              nan: "nan slot in, nan out (propagates)"
+          behaviour:
+            x:
+              nan: "propagates"
+          said:
+            x:
+              nan: "at x = [nan] f gave nan back"
+          means: "missing for x (list[float]) means nan"
+          origin:
+            x:
+              missing: "type"
 ```
 
 The record keeps each line as a row of its own: the computation line

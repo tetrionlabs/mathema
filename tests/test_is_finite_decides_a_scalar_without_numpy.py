@@ -255,11 +255,11 @@ def test_a_fraction_or_decimal_result_is_read_by_its_value(rows):
 
 def test_a_result_that_is_not_a_number_is_undecided(rows):
     for name in ("text", "nothing"):
-        for prop in ("is_finite", "is_real"):
+        for prop, first in (("is_finite", 4), ("is_real", 2)):
             key = f"{name}: for x in [1, 5], {prop}(f(x))"
             verdict, _, note, _ = rows[key]
             assert verdict == "unknown", (key, note)
-            assert "x = 1: the result is not a number" in note, (key, note)
+            assert f"x = {first}: the result is not a number" in note, (key, note)
 
 
 def test_a_result_that_is_not_a_number_at_some_points_is_undecided(rows):

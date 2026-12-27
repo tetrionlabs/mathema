@@ -183,12 +183,13 @@ def test_a_none_another_operand_holds_falsifies(mod, name, text):
     assert "mathema.draw_defect" not in (p.meta or {}), p.meta
 
 
-@pytest.mark.parametrize("name", ["r1", "cap"])
-def test_a_raises_claim_meeting_the_wrong_raise_falsifies(mod, name):
+@pytest.mark.parametrize("name, witness", [
+    ("r1", "raised TypeError, claimed ValueError"),
+    ("cap", "x = -1: returned -1.0 instead of raising")])
+def test_a_raises_claim_meeting_the_wrong_raise_falsifies(mod, name, witness):
     p = _row(getattr(mod, name), "raises(f(x), ValueError)")
     assert p.verdict == "falsified", (p.verdict, p.note, p.counterexample)
-    assert "raised TypeError, claimed ValueError" in str(p.counterexample), \
-        p.counterexample
+    assert witness in str(p.counterexample), p.counterexample
     assert "mathema.draw_defect" not in (p.meta or {}), p.meta
 
 

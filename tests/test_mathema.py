@@ -624,8 +624,11 @@ def test_probe_claim_carries_its_sampling_meta(tmp_path):
     # statement/domain on a probe row) are omitted rather than written as
     # placeholders
     assert det["meta"] and "mathema.sampling" in det["meta"]
-    # the note says what f did at each missing input the claim drew
-    assert "sketch" not in det and "condition" not in det
+    # the note says what f did at each missing input the claim drew; the
+    # sketch is the row's sampling plan in one line
+    from mathema._sampling_plan import from_json, plan_text
+    assert det["sketch"] == plan_text(from_json(det["meta"]["mathema.sampling_plan"]))
+    assert "condition" not in det
     assert (tmp_path / ".mathema" / "verified").exists()
 
 
