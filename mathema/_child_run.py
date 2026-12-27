@@ -6,9 +6,10 @@ A function whose effects examine cannot read, or that changes state the
 process keeps between calls, is checked in a fork of the checking
 process (`run`). Each call of user code in the child runs in a fresh
 temporary folder, which is also its HOME and TMPDIR, with the
-environment `_contained` keeps for an isolated child; mathema's own
-work between calls keeps the folder and the environment the check
-started with. Module state the function changes ends with the child. While a call of user code runs in the child (`user_call`), an
+environment `_contained` keeps for an isolated child, which is also the
+process's own environment, the one native code reads; mathema's own
+work between calls keeps the folder and `os.environ` the check started
+with, and hands that environment to a program it starts. Module state the function changes ends with the child. While a call of user code runs in the child (`user_call`), an
 audit hook refuses the effects a check never calls a function for: a
 file changed outside the child's folder (its path resolved, symlinks
 and `..` followed), a connection, a bind or a name lookup (loopback
@@ -104,11 +105,27 @@ def leave_call() -> None:
 
 
 def _swap(folder: str, env: dict) -> None:
-    """Make `folder` the working folder and `env` the environment."""
+    """Make `folder` the working folder and a copy of `env` what
+    `os.environ` holds."""
     os.chdir(folder)
-    if dict(os.environ) != env:
-        os.environ.clear()
-        os.environ.update(env)
+    os.environ._data = dict(env)  # type: ignore[attr-defined]
+
+
+def _scrub_process_environment(env: dict) -> None:
+    """Make `env` the process's own environment, the one native code
+    reads and a program started inherits; `os.environ` is left as it
+    is."""
+    data = os.environ._data  # type: ignore[attr-defined]
+    for key in [k for k in data if k not in env]:
+        os.unsetenv(key)
+    for key, value in env.items():
+        os.putenv(key, value)
+
+
+def _encoded(env: dict) -> dict:
+    """`env` as `os.environ` holds its variables."""
+    return {os.environ.encodekey(k): os.environ.encodevalue(v)  # type: ignore[attr-defined]
+            for k, v in env.items()}
 
 
 def run(thunk, name: str) -> tuple:
@@ -121,6 +138,7 @@ def run(thunk, name: str) -> tuple:
         it).
     """
     read_end, write_end = os.pipe()
+    parent = os.getpid()
     with warnings.catch_warnings():
         # the fork copies only the calling thread, which is the one that
         # runs the check
@@ -128,7 +146,7 @@ def run(thunk, name: str) -> tuple:
         pid = os.fork()
     if pid == 0:
         os.close(read_end)
-        _serve(thunk, write_end)
+        _serve(thunk, write_end, parent)
     os.close(write_end)
     try:
         # the child leads a process group of its own, which every
@@ -334,7 +352,7 @@ def _read_all(fd: int, limit: float, pid: int, most: int) -> tuple:
         chunks.append(chunk)
 
 
-def _serve(thunk, fd: int) -> None:
+def _serve(thunk, fd: int, parent: int) -> None:
     """The child's side of `run`: isolate, run, answer, exit. The child
     leads a process group of its own and ends it, itself included, when
     the checking process ends first."""
@@ -344,7 +362,7 @@ def _serve(thunk, fd: int) -> None:
             os.setpgid(0, 0)
         except OSError:
             pass
-        _watch_parent(os.getppid())
+        _watch_parent(parent)
         home = os.path.realpath(tempfile.mkdtemp(prefix="mathema-child-"))
         from ._contained import scrubbed_environment
         env = scrubbed_environment(dict(os.environ), home)
@@ -355,8 +373,10 @@ def _serve(thunk, fd: int) -> None:
         # an import the code under test makes writes no bytecode cache
         sys.dont_write_bytecode = True
         _STATE.update(child=True, calls=0, home=home, refused=None,
-                      started=os.getcwd(), own_env=dict(os.environ),
-                      call_env=env)
+                      started=os.getcwd(), own_env=dict(
+                          os.environ._data),  # type: ignore[attr-defined]
+                      call_env=_encoded(env))
+        _scrub_process_environment(_STATE["call_env"])
         sys.addaudithook(_audit)
         out, err = io.StringIO(), io.StringIO()
         sys.stdout, sys.stderr = out, err

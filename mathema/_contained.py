@@ -671,7 +671,7 @@ def witness(fn, kind: str, points: list, watched: list,
     try:
         done = subprocess.run([sys.executable, "-c", _BOOTSTRAP],
                               input=json.dumps(request), capture_output=True,
-                              text=True, timeout=limit)
+                              text=True, timeout=limit, env=dict(os.environ))
     except subprocess.TimeoutExpired:
         return {"failed": "the run did not finish within its budget "  # :draft
                           "and was stopped"}
@@ -827,7 +827,8 @@ def reproduce_gap(fn, cj, domain: dict, assumption: list, point: dict,
     try:
         done = subprocess.run([sys.executable, "-c", _BOOTSTRAP],
                               input=json.dumps(request), capture_output=True,
-                              text=True, timeout=FAILSAFE_WALL_CLOCK_SECONDS)
+                              text=True, timeout=FAILSAFE_WALL_CLOCK_SECONDS,
+                              env=dict(os.environ))
     except subprocess.TimeoutExpired:
         return {"failed": "the run did not finish within its budget "  # :draft
                           "and was stopped"}

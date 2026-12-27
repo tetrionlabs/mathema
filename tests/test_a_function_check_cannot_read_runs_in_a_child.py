@@ -521,3 +521,45 @@ def test_a_child_ends_when_the_checking_process_does(tmp_path):
         time.sleep(0.2)
 
     assert _alive({child}) == set()
+
+
+def test_a_call_in_the_child_costs_little_more_than_one_here(monkeypatch):
+    import time
+    from mathema import _child_run
+    for index in range(200):
+        monkeypatch.setenv(f"MATHEMA_CHILD_FILLER_{index}", "x" * 40)
+
+    def calls(count: int) -> float:
+        start = time.perf_counter()
+        for _ in range(count):
+            _child_run.enter_call()
+            _child_run.leave_call()
+        return time.perf_counter() - start
+
+    kind, spent = _child_run.run(lambda: calls(2000), "calls")
+
+    assert kind == "ok"
+    assert spent < 1.0, spent
+
+
+def test_the_environment_a_call_changes_is_its_own(untouched, monkeypatch):
+    from mathema import _child_run
+    monkeypatch.setenv("MATHEMA_CHILD_SECRET", "kept for mathema")
+
+    def twice():
+        _child_run.enter_call()
+        try:
+            os.environ["MATHEMA_CHILD_SET"] = "1"
+            inside = os.environ.get("MATHEMA_CHILD_SET")
+        finally:
+            _child_run.leave_call()
+        outside = (os.environ.get("MATHEMA_CHILD_SET"),
+                   os.environ.get("MATHEMA_CHILD_SECRET"),
+                   os.getenv("MATHEMA_CHILD_SECRET"))
+        return inside, outside
+
+    kind, (inside, outside) = _child_run.run(twice, "twice")
+
+    assert kind == "ok"
+    assert inside == "1"
+    assert outside == (None, "kept for mathema", "kept for mathema")
