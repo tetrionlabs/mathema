@@ -23,6 +23,18 @@ from typing import Any
 
 #: the plan format this module reads and writes
 FORMAT = 1
+#: the version of the probe's draw code, raised whenever a draw changes
+DRAWS_VERSION = 1
+
+
+def draws_identity() -> str:
+    """Intent:
+        The identity of the draw code a plan was made by: the mathema
+        version and `DRAWS_VERSION`. A replay under another identity may
+        draw other points.
+    """
+    from . import __version__
+    return f"mathema {__version__}, draws {DRAWS_VERSION}"
 
 
 @dataclasses.dataclass(frozen=True)
