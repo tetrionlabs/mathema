@@ -11,7 +11,6 @@ process. An answer too large, or not of the documented shape, reads as
 a refusal naming the child's malformed result."""
 import os
 import pickle
-import sys
 from decimal import Decimal
 from fractions import Fraction
 
@@ -244,7 +243,12 @@ def test_a_record_from_the_child_reads_as_one_made_here(no_unpickling):
     record = mathema.check(keeps_a_square,
                            claims=["for x in [0, 1], f(x) >= 0"])
 
-    assert record.facts == analyze(keeps_a_square)
+    import ast
+    import dataclasses
+    here = analyze(keeps_a_square)
+    assert dataclasses.replace(record.facts, tree=None) == \
+        dataclasses.replace(here, tree=None)
+    assert ast.dump(record.facts.tree) == ast.dump(here.tree)
     assert repr(record.lifted) == repr(
         lift_symbolic(keeps_a_square, record.facts))
     assert any(p.verdict in ("holds", "proven") for p in record.probes)

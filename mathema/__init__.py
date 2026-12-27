@@ -874,11 +874,41 @@ def check(fn, claims: list | None = None, domain: dict | None = None,
     from ._examine import call_refusal
     from ._instance_callable import read_through
     read, not_read = read_through(fn)
-    return _exits.gated(
+    record = _exits.gated(
         fn, call_refusal(read if not_read is None else fn),
         lambda: _check(fn, claims, domain, trials, trials_downscale,
                        extensive, declared, known_premises, pseudo_infinity,
                        runtime_types, trials_scale))
+    if record.facts is None:
+        # a record a child process sent: its facts and symbolic form are
+        # read here, from the source, as the check read them
+        read_fn, record.facts = _check_facts(fn, declared, runtime_types)
+        try:
+            record.lifted = lift_symbolic(read_fn, record.facts)
+        except Exception:
+            record.lifted = None
+    return record
+
+
+def _check_facts(fn, declared, runtime_types) -> tuple:
+    """Intent:
+        The function `check` reads (`fn`, or the function a callable
+        instance runs) and its facts, with the runtime types a
+        claims-file entry names.
+    """
+    from ._instance_callable import read_through
+    read, not_read = read_through(fn)
+    if not_read is None:
+        fn = read
+    facts = analyze(fn)
+    if runtime_types is None and declared is not None:
+        runtime_types = declared.get("runtime_types")
+    if runtime_types:
+        # a claims-file entry names the runtime types of code its
+        # signature cannot state
+        from .analysis import with_declared_runtime_types
+        facts = with_declared_runtime_types(facts, fn, runtime_types)
+    return fn, facts
 
 
 def _check(fn, claims, domain, trials, trials_downscale, extensive, declared,
@@ -898,18 +928,9 @@ def _check(fn, claims, domain, trials, trials_downscale, extensive, declared,
     from .types import _TYPE_PROBE_TRIALS, domain_from_signature, type_probes
 
     ensure_bundled()
-    from ._instance_callable import read_through
-    read, not_read = read_through(fn)
-    if not_read is None:
-        fn = read
-    facts = analyze(fn)
+    fn, facts = _check_facts(fn, declared, runtime_types)
     if runtime_types is None and declared is not None:
         runtime_types = declared.get("runtime_types")
-    if runtime_types:
-        # a claims-file entry names the runtime types of code its
-        # signature cannot state
-        from .analysis import with_declared_runtime_types
-        facts = with_declared_runtime_types(facts, fn, runtime_types)
     # the function-level parent domain: signature markers, then an
     # explicit domain= winning per parameter. Each claim is adjudicated
     # over this parent with its own `for` bindings overriding it per

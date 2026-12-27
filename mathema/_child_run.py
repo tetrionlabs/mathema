@@ -16,9 +16,12 @@ included), a program started, the working folder changed, or a wait.
 The first refusal is the child's answer, whatever the code under test
 does with the `CallRefused` it raises.
 
-The child sends back what the check returned or raised, pickled, with
-the warnings it issued and what it wrote to `sys.stdout` and
-`sys.stderr`; the checking process issues and writes them again. A
+The child sends back what the check returned or raised in a bounded
+plain-data form (`_plain_answer`), with the warnings it issued and what
+it wrote to `sys.stdout` and `sys.stderr`; the checking process checks
+its shape, size and depth, builds the result from it, issues and writes
+them again, and never unpickles. An answer that is not of that form is
+read as a refusal naming the child's malformed result. A
 child that ends without an answer, or that runs past the failsafe wall
 clock and is stopped, is read from outside: how it ended is the answer.
 
@@ -29,7 +32,6 @@ from __future__ import annotations
 
 import io
 import os
-import pickle
 import select
 import shutil
 import signal
@@ -39,6 +41,8 @@ import time
 import warnings
 from typing import Any
 
+from . import _plain_answer
+
 #: the effects whose function a check runs in a child: what examine
 #: cannot read, and state the process keeps between calls
 CHILD_RUN_EFFECTS = frozenset({"unknown", "code.dynamic", "code.native",
@@ -47,6 +51,10 @@ CHILD_RUN_EFFECTS = frozenset({"unknown", "code.dynamic", "code.native",
 # :draft a whole check's failsafe in a child: in-process a check has no
 # such limit, so the child's only stops one that never ends
 CHECK_FAILSAFE_SECONDS = 600.0
+
+#: the most bytes a child's answer may hold, and how deep it may nest
+MAX_ANSWER_BYTES = 64 << 20
+MAX_ANSWER_DEPTH = 64
 
 _STATE: "dict[str, Any]" = {"child": False, "calls": 0, "home": "",
                            "refused": None, "started": "", "own_env": {},
@@ -122,25 +130,131 @@ def run(thunk, name: str) -> tuple:
         os.close(read_end)
         _serve(thunk, write_end)
     os.close(write_end)
-    data, stopped = _read_all(read_end, CHECK_FAILSAFE_SECONDS, pid)
+    data, stopped, oversized = _read_all(read_end, CHECK_FAILSAFE_SECONDS,
+                                         pid, MAX_ANSWER_BYTES)
     os.close(read_end)
     _pid, status = os.waitpid(pid, 0)
+    if oversized:
+        return ("refused", _malformed(name, f"its size passed "
+                                            f"{MAX_ANSWER_BYTES} bytes"))
+    if not data:
+        return ("refused", _ended(name, status, stopped))
     try:
-        answer, seen, out, err = pickle.loads(data) if data else (
-            None, [], "", "")
-    except Exception as exc:
-        answer, seen, out, err = (("refused", {
-            "effect": "unknown",
-            "site": f"the child process that ran {name}'s check sent an "  # :draft
-                    f"answer that could not be read ({type(exc).__name__})",
-            "effects": ["unknown"]}), [], "", "")
+        answer, seen, out, err = _read_answer(data)
+    except _plain_answer.Malformed as exc:
+        return ("refused", _malformed(name, str(exc)))
     for message, category, filename, lineno in seen:
         warnings.warn_explicit(message, category, filename, lineno)
     sys.stdout.write(out)
     sys.stderr.write(err)
-    if answer is not None:
-        return answer
-    return ("refused", _ended(name, status, stopped))
+    if answer[0] == "malformed":
+        return ("refused", _malformed(name, answer[1]))
+    return answer
+
+
+def _malformed(name: str, reason: str) -> dict:
+    """The refusal naming a child's answer that is not of the plain
+    form."""
+    return {"effect": "unknown",
+            "site": f"the child process that ran {name}'s check sent a "  # :draft
+                    f"malformed result ({reason[:200]})",
+            "effects": ["unknown"]}
+
+
+_ANSWERS = ("ok", "raised", "refused", "malformed")
+
+
+def _read_answer(data: bytes) -> tuple:
+    """Intent:
+        The child's answer read from the JSON text `data`: `(answer,
+        warnings, out, err)`, `answer` being `(kind, value)` as `run`
+        gives it, each warning `(text, category, file, line)` with the
+        category one whose issuing runs no project code (else
+        `UserWarning`, its text naming the category).
+
+    Raises:
+        Malformed: `data` is not an answer of the plain form.
+    """
+    import json
+    limit = MAX_ANSWER_DEPTH
+    try:
+        found = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise _plain_answer.Malformed("it is not JSON") from exc
+    if type(found) is not dict or set(found) != {
+            "answer", "value", "warnings", "out", "err"} \
+            or found["answer"] not in _ANSWERS \
+            or type(found["out"]) is not str or type(found["err"]) is not str \
+            or type(found["warnings"]) is not list:
+        raise _plain_answer.Malformed("it is not an answer")
+    kind, value = found["answer"], found["value"]
+    if kind == "ok":
+        answer = ("ok", _plain_answer.built(value, 0, limit))
+    elif kind == "raised":
+        answer = ("raised", _plain_answer.built_exception(value, limit))
+    elif kind == "refused":
+        answer = ("refused", _refusal(value))
+    else:
+        if type(value) is not str:
+            raise _plain_answer.Malformed("a malformed answer with no reason")
+        answer = ("malformed", value)
+    seen = []
+    for item in found["warnings"]:
+        if type(item) is not list or len(item) != 4 \
+                or not all(type(v) is str for v in item[:3]) \
+                or type(item[3]) is not int:
+            raise _plain_answer.Malformed("a warning not of the plain form")
+        text, category, filename, lineno = item
+        cls = _plain_answer.warning_class(category)
+        if cls is None:
+            text, cls = f"{category}: {text}", UserWarning
+        seen.append((text, cls, filename, lineno))
+    return answer, seen, found["out"], found["err"]
+
+
+def _refusal(value) -> dict:
+    """A refusal read from the plain form, checked to be one."""
+    if type(value) is not dict or not {"effect", "site"} <= set(value) \
+            or not set(value) <= {"effect", "site", "effects"} \
+            or type(value["effect"]) is not str \
+            or type(value["site"]) is not str \
+            or not all(type(e) is str for e in value.get("effects", [])) \
+            or type(value.get("effects", [])) is not list:
+        raise _plain_answer.Malformed("a refusal not of the plain form")
+    return dict(value)
+
+
+def _answer_text(answer: tuple, seen: list, out: str, err: str) -> str:
+    """The JSON text the child sends: its answer in the plain form
+    (`_plain_answer`), the warnings it issued and what it wrote."""
+    import json
+    kind, value = answer
+    limit = MAX_ANSWER_DEPTH
+    try:
+        if kind == "malformed":
+            raise _plain_answer.Malformed(value)
+        if kind == "ok":
+            sent = _plain_answer.plain(value, 0, limit)
+        elif kind == "raised":
+            sent = _plain_answer.raised(value, limit)
+        else:
+            sent = value
+        shown = [[_plain_answer._repr_text(w.message) if not isinstance(
+                    w.message, Warning) else _warning_text(w.message),
+                  _plain_answer._type_name(w.category), str(w.filename),
+                  int(w.lineno)] for w in seen]
+        return json.dumps({"answer": kind, "value": sent, "warnings": shown,
+                           "out": out, "err": err}, allow_nan=False)
+    except _plain_answer.Malformed as exc:
+        return json.dumps({"answer": "malformed", "value": str(exc),
+                           "warnings": [], "out": out, "err": err})
+
+
+def _warning_text(message: Warning) -> str:
+    try:
+        return str(message)[:_plain_answer.SHOWN_CHARS]
+    except Exception:
+        return _plain_answer._repr_text(message)
 
 
 def _ended(name: str, status: int, stopped: bool) -> dict:
@@ -163,22 +277,28 @@ def _ended(name: str, status: int, stopped: bool) -> dict:
             "effects": ["proc.terminate"]}
 
 
-def _read_all(fd: int, limit: float, pid: int) -> tuple:
-    """Everything the child writes to `fd` until it closes it, and
-    whether the child ran past `limit` seconds and was killed."""
+def _read_all(fd: int, limit: float, pid: int, most: int) -> tuple:
+    """Everything the child writes to `fd` until it closes it, whether
+    the child ran past `limit` seconds, and whether it wrote more than
+    `most` bytes; a child that does either is killed."""
     chunks: list = []
+    size = 0
     deadline = time.monotonic() + limit
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
             os.kill(pid, signal.SIGKILL)
-            return b"", True
+            return b"", True, False
         ready, _w, _x = select.select([fd], [], [], left)
         if not ready:
             continue
         chunk = os.read(fd, 1 << 16)
         if not chunk:
-            return b"".join(chunks), False
+            return b"".join(chunks), False, False
+        size += len(chunk)
+        if size > most:
+            os.kill(pid, signal.SIGKILL)
+            return b"", False, True
         chunks.append(chunk)
 
 
@@ -206,22 +326,21 @@ def _serve(thunk, fd: int) -> None:
                 answer = ("ok", thunk())
             except BaseException as exc:
                 answer = ("raised", exc)
-        if _STATE["refused"] is not None:
-            answer = ("refused", _STATE["refused"])
-        shown = [(w.message, w.category, w.filename, w.lineno) for w in seen]
+        # what is sent may run the project's own code (a `repr`): it is
+        # read as a call of user code is run
+        enter_call()
         try:
-            data = pickle.dumps((answer, shown, out.getvalue(),
-                                 err.getvalue()))
-        except Exception:
-            shown = [(str(m), c, f, n) for m, c, f, n in shown]
-            try:
-                data = pickle.dumps((answer, shown, out.getvalue(),
-                                     err.getvalue()))
-            except Exception as exc:
-                data = pickle.dumps((("raised", RuntimeError(
-                    f"the check's answer could not be sent back from its "  # :draft
-                    f"child process ({type(exc).__name__}: {exc})")),
-                    shown, out.getvalue(), err.getvalue()))
+            text = _answer_text(answer, seen, out.getvalue(), err.getvalue())
+        except BaseException as exc:
+            text = _answer_text(("malformed", f"reading it raised "
+                                              f"{type(exc).__name__}"),
+                                [], out.getvalue(), err.getvalue())
+        finally:
+            leave_call()
+        if _STATE["refused"] is not None:
+            text = _answer_text(("refused", _STATE["refused"]), [],
+                                out.getvalue(), err.getvalue())
+        data = text.encode("utf-8")
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view):]
