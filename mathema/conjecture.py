@@ -3789,54 +3789,159 @@ _TOTAL_PREMISE_WORDS = frozenset({
     "sum", "count", "norm", "transpose", "int", "float"})
 
 
-def _premise_part_maybe_unvalued(assumption, cj_domain) -> "str | None":
+def _premise_part_maybe_unvalued(assumption, cj_domain, fn=None,
+                                 own_names=frozenset()) -> "str | None":
     """Intent:
         The text of the first premise part that may have no value at
         some point of the domain, None when every part has one at every
         point. A part may lack one where it calls a function other than
         the total premise words, divides by something other than a
         nonzero number, raises to a power other than a whole number, or
-        indexes; a part over one real variable bound to an interval is
-        cleared where sympy finds it continuous over the whole interval.
+        indexes. A call to `f`, or to `fn` by one of `own_names`, is
+        total where the body of `fn` raises and asserts nothing and does
+        none of those itself. A part is
+        cleared where sympy shows every root's argument nonnegative,
+        every logarithm's positive and every divisor nonzero over the
+        domain, or, for one real variable bound to an interval, the part
+        continuous over the whole interval.
     """
+    own: frozenset = frozenset()
+    if fn is not None and _body_is_total(fn):
+        own = frozenset({"f", *own_names})
     for lhs, relation, rhs in assumption or ():
         for side in (lhs, rhs):
-            if side and _maybe_unvalued(str(side), cj_domain):
+            if side and _maybe_unvalued(str(side), cj_domain, own):
                 return f"{lhs} {relation} {rhs}"
     return None
 
 
-def _maybe_unvalued(text: str, cj_domain) -> bool:
-    """Whether the premise side `text` may have no value at some point
-    of the domain (`_premise_part_maybe_unvalued`)."""
-    try:
-        tree = ast.parse(text, mode="eval")
-    except SyntaxError:
-        return True
-    partial = False
+def _partial_nodes(tree, allowed_calls=frozenset()) -> bool:
+    """Whether the syntax tree `tree` calls a function other than the
+    total premise words and `allowed_calls`, divides by something other
+    than a nonzero number, raises to a power other than a whole number,
+    or indexes."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             name = node.func.id if isinstance(node.func, ast.Name) else None
-            if name not in _TOTAL_PREMISE_WORDS:
-                partial = True
+            if name not in _TOTAL_PREMISE_WORDS | allowed_calls:
+                return True
         elif isinstance(node, ast.Subscript):
-            partial = True
+            return True
         elif isinstance(node, ast.BinOp) and isinstance(
                 node.op, (ast.Div, ast.FloorDiv, ast.Mod)):
             right = node.right
             if not (isinstance(right, ast.Constant)
                     and isinstance(right.value, (int, float))
                     and not isinstance(right.value, bool) and right.value != 0):
-                partial = True
+                return True
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
             power = node.right
             if not (isinstance(power, ast.Constant)
                     and isinstance(power.value, int)
                     and not isinstance(power.value, bool) and power.value >= 0):
-                partial = True
-    if not partial:
+                return True
+    return False
+
+
+def _body_is_total(fn) -> bool:
+    """Whether the body of `fn` raises and asserts nothing and has none
+    of the parts that may lack a value (`_partial_nodes`)."""
+    import inspect
+    import textwrap
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(inspect.unwrap(fn))))
+    except (OSError, TypeError, SyntaxError, ValueError):
         return False
-    return not _continuous_over_the_interval(text, cj_domain)
+    functions = [n for n in tree.body
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    if len(functions) != 1:
+        return False
+    body = functions[0]
+    if any(isinstance(n, (ast.Raise, ast.Assert, ast.Try, ast.With,
+                          ast.While, ast.For, ast.Lambda))
+           for n in ast.walk(body)):
+        return False
+    return not any(_partial_nodes(stmt) for stmt in body.body)
+
+
+def _maybe_unvalued(text: str, cj_domain,
+                    total_calls: frozenset = frozenset()) -> bool:
+    """Whether the premise side `text` may have no value at some point
+    of the domain (`_premise_part_maybe_unvalued`), a call to a name in
+    `total_calls` read as total."""
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        return True
+    if not _partial_nodes(tree, total_calls):
+        return False
+    return not (_valued_by_sign(text, cj_domain)
+                or _continuous_over_the_interval(text, cj_domain))
+
+
+def _domain_symbols(names, cj_domain) -> "dict | None":
+    """Real sympy symbols for `names`, each nonnegative or positive where
+    its interval's lower end shows it; None when a name is not bound to
+    an interval or a finite set of reals."""
+    import sympy
+
+    from .domain import bound_to_sympy_set
+    symbols = {}
+    for name in names:
+        try:
+            region = bound_to_sympy_set(cj_domain[name])
+            low = region.inf
+        except Exception:
+            return None
+        if not (region.is_subset(sympy.S.Reals) and low.is_real):
+            return None
+        if low > 0 or (low == 0 and not region.contains(0)):
+            symbols[name] = sympy.Symbol(name, positive=True)
+        elif low >= 0:
+            symbols[name] = sympy.Symbol(name, nonnegative=True)
+        else:
+            symbols[name] = sympy.Symbol(name, real=True)
+    return symbols
+
+
+def _valued_by_sign(text: str, cj_domain) -> bool:
+    """Whether sympy shows the premise side `text` has a value at every
+    point of the domain: every root's argument nonnegative, every
+    logarithm's positive and every divisor nonzero, from the signs the
+    domain gives its variables; False whenever that is not shown."""
+    try:
+        import sympy
+        names = sorted({n.id for n in ast.walk(ast.parse(text, mode="eval"))
+                        if isinstance(n, ast.Name)} & set(cj_domain or {}))
+        symbols = _domain_symbols(names, cj_domain)
+        if symbols is None:
+            return False
+        expr = sympy.sympify(text, locals=dict(symbols))
+        for sub in sympy.preorder_traversal(expr):
+            if isinstance(sub, sympy.core.function.AppliedUndef):
+                return False
+            if isinstance(sub, sympy.Pow):
+                base, power = sub.as_base_exp()
+                if power.is_integer and power.is_nonnegative:
+                    continue
+                if power.is_integer and base.is_nonzero is not True:
+                    return False
+                if not power.is_integer and base.is_nonnegative is not True:
+                    return False
+                if power.is_negative and base.is_nonzero is not True:
+                    return False
+            elif isinstance(sub, sympy.log):
+                if sub.args[0].is_positive is not True:
+                    return False
+            elif isinstance(sub, sympy.Function) and not isinstance(
+                    sub, (sympy.exp, sympy.sin, sympy.cos, sympy.atan,
+                          sympy.sinh, sympy.cosh, sympy.tanh, sympy.Abs,
+                          sympy.Min, sympy.Max, sympy.floor,
+                          sympy.ceiling, sympy.sign)):
+                return False
+        return True
+    except Exception:
+        return False
 
 
 def _continuous_over_the_interval(text: str, cj_domain) -> bool:
@@ -16790,7 +16895,8 @@ def _adjudicate_derive(ctx: "_ClaimContext", fn, facts,
                               assume_defined=ctx.assume_defined,
                               exclude_own_guards=ctx.exclude_own_guards)
         if proof.status == "proven" and assumption:
-            unvalued = _premise_part_maybe_unvalued(assumption, cj_domain)
+            unvalued = _premise_part_maybe_unvalued(
+                assumption, cj_domain, fn, _own_names(cj, fn))
             if unvalued is not None:
                 with _lengths_scope(cj, family, facts):
                     bare = try_prove(fn, facts, exact_literal_text(cj.lhs),

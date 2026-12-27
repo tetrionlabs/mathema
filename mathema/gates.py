@@ -2289,11 +2289,12 @@ def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
         return False
 
     def fails(point) -> "bool | None":
-        # a point where the float run fails the claim counts only where
-        # the claim, read exactly, fails there too: a failure of the
-        # float computation alone is the computation line's
+        # under a premise, a point where the float run fails the claim
+        # counts only where the claim, read exactly, fails there too: a
+        # failure of the float computation alone is the computation
+        # line's
         held = deps["evaluate"](point)
-        if held is not False:
+        if held is not False or not assum:
             return held
         exact, _record, _disagreement = _exact_reading(
             cj, deps, cj_domain, point, "mathematics")
