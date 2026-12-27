@@ -1898,7 +1898,8 @@ class _Examiner:
     # entry
 
     def run(self) -> Effects:
-        tree = _project_source(self.fn, python_body=self.python_body)
+        tree = (_project_source(self.fn, python_body=True)
+                if self.python_body else _project_source(self.fn))
         if tree is None:
             self.effects.add(Site("unknown", f"{self.name} has no Python "
                                   f"source mathema can read"))
@@ -4867,7 +4868,10 @@ def call_refusal(fn) -> "dict | None":
         return _bound_refusal(fn.func, [*fn.args, *fn.keywords.values()],
                               _signature_params(fn.func)[:len(fn.args)]
                               + list(fn.keywords))
-    own_call = _instance_call(fn)
+    # an instance that names the function it runs (`__wrapped__`) is read
+    # as that function, as `examine` reads it
+    own_call = _instance_call(fn) if _static_value(fn, "__wrapped__") is None \
+        else None
     if own_call is not None:
         params = _signature_params(own_call)
         return _bound_refusal(types.MethodType(own_call, fn), [fn],
@@ -4909,8 +4913,9 @@ def _site_refusal(found: Effects, refused: frozenset) -> "dict | None":
 
 
 def _instance_call(obj) -> "types.FunctionType | None":
-    """The plain `__call__` a project class defines for its instance
-    `obj`, read without running code; None for anything else."""
+    """The plain `__call__` a project class outside mathema defines for
+    its instance `obj`, read without running code; None for anything
+    else."""
     cls = type(obj)
     if isinstance(obj, (types.FunctionType, types.MethodType,
                         types.BuiltinFunctionType)) or issubclass(cls, type) \
@@ -4918,7 +4923,11 @@ def _instance_call(obj) -> "types.FunctionType | None":
         return None
     found = next((_TYPE_DICT.__get__(k)["__call__"] for k in _mro(cls)
                   if "__call__" in _TYPE_DICT.__get__(k)), None)
-    return found if isinstance(found, types.FunctionType) else None
+    if not isinstance(found, types.FunctionType) or os.path.abspath(
+            found.__code__.co_filename).startswith(_MATHEMA_DIR + os.sep):
+        # mathema's own call adapters are read as the function they run
+        return None
+    return found
 
 
 def _bound_refusal(target, held: list, params: list,
