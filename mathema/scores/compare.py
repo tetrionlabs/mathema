@@ -697,7 +697,7 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
     failed = head.population.excluded.get("could not import") or {}
     missing = unenumerated(base, head)
     gaps = [_gap(module, failed[module], keys) for module, keys in missing.items()]
-    unknown = {k for keys in missing.values() for k in keys}
+    unlisted = {k for keys in missing.values() for k in keys}
     changes = classify(base, head)
     refusals = gaps + [_not_current(key, head.functions[key])
                 for key, ch in sorted(changes.items())
@@ -708,7 +708,7 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
                                    head.functions[key].state if key in head.functions
                                    else None, ch.reasons)
                      for key, ch in sorted(changes.items())
-                     if ch.kind != "untouched" and key not in unknown)
+                     if ch.kind != "untouched" and key not in unlisted)
         return _refused(refusals, rows)
 
     clarity_unlike = _unlike("clarity", base, head)

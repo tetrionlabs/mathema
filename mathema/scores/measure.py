@@ -233,10 +233,10 @@ def _population(targets: Sequence[str] | None, root: str,
     failed = {} if failed is None else failed
     if targets:
         from ..audit import discover
-        skipped: list[tuple[str, str]] = []
+        walked: list[tuple[str, str]] = []
         with _source_on_path(root):
-            found = dict(discover(list(targets), skipped))
-        failed.update(dict(skipped))
+            found = dict(discover(list(targets), walked))
+        failed.update(dict(walked))
         return found
     from ..conjecture import _resolve_func_ref
     from ..spec import load_declared, load_verified
