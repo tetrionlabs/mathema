@@ -17,6 +17,7 @@ the checking process running, and the claims read `unknown`, naming
 how the child ended. Warnings the child issues are issued in the
 checking process too."""
 import os
+import sys
 import warnings
 
 import mathema
@@ -407,3 +408,116 @@ def test_only_calls_of_user_code_run_in_the_childs_folder(tmp_path,
     assert outside == after == (str(tmp_path), "kept for mathema")
     assert inside[0] != str(tmp_path) and inside[1] is None
     assert inside[2] == inside[0]
+
+
+def _alive(pids) -> set:
+    """The given process ids, and the members of process groups they
+    lead, that are still running (zombies excluded)."""
+    import subprocess as sp
+    shown = sp.run(["ps", "-A", "-o", "pid=,pgid=,stat="],
+                   capture_output=True, text=True).stdout.split("\n")
+    out = set()
+    for line in shown:
+        parts = line.split()
+        if len(parts) >= 3 and not parts[2].startswith("Z") and (
+                int(parts[0]) in pids or int(parts[1]) in pids):
+            out.add(int(parts[0]))
+    return out
+
+
+@pytest.fixture
+def forked(monkeypatch):
+    """The ids of the processes the test forks."""
+    pids: list = []
+    real = os.fork
+
+    def recorded():
+        pid = real()
+        if pid:
+            pids.append(pid)
+        return pid
+    monkeypatch.setattr(os, "fork", recorded)
+    return pids
+
+
+@pytest.mark.parametrize("fn", [keep_each, write_outside, ends_abruptly],
+                         ids=["answers", "refused", "ends abruptly"])
+def test_no_child_outlives_its_check(fn, forked, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(TARGET_VARIABLE, str(tmp_path))
+
+    check_conjectures(fn, [claim("f(n) == n")])
+
+    assert forked
+    assert _alive(set(forked)) == set()
+
+
+def test_a_child_stopped_at_its_failsafe_leaves_nothing_running(
+        forked, monkeypatch, tmp_path):
+    from mathema import _child_run
+    monkeypatch.setattr(_child_run, "CHECK_FAILSAFE_SECONDS", 2.0)
+    started = tmp_path / "started.txt"
+
+    def starts_and_spins():
+        import subprocess as sp
+        started.write_text(str(sp.Popen(["sleep", "60"]).pid))
+        while True:
+            pass
+
+    kind, value = _child_run.run(starts_and_spins, "spins")
+
+    assert kind == "refused" and "budget" in value["site"]
+    assert _alive(set(forked) | {int(started.read_text())}) == set()
+
+
+def test_a_child_is_stopped_when_the_check_is_interrupted(forked,
+                                                          monkeypatch):
+    from mathema import _child_run
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_child_run, "_read_all", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        _child_run.run(lambda: time_spent(60), "waits")
+
+    assert _alive(set(forked)) == set()
+
+
+def time_spent(seconds: float) -> float:
+    import time
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        pass
+    return seconds
+
+
+def test_a_child_ends_when_the_checking_process_does(tmp_path):
+    import subprocess as sp
+    import time
+    script = (
+        "import os, sys\n"
+        "from mathema import _child_run\n"
+        "real = os.fork\n"
+        "def recorded():\n"
+        "    pid = real()\n"
+        "    if pid:\n"
+        "        print(pid, flush=True)\n"
+        "    return pid\n"
+        "os.fork = recorded\n"
+        "def spins():\n"
+        "    while True:\n"
+        "        pass\n"
+        "_child_run.run(spins, 'spins')\n")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+    checker = sp.Popen([sys.executable, "-c", script], stdout=sp.PIPE,
+                       text=True, env=env, cwd=str(tmp_path))
+    child = int(checker.stdout.readline())
+    checker.kill()
+    checker.wait()
+    deadline = time.monotonic() + 10
+    while _alive({child}) and time.monotonic() < deadline:
+        time.sleep(0.2)
+
+    assert _alive({child}) == set()

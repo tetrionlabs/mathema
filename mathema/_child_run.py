@@ -130,10 +130,18 @@ def run(thunk, name: str) -> tuple:
         os.close(read_end)
         _serve(thunk, write_end)
     os.close(write_end)
-    data, stopped, oversized = _read_all(read_end, CHECK_FAILSAFE_SECONDS,
-                                         pid, MAX_ANSWER_BYTES)
-    os.close(read_end)
-    _pid, status = os.waitpid(pid, 0)
+    try:
+        # the child leads a process group of its own, which every
+        # process it starts joins
+        os.setpgid(pid, pid)
+    except OSError:
+        pass
+    try:
+        data, stopped, oversized = _read_all(
+            read_end, CHECK_FAILSAFE_SECONDS, pid, MAX_ANSWER_BYTES)
+    finally:
+        os.close(read_end)
+        status = _stopped(pid)
     if oversized:
         return ("refused", _malformed(name, f"its size passed "
                                             f"{MAX_ANSWER_BYTES} bytes"))
@@ -150,6 +158,19 @@ def run(thunk, name: str) -> tuple:
     if answer[0] == "malformed":
         return ("refused", _malformed(name, answer[1]))
     return answer
+
+
+def _stopped(pid: int) -> int:
+    """Stop every process left in the child's group and reap the child:
+    its wait status."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        return os.waitpid(pid, 0)[1]
+    except ChildProcessError:
+        return 0
 
 
 def _malformed(name: str, reason: str) -> dict:
@@ -224,6 +245,19 @@ def _refusal(value) -> dict:
     return dict(value)
 
 
+def _watch_parent(parent: int) -> None:
+    """Start a thread that ends the child's process group once the
+    process that forked it has ended."""
+    import threading
+
+    def watch():
+        while os.getppid() == parent:
+            time.sleep(0.5)
+        os.killpg(0, signal.SIGKILL)
+    threading.Thread(target=watch, name="mathema-child-parent",
+                     daemon=True).start()
+
+
 def _answer_text(answer: tuple, seen: list, out: str, err: str) -> str:
     """The JSON text the child sends: its answer in the plain form
     (`_plain_answer`), the warnings it issued and what it wrote."""
@@ -280,14 +314,13 @@ def _ended(name: str, status: int, stopped: bool) -> dict:
 def _read_all(fd: int, limit: float, pid: int, most: int) -> tuple:
     """Everything the child writes to `fd` until it closes it, whether
     the child ran past `limit` seconds, and whether it wrote more than
-    `most` bytes; a child that does either is killed."""
+    `most` bytes; reading stops at either."""
     chunks: list = []
     size = 0
     deadline = time.monotonic() + limit
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
-            os.kill(pid, signal.SIGKILL)
             return b"", True, False
         ready, _w, _x = select.select([fd], [], [], left)
         if not ready:
@@ -297,15 +330,21 @@ def _read_all(fd: int, limit: float, pid: int, most: int) -> tuple:
             return b"".join(chunks), False, False
         size += len(chunk)
         if size > most:
-            os.kill(pid, signal.SIGKILL)
             return b"", False, True
         chunks.append(chunk)
 
 
 def _serve(thunk, fd: int) -> None:
-    """The child's side of `run`: isolate, run, answer, exit."""
+    """The child's side of `run`: isolate, run, answer, exit. The child
+    leads a process group of its own and ends it, itself included, when
+    the checking process ends first."""
     code = 0
     try:
+        try:
+            os.setpgid(0, 0)
+        except OSError:
+            pass
+        _watch_parent(os.getppid())
         home = os.path.realpath(tempfile.mkdtemp(prefix="mathema-child-"))
         from ._contained import scrubbed_environment
         env = scrubbed_environment(dict(os.environ), home)
