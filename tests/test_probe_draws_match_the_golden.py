@@ -74,6 +74,11 @@ def identity(x: float) -> float:
     return x
 
 
+def size(s: str) -> int:
+    _seen(s)
+    return len(s)
+
+
 def scaled(x: float, k: int) -> float:
     _seen(x, k)
     return x * k
@@ -89,6 +94,8 @@ CASES = [
     ("two_intervals", add,
      ["for x in [0, 1], for y in [0, 1], f(x, y) == f(y, x)"]),
     ("integer_set", pick, ["for n in {1, 2, 3}, f(n) >= 2"]),
+    ("string_set", size,
+     ['for s in {"alpha", "beta", "gamma", "delta"}, f(s) >= 4']),
     ("integers", pick, ["for n in Z, f(n) == 2 * n"]),
     ("bool", flag, ["f(b) >= 0"]),
     ("sequence", total, ["for xs in R^n, f(xs) == sum(xs)"]),

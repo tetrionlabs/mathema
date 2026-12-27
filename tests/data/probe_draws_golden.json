@@ -1,21 +1,21 @@
 {
   "bool": {
     "calls": 256,
-    "sha256": "3f00d1bff0ca80337b5537f947175ca8b00daa8a32b9fc0c616f5526340998b6",
+    "sha256": "95a7ee56cbaf62b5be877da1684511dc3cabed8aa30fe11eea88c7bb8fd99f2c",
     "verdicts": [
       "holds"
     ]
   },
   "bounded_premise": {
-    "calls": 124,
-    "sha256": "d96d388b350724ca179312e3bd8a4839814c99b2b94e30b672e1a22a587f49b3",
+    "calls": 116,
+    "sha256": "ccca76eb041768e3b79764cf86c5eb2ddd210f07ad1d5d55de896b61749f392c",
     "verdicts": [
       "holds"
     ]
   },
   "bounded_sequence": {
-    "calls": 384,
-    "sha256": "bf559f2526ef34a9e246c65a15a6f45b5bf75cc7aecab318fedcedcef386b0f7",
+    "calls": 380,
+    "sha256": "4ed71d58ae1cf02a62e33cb190375e493bc4fd051385b1529c049f5e59827aab",
     "verdicts": [
       "holds"
     ]
@@ -28,108 +28,115 @@
     ]
   },
   "family": {
-    "calls": 254,
-    "sha256": "31bfdf92da8d3f388741bb5a0b3e445f6b84f76317b56f6acf4cff61e789a917",
+    "calls": 256,
+    "sha256": "57d79ba5cb0b108c57132e712c8b2849bddc462af61d233f51dbcc8ef563ff55",
     "verdicts": [
       "holds"
     ]
   },
   "integer_set": {
     "calls": 256,
-    "sha256": "aca368a484a3131a0ceddea4a549cc289e6763d19ad8f21a717593efdeb38375",
+    "sha256": "ff592cd3420c4056903f6677a8f132a4863a010122e829dbe088cdb1585fe548",
     "verdicts": [
       "holds"
     ]
   },
   "integers": {
     "calls": 256,
-    "sha256": "dbdd12e5d2a64cd2c6c70b11977bf74e4c14fe9ac74407a7b6032fe3034905fa",
+    "sha256": "fd71725c7a0de6db97f27beeacdd331ed42a4e9abc5fc5a027bda29ecd7a255e",
     "verdicts": [
       "holds"
     ]
   },
   "interval": {
     "calls": 261,
-    "sha256": "720f7ae0f9baee329d9579fdfcb7618e804b4a54cf9d9e6f2fdd1c6ae9a35209",
+    "sha256": "a41f3c360dfd024b82ea12b9f5aac7dee50d97ff44fa948454dff35aee8951df",
     "verdicts": [
       "holds"
     ]
   },
   "length_premise": {
-    "calls": 384,
-    "sha256": "094673cc20c39459b35fc37b4ad39a267ebd7d9f46fce109417d9695f11d1f74",
+    "calls": 402,
+    "sha256": "a42e679a0c7bf9f3c3e7e53310445da475bf3ae488f794d9c92a75b388a8ded0",
     "verdicts": [
       "holds"
     ]
   },
   "matrix": {
-    "calls": 755,
-    "sha256": "dd55cdbfed4fa9ceb24e3461e6baa08a07d1cec4fd925e5c791d78bae07ae6e3",
+    "calls": 736,
+    "sha256": "ef044da7a1b0b1bc537250a11b9ddd47f7723fb955ad6aa66295fb2b3e7b490d",
     "verdicts": [
       "holds"
     ]
   },
   "mixed_kinds": {
     "calls": 258,
-    "sha256": "67fb669d1c8889a5ee3496224187e1e6b398aaaf01dfec6ef6bdd11a7b534241",
+    "sha256": "a7eb9bc6ce8f8681716ae221a4056a7e77c8f02bb987747379ecaea7c5f875f1",
     "verdicts": [
       "holds"
     ]
   },
   "path_bound": {
     "calls": 256,
-    "sha256": "f22b3b990c5bd4960d4168b00acd60c9fd400e223b67f4e49a4fc988e00239cd",
+    "sha256": "0c80bcb4847368f5e532a804c032cb42b71bb6ffa2732d3da6dd39c066f98730",
     "verdicts": [
       "holds"
     ]
   },
   "premise": {
-    "calls": 11,
-    "sha256": "bed9be719790f0ca645b3dbf90bc99f7ef5982c6c3c6277a280d8eb0ce64290b",
+    "calls": 23,
+    "sha256": "f16c59b25bd2a73d92ca2e30e79663be654d1ffb46cac4eec7b855449e39c85b",
     "verdicts": [
       "falsified"
     ]
   },
   "real_line": {
-    "calls": 141,
-    "sha256": "e524004870f10d7acd626748465211ae1721d244958b792b4a541894a729b434",
+    "calls": 27,
+    "sha256": "ca89a56abdab9d446049fbe19758cc1c6ea7cc8be275f65e1f301be3ec00c4f2",
     "verdicts": [
       "falsified"
     ]
   },
   "scalar": {
-    "calls": 25,
-    "sha256": "834632c4215f6a3a375a24c5c2d24c2b02ff98adc467b4e129f81530ab516e1b",
+    "calls": 179,
+    "sha256": "1d4ab807d4e65f6ae118f44953c61bd1e710022ad0888eccb130423ff67bc6af",
     "verdicts": [
       "falsified"
     ]
   },
   "sequence": {
-    "calls": 67,
-    "sha256": "c388849392076484f59497014389e182e3589105c9853d356e710274c9e912b4",
+    "calls": 68,
+    "sha256": "6fbcca24b5528631847729a7349cfc2bd206435613c903ffd9c27276039a1376",
     "verdicts": [
       "falsified"
     ]
   },
   "several_claims": {
-    "calls": 889,
-    "sha256": "392eb9f015f7080e968210f42bfcd31be5a9965479c01de57557017f93e0f563",
+    "calls": 887,
+    "sha256": "7b688771d96517a82b153a31d0c0ad09480a73d470cf362a381976dbf93f9470",
     "verdicts": [
       "holds",
       "holds",
       "holds"
     ]
   },
+  "string_set": {
+    "calls": 256,
+    "sha256": "84b383e5d41641e5b92256a1b6cd532915926c52fd70227568762619c7e57b40",
+    "verdicts": [
+      "holds"
+    ]
+  },
   "two_intervals": {
     "calls": 536,
-    "sha256": "ed0fca4a6f07b0de3f52e551cb60256e4da79a40218a1d526a53a0c2ebb3f53a",
+    "sha256": "daf2bd4a4e8c554cb003ef70974114d40f8a0f84bfb530fee97a3a495aa52e3a",
     "verdicts": [
       "holds"
     ]
   },
   "two_parameters": {
     "calls": 520,
-    "sha256": "acc0036a599769a7dfe230a6cb4c61109ff6bdbd0c55c522b92d798f78ab5efd",
+    "sha256": "044e706e2e3d2920886daf3240668a44f7eb606404e8bec87c37f6b59051088d",
     "verdicts": [
       "holds"
     ]
