@@ -119,10 +119,9 @@ def run_past_five(argv: list) -> None:
     sys.exit(3 if n > 5 else 0)
 
 
-def test_an_argparse_parse_is_not_called_against_the_refusal_declared(capsys):
+def test_an_argparse_parse_is_refused_the_way_the_language_declares(capsys):
     p = _one(parse, "for argv in L[cli_argv], excluded_outside_domain(argv)")
-    assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
-    assert p.note.startswith("not called: "), p.note
+    assert p.verdict == "holds", (p.verdict, p.note, p.counterexample)
 
 
 def test_a_parse_that_tracebacks_falsifies_naming_the_refusal_and_the_raise():
@@ -171,22 +170,22 @@ def test_a_refusal_declared_by_a_returned_value_is_read():
     assert "(a return of None): the call raised" in q.counterexample, q.counterexample
 
 
-def test_a_run_exiting_0_or_1_is_not_called_against_the_defined_answer():
+def test_exits_0_or_1_are_the_defined_answer():
     p = _one(run, "for argv in L[cli_argv], is_language_defined(argv)")
-    assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
-    assert p.note.startswith("not called: "), p.note
+    assert p.verdict == "holds", (p.verdict, p.note, p.counterexample)
 
 
-def test_a_run_exiting_3_on_a_member_is_not_called_against_the_answer_declared():
+def test_an_exit_3_on_a_member_falsifies_naming_the_answer_declared():
     p = _one(run_past_five, "for argv in L[cli_argv], is_language_defined(argv)")
-    assert p.verdict == "unknown", (p.verdict, p.note)
-    assert p.note.startswith("not called: "), p.note
+    assert p.verdict == "falsified", (p.verdict, p.note)
+    assert "(inside L[cli_argv]) raised SystemExit (exit code 3), not the defined " \
+           "answer the language declares (a return, or SystemExit (exit code 0 or 1))" \
+        in p.counterexample, p.counterexample
 
 
-def test_with_no_answer_declared_an_exiting_run_is_not_called():
+def test_with_no_answer_declared_an_exit_is_not_a_crash():
     p = _one(run_past_five, "for argv in L[plain_argv], is_language_defined(argv)")
-    assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
-    assert p.note.startswith("not called: "), p.note
+    assert p.verdict == "holds", (p.verdict, p.note, p.counterexample)
 
 
 def test_a_refinement_keeps_the_declarations_of_its_base():
@@ -228,19 +227,17 @@ def _language_entry(p):
     return entry
 
 
-def test_an_unknown_row_records_the_refusal_it_was_held_to():
+def test_a_holding_row_records_the_refusal_it_was_held_to():
     p = _one(parse, "for argv in L[cli_argv], excluded_outside_domain(argv)")
-    assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
-    assert p.note.startswith("not called: "), p.note
+    assert p.verdict == "holds", (p.verdict, p.note, p.counterexample)
     entry = _language_entry(p)
     assert entry["refusal"] == "SystemExit (exit code 2)", entry
     assert entry["defined answer"] == "a return, or SystemExit (exit code 0 or 1)", entry
 
 
-def test_an_unknown_row_records_the_defined_answer_it_was_held_to():
+def test_a_holding_row_records_the_defined_answer_it_was_held_to():
     p = _one(run, "for argv in L[cli_argv], is_language_defined(argv)")
-    assert p.verdict == "unknown", (p.verdict, p.note, p.counterexample)
-    assert p.note.startswith("not called: "), p.note
+    assert p.verdict == "holds", (p.verdict, p.note, p.counterexample)
     entry = _language_entry(p)
     assert entry["defined answer"] == "a return, or SystemExit (exit code 0 or 1)", entry
     assert entry["refusal"] == "SystemExit (exit code 2)", entry

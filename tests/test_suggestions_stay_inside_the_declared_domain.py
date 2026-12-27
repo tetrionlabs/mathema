@@ -12,7 +12,6 @@ call outside it, and the row falsifies with that call as the witness.
 A function with no declared domain gets the suggestions it always
 got."""
 import math
-import sys
 
 import pytest
 
@@ -165,41 +164,14 @@ def test_a_space_in_a_guard_bounds_the_suggested_transforms_entrywise():
             p.name, p.statement, p.counterexample)
 
 
-@enforce_dimensions()
-@claims_decorator("for xs in [0, 1]^30, f(xs) >= 0")
-def share_total_30_stateless(xs: Vec("n")) -> float:
-    """Sum of thirty shares, keeping nothing between calls."""
-    return sum(xs)
-
-
-def _drawn_into(fn, seen: list):
-    """A profile function that records each finite number `fn`'s body
-    is called with."""
-    code = getattr(fn, "__wrapped__", fn).__code__
-
-    def profile(frame, event, arg):
-        if event == "call" and frame.f_code is code:
-            seen.extend(v for v in frame.f_locals.get("xs", ())
-                        if isinstance(v, (int, float)) and math.isfinite(v))
-    return profile
-
-
 def test_every_entry_drawn_lies_in_the_space_enforce_dimensions_guards():
     SEEN.clear()
     check(share_total_30)
-    # it changes module-level state, so check never calls it
-    assert SEEN == []
-    drawn: list = []
-    sys.setprofile(_drawn_into(share_total_30_stateless, drawn))
-    try:
-        check(share_total_30_stateless)
-    finally:
-        sys.setprofile(None)
-    assert drawn
+    assert SEEN
     # the round-off estimate of a value comparison recomputes a draw
     # with its entries moved by a few units in the last place, and
     # never moves one out of the space
-    outside = sorted({v for v in drawn if not 0 <= v <= 1})
+    outside = sorted({v for v in SEEN if not 0 <= v <= 1})
     assert not outside, outside[:10]
 
 

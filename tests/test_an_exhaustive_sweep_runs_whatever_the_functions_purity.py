@@ -55,23 +55,22 @@ def test_the_examination_cannot_read_the_pandas_call():
 
 
 @pytest.mark.needs_full_proof_budget
-def test_a_sweep_over_a_function_with_an_unread_call_is_not_called():
+def test_a_rare_counterexample_is_found_though_purity_is_unknown():
     (p,) = check_conjectures(exposure_counts, [claim(
         _DOMAIN + "f(active, periods) <= active / periods + 0.0099")])
-    assert p.verdict == "unknown", (p.verdict, p.note)
-    assert p.route is None
-    assert p.counterexample is None
-    assert p.note.startswith("not called: "), p.note
+    assert p.verdict == "falsified", (p.verdict, p.note)
+    assert p.route == "derive:brute_force"
+    assert p.counterexample == "active = 7, periods = 25"
     assert exposure_counts(7, 25) == 0.29
 
 
 @pytest.mark.needs_full_proof_budget
-def test_a_clean_sweep_over_an_unexamined_function_is_not_called():
+def test_a_clean_sweep_over_an_unexamined_function_holds_with_its_reason():
     (p,) = check_conjectures(exposure_floor, [claim(
         _DOMAIN + "f(active, periods) <= active / periods")])
-    assert p.verdict == "unknown", (p.verdict, p.note)
-    assert p.route is None
-    assert p.note.startswith("not called: "), p.note
+    assert p.verdict == "holds", (p.verdict, p.note)
+    assert p.route == "derive:brute_force"
+    assert "proven needs the function to be shown pure" in p.note
 
 
 @pytest.mark.needs_full_proof_budget

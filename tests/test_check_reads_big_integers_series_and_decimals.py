@@ -84,9 +84,7 @@ def test_a_decimal_result_is_compared_exactly():
     increasing = [p for name, p in rows.items()
                   if name.startswith("monotone_increasing")]
     for row in increasing:
-        assert row.verdict == "unknown", (row.verdict, row.note)
-        assert row.note.startswith("not called: "), row.note
+        assert row.verdict in ("holds", "proven"), (row.verdict, row.note)
     rows = _rows(as_decimal, ["for x in [-10, 10], f(x) >= -10"])
-    assert rows["f_x_ge_10"].verdict == "unknown", rows["f_x_ge_10"].note
-    assert rows["f_x_ge_10"].note.startswith("not called: "), \
+    assert rows["f_x_ge_10"].verdict in ("proven", "holds"), \
         rows["f_x_ge_10"].note

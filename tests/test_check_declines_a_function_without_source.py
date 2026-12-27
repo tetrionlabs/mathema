@@ -43,17 +43,16 @@ def _row(fn, text):
     return row
 
 
-def test_a_sourceless_function_with_no_accidental_raise_is_not_called():
+def test_a_sourceless_function_with_no_accidental_raise_holds():
     row = _row(_sourceless("first_char"), "is_language_defined(s)")
-    assert row.verdict == "unknown", (row.verdict, row.note, row.counterexample)
-    assert row.note.startswith("not called: "), row.note
+    assert row.verdict == "holds", (row.verdict, row.note, row.counterexample)
 
 
 def test_a_sourceless_accidental_raise_is_unknown_with_the_reason():
     row = _row(_sourceless("head"), "is_language_defined(s)")
     assert row.verdict == "unknown", (row.verdict, row.note, row.counterexample)
     assert row.counterexample is None
-    assert row.note.startswith("not called: "), row.note
+    assert "IndexError" in row.note, row.note
     assert "no Python source" in row.note, row.note
 
 
