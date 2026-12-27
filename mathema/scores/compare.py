@@ -258,16 +258,25 @@ class ScoreGrade:
 class GoalGrade:
     """Intent:
         The policy's goal for overall, overall on the head (None when not
-        measured), and whether the head reached it (None when overall
-        was not measured).
+        measured), its state there, the upper bound on it (`upper`: the
+        value itself when measured, None when not measured), whether the
+        head reached it, and why the reading is undecided when `reached`
+        is None (`why`). Reached when overall, or its lower bound, meets
+        the goal; not reached when the upper bound is below it; None
+        when the goal lies within the bounds or overall was not
+        measured.
     """
     goal: float
     overall: float | None
     reached: bool | None
+    state: str = "measured"
+    upper: float | None = None
+    why: str | None = None
 
     def to_dict(self) -> dict:
         """The goal as the verdict document states it."""
-        return {"goal": self.goal, "overall": self.overall, "reached": self.reached}
+        return {"goal": self.goal, "overall": self.overall, "state": self.state,
+                "upper": self.upper, "reached": self.reached, "why": self.why}
 
 
 @dataclass(frozen=True)
@@ -683,6 +692,42 @@ def _score_grade(name: str, base: Measurement, head: Measurement, policy: Policy
     return ScoreGrade(name, was, now, why is None, why, grade, difference, floor, under)
 
 
+def _upper(head: Measurement) -> float:
+    """Intent:
+        The upper bound on the head's overall when it is only a lower
+        bound: overall of its inputs with each input that is only a
+        lower bound at 1; 1 when an input has no value.
+    """
+    from .overall import area
+    values = []
+    for name in INPUTS:
+        score = head.scores.get(name)
+        if score is None or score.value is None:
+            return 1.0
+        values.append(1.0 if score.state == "at least" else score.value)
+    return area(*values)
+
+
+def _goal_grade(goal: float, head: Measurement) -> GoalGrade:
+    """Intent:
+        The head's overall against `goal`, read on the interval from its
+        value to its upper bound (`_upper`) when it is only a lower
+        bound.
+    """
+    score = head.scores.get("overall") or _absent("head")
+    if score.value is None:
+        return GoalGrade(goal, None, None, score.state,
+                         why=f"overall is {score.state} on the head")  # :draft
+    upper = score.value if score.measured else max(score.value, _upper(head))
+    if score.value >= goal:
+        return GoalGrade(goal, score.value, True, score.state, upper)
+    if upper < goal:
+        return GoalGrade(goal, score.value, False, score.state, upper)
+    return GoalGrade(goal, score.value, None, score.state, upper,
+                     f"undecided: overall is at least {score.value:.4g} and at most "
+                     f"{upper:.4g}, and the goal {goal:g} lies between")  # :draft
+
+
 # --- the verdict ---------------------------------------------------------
 
 
@@ -763,10 +808,7 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
     changed_inputs = tuple(n for n in INPUTS if unlike[n] is not None)
     scores = {name: _score_grade(name, base, head, policy, changed_inputs)
               for name in SCORES}
-    overall = scores["overall"].head
-    goal = (GoalGrade(policy.goal, overall.value,
-                      None if overall.value is None else overall.value >= policy.goal)
-            if policy.goal is not None else None)
+    goal = _goal_grade(policy.goal, head) if policy.goal is not None else None
     rescore = tuple(n for n in INPUTS
                     if unlike[n] is not None and unlike[n] != "no definition version recorded")
 
