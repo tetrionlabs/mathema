@@ -381,7 +381,7 @@ def _synth_positive_definite(n, rng):
     # BᵀB + nI is symmetric positive-definite by construction, the nI
     # shift keeping it clear of the singular boundary
     b = _rand(n, rng)
-    bt_b = [[sum(b[k][i] * b[k][j] for k in range(n)) for j in range(n)]
+    bt_b = [[_exact_sum(b[k][i] * b[k][j] for k in range(n)) for j in range(n)]
             for i in range(n)]
     for i in range(n):
         bt_b[i][i] += n
@@ -420,6 +420,22 @@ def _synth_singular(n, rng):
 RANK_EDGE_EVERY = 8
 
 
+def _exact_sum(values) -> float:
+    """Intent:
+        The correctly rounded sum of floats (`math.fsum`), the same on
+        every Python version; an infinity or an overflow in the sum gives
+        the left-to-right float sum, an infinity or a nan.
+    """
+    values = list(values)
+    try:
+        return math.fsum(values)
+    except (OverflowError, ValueError):
+        total = 0.0
+        for v in values:
+            total += v
+        return total
+
+
 def rank_edge(m, draw: int):
     """The matrix `m` with one row zeroed when `draw` is one of the
     rank-deficient draws (every `RANK_EDGE_EVERY`-th, the row chosen by
@@ -435,7 +451,7 @@ def rank_edge(m, draw: int):
     phase = draw % RANK_EDGE_EVERY
     if phase == RANK_EDGE_EVERY // 2 - 1 and len(m) == len(m[0]) and len(m) > 1:
         try:
-            shift = sum(float(m[i][i]) for i in range(len(m))) / len(m)
+            shift = _exact_sum(float(m[i][i]) for i in range(len(m))) / len(m)
         except (TypeError, ValueError):
             return m
         if shift != shift or shift in (float("inf"), float("-inf")):
@@ -444,7 +460,7 @@ def rank_edge(m, draw: int):
         for i in range(len(m)):
             out[i][i] = float(m[i][i]) - shift
         # the shift can leave a rounding residue; the last entry takes it
-        residue = sum(out[i][i] for i in range(len(m)))
+        residue = _exact_sum(out[i][i] for i in range(len(m)))
         out[-1][-1] -= residue
         return out
     if phase != RANK_EDGE_EVERY - 1:
