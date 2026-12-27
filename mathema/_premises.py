@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 __all__ = ["PremiseRejected", "PremiseGuard", "compile_premises", "admits",
+           "decides",
            "premise_draws", "solve_equality", "place_solved", "active",
            "current", "unguarded"]
 
@@ -50,6 +51,7 @@ class Conjunct:
     right: Any
     op: Callable
     names: frozenset
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -245,22 +247,79 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
         aux.update(aux_l | aux_r)
         return Conjunct(
             code_l, code_r, _premise_op(scalar, acj.relation, tol, rel),
-            _names(acj.lhs) | _names(acj.rhs))
+            _names(acj.lhs) | _names(acj.rhs),
+            f"{acj.lhs} {acj.relation} {acj.rhs}")
     conjuncts = tuple(compiled(acj) for acj in assumption)
     return CompiledPremises(conjuncts, frozenset(aux))
+
+
+def _holds_or_no_value(link, env: dict) -> bool:
+    """`holds`, read three ways where a side has no value: a side that
+    raises is `conjecture.PremiseNoValue` naming its part, and a
+    `Disjunct` is true where any alternative is true and false where
+    every one is false (`conjecture.premise_links_value`)."""
+    from .conjecture import (PremiseCannotApply, PremiseNoValue,
+                             premise_links_value)
+    if isinstance(link, Disjunct):
+        return premise_links_value(
+            [lambda alternative=alternative: premise_links_value(
+                [lambda part=part: _holds_or_no_value(part, env)
+                 for part in alternative], conjunction=True)
+             for alternative in link.alternatives], conjunction=False)
+    try:
+        left = eval(link.left, {"__builtins__": {}}, env)
+        right = eval(link.right, {"__builtins__": {}}, env)
+    except Exception:
+        raise PremiseNoValue(link.text) from None
+    try:
+        return bool(link.op(left, right))
+    except TypeError:
+        raise PremiseCannotApply(link.text) from None
+    except Exception:
+        return False
+
+
+class CannotApply(str):
+    """The text of a premise part whose comparison cannot apply to its
+    values at a point (a complex value against a number)."""
+
+
+def decides(compiled: CompiledPremises, env: dict,
+            ignore: frozenset = frozenset()) -> "bool | str":
+    """Intent:
+        Whether the point bound in `env` satisfies every conjunct of
+        `compiled`, skipping a conjunct that reads a name in `ignore`:
+        True or False, or the text of the first part read whose sides
+        have no value there (a function it calls raises, its own
+        arithmetic divides by zero, or it reads a name the environment
+        does not bind) where the parts with a value do not decide it, a
+        `CannotApply` where the part that leaves it undecided is a
+        comparison that cannot apply to its values, which admits the
+        point, to be judged by the claim.
+        `and` is false where any part is false and `or` true where any
+        part is true, whatever the order of the parts. A comparison that
+        `env` carries the
+        parameters, the function vocabulary and the exact premise words.
+    """
+    from .conjecture import (PremiseCannotApply, PremiseNoValue,
+                             premise_links_value)
+    try:
+        return premise_links_value(
+            [lambda c=c: _holds_or_no_value(c, env)
+             for c in compiled.conjuncts if not (c.names & ignore)],
+            conjunction=True)
+    except PremiseCannotApply as e:
+        return CannotApply(e.part)
+    except PremiseNoValue as e:
+        return e.part
 
 
 def admits(compiled: CompiledPremises, env: dict,
            ignore: frozenset = frozenset()) -> bool:
     """Whether the point bound in `env` satisfies every conjunct of
-    `compiled`, skipping a conjunct that reads a name in `ignore`. An
-    evaluation error is a rejection. `env` carries the parameters, the
-    function vocabulary and the exact premise words."""
-    try:
-        return all(holds(c, env) for c in compiled.conjuncts
-                   if not (c.names & ignore))
-    except Exception:
-        return False
+    `compiled` (`decides` is True there), skipping a conjunct that reads
+    a name in `ignore`."""
+    return decides(compiled, env, ignore) is True
 
 
 _WORDS: dict = {}
@@ -619,7 +678,9 @@ class PremiseGuard:
         `admits_point` decides whether a point is inside the premises,
         and `wrap` returns the function guarded so a call outside them
         raises `PremiseRejected` without running. `admitted` and
-        `rejected` count the points decided.
+        `rejected` count the points decided. A point where a premise
+        part has no value is rejected, and `unvalued` holds the first
+        such part.
 
     Notes:
         `ignore` names parameters whose conjuncts are not applied: a
@@ -639,6 +700,7 @@ class PremiseGuard:
     seed: int = 0
     admitted: int = 0
     rejected: int = 0
+    unvalued: "str | None" = None
 
     def __post_init__(self):
         import random as _random
@@ -669,7 +731,11 @@ class PremiseGuard:
     def admits_point(self, point: dict) -> bool:
         """Whether `point` (parameter to value) is inside the premises;
         counted in `admitted` or `rejected`."""
-        ok = admits(self.compiled, self.env_for(point), self.ignore)
+        decided = decides(self.compiled, self.env_for(point), self.ignore)
+        if isinstance(decided, str) and not isinstance(decided, CannotApply) \
+                and self.unvalued is None:
+            self.unvalued = decided
+        ok = decided is True or isinstance(decided, CannotApply)
         if ok:
             self.admitted += 1
         else:

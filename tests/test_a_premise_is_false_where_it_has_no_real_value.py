@@ -29,11 +29,11 @@ def test_a_root_in_the_premise_does_not_produce_a_witness():
 
 
 @pytest.mark.needs_full_proof_budget
-def test_a_claim_under_a_root_premise_is_proven():
+def test_a_claim_failing_where_a_root_premise_has_no_value_is_unknown():
     (p,) = check_conjectures(
         ident, [claim("assuming sqrt(x) > 0.5, for x in [-1, 1], f(x) > 0")],
         extensive=True)
-    assert p.verdict == "proven"
+    assert p.verdict == "unknown"
     assert "derive found a disproof" not in (p.note or "")
 
 
