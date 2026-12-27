@@ -74,3 +74,26 @@ def test_a_complex_power_and_a_raising_root_read_differently():
     assert "assuming x >= 0" in words or "complex" in words, words
     root = _row("for x in {-1, 0, 1}, assuming sqrt(x) >= 0, f(x) >= 1")
     assert root.verdict == "unknown", (root.verdict, root.note)
+
+
+def opt(x):
+    return None if x < 0 else x
+
+
+@pytest.mark.parametrize("statement", [
+    "for x in [-1, 1], assuming x**0.5 >= 0, f(x) > 0",
+    "for x in [-1, 1], assuming opt(x) >= 0, f(x) > 0",
+])
+def test_a_falsification_on_an_interval_names_the_fix(statement):
+    row = _row(statement)
+    assert row.verdict == "falsified", (row.verdict, row.route, row.note)
+    assert "treat the value as complex" in (row.note or ""), row.note
+
+
+@pytest.mark.parametrize("power", ["1/3", "2/3"])
+def test_a_fraction_exponent_names_its_base_kept_nonnegative(power):
+    row = _row(f"for x in {{-1, 0, 1}}, assuming x**({power}) >= 0, "
+               f"f(x) >= 1")
+    assert row.verdict == "falsified", (row.verdict, row.route, row.note)
+    words = f"{row.counterexample} {row.sketch} {row.note}"
+    assert "assuming x >= 0" in words, words
