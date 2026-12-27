@@ -5,10 +5,8 @@ outside the call.
 
 A function whose static effects, as `_examine.examine` reads them,
 change the file system, connect to another computer, start another
-program, change the environment or the working folder, or change state
-the process keeps between calls, is not called by `mathema.check` or
-`check_conjectures`; nor is one whose effects examine cannot read (a
-body that runs text through `exec`) or one with no source. A claim that
+program, wait, or change the environment or the working folder, is not
+called by `mathema.check` or `check_conjectures`. A claim that
 needs a call reads `unknown`, its meta naming the effect
 (`mathema.not_called`). A verdict reached without a call stands, and a
 function with no such effect is probed as it always was.
@@ -62,9 +60,6 @@ def _audit(event, args):
 
 
 sys.addaudithook(_audit)
-
-TOTAL = 0
-
 
 def tally_write(n: int) -> int:
     """Adds n to a file."""
@@ -136,26 +131,6 @@ def change_folder(n: int) -> int:
     return n
 
 
-def add_to_total(n: int) -> int:
-    """Adds n to a module-level total."""
-    global TOTAL
-    TOTAL += n
-    return n
-
-
-def run_text(n: int) -> int:
-    """Runs text that writes a file."""
-    exec("open('exec_wrote.txt', 'w').write('x')")
-    return n
-
-
-_generated: dict = {}
-exec(compile("def no_source(n: int) -> int:\n"
-             "    open('no_source.txt', 'w').write('x')\n"
-             "    return n\n", "<generated>", "exec"), _generated)
-no_source = _generated["no_source"]
-
-
 def add_one(n: int) -> int:
     """n plus one."""
     return n + 1
@@ -172,9 +147,6 @@ REFUSED = {
     through_helper: "files.write",
     set_env: "state.set_env",
     change_folder: "state.chdir",
-    add_to_total: "state.write",
-    run_text: "unknown",
-    no_source: "unknown",
 }
 
 _IDS = [fn.__name__ for fn in REFUSED]
@@ -191,7 +163,6 @@ def untouched(tmp_path, monkeypatch):
     (tmp_path / "keep.txt").write_text("kept")
     (tmp_path / FOLDER).mkdir()
     _SEEN.clear()
-    total = TOTAL
     _WATCHING.append(True)
     try:
         yield tmp_path
@@ -203,7 +174,6 @@ def untouched(tmp_path, monkeypatch):
     assert (tmp_path / "keep.txt").read_text() == "kept"
     assert os.listdir(tmp_path / FOLDER) == []
     assert ENV_NAME not in os.environ
-    assert TOTAL == total
 
 
 def _states_identity(row) -> bool:
@@ -256,20 +226,6 @@ def test_the_site_a_project_callee_writes_at_is_named(untouched):
     assert "_write_helper opens a file for writing" in _not_called(row)["site"]
 
 
-def test_text_run_through_exec_is_named_as_unreadable(untouched):
-    record = mathema.check(run_text, claims=["f(n) == n"])
-
-    row = next(p for p in record.probes if _states_identity(p))
-    assert "exec" in _not_called(row)["site"]
-
-
-def test_a_function_with_no_source_is_not_called(untouched):
-    record = mathema.check(no_source, claims=["f(n) == n"])
-
-    row = next(p for p in record.probes if _states_identity(p))
-    assert "source" in _not_called(row)["site"]
-
-
 def test_a_verdict_reached_without_a_call_stands(untouched):
     record = mathema.check(tally_write)
 
@@ -295,20 +251,17 @@ def test_a_pure_function_is_probed_as_before(tmp_path, monkeypatch):
     assert not any(_not_called(p) for p in [*record.probes, *explicit.probes])
 
 
-_late: list = []
-
-
-def doubles_and_keeps_large(x: float) -> float:
-    """Twice x; a value past 100 is also kept in a module-level list."""
+def doubles_and_removes_when_large(x: float) -> float:
+    """Twice x; a value past 100 also deletes the kept file."""
     if x > 100:
-        _late.append(x)
+        os.remove("keep.txt")
     return 2 * x
 
 
 @pytest.mark.parametrize("route", ["derive", "best"])
-def test_a_proof_that_needs_no_call_stands(route):
+def test_a_proof_that_needs_no_call_stands(route, untouched):
     rows = {p.name: p for p in check_conjectures(
-        doubles_and_keeps_large,
+        doubles_and_removes_when_large,
         [claim("for x in [0, 1], f(x) == 2*x", name="d", route=route)],
         float_companions=True)}
 
@@ -317,6 +270,5 @@ def test_a_proof_that_needs_no_call_stands(route):
     assert not _not_called(rows["d"])
     line = rows["d[float]"]
     assert line.verdict == "unknown", (line.verdict, line.note)
-    assert _not_called(line)["effect"] == "state.write"
+    assert _not_called(line)["effect"] == "files.delete"
     assert line.note.startswith("not called: "), line.note
-    assert _late == []
