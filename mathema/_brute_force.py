@@ -1594,6 +1594,15 @@ def _raises_proof(cj, fn, facts, cj_domain, bound_funcs, budget: int,
                            executed))
 
 
+def _premise_no_value_words(part: str, at: str, held) -> str:  # :draft
+    """The words for a point where the premise part `part` has no value
+    and the claim, by `held`, fails (False) or cannot be read (None)."""
+    how = "fails" if held is False else "cannot be read"
+    return (f"the premise part {part} has no value at {at}, where the "
+            f"claim {how}, so the point is undecided: the premise neither "
+            f"admits nor excludes it")
+
+
 def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                       budget: int | None = None,
                       resolution: "dict | None" = None):
@@ -1742,9 +1751,26 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
             plan.coverage.stopped = True
             break
         if not admits(point):
-            # outside the region the claim covers (an exclusion, or a
-            # premise this point fails), so it is not ours to decide
-            continue
+            part = getattr(admits, "premise_no_value", lambda: None)()
+            if part is None:
+                # outside the region the claim covers (an exclusion, or a
+                # premise this point fails), so it is not ours to decide
+                continue
+            # a premise part with no value here neither admits nor
+            # excludes the point: it passes where the claim holds, and
+            # is undecided where the claim fails or cannot be read
+            held = evaluate(point)
+            if held is not True:
+                return ProofResult(
+                    "undecided",
+                    sketch=_premise_no_value_words(part, _where(point), held),
+                    meta={"mathema.derive_route": "brute_force",
+                          "mathema.premise_no_value": {
+                              "part": part, "at": _where(point)}})
+        # the premise part that could not compare its values here, if
+        # one did: the point is judged by the claim
+        cannot_apply = getattr(admits, "premise_cannot_apply",
+                               lambda: None)()
         total += 1
         verdict = evaluate(point)
         if verdict is None and evaluate.learned_decimal():
@@ -1820,6 +1846,7 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                 _corrections.record_miss(evaluate.sides(), point)
             literal = _literal_arguments(cj, facts.params, names)
             shown_point, shown_names = {**point, **literal}, [*names, *literal]
+            from .conjecture import cannot_apply_words
             return ProofResult(
                 "disproven",
                 sketch=f"the claim fails at {_fmt_point(shown_point, shown_names)}"
@@ -1830,7 +1857,9 @@ def brute_force_proof(cj, fn, facts, cj_domain, bound_funcs, assumption=(),
                        + (", found by checking every point of a finite domain"
                           if plan is None else
                           f", found among the points run "
-                          f"{plan.coverage.words(checked + 1)}"),
+                          f"{plan.coverage.words(checked + 1)}")
+                       + (f"; {cannot_apply_words(cannot_apply[0], _where(point), cannot_apply[1])}"
+                          if cannot_apply else ""),
                 counterexample=_witness_at(shown_point, shown_names, evaluate.sides(),
                                            evaluate.no_value()),
                 witness=dict(point),
