@@ -16,7 +16,6 @@ import functools
 import operator
 import os
 
-import numpy as np
 import pytest
 
 import mathema
@@ -142,15 +141,26 @@ def hashes(x: str) -> str:
     return hashlib.sha256(x.encode()).hexdigest()
 
 
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+
 def draws_seeded(x: float) -> float:
     return x + np.random.default_rng(0).random()
 
 
-@pytest.mark.parametrize("fn", [
-    Scale(2.0), functools.partial(operator.mul, 2.0),
-    functools.partial(doubles), packs, hashes, draws_seeded],
-    ids=["instance", "partial of a library callable",
-         "partial of a project function", "struct", "hashlib", "numpy.random"])
+_ADMITTED = {"instance": Scale(2.0),
+             "partial of a library callable": functools.partial(operator.mul,
+                                                                2.0),
+             "partial of a project function": functools.partial(doubles),
+             "struct": packs, "hashlib": hashes}
+if np is not None:
+    _ADMITTED["numpy.random"] = draws_seeded
+
+
+@pytest.mark.parametrize("fn", list(_ADMITTED.values()), ids=list(_ADMITTED))
 def test_pure_code_reached_through_a_wrapper_or_import_is_admitted(fn):
     assert call_refusal(fn) is None
 
