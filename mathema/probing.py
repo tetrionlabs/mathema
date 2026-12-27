@@ -1620,6 +1620,17 @@ def _synth_int_in(rng: random.Random, piece, base_type: str) -> int:
     return rng.randint(first, last)
 
 
+def members_in_order(members) -> list:
+    """Intent:
+        A finite set's members in one fixed order, the same in every
+        process: `domain._member_sort_key` order, ties broken by `repr`.
+        A set's own iteration order follows the hash of its members,
+        which for strings changes with PYTHONHASHSEED.
+    """
+    from .domain import _member_sort_key
+    return sorted(members, key=lambda v: (_member_sort_key(v), repr(v)))
+
+
 def _draw_member(rng: random.Random, values: list, lap=None):
     """Intent:
         One member of a finite set, a sentinel among them drawn as a
@@ -1681,7 +1692,7 @@ def _sample_domain(rng: random.Random, dom: Domain,
     for _ in range(20):
         piece = rng.choices(pieces, weights=weights, k=1)[0]
         if isinstance(piece, frozenset):
-            value = _draw_member(rng, list(piece))
+            value = _draw_member(rng, members_in_order(piece))
         elif _rectangle(piece):
             c1, c2 = complex(piece[0]), complex(piece[1])
             from ._sampling import _uniform
@@ -2150,7 +2161,7 @@ def _synth(kind: str, rng: random.Random, bounds=None,
     if bound_shape == "domain":
         return _sample_domain(rng, bounds, specials=specials)
     if bound_shape == "frozenset":
-        return _draw_member(rng, list(bounds), lap)
+        return _draw_member(rng, members_in_order(bounds), lap)
     if bound_shape in ("Z", "N", "C"):
         return _sample_bare_named_set(rng, bound_shape)
     if kind == "bool":
