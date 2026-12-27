@@ -103,9 +103,6 @@ def passed_not_called(lhs: str, rhs: "str | None", names) -> frozenset:
     return frozenset((passed - called) & set(names or ()))
 
 
-class _PointRejected(Exception):
-    """A premise part with no value at a point, or one its comparison
-    cannot apply to: the point is outside the premise."""
 
 
 def _whole_tuples(bound) -> bool:
@@ -126,6 +123,57 @@ def _whole_tuples(bound) -> bool:
         return False
     values = [v for v in members if not isinstance(v, _Sentinel) and v is not None]
     return bool(values) and all(isinstance(v, tuple) for v in values)
+
+
+def _premise_names_unbound(assum, known) -> list:
+    """Intent:
+        The names the premise links `assum` (`(lhs, relation, rhs)`
+        triples) read that `known` does not bind, in the order they are
+        first read. A link joined by `or` reads the names of each of its
+        alternatives; a name a comprehension or a lambda inside the link
+        binds is bound there. The text of a link that does not read as
+        an expression is listed whole.
+    """
+    import ast
+
+    from .conjecture import _disjunction_alternatives
+    found: list = []
+
+    def visit(text: str) -> None:
+        try:
+            tree = ast.parse(str(text), mode="eval")
+        except SyntaxError:
+            found.append(str(text))
+            return
+        local = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.comprehension):
+                local |= {n.id for n in ast.walk(node.target)
+                          if isinstance(n, ast.Name)}
+            elif isinstance(node, ast.Lambda):
+                local |= {a.arg for a in node.args.args}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id not in known \
+                    and node.id not in local and node.id not in found:
+                found.append(node.id)
+
+    def link(lhs, relation, rhs) -> None:
+        if relation != "or":
+            for side in (lhs, rhs):
+                if side:
+                    visit(side)
+            return
+        alternatives = _disjunction_alternatives(lhs)
+        if alternatives is None:
+            found.append(str(lhs))
+            return
+        for alternative in alternatives:
+            for inner in alternative:
+                link(*inner)
+
+    for lhs, relation, rhs in assum or ():
+        link(lhs, relation, rhs)
+    return found
 
 
 def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
@@ -387,8 +435,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
         f_calls.reset()
         executed.last_classified = False
 
-    from .conjecture import (UnreadPremise, _lists_sentinel, _names_missing,
-                             premise_link_holds)
+    from .conjecture import (PremiseCannotApply, PremiseNoValue,
+                             UnreadPremise, _lists_sentinel,
+                             _names_missing, premise_link_value,
+                             premise_links_value)
 
     policies: list = []
 
@@ -1070,6 +1120,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # a premise is a question about the domain, so its reductions are
     # computed exactly; the law itself stays in float
     premise_words = premise_functions(_VECTOR_FUNCS)
+    if _premise_names_unbound(assum, {*base_env, *premise_words, *names}):
+        # a premise part naming what no point binds has no value
+        # anywhere, so no point can be judged inside or outside it
+        return None
 
     def column_bound(name, column):
         # the element domain a path binding (`for df.w in [0, 1]^n`)
@@ -1104,7 +1158,16 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                         if any(k.startswith(n + ".") or k.startswith(n + "[")
                                for k in cj_domain)}
 
+    # the premise part with no value at the last point `admits` read,
+    # None when every part it read had one
+    premise_unvalued: list = [None]
+    # `(part, why)` for the premise part that could not compare its
+    # values at the last point `admits` admitted for that reason
+    premise_cannot_apply: list = [None]
+
     def admits(point):
+        premise_unvalued[0] = None
+        premise_cannot_apply[0] = None
         for n in seq_names | table_names:
             # a sequence coordinate is a container of the shape its
             # binding states (a matrix a list of rows, a table a dict of
@@ -1175,27 +1238,50 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                is True,
                "!=": lambda x, y: values_differ(x, y, *premise_allowance)}
 
+        # at a missing input a premise part that raises is outside the
+        # premise, as the missing input is classified, never judged
+        at_missing = any(missing_class(point.get(n)) is not None
+                         for n in names if n in point)
+
         def _relation_holds(a_l, a_rel, a_r) -> bool:
+            # a part whose comparison cannot apply to its values is false
             try:
                 env = {**base_env, **premise_words, **_typed(point)}
                 al = eval(compile(a_l, "<a>", "eval"), {"__builtins__": {}}, env)
                 ar = eval(compile(a_r, "<a>", "eval"), {"__builtins__": {}}, env)
             except Exception:
-                raise _PointRejected from None
+                if at_missing:
+                    return False
+                raise PremiseNoValue(f"{a_l} {a_rel} {a_r}") from None
             try:
                 return bool(_premise_op(ops[a_rel], a_rel,
                                         *premise_allowance)(al, ar))
             except TypeError:
-                raise _PointRejected from None
-        for a_l, a_rel, a_r in assum:
-            if a_rel not in ops and a_rel != "or":
-                continue
-            try:
-                if not premise_link_holds(a_l, a_rel, a_r, _relation_holds):
+                if at_missing:
                     return False
-            except (_PointRejected, UnreadPremise):
-                return False
-        return True
+                complex_side = any(isinstance(v, complex) or getattr(
+                    v, "is_real", True) is False for v in (al, ar))
+                raise PremiseCannotApply(
+                    f"{a_l} {a_rel} {a_r}",
+                    "a side is complex there" if complex_side else
+                    f"{type(al).__name__} against "
+                    f"{type(ar).__name__}") from None
+        links = [(a_l, a_rel, a_r) for a_l, a_rel, a_r in assum
+                 if a_rel in ops or a_rel == "or"]
+        try:
+            return premise_links_value(
+                [lambda link=link: premise_link_value(*link, _relation_holds)
+                 for link in links], conjunction=True)
+        except PremiseCannotApply as e:
+            # a comparison that cannot apply is not false: the point is
+            # judged by the claim
+            premise_cannot_apply[0] = (e.part, e.why)
+            return True
+        except PremiseNoValue as e:
+            premise_unvalued[0] = e.part
+            return False
+        except UnreadPremise:
+            return False
 
     def _endpoint(name, which):
         # the domain's edge in one direction, at the cap/reach when that
@@ -1511,6 +1597,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     evaluate.no_value = lambda: no_value[0]  # type: ignore[attr-defined]
     # the joint points at a tied dimension's least size, `_small_points`
     evaluate.small_points = _small_points  # type: ignore[attr-defined]
+    # the premise part with no value at the last point `admits` refused
+    # for that reason, None when it refused it for another or admitted it
+    admits.premise_no_value = lambda: premise_unvalued[0]  # type: ignore[attr-defined]
+    admits.premise_cannot_apply = lambda: premise_cannot_apply[0]  # type: ignore[attr-defined]
     return dict(evaluate=evaluate, probe_finite=probe_finite, admits=admits,
                 sample=sample, corners=corners, names=names)
 
@@ -2200,21 +2290,57 @@ def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
     from .conjecture import _inside_as_written
 
     past_the_end: list = []
+    # the points tried where a premise part has no value, with the part
+    unvalued: list = []
 
     def admits(point) -> bool:
         # a witness of the mathematics lies inside the ends as written;
         # a double past a written end is judged at that end below
         if not deps["admits"](point):
+            part = getattr(deps["admits"], "premise_no_value", lambda: None)()
+            if part is not None and len(unvalued) < 16:
+                unvalued.append((dict(point), part))
             return False
         if _inside_as_written(cj, point):
             return True
         if len(past_the_end) < 16 and point not in past_the_end:
             past_the_end.append(dict(point))
         return False
-    result = C.corroborate_disproof(deps["evaluate"], deps["names"],
+
+    def fails(point) -> "bool | None":
+        # under a premise, a point where the float run fails the claim
+        # counts only where the claim, read exactly, fails there too: a
+        # failure of the float computation alone is the computation
+        # line's
+        held = deps["evaluate"](point)
+        if held is not False or not assum:
+            return held
+        exact, _record, _disagreement = _exact_reading(
+            cj, deps, cj_domain, point, "mathematics")
+        return True if exact is True else False
+    result = C.corroborate_disproof(fails, deps["names"],
                                     sample=deps["sample"], admits=admits,
                                     witness=_sequence_witness(proof.witness,
                                                               seq_names))
+    if result.point is None:
+        undecided = next(((pt, part) for pt, part in unvalued
+                          if deps["evaluate"](pt) is not True), None)
+        if undecided is not None:
+            # derive's witness lies where the premise has no value: the
+            # point is neither inside nor outside the premise, so it is
+            # undecided and the claim is unknown
+            at = _fmt_point(undecided[0], deps["names"])
+            falsified.verdict = "unknown"
+            falsified.counterexample = None
+            falsified.meta = {**(falsified.meta or {}),
+                              "mathema.premise_no_value": {
+                                  "part": undecided[1], "at": at}}
+            falsified.note = (
+                f"{falsified.note}; the premise part {undecided[1]} has no "  # :draft
+                f"value at {at}, where the claim fails, so the point is "
+                f"undecided: the premise neither admits nor excludes "
+                f"it").lstrip("; ")
+            return falsified
     if result.point is None:
         at_end = _failing_at_the_written_end(cj, fn, facts, assum,
                                              past_the_end)
@@ -2224,6 +2350,15 @@ def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
         falsified.meta = {**(falsified.meta or {}),
                           "mathema.corroboration": "reproduced"}
         pt = _fmt_point(result.point, deps["names"])
+        deps["admits"](result.point)
+        cannot_apply = getattr(deps["admits"], "premise_cannot_apply",
+                               lambda: None)()
+        if cannot_apply is not None:
+            # the witness is a point where a premise comparison cannot
+            # apply to its values: the note names how to leave it out
+            from .conjecture import cannot_apply_words
+            falsified.note = (f"{falsified.note}; " + cannot_apply_words(
+                cannot_apply[0], pt, cannot_apply[1])).lstrip("; ")
         named = bool(pt)
         if not named:
             # a claim with no coordinate is witnessed by its own calls,
