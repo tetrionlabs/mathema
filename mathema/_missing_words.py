@@ -551,6 +551,31 @@ def _all_member(shown: str, member: str) -> bool:
     return bool(cells) and all(c == member for c in cells)
 
 
+def claim_states_none(cj) -> bool:  # :draft
+    """Intent:
+        Whether the claim states None as a value it compares: a side of
+        its relation, or of a link of a chained relation, is the literal
+        None (`f(x) == None`). Such a claim declares the absence, as an
+        `Optional[...]` return type does, so a None f returns from
+        present inputs is the value claimed. A None passed as an
+        argument (`f(x, None)`) is an input and states nothing about
+        what f returns.
+    """
+    import ast
+    sides = [cj.lhs, cj.rhs] + [t for link in (getattr(cj, "links", None) or ())
+                                for t in (link[0], link[2])]
+    for side in sides:
+        if not side:
+            continue
+        try:
+            tree = ast.parse(str(side).strip(), mode="eval")
+        except SyntaxError:
+            continue
+        if isinstance(tree.body, ast.Constant) and tree.body.value is None:
+            return True
+    return False
+
+
 def absence_agrees(lv, rv, relation: str) -> bool:
     """Whether two sides agree because both are absent: a None on each
     side is one absence under `==` and `~=`. Under `!=` and every

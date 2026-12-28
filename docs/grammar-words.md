@@ -81,6 +81,14 @@ has no value even where floating-point elimination would return one.
 The derive route computes over the rationals and reals, so the two
 routes agree on every word, value for value.
 
+A claim word reduced along an axis (`sum(A, axis=0)`, `prod`, `mean`,
+the moments, `median`, the running words) gives an array of one type
+whatever order its entries come in: float when every entry is a float,
+and the exact values when one lies beyond float range, as the matrix
+words give. A comparison reads it entry by entry against the exact
+value, and a counterexample shows such an entry as the number it is
+(`3.2000000000000000e+308`).
+
 ## Words the derive route knows through bounds
 
 `min`, `max`, `cummax`, `cummin`, `norm(x, ord=inf)` and `rank` have no
@@ -112,3 +120,9 @@ without gives a hole (`mean`, `std`, `var`, `min`, `max`, `median`,
 `quantile`). `len` and `dim` count every slot, and the running words
 keep a hole at its own position. [Missing values](missing-values.md)
 describes how a claim states what a function does with one.
+
+`count(xs)` over a list or nested lists counts the entries that are not
+a hole (None, nan, a missing value) without numpy, so a policy premise
+written with it (assuming `count(xs) == 0`) is read where numpy is not
+installed; `len(xs)` beside it counts every slot. Text and lists nested
+with different shapes are refused there, as with numpy.

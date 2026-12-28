@@ -92,7 +92,8 @@ def adjudicate_target(target: str, claims: list | None = None,
     from mathema.authoring import retrieve
     from mathema.spec import load_declared, load_verified
     from mathema.targets import resolve_function
-    from mathema.verify import (_accepted_risk, gate, split_unparseable_entry,
+    from mathema.verify import (_accepted_risk, _lapsed_risk, gate,
+                                split_unparseable_entry,
                                 unparseable_claim_message)
 
     key, fn = resolve_function(target, root)
@@ -110,8 +111,10 @@ def adjudicate_target(target: str, claims: list | None = None,
         retrieve(fn, root, store=declared_store))
     rec = check(fn, claims=passed_claims, declared=entry,
                 known_premises=_stub_premise_names(root))
-    accepted = _accepted_risk((load_verified(root).get(key) or {}).get("entry"))
+    stored_entry = (load_verified(root).get(key) or {}).get("entry")
+    accepted = _accepted_risk(stored_entry)
     report = gate(rec.probes, strict=strict, accepted_risk=accepted,
+                  lapsed_risk=_lapsed_risk(stored_entry),
                   unresolved=rec.facts.unresolved)
     from mathema.records import claim_row
     rows = [claim_row(p, accepted_risk=accepted) for p in rec.probes]
@@ -169,7 +172,8 @@ def adjudicate_targets(targets: list[str], root: str = ".",
     from mathema.records import claim_row
     from mathema.spec import load_declared, load_verified
     from mathema.targets import resolve_function
-    from mathema.verify import (_accepted_risk, gate, split_unparseable_entry,
+    from mathema.verify import (_accepted_risk, _lapsed_risk, gate,
+                                split_unparseable_entry,
                                 unparseable_claim_message)
 
     if include not in ("declared", "suggested", "all"):
@@ -205,9 +209,10 @@ def adjudicate_targets(targets: list[str], root: str = ".",
         rec = check(fn, claims=passed_claims,
                     known_premises=stub_premises,
                     declared=entry)
-        accepted = _accepted_risk(
-            (verified_store.get(key) or {}).get("entry"))
+        stored_entry = (verified_store.get(key) or {}).get("entry")
+        accepted = _accepted_risk(stored_entry)
         report = gate(rec.probes, strict=strict, accepted_risk=accepted,
+                      lapsed_risk=_lapsed_risk(stored_entry),
                       unresolved=rec.facts.unresolved)
         problems.extend(f"{key}: {p}" for p in report.problems)
         for r in (claim_row(p, accepted_risk=accepted) for p in rec.probes):
@@ -706,8 +711,9 @@ def badges(targets: list[str] | None = None, root: str = ".",
     counts as knowledge). Intent and clarity roll up to
     the repo CENTRALITY-weighted (a core function the rest depends on
     counts more than a leaf); implementation is the raw ratio. `overall`
-    is the area of the radar triangle the three span, the single health
-    number to diff across commits. Per-function rows are `[key,
+    is the area the three span on spokes 120 degrees apart,
+    `(ab + bc + ca) / 3` on 0-1 fractions, the single health number to
+    diff across commits. Per-function rows are `[key,
     implementation, intent, clarity]`; a null clarity means the source
     is unavailable. `ascii` is the git-diffable triangle. Reads the
     verified store, so clarity reflects only declared-and-verified
@@ -718,9 +724,15 @@ def badges(targets: list[str] | None = None, root: str = ".",
     worker thread, runs without it. `clarity_algo` is the clarity
     algorithm version the scores were computed under. Pass
     `implementation=false` to skip the coverage pass: `implementation`,
-    `overall`, `ascii` and each row's implementation come back null."""
-    from mathema.badges import default_jobs, render_triangle, repo_badges
+    `overall`, `ascii` and each row's implementation come back null.
+    Unless MATHEMA_BADGES is on in the server's environment, nothing is
+    scored and the result is only `notice`, saying where badges now come
+    from."""
+    from mathema.badges import (MOVED_NOTICE, core_badges_enabled,
+                                default_jobs, render_triangle, repo_badges)
 
+    if not core_badges_enabled():
+        return {"notice": MOVED_NOTICE}
     scores = repo_badges(list(targets or ()) or None, root=root,
                          implementation=implementation, jobs=default_jobs())
     rows = [[key, v["implementation"], v["intent"], v["clarity"]]

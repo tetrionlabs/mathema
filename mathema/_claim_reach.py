@@ -24,74 +24,30 @@ from __future__ import annotations
 
 import sys
 
+from . import _effect_table
+
 #: top-level modules whose functions reach the operating system, the
 #: interpreter or the network; a claim may name nothing inside them
-SYSTEM_MODULES = frozenset({
-    "os", "posix", "nt", "posixpath", "ntpath", "sys", "subprocess",
-    "_posixsubprocess", "builtins", "shutil", "socket", "_socket",
-    "socketserver", "ssl", "select", "selectors", "importlib", "_imp",
-    "_frozen_importlib", "_frozen_importlib_external", "zipimport",
-    "pkgutil", "runpy", "site", "sysconfig", "pathlib", "io", "_io",
-    "codecs", "fileinput", "linecache", "ctypes", "_ctypes",
-    "multiprocessing", "_multiprocessing", "concurrent", "threading",
-    "_thread", "signal", "_signal", "pickle", "_pickle", "shelve",
-    "dbm", "marshal", "copyreg", "code", "codeop", "compileall",
-    "py_compile", "pty", "tty", "termios", "fcntl", "resource", "mmap",
-    "tempfile", "glob", "fnmatch", "webbrowser", "antigravity", "this",
-    "urllib", "http", "ftplib", "smtplib", "poplib", "imaplib",
-    "nntplib", "telnetlib", "xmlrpc", "asyncio", "_asyncio", "gc",
-    "inspect", "types", "logging", "timeit", "doctest", "pdb", "bdb",
-    "trace", "profile", "cProfile", "atexit", "faulthandler", "zipfile",
-    "tarfile", "sqlite3", "platform", "getpass", "pwd", "grp", "tkinter",
-    "turtle", "ensurepip", "venv", "distutils", "setuptools", "pip",
-    "sched", "pydoc", "pickletools", "zipapp", "imp",
-    # every sympy function reads a string argument through sympify,
-    # which evaluates it as Python
-    "sympy",
-})
+SYSTEM_MODULES = _effect_table.names(space="module", reader="reach.system")
 
 #: dotted paths inside otherwise allowed packages that evaluate text as
 #: code, load a pickle, read or write files, or reach an attribute by
 #: name; a path equal to one of these, or below it, is refused
-CODE_RUNNERS = frozenset({
-    "operator.attrgetter", "operator.methodcaller", "operator.call",
-    "_operator.attrgetter", "_operator.methodcaller", "_operator.call",
-    "functools.singledispatch",
-    "numpy.load", "numpy.save", "numpy.savez", "numpy.savez_compressed",
-    "numpy.savetxt", "numpy.loadtxt", "numpy.genfromtxt",
-    "numpy.fromfile", "numpy.memmap", "numpy.ndarray.tofile",
-    "numpy.ndarray.dump", "numpy.f2py", "numpy.distutils",
-    "numpy.lib.npyio", "numpy.lib.format",
-    "numpy.ctypeslib", "numpy.DataSource", "numpy.lib._datasource",
-    "pandas.eval", "pandas.read_pickle", "pandas.io",
-    "pandas.core.computation", "scipy.io", "polars.io",
-    "pandas.DataFrame.eval", "pandas.DataFrame.query",
-    "pandas.DataFrame.to_pickle", "pandas.Series.to_pickle",
-    "pandas.DataFrame.to_csv", "pandas.Series.to_csv",
-    "sympy.sympify", "sympy.parse_expr", "sympy.parsing",
-    "sympy.lambdify", "sympy.utilities.lambdify",
-    "sympy.core.sympify", "sympy.printing.preview", "sympy.preview",
-    "sympy.init_session", "sympy.interactive",
-})
+CODE_RUNNERS = frozenset(n for n in _effect_table.names(reader="reach.runner")
+                         if "." in n)
 
 #: in the libraries a claim commonly binds, a function of one of these
 #: names reads or writes files (`pandas.read_csv`,
 #: `pandas.DataFrame.to_parquet`, `polars.DataFrame.write_csv`)
-_IO_LIBRARIES = frozenset({"numpy", "pandas", "polars", "scipy"})
-_IO_PREFIXES = ("read_", "write_", "scan_", "sink_")
-_IO_NAMES = frozenset({
-    "to_csv", "to_excel", "to_json", "to_parquet", "to_hdf", "to_sql",
-    "to_feather", "to_stata", "to_html", "to_latex", "to_markdown",
-    "to_string", "to_xml", "to_orc", "to_clipboard", "to_pickle",
-    "load", "save", "dump", "tofile", "fromfile", "loadtxt", "savetxt",
-    "genfromtxt", "memmap", "fromregex",
-})
+_IO_LIBRARIES = _effect_table.names(space="module", reader="reach.io_library")
+_IO_PREFIXES = tuple(sorted(_effect_table.names(space="prefix",
+                                                reader="reach.io_prefix")))
+_IO_NAMES = _effect_table.names(space="method", reader="reach.io_name")
 
 #: the builtins that run text or reach objects by name, refused by
 #: identity however a module exposes them
-_RUNNER_BUILTINS = ("eval", "exec", "compile", "open", "input",
-                    "breakpoint", "__import__", "getattr", "setattr",
-                    "delattr", "globals", "locals", "vars")
+_RUNNER_BUILTINS = tuple(sorted(
+    n for n in _effect_table.names(reader="reach.runner") if "." not in n))
 
 
 class SystemReach(Exception):
@@ -254,6 +210,9 @@ def walk_refusal(path: str, root: str = ".") -> "str | None":
                 return None
             if isinstance(obj, (staticmethod, classmethod)):
                 obj = obj.__func__
+            if isinstance(obj, property) and obj.fget is not None:
+                # a property is judged by its getter, the code it runs
+                obj = obj.fget
             if _plain_data(obj):
                 # a dict, list, string or number is judged by the module
                 # or class holding it, which the walk just judged; its
@@ -296,33 +255,14 @@ def refuse_path(path: str) -> None:
 
 #: libraries every function of which has effects mathema establishes:
 #: none beyond computing a value from its arguments
-_PURE_MODULES = frozenset({"math", "cmath", "statistics"})
+_PURE_MODULES = _effect_table.names(space="module", reader="reach.pure")
 
 #: numpy functions whose effects mathema establishes, called without
 #: `out=`: they compute a new value from their arguments and write
 #: neither an argument nor process-wide state. Every numpy ufunc is
 #: established the same way.
-NUMPY_ESTABLISHED = frozenset({
-    "abs", "absolute", "all", "allclose", "amax", "amin", "any", "arange",
-    "argmax", "argmin", "argsort", "around", "array", "array_equal",
-    "asarray", "average", "clip", "concatenate", "convolve", "corrcoef",
-    "correlate", "count_nonzero", "cov", "cross", "cumprod", "cumsum",
-    "diag", "diagonal", "diff", "dot", "empty_like", "eye", "flip", "full",
-    "full_like", "gradient", "hstack", "identity", "inner", "interp",
-    "isclose", "kron", "linspace", "logspace", "matmul", "max", "mean",
-    "median", "min", "nanmax", "nanmean", "nanmedian", "nanmin",
-    "nanpercentile", "nanprod", "nanquantile", "nanstd", "nansum",
-    "nanvar", "ones", "ones_like", "outer", "percentile", "polyval",
-    "prod", "ptp", "quantile", "ravel", "reshape", "round", "sort",
-    "squeeze", "stack", "std", "sum", "tensordot", "trace", "transpose",
-    "tril", "triu", "unique", "var", "vdot", "vstack", "where", "zeros",
-    "zeros_like",
-    "linalg.cholesky", "linalg.cond", "linalg.det", "linalg.eig",
-    "linalg.eigh", "linalg.eigvals", "linalg.eigvalsh", "linalg.inv",
-    "linalg.lstsq", "linalg.matrix_power", "linalg.matrix_rank",
-    "linalg.norm", "linalg.pinv", "linalg.qr", "linalg.slogdet",
-    "linalg.solve", "linalg.svd",
-})
+NUMPY_ESTABLISHED = frozenset(
+    n[len("numpy."):] for n in _effect_table.names(reader="reach.established"))
 
 
 def _numpy_established(obj) -> bool:

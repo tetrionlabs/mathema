@@ -303,17 +303,18 @@ def test_a_declining_family_falls_back_to_the_built_in_ladder():
         families._REGISTRY.pop("equivalence", None)
 
 
-def test_a_family_falsification_without_a_witness_is_a_loud_bug():
-    import pytest
-
+def test_a_family_falsification_without_a_witness_is_uncorroborated():
     families = _register_equivalence_family(
         lambda fn, facts, gfn, gfacts, **kwargs: {"verdict": "falsified"})
     try:
-        with pytest.raises(ValueError, match="witness|counterexample"):
-            check_conjectures(tri_naive, [claim(
-                "f =:= g", funcs={"g": tri_incr})])
+        p = claim_row(check_conjectures(tri_naive, [claim(
+            "f =:= g", funcs={"g": tri_incr})]))
     finally:
         families._REGISTRY.pop("equivalence", None)
+    assert p.verdict == "unknown", p.note
+    assert p.meta.get("mathema.corroboration") == "uncorroborated", p.meta
+    assert p.meta.get("mathema.corroboration_reason") == "the family gave no witness", p.meta
+    assert "mathema.package_raised" not in p.meta, p.meta
 
 
 # --- the pre-call domain filter --------------------------------------------

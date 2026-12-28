@@ -531,6 +531,18 @@ opt in: `check(fn, claims=["defined", "excluding", "stable",
 "stateless"])`, each expands to the structurally relevant members
 (see the notebook's safety-family section).
 
+A suggestion calls `fn` the way its signature accepts, a keyword-only
+parameter by keyword: `d(f(a, k=k), a) >= 0` and
+`f(a, k=k) == f(a, k=k)` for `def fn(a, *, k=2.0)`. The suggestions that swap, scale or
+transform arguments (`commutative`, `associative`, `scale_equivariant`,
+`even`, `odd`, `idempotent` and the sequence transforms such as
+`permutation_invariant`) move only the parameters passed by position,
+and call `fn` with every keyword-only parameter at its default: `def
+fn(a, b, *, s=1.0)` gets `f(a, b) == f(b, a)`. A function whose
+operands are keyword-only, or with a keyword-only parameter that has no
+default, gets none of them, and `is_numerically_stable` is not
+suggested for a function with a keyword-only parameter.
+
 ```python
 mathema.check(fn, claims=mathema.suggest_claims(fn))   # use directly
 mathema.suggest_claims(fn, write=True)                 # or persist as declared
@@ -789,7 +801,7 @@ def softmax(scores: Annotated[list[float], Shape("n")]) -> Annotated[list, Shape
 ```
 >>> record = mathema.write_spec(softmax, root='.')
 >>> record
-mathema.Record(softmax) · source, no side effects · form py:b16dc9b223d3
+mathema.Record(softmax) · source, no side effects · form py:a8496082a534
   holds     result_dimensions: softmax(scores) has length n for scores of length n (32 draws)
   sums_to_one  sum(f(scores)) = 1   holds
     holds      computation  sum(f(scores)) = 1   857 entries across 190 draws, sizes (1, 1) to (8, 1); differs by 1.56e-16 at scores = [-6.302472719152528, 0], within the default tolerance (1.01e-07)
@@ -797,7 +809,7 @@ mathema.Record(softmax) · source, no side effects · form py:b16dc9b223d3
     holds      policy       f([..., nan, ...])   no missing policy stated; assumed propagates
   8 built-in checks: 3 proven, 3 holds, 2 falsified (record.render(families=True) prints them)
 >>> print(record.render(families=True))
-mathema.Record(softmax) · source, no side effects · form py:b16dc9b223d3
+mathema.Record(softmax) · source, no side effects · form py:a8496082a534
   holds     result_dimensions: softmax(scores) has length n for scores of length n (32 draws)
   is_deterministic  f(scores) = f(scores)   holds
     proven     mathematics  f(scores) = f(scores)

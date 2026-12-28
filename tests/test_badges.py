@@ -3,7 +3,8 @@
 """The three badges: implementation (raw line ratio), intent (docsync),
 clarity (known-about-behaviour from VERIFIED claims, a
 falsified claim counts). Repo roll-up weights intent + clarity by
-centrality; the overall number is the radar-triangle area. Plus the
+centrality; the overall number is the area the three span on spokes 120 degrees
+apart. Plus the
 git-diffable render and the four emitters."""
 import json
 import re
@@ -33,6 +34,23 @@ def test_triangle_area_is_full_at_100_and_shrinks_with_imbalance():
     assert triangle_area(0, 0, 0) == 0
     assert triangle_area(100, 100, 0) < 40          # a spike has little area
     assert triangle_area(60, 60, 60) < triangle_area(80, 80, 80)
+
+
+def test_triangle_area_weights_the_three_wedges_equally():
+    # spokes 120 degrees apart: (ab + bc + ca) / 3 on the 0-1 fractions
+    assert triangle_area(89, 61, 40) == 38
+    assert triangle_area(100, 100, 0) == 33       # one zero no longer zeroes it
+    assert triangle_area(100, 0, 50) == 17        # 16.67 rounds up
+    assert triangle_area(100, 31, 37) == 26
+    for s in (0, 10, 30, 50, 70, 90, 100):
+        assert triangle_area(s, s, s) == round(s * s / 100)
+
+
+def test_triangle_area_does_not_depend_on_which_score_is_where():
+    import itertools
+    for triple in ((89, 61, 40), (100, 0, 50), (7, 93, 58), (100, 100, 0)):
+        assert len({triangle_area(*p)
+                    for p in itertools.permutations(triple)}) == 1
 
 
 # --- clarity ----------------------------------------------
@@ -173,13 +191,14 @@ def test_triangle_render_is_deterministic_and_hides_degenerate():
     a = render_triangle(88, 71, 52)
     assert a == render_triangle(88, 71, 52)          # byte-stable
     assert "IMPL 88" in a and "overall" in a
-    # dotted frame with ◆ corners, dot-filled score triangle, ● vertices
+    # dotted frame with ◆ corners, the score triangle outlined between
+    # its ● vertices
     assert "·" in a and "●" in a and "◆" in a and "░" not in a
     # at 100/100/100 the score vertices reach the corners, so ◆ is gone
     full = render_triangle(100, 100, 100)
     assert "·" in full and "●" in full
-    degen = render_triangle(90, 3, 40)
-    # a sub-5% dimension draws no shape at all, only the numbers
+    degen = render_triangle(90, 3, 4)
+    # two sub-5% dimensions draw no shape at all, only the numbers
     assert "◆" not in degen and "●" not in degen and "below 5%" in degen
 
 
@@ -314,10 +333,11 @@ def test_readme_snippet_states_the_meanings_and_links(tmp_path):
     assert "reached by a test, a probe or a derive proof" in text
     assert "explicitly specified" in text
     assert "pinned down" in text
-    assert "the area the three span" in text
+    assert "the area spanned by all three scores" in text
+    assert "toward zero when any one of them is empty" not in text
     assert "know what your code actually does" in text
     # links resolve on the public docs site, never a private repository
-    assert "https://mathema.tetrionlabs.com/modes/badges/#the-three-badges" in text
+    assert "https://mathema.tetrionlabs.com/modes/badges/#the-three-scores" in text
     assert "github.com/tetrionlabs/mathema/blob" not in text
     assert ".mathema/badges/triangle.svg" in text
     assert "OWNER/REPO" in text                 # the paste-and-substitute hint
@@ -488,3 +508,73 @@ def test_every_reserved_family_is_named_as_crediting_no_source():
     from mathema.badges import _NO_SOURCE
     from mathema.claim_families import RESERVED_FAMILIES
     assert set(RESERVED_FAMILIES) <= _NO_SOURCE
+
+
+# --- core's own badges are off unless MATHEMA_BADGES says otherwise ----
+
+def _unset_flag(monkeypatch):
+    monkeypatch.delenv("MATHEMA_BADGES", raising=False)
+
+
+def _never_scored(monkeypatch):
+    from mathema import badges
+
+    def refuse(*a, **k):
+        raise AssertionError("repo_badges ran with the flag off")
+    monkeypatch.setattr(badges, "repo_badges", refuse)
+
+
+def test_the_flag_is_read_from_the_environment(monkeypatch):
+    from mathema.badges import core_badges_enabled
+    _unset_flag(monkeypatch)
+    assert core_badges_enabled() is False
+    for value in ("", "0", "off", "false", "no"):
+        monkeypatch.setenv("MATHEMA_BADGES", value)
+        assert core_badges_enabled() is False, value
+    for value in ("on", "ON", "1", "true", "yes"):
+        monkeypatch.setenv("MATHEMA_BADGES", value)
+        assert core_badges_enabled() is True, value
+
+
+def test_the_moved_notice_is_one_line_naming_the_replacement():
+    from mathema.badges import MOVED_NOTICE
+    assert "\n" not in MOVED_NOTICE
+    assert "mathema-ci measure --out" in MOVED_NOTICE
+    assert "pip install mathema-ci" in MOVED_NOTICE
+    assert "MATHEMA_BADGES=on" in MOVED_NOTICE
+    assert MOVED_NOTICE == (
+        "badges now come from `mathema-ci measure --out` "
+        "(pip install mathema-ci); set MATHEMA_BADGES=on for the built-in "
+        "writer, which a later release removes")
+
+
+def test_the_cli_prints_only_the_notice_by_default(tmp_path, monkeypatch,
+                                                   capsys):
+    from mathema.badges import MOVED_NOTICE
+    from mathema.cli import main
+    _unset_flag(monkeypatch)
+    _never_scored(monkeypatch)
+    rc = main(["badges", "--root", str(tmp_path), "--out",
+               str(tmp_path / "out")])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert captured.out == MOVED_NOTICE + "\n"
+    assert captured.err == ""
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_cli_runs_the_badges_with_the_flag_on(tmp_path, monkeypatch,
+                                                  capsys):
+    from mathema.cli import main
+    monkeypatch.setenv("MATHEMA_BADGES", "on")
+    assert main(["badges", "--root", str(tmp_path)]) == 0
+    assert "IMPL" in capsys.readouterr().out
+
+
+def test_the_mcp_badges_tool_returns_only_the_notice_by_default(
+        tmp_path, monkeypatch):
+    from mathema.badges import MOVED_NOTICE
+    from mathema.interfaces.mcp import tools
+    _unset_flag(monkeypatch)
+    _never_scored(monkeypatch)
+    assert tools.badges(root=str(tmp_path)) == {"notice": MOVED_NOTICE}

@@ -22,8 +22,9 @@ its record (new or changed code), and refreshes the machine records so the
 next run has a baseline. A falsified claim fails the run in every mode,
 and so does an unknown claim until a human accepts the risk
 (`mathema accept --as risk`), an unadjudicated claim in an agentic
-loop is indistinguishable from one that would have failed. Strict by
-default: an unverifiable (skipped) claim, accepted risk, or a
+loop is indistinguishable from one that would have failed. Accepted
+risk passes in every mode, named in the row. Strict by default: an
+unverifiable (skipped) claim nobody accepted, or a
 silently-unenforced declared domain also fails; `--lenient` relaxes
 those structural cases to informational-only, never the wrong or
 undecided ones. An unresolved global name fails in every mode.
@@ -44,6 +45,23 @@ from typing import NoReturn
 
 from .targets import TargetError, resolve, resolve_function
 from ._signatures import callable_signature
+
+
+def _require_readable_policy(verb: str, root: str) -> None:
+    """Intent:
+        Stop `verb` with exit 2 when `.mathema/meta/policy.yaml` under
+        `root` sets a value the gate cannot read: a `transitions:`
+        entry outside the kinds, modes and actions, or an
+        `accepted_risk_lifetime_days` that is not a positive whole
+        number. The line names the entry and its value."""
+    from .auth import accepted_risk_lifetime, load_policy
+    from .transitions import load_actions
+    try:
+        load_actions(root)
+        accepted_risk_lifetime(load_policy(root))
+    except ValueError as e:
+        _bad_argument(f"mathema {verb}: unreadable policy "
+                      f".mathema/meta/policy.yaml: {e}")
 
 
 def _bad_argument(message: str) -> NoReturn:
@@ -137,7 +155,7 @@ def _check_rows(args) -> list[dict]:
     from .authoring import retrieve
     from .records import claim_row
     from .spec import load_declared, load_verified
-    from .verify import (_accepted_risk, gate, split_unparseable_entry,
+    from .verify import (_accepted_risk, _lapsed_risk, gate, split_unparseable_entry,
                          unparseable_claim_message)
 
     _validate_trials_scale(args.trials_scale)
@@ -186,9 +204,11 @@ def _check_rows(args) -> list[dict]:
         # pre-adoption, it is nobody's claim. Risk a human accepted on
         # this key's verified record is honored here the same as in
         # the verify sweep.
-        accepted = _accepted_risk((verified_store.get(name) or {}).get("entry"))
+        stored_entry = (verified_store.get(name) or {}).get("entry")
+        accepted = _accepted_risk(stored_entry)
         report = gate(rec.probes, strict=args.strict,
                       accepted_risk=accepted,
+                      lapsed_risk=_lapsed_risk(stored_entry),
                       unresolved=rec.facts.unresolved, key=name)
         proven, holds = report.proven, report.holds
         total = (proven + holds + report.refuted + report.skipped
@@ -211,8 +231,10 @@ def _check_rows(args) -> list[dict]:
                      "proven": proven, "holds": holds, "refuted": report.refuted,
                      "falsified": report.falsified,
                      "invalidated": report.invalidated,
+                     "transitions": report.transitions,
                      "unverifiable": report.skipped + report.owned,
                      "skipped": report.skipped,
+                     "misspecified": report.misspecified,
                      "accepted_risk": report.owned,
                      "unknown": report.unknown,
                      "verified": verified, "total": total,
@@ -229,6 +251,32 @@ def _check_rows(args) -> list[dict]:
     return rows
 
 
+def _witness_json(value):
+    """Intent:
+        `value` with every part JSON has no spelling for (an instance of
+        a dataclass or any other class) written as its repr, the text
+        the plain report shows; mappings, lists and tuples recurse.
+    """
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _witness_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_witness_json(v) for v in value]
+    return repr(value)
+
+
+def _claims_json(claims):
+    """Intent:
+        A row's claim records made writable as JSON (`_witness_json`):
+        a witness's own values, a domain over complex numbers, any value
+        a claim record holds that JSON has no spelling for, as its repr.
+    """
+    if not isinstance(claims, list):
+        return claims
+    return [_witness_json(c) for c in claims]
+
+
 def _format_check(rows: list[dict], fmt: str) -> str:
     from . import SPEC_VERSION, __version__
     from .analysis import tier_word
@@ -236,19 +284,22 @@ def _format_check(rows: list[dict], fmt: str) -> str:
 
     if fmt == "compact":
         # the adjudication agent shape: stance/source/gates per row,
-        # counterexample present iff refuted, blocked_by iff blocked
+        # counterexample present iff refuted, blocked_by iff blocked; a
+        # value JSON has no spelling for is written as the plain report
+        # shows it, its repr
         import json
         payload = [{"key": r["name"], "passed": not r["problems"],
                     "problems": r["problems"], "claims": r["claim_rows"]}
                    for r in rows]
-        return json.dumps(payload, separators=(",", ":"))
+        return json.dumps(payload, separators=(",", ":"), default=repr)
     if fmt == "json":
         import json
         totals = {"functions": len(rows),
                   "verified": sum(r["verified"] for r in rows),
                   "total": sum(r["total"] for r in rows),
                   "failed": sum(1 for r in rows if r["problems"])}
-        slim = [{k: v for k, v in r.items()
+        slim = [{k: (_claims_json(v) if k == "claims" else v)
+                 for k, v in r.items()
                  if k not in ("claim_rows", "effects", "authoring_errors")}
                 for r in rows]
         return json.dumps({"tool": "mathema", "version": __version__,
@@ -282,14 +333,16 @@ def _format_check(rows: list[dict], fmt: str) -> str:
         return "\n".join(lines)
     if fmt == "md":
         out = ["| function | tier | claims checked | proven | holds "
-               "| falsified | invalidated | unknown | accepted risk "
-               "| status |",
-               "|---|---|---|---|---|---|---|---|---|---|"]
+               "| falsified | invalidated | unknown | misspecified "
+               "| accepted risk | status |",
+               "|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in rows:
             status = "FAIL: " + "; ".join(r["problems"]) if r["problems"] else "ok"
             out.append(f'| `{r["name"]}` | {r["tier"]} | {r["coverage"]} '
                        f'| {r["proven"]} | {r["holds"]} | {r["falsified"]} '
-                       f'| {r["invalidated"]} | {r["unknown"] + r["skipped"]} '
+                       f'| {r["invalidated"]} '
+                       f'| {r["unknown"] + r["skipped"] - r.get("misspecified", 0)} '
+                       f'| {r.get("misspecified", 0)} '
                        f'| {r["accepted_risk"]} | {status} |')
         footer = ("" if all(not r["problems"] for r in rows) else
                   " A falsified claim is knowledge about the code; verify "
@@ -352,8 +405,11 @@ def cmd_check(args) -> int:
     `--strict`), 2 when a declared claim does not parse (named on its
     own line while the function's other claims are checked, as in
     verify), 0 otherwise, suitable for a pre-commit check on a single
-    target."""
+    target. A registered claim family that fails to load stops it
+    before any claim is checked, with exit code 2."""
     _warn_small_pseudo_infinity()
+    from . import families
+    families._require_every_family()
     from .spec import foreign_grammar_warnings
     for line in foreign_grammar_warnings(getattr(args, "root", ".")):
         print(line, file=sys.stderr)
@@ -393,7 +449,8 @@ def cmd_verify(args) -> int:
     """The test-runner sweep, printed: `verify.verify_project` does the
     work (freshness, re-adjudication, record refresh, the one gate);
     this command renders its lines and the run summary, and exits 1 on
-    any problem, 2 when a declared claim does not parse. The NOTE for authors: a function whose only declared
+    any problem, 2 when a declared claim does not parse or, before any
+    key is swept, a registered claim family fails to load. The NOTE for authors: a function whose only declared
     claims live on a @claims_decorator or docstring Claims: block, with
     no prior verified record and no claims file anywhere, has no key
     the sweep can discover, the stores enumerate the population."""
@@ -404,6 +461,7 @@ def cmd_verify(args) -> int:
     root = os.path.abspath(args.root)
     if root not in sys.path:
         sys.path.insert(0, root)
+    _require_readable_policy("verify", root)
     if args.status is not None:
         # the fresh/stale report, adjudicating nothing (the old
         # `mathema status` verb): a TARGET value imports first, so a
@@ -421,6 +479,8 @@ def cmd_verify(args) -> int:
             return 0
         print(text)
         return 0
+    from . import families
+    families._require_every_family()
     from .verify import resolve_claims_file
     keys, files = [], []
     for target in args.target or []:
@@ -1347,6 +1407,7 @@ _MATHEMA_GITIGNORE = (
     "# and config, and are committed.\n"
     "/declared/\n"
     "/issues/\n"
+    "/cache/\n"
 )
 
 
@@ -1355,8 +1416,8 @@ def _scaffold_git_files(root: str) -> list:
     record `linguist-generated` marker into the repo's `.gitattributes`
     (appended if the file exists, created otherwise), and a
     `.mathema/.gitignore` that keeps regenerated/local-only subdirs out of
-    the commit. Returns the paths written or amended; skips whatever is
-    already in place."""
+    the commit, or the lines an existing one lacks. Returns the paths
+    written or amended; skips whatever is already in place."""
     import os
     written = []
     ga = os.path.join(root, ".gitattributes")
@@ -1376,6 +1437,18 @@ def _scaffold_git_files(root: str) -> list:
         with open(gi, "w") as fh:
             fh.write(_MATHEMA_GITIGNORE)
         written.append(gi)
+    else:
+        with open(gi) as fh:
+            current = fh.read()
+        have = {line.strip() for line in current.splitlines()}
+        missing = [line for line in _MATHEMA_GITIGNORE.splitlines()
+                   if line.startswith("/") and line not in have]
+        if missing:
+            with open(gi, "a") as fh:
+                if current and not current.endswith("\n"):
+                    fh.write("\n")
+                fh.write("\n".join(missing) + "\n")
+            written.append(gi)
     return written
 
 
@@ -1391,8 +1464,8 @@ _CI_FILES = {
 # one, and also a claim that could not be checked at all (an unreachable
 # surface, an unsupported shape). Most stores have some of the last
 # kind at first, so expect the first run to be red and to tell you
-# exactly which claims it means. Add --lenient to report those
-# unverifiable claims and accepted risk without failing, and keep
+# exactly which claims it means. Accepted risk passes in both modes.
+# Add --lenient to report those unverifiable claims without failing, and keep
 # strict for falsified and unknown, once you have decided each one is
 # understood. Exit codes: 0 clean, 1 gate failure, 2 broken invocation
 # or store, so a failing gate is distinguishable from a broken job
@@ -1829,15 +1902,53 @@ def cmd_docsync(args) -> int:
                      "  (add with --write-docstrings)"))
     for k in report.docstrings_written:
         print(f"wrote missing claim names into {k}'s Claims: block")
+    for r in report.stale_records:
+        # :draft
+        print(f"note {r['key']}: the stored text of claim {r['claim']!r} "
+              f"could not be read; the next verify checks the claim again "
+              f"and replaces it")
+    for d in report.defects:
+        print(f"FAIL {d['message']}")
+    for a in report.ambiguous:
+        from .verify import ambiguous_text_note
+        print(ambiguous_text_note(a["key"], a, command="docsync"))
+    for u in report.unreadable:
+        from .conjecture import _diagnostic
+        which = f"claim {u['claim']!r}" if u["claim"] else "a claim"
+        # :draft
+        print(f"UNREADABLE {u['where']} {u['key']}: {which} does not read "
+              f"({u['error']}); this function was not synced")
+        print()
+        # :draft
+        print(_diagnostic(
+            "a claim does not read", u["claim"], u["key"],
+            f"in {u['where'] or 'its docstring or claims file'}",
+            f"The claim does not read ({u['error']}), so this function was "
+            f"not synced; correct the claim there and run mathema docsync "
+            f"again.", u.get("location")))
     if report.index_path:
         print(f"index -> {report.index_path}")
+    if report.index_error:
+        index = os.path.normpath(os.path.join(args.root, ".mathema", "index.yaml"))
+        # :draft
+        print(f"Error: the index was not written\n\n"
+              f"  on {index}\n\n"
+              f"index not written: {report.index_error}. Every function "
+              f"named was synced; make {index} writable and "
+              f"run mathema docsync again to write the index.",
+              file=sys.stderr)
     if args.report or args.write:
         import types
         for t in args.target:
             shim = types.SimpleNamespace(target=t, root=args.root,
                                          write=args.write)
             _docsync_checklist(shim)
-    return 1 if (report.conflicts and not args.yes) else 0
+    if report.unreadable:
+        return 2
+    if report.defects:
+        return 1
+    return 1 if ((report.conflicts and not args.yes)
+                 or report.index_error) else 0
 
 
 def _accept_docstring_claim(root: str, conflict: dict) -> None:
@@ -1893,6 +2004,8 @@ def _accept_docstring_claim(root: str, conflict: dict) -> None:
                 with open(path, "w") as fh:
                     yaml.safe_dump(doc, fh, sort_keys=False,
                                    allow_unicode=True)
+                from ._run_scope import wrote
+                wrote(path)
                 return
 
 
@@ -2113,6 +2226,8 @@ def _write_policies(args, declared_rows: list, policies: list) -> int:
     if written:
         with open(path, "w") as fh:
             yaml.safe_dump(doc, fh, sort_keys=False, allow_unicode=True)
+        from ._run_scope import wrote
+        wrote(path)
     line = (f"{args.key}: wrote {len(written)} policy row"
             f"{'' if len(written) == 1 else 's'} to {rel}"
             + (f": {', '.join(written)}" if written else ""))
@@ -2868,6 +2983,47 @@ def _accept_rename(args, by: "str | None", as_json: bool) -> int:
     return 0
 
 
+def _accept_transition(args, by, as_json: bool) -> int:
+    """`mathema accept KEY CLAIM... --transition`: acknowledge the open
+    transitions on the named claims, printing them first and writing
+    nothing without a yes (JSON mode: a plan unless --yes)."""
+    from .acceptance import (AcceptanceError, UnknownAcceptanceTarget,
+                             apply_transition_acknowledgement,
+                             plan_transition_acknowledgement)
+    if args.as_:
+        _bad_argument("mathema accept: --transition takes no --as")
+    if not args.key or not args.claims:
+        _bad_argument("mathema accept: --transition needs a key and the "
+                      "claims whose transitions to acknowledge")
+    try:
+        plan = plan_transition_acknowledgement(
+            args.root, args.key, list(dict.fromkeys(args.claims)),
+            by=by, note=args.note)
+    except AcceptanceError as e:
+        code = 2 if isinstance(e, UnknownAcceptanceTarget) else 1
+        if as_json:
+            _emit_json({"kind": "transition", "error": str(e)},
+                       getattr(args, "output", None))
+            return code
+        print(f"cannot accept: {e}")
+        return code
+    if as_json:
+        written = apply_transition_acknowledgement(plan) if args.yes else []
+        _emit_json({"kind": "transition", "key": plan["key"],
+                    "transitions": plan["lines"], "applied": bool(args.yes),
+                    "written": written}, getattr(args, "output", None))
+        return 0
+    print(f"acknowledge on {plan['key']}" + (f", by {by}" if by else "") + ":")
+    for line in plan["lines"]:
+        print(line)
+    if not args.yes and not _confirmed(1):
+        print("nothing written")
+        return 1
+    apply_transition_acknowledgement(plan)
+    print("written.")
+    return 0
+
+
 def cmd_accept(args) -> int:
     """The human decision verb: annotate adjudicated claims of one
     function with an acceptance (`--as evidence | risk | discovery`).
@@ -2881,12 +3037,15 @@ def cmd_accept(args) -> int:
                              describe_acceptance, plan_acceptance,
                              plan_acceptances, suggest_acceptance)
 
+    _require_readable_policy("accept", args.root)
     by = args.by or default_identity()
     args.claims = list(getattr(args, "claims", None) or [])
     args.claim = args.claims[0] if args.claims else None
     if args.intent or args.concepts or args.dismiss_concepts:
         return _accept_context(args, by)
     as_json = getattr(args, "format", "text") == "json"
+    if getattr(args, "transition", False):
+        return _accept_transition(args, by, as_json)
     if getattr(args, "from_key", None):
         return _accept_rename(args, by, as_json)
     if getattr(args, "accept_form_change", False):
@@ -3020,14 +3179,15 @@ def _add_gate_flags(parser, *, default_strict: bool) -> None:
     """
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--strict", dest="strict", action="store_true",
-                       help="unverifiable (skipped) claims and accepted "
-                            "risk fail too; falsified and "
+                       help="unverifiable (skipped) claims nobody "
+                            "accepted as risk fail too; falsified and "
                             "unaccepted-unknown claims fail in every mode"
                             + (" (the default here)" if default_strict
                                else ""))
     group.add_argument("--lenient", dest="strict", action="store_false",
-                       help="report unverifiable claims and accepted risk "
-                            "instead of failing on them"
+                       help="report unverifiable claims instead of "
+                            "failing on them; accepted risk passes in "
+                            "both modes"
                             + ("" if default_strict
                                else " (the default here)"))
     parser.set_defaults(strict=default_strict)
@@ -3137,17 +3297,24 @@ def cmd_badges(args) -> int:
     (code), intent (spec), and clarity (behaviour), each 0-100, rolled up
     to the repo with intent and clarity weighted by each function's
     CENTRALITY (a core function counts more than a leaf; implementation
-    stays a raw line ratio). Renders them as a radar triangle whose area
-    is the overall health number. Prints the triangle; with `--out [DIR]`
+    stays a raw line ratio). Renders them as a radar triangle, with
+    the overall health number the area the three span on spokes 120
+    degrees apart. Prints the triangle; with `--out [DIR]`
     also writes the artifacts (the ASCII triangle, one shields.io
     JSON per badge, a colored SVG twin, a JSON snapshot for CI to
     diff, and a paste-ready README snippet) to DIR, defaulting to the standard `.mathema/badges/` under
     `--root` so a README can embed `triangle.svg` by its in-repo path.
-    Omit targets for the rootwide analogue of verify."""
+    Omit targets for the rootwide analogue of verify. Unless
+    MATHEMA_BADGES is on, it prints the one line saying where badges
+    now come from, writes nothing and returns 0."""
     import os
 
-    from .badges import render_triangle, repo_badges, write_badges
+    from .badges import (MOVED_NOTICE, core_badges_enabled, render_triangle,
+                         repo_badges, write_badges)
 
+    if not core_badges_enabled():
+        print(MOVED_NOTICE)
+        return 0
     root = os.path.abspath(args.root)
     if root not in sys.path:
         sys.path.insert(0, root)
@@ -3285,7 +3452,8 @@ def main(argv: list[str] | None = None) -> int:
     """The `mathema` CLI entry point: builds the argument parser for
     every subcommand and dispatches to the matching `cmd_*` function,
     returning its exit code (0 clean, 1 gate failure, 2 usage/target/
-    authoring error, 130 interrupted). `argv=None` reads from
+    authoring error or a claim family that fails to load, 130
+    interrupted). `argv=None` reads from
     `sys.argv` (the normal case); passing an explicit list is for
     testing/programmatic invocation."""
     from . import badges as _badges
@@ -3342,8 +3510,10 @@ def main(argv: list[str] | None = None) -> int:
                          "functions the project calls")
     pv.add_argument("--root", default=None,
                     help="project root holding .mathema/verified and claimspec.yaml")
+    # :draft
     pv.add_argument("--all", action="store_true",
-                    help="check everything again, ignoring form-hash freshness")
+                    help="check every function again and rewrite its record, "
+                         "even one that is fresh")
     pv.add_argument("--status", nargs="?", const=True, default=None,
                     metavar="TARGET",
                     help="report fresh/stale per @track_claims-tagged "
@@ -3684,6 +3854,12 @@ def main(argv: list[str] | None = None) -> int:
                           "changed, top down, each answered y/n/e/q "
                           "(--yes prints the list, then accepts each; "
                           "--format json lists them and writes nothing)")
+    pac.add_argument("--transition", action="store_true",
+                     help="acknowledge the open verdict transitions on the "
+                          "named claims (a claim that weakened, regressed, "
+                          "strengthened or was fixed since an earlier run); "
+                          "the gate stops acting on them, and the record "
+                          "keeps who acknowledged each and when")
     pac.add_argument("--concepts", default=None, metavar="A,B",
                      help="accept concepts (tags) as documented, "
                           "comma-separated, lightweight, never gates")
@@ -3790,11 +3966,12 @@ def main(argv: list[str] | None = None) -> int:
     from .auth import HumanVerificationError
     from .conjecture import InvalidConjecture
     from .locks import LockError
+    from .families import _FamilyLoadError
     from .spec import ClaimsFileError
     try:
         return args.fn(args)
     except (DiscoveryError, TargetError, InvalidConjecture, LockError,
-            ClaimsFileError) as e:
+            ClaimsFileError, _FamilyLoadError) as e:
         print(f"mathema: {e}", file=sys.stderr)
         return 2
     except HumanVerificationError as e:

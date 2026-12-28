@@ -196,6 +196,11 @@ PINNED: dict = {
     "absent_field_raises": "holds",
     "is_absent_safe_field": ("falsified", "f(trade) with trade.memo = null raises TypeError"),
     "absent_key_left_out": "holds",
+    "union_missing_judged": ("falsified", "rate = nan"),
+    "clause_missing_policy_row": "proven",
+    "union_nan_judged": ("falsified", "rate = nan"),
+    "union_absent_judged": ("falsified", "spread = None"),
+    "clause_absent_policy_row": "proven",
     # the norm written with double bars, each against its function in
     # mathema/_lexicon_numpy.py
     "norm_bars_euclidean": "proven",

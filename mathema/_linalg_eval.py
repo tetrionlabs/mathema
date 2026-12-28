@@ -22,12 +22,13 @@ from __future__ import annotations
 
 import builtins
 import math
+from fractions import Fraction
 
 from .matrices import _numpy
 
 __all__ = ["FUNCTIONS", "Table", "as_array", "comparable", "from_law",
            "is_array", "largest_gap", "law_callable", "roundoff_allowance",
-           "scalar", "shown", "to_law", "to_plain"]
+           "shown", "to_law", "to_plain"]
 
 
 def _np():
@@ -306,14 +307,6 @@ def to_law(value):
     return value
 
 
-def scalar(value):
-    """A 1-by-1 array as the number it holds; anything else
-    unchanged."""
-    if is_array(value) and value.shape == (1, 1):
-        return value.item()
-    return value
-
-
 def shown(value):
     """Intent:
         An evaluated value as a counterexample shows it: arrays as
@@ -331,7 +324,27 @@ def shown(value):
         return [shown(v) for v in value]
     if isinstance(value, tuple):
         return tuple(shown(v) for v in value)
+    if isinstance(value, Fraction) and abs(value) > _LARGEST_FLOAT:
+        return _ExactShown(value)
     return value
+
+
+_LARGEST_FLOAT = Fraction(1.7976931348623157e308)
+
+
+class _ExactShown:
+    """An exact value beyond what a float holds, shown as the number it
+    is to 17 significant digits (`3.2000000000000001e+308`)."""
+
+    def __init__(self, value: "Fraction") -> None:
+        self.value = value
+
+    def __repr__(self) -> str:
+        import decimal
+        with decimal.localcontext() as ctx:
+            ctx.prec = 17
+            return format(decimal.Decimal(self.value.numerator)
+                          / decimal.Decimal(self.value.denominator), ".17g")
 
 
 def from_law(value):
@@ -640,9 +653,11 @@ def _other_norm(rows, flat, vector: bool, ord):
         if ord in (2, -2, "nuc"):
             values = singular_values(rows)
             if ord == 2:
-                return from_mp(values[0])
+                with mpmath.workprec(53):
+                    return from_mp(values[0])
             if ord == -2:
-                return from_mp(values[-1])
+                with mpmath.workprec(53):
+                    return from_mp(values[-1])
             with mpmath.workdps(60):
                 return from_mp(mpmath.fsum(values))
         return None
@@ -770,9 +785,34 @@ def _along(args, axis, of_list, identity=math.nan):
     if axis is None:
         return _over_slots([_element(v) for v in a.ravel()], of_list,
                            identity)
-    return _np().apply_along_axis(
+    return _along_axis(
         lambda v: _over_slots([_element(x) for x in v], of_list, identity),
         axis, a)
+
+
+def _along_axis(func, axis, a):
+    """Intent:
+        `func` applied to each one-dimensional slice of `a` along
+        `axis`, as `numpy.apply_along_axis` places the results, in an
+        array whose type holds every result: float when each is a
+        float, complex when each is a float or complex, and object when
+        one is an exact value beyond float range (`_rounded`), the same
+        as `_rounded_array` gives.
+    """
+    np = _np()
+    moved = np.moveaxis(a, axis, -1)
+    outer = moved.shape[:-1]
+    results = [func(moved[index]) for index in np.ndindex(*outer)]
+    inner = np.shape(results[0]) if results else ()
+    flat = [v for r in results
+            for v in (np.asarray(r, dtype=object).ravel() if inner else (r,))]
+    dtype = (float if all(isinstance(v, float) for v in flat) else
+             complex if all(isinstance(v, (float, complex)) for v in flat)
+             else object)
+    out = np.empty(outer + inner, dtype=dtype)
+    for index, r in zip(np.ndindex(*outer), results):
+        out[index] = r
+    return np.moveaxis(out, -1, axis) if len(inner) == 1 else out
 
 
 def _is_complex(v) -> bool:
@@ -855,14 +895,47 @@ def _parts(values: list):
     return re, im
 
 
-def _complex_result(re, im) -> complex:
-    """A complex value from exact parts, each rounded once.
+class ExactComplex:
+    """A complex number with a part beyond float range, each part held
+    as `_rounded` holds a real: a float within float range, an exact
+    rational beyond it. A complex float cannot hold such a part, so
+    `complex(z)` raises `OverflowError`; a complex number within float
+    range is an ordinary `complex` instead."""
+    __slots__ = ("real", "imag")
 
-    Raises:
-        OverflowError: a part lies beyond float range, which a complex
-            float cannot hold.
-    """
-    return complex(float(re), float(im))
+    def __init__(self, real, imag):
+        self.real = real
+        self.imag = imag
+
+    def __eq__(self, other):
+        import numbers
+        if isinstance(other, ExactComplex) or (
+                isinstance(other, numbers.Complex)):
+            return self.real == other.real and self.imag == other.imag
+        return NotImplemented
+
+    def __hash__(self):
+        return hash((self.real, self.imag))
+
+    def __repr__(self):
+        return f"ExactComplex({self.real!r}, {self.imag!r})"
+
+    def __complex__(self):
+        raise OverflowError("a part of the value lies beyond float range")
+
+    def __abs__(self):
+        a, b = _exact(self.real), _exact(self.imag)
+        return _exact_sqrt(a * a + b * b)
+
+
+def _complex_result(re, im):
+    """A complex value from exact parts, each rounded once; a part
+    beyond float range stays exact, and the value is then an
+    `ExactComplex`."""
+    real, imag = _rounded(re), _rounded(im)
+    if isinstance(real, float) and isinstance(imag, float):
+        return complex(real, imag)
+    return ExactComplex(real, imag)
 
 
 def _exact_sum(values: list):
@@ -1084,7 +1157,10 @@ def _moment(word):
 def _count(*args, axis=None):
     """The number of value slots: every element of a vector or matrix
     that is not a hole, or those along `axis` (one count per remaining
-    index); `len` counts every slot."""
+    index); `len` counts every slot. Without numpy, a list or nested
+    lists is counted slot by slot (`_present_slots`)."""
+    if _numpy() is None and axis is None:
+        return _present_slots(args[0] if len(args) == 1 else list(args))
     a = _values(args)
     np = _np()
     present = ~np.isnan(a) if a.dtype.kind in "fc" else np.ones(a.shape, dtype=bool)
@@ -1092,6 +1168,36 @@ def _count(*args, axis=None):
         return int(present.sum())
     counts = present.sum(axis=axis)
     return counts.astype(float) if a.ndim > 1 else int(counts)
+
+
+def _present_slots(value) -> int:
+    """The entries of a number, a list or nested lists that are not a
+    hole (None, nan, a missing sentinel).
+
+    Raises:
+        ValueError: `value` holds text, or nests lists of different
+            shapes, which numpy reads as no array of numbers either.
+    """
+    from .domain import is_missing
+    _slot_shape(value)
+    if isinstance(value, (list, tuple)):
+        return builtins.sum(_present_slots(v) for v in value)
+    if is_missing(value) or isinstance(value, float) and math.isnan(value):
+        return 0
+    return 1
+
+
+def _slot_shape(value) -> tuple:
+    """The shape of a number or of lists nested evenly, refusing text
+    and nesting of different shapes."""
+    if isinstance(value, (str, bytes)):
+        raise ValueError(f"could not convert text to a number: {value!r}")
+    if not isinstance(value, (list, tuple)):
+        return ()
+    shapes = {_slot_shape(v) for v in value}
+    if len(shapes) > 1:
+        raise ValueError("lists nested with different shapes are no array")
+    return (len(value), *(shapes.pop() if shapes else ()))
 
 
 def _running(of_list, word):
@@ -1115,7 +1221,7 @@ def _running(of_list, word):
         a = _raw(args)
         if axis is None:
             return entries([_element(v) for v in a.ravel()])
-        return _np().apply_along_axis(
+        return _along_axis(
             lambda v: entries([_element(x) for x in v]), axis, a)
     running.__name__ = word
     return running
@@ -1863,7 +1969,9 @@ def _cond(A):
     values = singular_values(rows)
     if values[-1] == 0:
         return math.inf
-    return from_mp(values[0] / values[-1])
+    import mpmath
+    with mpmath.workprec(53):
+        return from_mp(values[0] / values[-1])
 
 
 def _solve(A, b):

@@ -75,9 +75,110 @@ def _integer_bound(bound) -> bool:
         return False
 
 
+def passed_not_called(lhs: str, rhs: "str | None", names) -> frozenset:
+    """Intent:
+        The names among `names` (a claim's `let`-bound functions) that
+        the claim's sides pass as an argument of a call and never call:
+        `stage` in `describe(stage) == "(float) -> float"`. Such a name
+        stands for the bound object itself. A name that is called
+        anywhere (`g(x)`, `h(g, g(x))`), or only stands on a side of
+        its own (`f =:= g`), is not one.
+    """
+    import ast
+    passed: set = set()
+    called: set = set()
+    for text in (lhs, rhs):
+        try:
+            tree = ast.parse(text or "0", mode="eval")
+        except (SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name):
+                called.add(node.func.id)
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                if isinstance(arg, ast.Name):
+                    passed.add(arg.id)
+    return frozenset((passed - called) & set(names or ()))
+
+
+
+
+def _whole_tuples(bound) -> bool:
+    """Intent:
+        Whether `bound` is a finite set listing whole tuples (`{(),
+        ("network",)}`), sentinels beside them allowed: a choice among
+        those values, with no space of elements to draw from.
+    """
+    from .domain import Domain, _Sentinel
+    if isinstance(bound, Domain):
+        if bound.dims or not bound.pieces \
+                or not all(isinstance(p, frozenset) for p in bound.pieces):
+            return False
+        members = [v for p in bound.pieces for v in p]
+    elif isinstance(bound, frozenset):
+        members = list(bound)
+    else:
+        return False
+    values = [v for v in members if not isinstance(v, _Sentinel) and v is not None]
+    return bool(values) and all(isinstance(v, tuple) for v in values)
+
+
+def _premise_names_unbound(assum, known) -> list:
+    """Intent:
+        The names the premise links `assum` (`(lhs, relation, rhs)`
+        triples) read that `known` does not bind, in the order they are
+        first read. A link joined by `or` reads the names of each of its
+        alternatives; a name a comprehension or a lambda inside the link
+        binds is bound there. The text of a link that does not read as
+        an expression is listed whole.
+    """
+    import ast
+
+    from .conjecture import _disjunction_alternatives
+    found: list = []
+
+    def visit(text: str) -> None:
+        try:
+            tree = ast.parse(str(text), mode="eval")
+        except SyntaxError:
+            found.append(str(text))
+            return
+        local = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.comprehension):
+                local |= {n.id for n in ast.walk(node.target)
+                          if isinstance(n, ast.Name)}
+            elif isinstance(node, ast.Lambda):
+                local |= {a.arg for a in node.args.args}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id not in known \
+                    and node.id not in local and node.id not in found:
+                found.append(node.id)
+
+    def link(lhs, relation, rhs) -> None:
+        if relation != "or":
+            for side in (lhs, rhs):
+                if side:
+                    visit(side)
+            return
+        alternatives = _disjunction_alternatives(lhs)
+        if alternatives is None:
+            found.append(str(lhs))
+            return
+        for alternative in alternatives:
+            for inner in alternative:
+                link(*inner)
+
+    for lhs, relation, rhs in assum or ():
+        link(lhs, relation, rhs)
+    return found
+
+
 def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                      cap=None, reach=None, sequences=False,
-                     exact=False, holes=None):
+                     exact=False, holes=None, exact_premises=False):
     """Intent:
         Build the injected dependencies the corroboration engine needs
         for THIS claim: `evaluate(point)` decides the original claim's
@@ -138,6 +239,18 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # every column
     seq_names |= {p for p, k in kinds.items()
                   if k != "table" and _shapes.dims_of(cj_domain.get(p))}
+    # a sequence parameter the claim never reads takes its value from an
+    # expression over the claim's own variables (`f(c.parts)`), and one
+    # bound to a finite set of whole tuples is drawn as one of them:
+    # neither is drawn as a sequence. A claim with no variable of its
+    # own (`f([1.0]) == 3`) is a ground claim, checked at the call it
+    # writes, not here
+    from .conjecture import _names_in_claim
+    claim_reads = _names_in_claim(cj)
+    has_variables = any(n in cj_domain for n in claim_reads)
+    seq_names = {p for p in seq_names
+                 if (p in claim_reads or not has_variables)
+                 and not _whole_tuples(cj_domain.get(p))}
     if seq_names and not sequences:
         return None
     # a table coordinate is a container too when list-valued points were
@@ -198,6 +311,9 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # the last point evaluated is the first to show it does
     touches_decimal = [may_touch_decimal(fn, *(bound_funcs or {}).values())]
     learned: list = [False]
+    # why the last point evaluated has no value to compare, when a side
+    # is a None the return type does not declare (`undeclared_none_words`)
+    no_value: list = [None]
 
     def _within(lv, rv, input_scaled: float = 0.0, point=None):
         side = claim_side
@@ -237,6 +353,12 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # the first callee that returned a nan or an infinity for finite,
     # non-missing arguments, as the witness text ("f returned inf")
     calls_nonfinite: list = [None]
+    # the first callee that returned a nan for arguments holding an
+    # infinity and no nan or missing value: the infinity is a point the
+    # claim names, and a nan there is no value
+    calls_nan_at_infinity: list = [None]
+    # the points where both sides had no value at an infinity
+    undefined_at: list = []
     # every call of the function under test at the last point evaluated,
     # and the claim's sides there (None when either raised)
     point_calls: list = []
@@ -253,6 +375,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     tally = DrawTally()
     from ._missing_words import declared_optional_return
     declared_return = declared_optional_return(fn)
+    # a claim stating None as a side declares the absence, as the return
+    # type would
+    from ._missing_words import claim_states_none
+    states_none = claim_states_none(cj)
 
     def _tag(callee, label):
         # a complex result under a real claim counts as a raise too
@@ -275,6 +401,9 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             if complex_raises and is_complex_value(out):
                 calls_raised[0] = "a complex result"
                 raise ComplexResult(label, out)
+            if calls_nan_at_infinity[0] is None and holds_nan(out) \
+                    and _infinite_arguments(a, kw):
+                calls_nan_at_infinity[0] = f"{label} returned nan"
             if calls_nonfinite[0] is None and isinstance(out, float) \
                     and (out != out or abs(out) == float("inf")) \
                     and _finite_arguments(a, kw):
@@ -302,14 +431,31 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     def _reset():
         calls_raised[0] = None
         calls_nonfinite[0] = None
+        calls_nan_at_infinity[0] = None
         f_calls.reset()
         executed.last_classified = False
 
-    from .conjecture import _lists_sentinel
+    from .conjecture import (PremiseCannotApply, PremiseNoValue,
+                             UnreadPremise, _lists_sentinel,
+                             _names_missing, premise_link_value,
+                             premise_links_value)
+
+    policies: list = []
+
+    def _policy(p):
+        # the parameter's missing-value defaults, read once
+        if not policies:
+            from .types import missing_policy_from_signature
+            try:
+                policies.append(missing_policy_from_signature(fn))
+            except Exception:
+                policies.append({})
+        return policies[0].get(p)
 
     def _admitted(point) -> bool:
-        # a hole or absence the claim does not list as its own point
+        # a hole or absence the claim does not name as its own point
         return any(inputs_missing([v]) and not _lists_sentinel(cj_domain.get(p))
+                   and not _names_missing(cj_domain.get(p), v, _policy(p))
                    for p, v in point.items())
 
     def _f_returned_none() -> bool:
@@ -346,7 +492,12 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     from .runtime_types import calling
     from ._linalg_eval import FUNCTIONS as _VECTOR_FUNCS
     from ._exact_premises import premise_functions
-    from ._linalg_eval import as_array, law_callable, scalar
+    from ._premises import _premise_op
+    from .conjecture import DEFAULT_TOLERANCE
+    from .probing import DEFAULT_RELATIVE_TOLERANCE
+    premise_allowance = ((0.0, 0.0) if exact_premises
+                         else (DEFAULT_TOLERANCE, DEFAULT_RELATIVE_TOLERANCE))
+    from ._linalg_eval import as_array, law_callable
     from .conjecture import _bound_for_arrays
     from .matrices import _numpy
     # a claim over vectors or matrices evaluates them as arrays, so
@@ -379,13 +530,18 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
         return exact_callees[0]
     from .conjecture import _fill_value, _refill_caller
     executed.refill_at = _refill_caller(fn_call)
-    executed.fills = {p: fill for p in kinds
-                      if (fill := _fill_value(cj_domain.get(p))) is not None}
+    from ._missing_policy import record_fills
+    executed.fills = {**{p: fill for p in kinds
+                         if (fill := _fill_value(cj_domain.get(p))) is not None},
+                      **record_fills(fn, [p for p in kinds if not cj_domain.get(p)])}
     from ._missing_policy import Presence
     executed.presence = Presence(dict(kinds), {p: cj_domain.get(p) for p in kinds})
+    as_itself = passed_not_called(cj.lhs, cj.rhs, original_bound)
     base_env = {"f": _tag(fn_call, "f"), F_CALL: _tag(fn_call, "f"), **_SAFE_FUNCS,
                 **_VECTOR_FUNCS, **MATH_CONSTANTS,
-                **{name: _tag(v, name) for name, v in bound_funcs.items()},
+                **{name: (original_bound[name] if name in as_itself
+                          else _tag(v, name))
+                   for name, v in bound_funcs.items()},
                 **{name: (_bare(cj.tolerance, f"{name} in the claim")
                           if cj.tolerance is not None else 1e-9)
                    for name in eps_names},
@@ -428,9 +584,6 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
         env = {"__builtins__": {}, **base_env, **_typed(point)}
         lv = eval(code_l, env)
         rv = eval(code_r, env) if code_r is not None else 0
-        if as_arrays:
-            # a 1-by-1 result (`x.T @ A @ x` over a column) is the number it holds
-            lv, rv = scalar(lv), scalar(rv)
         last_sides[0] = (plain_value(lv), plain_value(rv))
         return last_sides[0]
 
@@ -453,8 +606,6 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                     rf = eval(code_r, env) if code_r is not None else 0
                 except Exception:
                     return False
-                if as_arrays:
-                    lf, rf = scalar(lf), scalar(rf)
                 if not (_same_output(plain_value(lf), lv)
                         and _same_output(plain_value(rf), rv)):
                     return False
@@ -499,6 +650,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
 
     def evaluate(point):
         learned[0] = False
+        no_value[0] = None
         _reset()
         precision[0] = None
         rounded[0] = None
@@ -521,6 +673,12 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                              or isinstance(e, (IndexError, ZeroDivisionError))) \
                 else None
         if _classify(point, False, (lv, rv)):
+            return None
+        if _both_undefined(lv, rv) and _infinite_arguments(
+                tuple(point.values()), {}):
+            # both sides have no value at an infinity the claim names:
+            # the point is undecided, never a counterexample
+            undefined_at.append(dict(point))
             return None
         if watch.unread(lv, rv):
             # a Decimal from a run not read: every later point is read
@@ -578,7 +736,12 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             if absence_agrees(lv, rv, cj.relation):
                 # both sides absent agree, unless f's own None is one the
                 # return type does not declare, which is no value
-                return not (not declared_return and _f_returned_none())
+                if not declared_return and not states_none \
+                        and _f_returned_none():
+                    from ._missing_words import undeclared_none_words
+                    no_value[0] = undeclared_none_words(fn)  # :draft
+                    return False
+                return True
             if declared_return and (lv is None or rv is None):
                 return None
             return False
@@ -634,6 +797,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # the executed missing inputs both evaluators record, read by
     # the routes that build a record from this kit
     evaluate.executed = executed  # type: ignore[attr-defined]
+    evaluate.undefined_at = undefined_at  # type: ignore[attr-defined]
     evaluate.drawn = tally  # type: ignore[attr-defined]
 
     def _finite_exactly(point) -> bool:
@@ -720,7 +884,7 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                                          undeclared_none_words)
             _record_returned_none(point, lv, rv)
             if absence_agrees(lv, rv, cj.relation) and not declared_return \
-                    and _f_returned_none():
+                    and not states_none and _f_returned_none():
                 return undeclared_none_words(fn)
             if absence_agrees(lv, rv, cj.relation) or declared_return:
                 return None
@@ -787,6 +951,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             return (f"the relation fails on the executed values ({lv!r} "
                     f"{cj.relation} {rv!r}), past the allowance")
         if any(isinstance(v, float) and v != v for v in (lv, rv)):
+            if calls_nan_at_infinity[0] and not calls_nonfinite[0]:
+                return (f"the computation returns NaN here "
+                        f"({calls_nan_at_infinity[0]} at an infinity the "  # :draft
+                        f"claim names)")
             return ("the computation returns NaN here"
                     if calls_nonfinite[0] else None)
         if not (_real(lv) and _real(rv)):
@@ -860,16 +1028,25 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                and resolver.shapes.get(n) is not None
                and resolver.shapes[n].ndim >= 1
                and any(a is not None for a in resolver.shapes[n].axes)}
-    first_planned = next((n for n in names if n in planned), None)
+    # a table whose row count a dimension shares with another axis, or a
+    # binding fixes, is drawn to the plan as well
+    tied = resolver.tied_keys() if resolver is not None else set()
+    tied_tables = {n for n in table_names if resolver is not None
+                   and resolver.key(n, 0) in tied}
+    first_planned = next((n for n in names
+                          if n in planned or n in tied_tables), None)
     point_sizes: dict = {}
 
-    def _planned_draw(name, rng, b):
+    def _draw_point_sizes(name, rng):
         # a point's coordinates are drawn in `names` order, so the first
         # planned coordinate draws the point's sizes and the rest reuse
         # them
         if name == first_planned or not point_sizes:
             point_sizes.clear()
             point_sizes.update(resolver.draw_sizes(rng))
+
+    def _planned_draw(name, rng, b):
+        _draw_point_sizes(name, rng)
         if resolver.shapes[name].ndim == 1:
             return _synth("sequence", rng, b,
                           length=point_sizes.get(resolver.key(name, 0)))
@@ -901,7 +1078,11 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
         if name in table_names:
             # a table: one equal-length column per name the claim or the
             # body reads
-            (length,) = _floor.sizes(cj_domain.get(name), rng)
+            if name in tied_tables:
+                _draw_point_sizes(name, rng)
+                length = point_sizes[resolver.key(name, 0)]
+            else:
+                (length,) = _floor.sizes(cj_domain.get(name), rng)
             from .conjecture import _column_bound
             return {c: _floor.gapped(_synth("sequence", rng,
                                             _column_bound(cj_domain.get(f"{name}.{c}"), b),
@@ -939,6 +1120,10 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # a premise is a question about the domain, so its reductions are
     # computed exactly; the law itself stays in float
     premise_words = premise_functions(_VECTOR_FUNCS)
+    if _premise_names_unbound(assum, {*base_env, *premise_words, *names}):
+        # a premise part naming what no point binds has no value
+        # anywhere, so no point can be judged inside or outside it
+        return None
 
     def column_bound(name, column):
         # the element domain a path binding (`for df.w in [0, 1]^n`)
@@ -973,7 +1158,16 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                         if any(k.startswith(n + ".") or k.startswith(n + "[")
                                for k in cj_domain)}
 
+    # the premise part with no value at the last point `admits` read,
+    # None when every part it read had one
+    premise_unvalued: list = [None]
+    # `(part, why)` for the premise part that could not compare its
+    # values at the last point `admits` admitted for that reason
+    premise_cannot_apply: list = [None]
+
     def admits(point):
+        premise_unvalued[0] = None
+        premise_cannot_apply[0] = None
         for n in seq_names | table_names:
             # a sequence coordinate is a container of the shape its
             # binding states (a matrix a list of rows, a table a dict of
@@ -1034,20 +1228,60 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             # domain
             if n in point and not _paths_hold(point[n], n, cj_domain):
                 return False
-        for a_l, a_rel, a_r in assum:
+        if resolver is not None and not resolver.agrees(point):
+            # parameters bound to one dimension name with different
+            # sizes: the point is outside the claim's domain
+            return False
+        ops = {"<=": lambda x, y: x <= y, ">=": lambda x, y: x >= y,
+               "<": lambda x, y: x < y, ">": lambda x, y: x > y,
+               "==": lambda x, y: values_agree(x, y, *premise_allowance)
+               is True,
+               "!=": lambda x, y: values_differ(x, y, *premise_allowance)}
+
+        # at a missing input a premise part that raises is outside the
+        # premise, as the missing input is classified, never judged
+        at_missing = any(missing_class(point.get(n)) is not None
+                         for n in names if n in point)
+
+        def _relation_holds(a_l, a_rel, a_r) -> bool:
+            # a part whose comparison cannot apply to its values is false
             try:
                 env = {**base_env, **premise_words, **_typed(point)}
                 al = eval(compile(a_l, "<a>", "eval"), {"__builtins__": {}}, env)
                 ar = eval(compile(a_r, "<a>", "eval"), {"__builtins__": {}}, env)
             except Exception:
-                return False
-            ops = {"<=": lambda x, y: x <= y, ">=": lambda x, y: x >= y,
-                   "<": lambda x, y: x < y, ">": lambda x, y: x > y,
-                   "==": lambda x, y: values_agree(x, y) is True,
-                   "!=": lambda x, y: values_differ(x, y)}
-            if not ops.get(a_rel, lambda x, y: True)(al, ar):
-                return False
-        return True
+                if at_missing:
+                    return False
+                raise PremiseNoValue(f"{a_l} {a_rel} {a_r}") from None
+            try:
+                return bool(_premise_op(ops[a_rel], a_rel,
+                                        *premise_allowance)(al, ar))
+            except TypeError:
+                if at_missing:
+                    return False
+                complex_side = any(isinstance(v, complex) or getattr(
+                    v, "is_real", True) is False for v in (al, ar))
+                raise PremiseCannotApply(
+                    f"{a_l} {a_rel} {a_r}",
+                    "a side is complex there" if complex_side else
+                    f"{type(al).__name__} against "
+                    f"{type(ar).__name__}") from None
+        links = [(a_l, a_rel, a_r) for a_l, a_rel, a_r in assum
+                 if a_rel in ops or a_rel == "or"]
+        try:
+            return premise_links_value(
+                [lambda link=link: premise_link_value(*link, _relation_holds)
+                 for link in links], conjunction=True)
+        except PremiseCannotApply as e:
+            # a comparison that cannot apply is not false: the point is
+            # judged by the claim
+            premise_cannot_apply[0] = (e.part, e.why)
+            return True
+        except PremiseNoValue as e:
+            premise_unvalued[0] = e.part
+            return False
+        except UnreadPremise:
+            return False
 
     def _endpoint(name, which):
         # the domain's edge in one direction, at the cap/reach when that
@@ -1074,9 +1308,13 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     import random as _random
     # a corner's sizes: a fixed axis at its size, every other axis at the
     # corner length 3, shared names agreeing
-    corner_sizes = ({k: (int(k) if isinstance(k, str) and k.isdigit() else 3)
-                     for k in resolver.distinct_keys()}
-                    if resolver is not None else {})
+    corner_sizes = resolver.corner_sizes() if resolver is not None else {}
+
+    def _table_corner_rows(name):
+        # a table's rows at a corner: the size of its dimension, 3 for a
+        # table no dimension names
+        key = resolver.key(name, 0) if resolver is not None else None
+        return corner_sizes.get(key, 3)
 
     def _corner_value(name, value):
         # a sequence's corner is a short constant list at the
@@ -1090,7 +1328,8 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
             n_cols = 2 if len(set(dims[:2])) == 1 else 3
             return [[value] * n_cols for _ in range(2)]
         if name in table_names:
-            return {c: [_column_end(name, c, value)] * 3 for c in table_columns[name]}
+            return {c: [_column_end(name, c, value)] * _table_corner_rows(name)
+                    for c in table_columns[name]}
         return [value] * 3 if name in seq_names else value
 
     def _column_end(name, column, value):
@@ -1207,6 +1446,61 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
                                      else None):
             corners.append({**corners[0], seq: _corner_sequence(seq, pair)})
 
+    def _small_points(admitted=admits):
+        # the joint points at a tied dimension's least size, as the probe's
+        # guaranteed small draws (`DimResolver.draw_sizes`): vectors of
+        # length 1 side by side, and for a matrix 1-by-1, 1-by-m, n-by-1 and
+        # 2-by-2. No single container's floor can build one, since its other
+        # coordinates come from a corner. Every other coordinate is drawn, a
+        # point `admitted` refuses is drawn again, and a size no draw
+        # satisfies gives no point
+        if resolver is None:
+            return []
+        sized = [n for n in names if n in planned or n in tied_tables]
+        free = {k for k in tied if k not in resolver.fixed
+                and not (isinstance(k, str) and k.isdigit())}
+        if not any(resolver.key(n, a) in free for n in sized
+                   for a in range(resolver.shapes[n].ndim)):
+            return []
+        spans_matrix = any(resolver.shapes[n].ndim >= 2 for n in sized)
+        from ._sampling import _RNG_SEED
+        rng = _random.Random(_RNG_SEED + 2)
+        rounds = [resolver.draw_sizes(rng, floor=round_)
+                  for round_ in ((0, 1, 2) if spans_matrix else (0,))]
+        if spans_matrix:
+            rounds.append({k: size if k in resolver.fixed
+                           or (isinstance(k, str) and k.isdigit()) else 2
+                           for k, size in rounds[0].items()})
+        points: list = []
+        seen: list = []
+        for sizes in rounds:
+            if sizes in seen:
+                continue
+            seen.append(sizes)
+            for _ in range(_SMALL_POINT_DRAWS):
+                point = {n: _small_value(n, sizes, rng) for n in names}
+                if admitted(point):
+                    points.append(point)
+                    break
+        return points
+
+    def _small_value(name, sizes, rng):
+        # one coordinate of a small point: a sized container at `sizes`,
+        # with no holes, else an ordinary draw
+        b = sample_domain.get(name)
+        if name in tied_tables:
+            from .conjecture import _column_bound
+            length = sizes[resolver.key(name, 0)]
+            return {c: _synth("sequence", rng,
+                              _column_bound(cj_domain.get(f"{name}.{c}"), b),
+                              length=length)
+                    for c in table_columns[name]}
+        if name not in planned:
+            return sample(name, rng)
+        if resolver.shapes[name].ndim == 1:
+            return _synth("sequence", rng, b, length=sizes[resolver.key(name, 0)])
+        return resolver.synth(name, sizes, lambda: _synth("float", rng, b), rng)
+
     # this dict is the point-runtime kit; `interfaces.runtime` states
     # its contract (and the narrower obligation of a foreign runner
     # whose callable stands in for fn) so the seam is testable
@@ -1299,8 +1593,20 @@ def _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum=(),
     # and the claim's two sides there
     evaluate.calls = lambda: list(point_calls)  # type: ignore[attr-defined]
     evaluate.sides = lambda: last_sides[0]  # type: ignore[attr-defined]
+    # why the last point evaluated has no value to compare, or None
+    evaluate.no_value = lambda: no_value[0]  # type: ignore[attr-defined]
+    # the joint points at a tied dimension's least size, `_small_points`
+    evaluate.small_points = _small_points  # type: ignore[attr-defined]
+    # the premise part with no value at the last point `admits` refused
+    # for that reason, None when it refused it for another or admitted it
+    admits.premise_no_value = lambda: premise_unvalued[0]  # type: ignore[attr-defined]
+    admits.premise_cannot_apply = lambda: premise_cannot_apply[0]  # type: ignore[attr-defined]
     return dict(evaluate=evaluate, probe_finite=probe_finite, admits=admits,
                 sample=sample, corners=corners, names=names)
+
+
+#: how many times a small joint point is drawn before its size is given up
+_SMALL_POINT_DRAWS = 32
 
 
 def _written_exactly(value):
@@ -1748,6 +2054,118 @@ def _exact_witness_found(falsified, deps, fn, facts, point, record,
     return record
 
 
+def _exact_argument(text: str):
+    """A witness coordinate given as text (`3/10`, `sqrt(2)`, `pi/2`) as
+    the exact number an exact run takes: a `Fraction` for a rational, a
+    sympy number otherwise. Raises `ValueError` for a text that is not
+    a real number."""
+    from fractions import Fraction
+
+    from ._number_text import read_number
+    value = read_number(text)
+    if value.is_Rational:
+        return Fraction(int(value.p), int(value.q))
+    if value.is_number and value.is_real and value.is_finite:
+        return value
+    raise ValueError(f"{text} is not a real number")
+
+
+#: the named exceptions an exact run may raise as a divisor or a
+#: domain failure when the certificate names no function of its own
+_NO_VALUE_FAILURES = ("ZeroDivisionError", "ValueError", "ArithmeticError",
+                      "OverflowError")
+
+
+def _exact_run_outcome(fn, facts, values: dict, expected) -> tuple:
+    """Intent:
+        `(outcome, words)` for one run of `fn` on the exact `values`
+        (`_exact_body.exact_run`): `reproduced` when it raises the
+        failure `expected` names (a class name, `no value`, or None for
+        any), or has no value there; `not reproduced` when it returns,
+        or raises another exception; `cannot run` when the body cannot
+        be read exactly or the run does not finish in time.
+    """
+    from ._exact_body import NoExactValue, NotExact, exact_run
+    from ._timeout import FAST_TIMEOUT_SECONDS, _with_timeout
+    from .probing import call_arguments
+    from .symbolic._partiality import NO_VALUE
+    args, kwargs = call_arguments(fn, facts.params, values)
+    no_value = expected in (None, NO_VALUE)
+    try:
+        value = _with_timeout(lambda: exact_run(fn, *args, **kwargs),
+                              FAST_TIMEOUT_SECONDS)
+    except TimeoutError:
+        return "cannot run", "the exact run did not finish in time"
+    except NoExactValue as exc:
+        if no_value or expected in _NO_VALUE_FAILURES:
+            return "reproduced", f"the function has no value there ({exc})"
+        return "not reproduced", f"the function has no value there ({exc})"
+    except NotExact as exc:
+        return "cannot run", f"the function cannot be run exactly: {exc}"
+    except (Exception, SystemExit) as exc:
+        named = {c.__name__ for c in type(exc).__mro__}
+        if no_value or expected in named:
+            return "reproduced", f"the function raises {type(exc).__name__}"
+        return "not reproduced", (f"the function raises {type(exc).__name__} "
+                                  f"where the certificate names {expected}")
+    shown = repr(value)
+    if len(shown) > 60:
+        shown = shown[:57] + "..."
+    return "not reproduced", f"the function returns {shown}"
+
+
+def _certified_exact_run(proof, fn, facts, cj_domain) -> tuple:
+    """Intent:
+        `(outcome, words)`: whether the function, run on the exact
+        values of the witness a certified disproof names, fails as its
+        certificate says. The witness is `mathema.witness_point`
+        (`{parameter: exact value as text}`) and the failure
+        `mathema.witness_raises` (a class name, `no value`, or absent
+        for any failure). `outcome` is `reproduced`, `not reproduced`
+        or `cannot run`, `words` says what the run did.
+
+    Notes:
+        A parameter the witness leaves out is drawn inside its declared
+        bound from a fixed seed, up to eight draws, each read as the
+        exact binary value of the float drawn; the disproof is
+        reproduced when any draw fails as named. The function's own body
+        is read exactly (`_exact_body`): literals as written, `math`
+        functions exact, every decision on the exact values.
+    """
+    import random
+    from fractions import Fraction
+    point = proof.meta.get("mathema.witness_point")
+    if not point:
+        return "cannot run", "the certified witness names no exact point"
+    try:
+        exact = {name: _exact_argument(text) for name, text in point.items()}
+    except Exception as exc:
+        return "cannot run", f"the witness cannot be read exactly: {exc}"
+    expected = proof.meta.get("mathema.witness_raises")
+    missing = [p for p in facts.params if p not in exact]
+    rng = random.Random(0)
+    results: list = []
+    for _ in range(8 if missing else 1):
+        values = dict(exact)
+        if missing:
+            from .claim_families import _synth_other_params
+            drawn = _synth_other_params(fn, facts, next(iter(exact)),
+                                        cj_domain or {}, rng)
+            for name, value in zip(facts.params, drawn):
+                if name not in exact:
+                    values[name] = (Fraction(value)
+                                    if isinstance(value, float) else value)
+        result = _exact_run_outcome(fn, facts, values, expected)
+        if result[0] == "reproduced":
+            return result
+        results.append(result)
+    for wanted in ("not reproduced", "cannot run"):
+        for result in results:
+            if result[0] == wanted:
+                return result
+    return "cannot run", "no run was made"
+
+
 def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
                         bound_funcs, assum=()):
     """Intent:
@@ -1777,23 +2195,76 @@ def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
         sides exactly and as computed, and whether the float
         computation holds there within its allowance.
     """
+    certificate = proof.meta.get("mathema.witness_certified")
+    if certificate and falsified.counterexample:
+        # the guard holds in the domain by certified interval arithmetic
+        # while every float call returns: the mathematics is false, the
+        # computation holds, and it stands once the function run on the
+        # witness's exact values fails there too
+        outcome, words = _certified_exact_run(proof, fn, facts, cj_domain)
+        if outcome == "reproduced":
+            falsified.meta = {**(falsified.meta or {}),
+                              "mathema.corroboration": "certified",
+                              "mathema.witness_exact_run": outcome}
+            falsified.note = (
+                f"{falsified.note}; {certificate}, while every float call "
+                f"there returns a value, and on the exact values {words}"
+            ).lstrip("; ")
+            return falsified
+        result = _corroborate_by_execution(
+            falsified, proof, cj, fn, facts, cj_domain, bound_funcs, assum)
+        result.meta = {**(result.meta or {}),
+                       "mathema.witness_exact_run": outcome}
+        if result.verdict == "unknown":
+            result.note = (f"{result.note}; {certificate}, but a run of the "
+                           f"function on the exact values does not "
+                           f"reproduce it: {words}").lstrip("; ")
+        return result
+    return _corroborate_by_execution(
+        falsified, proof, cj, fn, facts, cj_domain, bound_funcs, assum)
+
+
+def _failing_at_the_written_end(cj, fn, facts, assum, points: list):
+    """Intent:
+        The first of `points`, each a double past a written end of the
+        claim's domain, whose decimal reading (`repr`, the number the
+        mathematics reads it as) lies inside the domain as written and
+        where the claim is false read exactly (`_exact_claim_at`): the
+        claim fails at the end as written. None when none is.
+    """
+    from fractions import Fraction
+
+    from ._exact_witness import Undecided, in_bound
+    for point in points:
+        try:
+            inside = all(
+                not isinstance(v, float) or v != v or abs(v) == float("inf")
+                or in_bound(Fraction(repr(v)), (cj.domain or {}).get(name))
+                for name, v in point.items() if name in (cj.domain or {}))
+        except (Undecided, Exception):
+            inside = False
+        if inside and _exact_claim_at(cj, fn, facts, point, assum) is False:
+            return point
+    return None
+
+
+def _corroborate_by_execution(falsified, proof, cj, fn, facts, cj_domain,
+                              bound_funcs, assum=()):
+    """Intent:
+        The rest of `_corroboration_gate`: a disproof with no certified
+        witness stands as `falsified` when an executed counterexample, or
+        an exact comparison at derive's witness, reproduces it; else its
+        verdict is `unknown` with the uncorroborated flag.
+    """
     from . import corroboration as C
-    if proof.meta.get("mathema.witness_certified") and falsified.counterexample:
-        # the raise guard holds in the domain by certified interval
-        # arithmetic while every float call returns: the mathematics is
-        # false, the computation holds
-        falsified.meta = {**(falsified.meta or {}),
-                          "mathema.corroboration": "certified"}
-        falsified.note = (
-            f"{falsified.note}; {proof.meta['mathema.witness_certified']}, "
-            f"while every float call there returns a value").lstrip("; ")
-        return falsified
     if proof.meta.get("mathema.witness_executed") and falsified.counterexample:
         # no stratum: a raise at the witness is the contract or the
         # mathematics talking, which the probe route leaves unclassified
-        # too (conjecture._machine_failure_stratum)
-        falsified.meta = {**(falsified.meta or {}),
-                          "mathema.corroboration": "reproduced"}
+        # too (conjecture._machine_failure_stratum). A float64 witness no
+        # child process could re-run stands uncorroborated, as marked
+        if not proof.meta.get("mathema.not_reproduced"):
+            falsified.meta = {**(falsified.meta or {}),
+                              "mathema.corroboration": "reproduced"}
         return falsified
     deps = _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum,
                             sequences=True)
@@ -1816,14 +2287,78 @@ def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
         return falsified
     seq_names = [n for n in deps["names"]
                  if facts.param_kinds.get(n) in SEQUENCE_KINDS]
-    result = C.corroborate_disproof(deps["evaluate"], deps["names"],
-                                    sample=deps["sample"], admits=deps["admits"],
+    from .conjecture import _inside_as_written
+
+    past_the_end: list = []
+    # the points tried where a premise part has no value, with the part
+    unvalued: list = []
+
+    def admits(point) -> bool:
+        # a witness of the mathematics lies inside the ends as written;
+        # a double past a written end is judged at that end below
+        if not deps["admits"](point):
+            part = getattr(deps["admits"], "premise_no_value", lambda: None)()
+            if part is not None and len(unvalued) < 16:
+                unvalued.append((dict(point), part))
+            return False
+        if _inside_as_written(cj, point):
+            return True
+        if len(past_the_end) < 16 and point not in past_the_end:
+            past_the_end.append(dict(point))
+        return False
+
+    def fails(point) -> "bool | None":
+        # under a premise, a point where the float run fails the claim
+        # counts only where the claim, read exactly, fails there too: a
+        # failure of the float computation alone is the computation
+        # line's
+        held = deps["evaluate"](point)
+        if held is not False or not assum:
+            return held
+        exact, _record, _disagreement = _exact_reading(
+            cj, deps, cj_domain, point, "mathematics")
+        return True if exact is True else False
+    result = C.corroborate_disproof(fails, deps["names"],
+                                    sample=deps["sample"], admits=admits,
                                     witness=_sequence_witness(proof.witness,
                                                               seq_names))
+    if result.point is None:
+        undecided = next(((pt, part) for pt, part in unvalued
+                          if deps["evaluate"](pt) is not True), None)
+        if undecided is not None:
+            # derive's witness lies where the premise has no value: the
+            # point is neither inside nor outside the premise, so it is
+            # undecided and the claim is unknown
+            at = _fmt_point(undecided[0], deps["names"])
+            falsified.verdict = "unknown"
+            falsified.counterexample = None
+            falsified.meta = {**(falsified.meta or {}),
+                              "mathema.premise_no_value": {
+                                  "part": undecided[1], "at": at}}
+            falsified.note = (
+                f"{falsified.note}; the premise part {undecided[1]} has no "  # :draft
+                f"value at {at}, where the claim fails, so the point is "
+                f"undecided: the premise neither admits nor excludes "
+                f"it").lstrip("; ")
+            return falsified
+    if result.point is None:
+        at_end = _failing_at_the_written_end(cj, fn, facts, assum,
+                                             past_the_end)
+        if at_end is not None:
+            result.point = at_end
     if result.point is not None:
         falsified.meta = {**(falsified.meta or {}),
                           "mathema.corroboration": "reproduced"}
         pt = _fmt_point(result.point, deps["names"])
+        deps["admits"](result.point)
+        cannot_apply = getattr(deps["admits"], "premise_cannot_apply",
+                               lambda: None)()
+        if cannot_apply is not None:
+            # the witness is a point where a premise comparison cannot
+            # apply to its values: the note names how to leave it out
+            from .conjecture import cannot_apply_words
+            falsified.note = (f"{falsified.note}; " + cannot_apply_words(
+                cannot_apply[0], pt, cannot_apply[1])).lstrip("; ")
         named = bool(pt)
         if not named:
             # a claim with no coordinate is witnessed by its own calls,
@@ -1868,6 +2403,9 @@ def _corroboration_gate(falsified, proof, cj, fn, facts, cj_domain,
     exact_point, compared = _exact_witness_violation(
         cj, fn, facts, cj_domain, bound_funcs, assum, proof, seq_names,
         found=found)
+    if isinstance(exact_point, dict) and not _inside_as_written(cj, exact_point):
+        # a double past a written end is no witness of the mathematics
+        exact_point = None
     if exact_point is not None:
         _exact_witness_found(falsified, deps, fn, facts, exact_point, found[0],
                              named=not cj.domain)
@@ -2061,6 +2599,22 @@ def _same_no_value(lv, rv) -> bool:
     return same_infinity(lv, rv)
 
 
+def _both_undefined(lv, rv) -> bool:
+    """Whether both compared sides are a scalar nan: no value on either
+    side."""
+    return all(isinstance(v, (float, complex)) and v != v for v in (lv, rv))
+
+
+def _infinite_arguments(args, kwargs) -> bool:
+    """Whether a call's arguments hold an infinity and no nan or missing
+    value."""
+    from .domain import is_missing
+    from .probing import holds_inf, holds_nan
+    values = (*args, *kwargs.values())
+    return (any(holds_inf(v) for v in values)
+            and not any(is_missing(v) or holds_nan(v) for v in values))
+
+
 def _finite_arguments(args, kwargs) -> bool:
     """Whether every argument of a call is a finite, non-missing value
     (a number, or a list or tuple of them); a non-numeric argument
@@ -2225,9 +2779,11 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
                      holes=None, excluded=None,
                      witness: "dict | None" = None) -> "Probe | None":
     """Intent:
-        The computation claim a derive proof spawns. `parent` is proven in
-        exact arithmetic, which is all a derive `proven` says; the
-        companion `<name>[float]` is the same relation executed against
+        The computation claim a derive proof spawns, or a probe that
+        stood in for an undecided derive. `parent` is proven in exact
+        arithmetic, which is all a derive `proven` says, or holds on the
+        probe's draws; the companion `<name>[float]` is the same relation
+        executed against
         the REAL code in float: at every corner of the declared domain and
         at sampled interior points, unbounded directions running to the
         claim's resolved pseudo-infinity (`records.operational_range`:
@@ -2252,7 +2808,10 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
         word, value)`: each is executed at the first domain corner,
         after the corners and before the sampled points; a container's
         floor is listed the same way (its word None for an item that
-        holds no hole). `holes`, `{param: [value, ...]}`, are the hole
+        holds no hole). Parameters sharing a dimension are also executed
+        together at its least size (the evaluator's `small_points`),
+        after the corners and before the sampled points, and count toward
+        `budget` as corners do. `holes`, `{param: [value, ...]}`, are the hole
         values a container's slots admit, carried by its sampled draws.
         A point where the code returns a missing value or raises at a
         missing input is classified, never judged. `excluded`, when given,
@@ -2278,7 +2837,7 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
             holes.setdefault(p, []).append(v)
     deps = _point_evaluator(cj, fn, facts, cj_domain, bound_funcs, assum,
                             cap=cap, reach=representation.max_magnitude,
-                            sequences=True, holes=holes)
+                            sequences=True, holes=holes, exact_premises=True)
     if deps is None:
         return None
     if excluded is not None:
@@ -2291,7 +2850,12 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
     top = float(representation.max_magnitude or representation_reach())
     reach = cap if cap is not None else (-top, top)
     reach_text = _reach_text(deps["names"], cj_domain, resolved, reach)
-    corners = list(deps["corners"])
+    try:
+        small = _with_timeout(lambda: deps["evaluate"].small_points(deps["admits"]),
+                              FAST_TIMEOUT_SECONDS)
+    except TimeoutError:
+        small = []
+    corners = list(deps["corners"]) + small
     missing_corners = [{**corners[0], p: v} for p, _w, v in (missing or ())
                        if corners and p in deps["names"]]
     # the admitted missing inputs run first, so each is executed and
@@ -2330,9 +2894,16 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
         # the missing inputs are the policy lines' trials, not this line's
         coverage.edge_cases = max(0, coverage.edge_cases - len(missing_corners))
     corner_count = sum(1 for c in corners if admits(c))
+    small_count = sum(1 for c in small if admits(c))
     # the admitted missing inputs run for the policy lines, not as points
     # of the computation line
     holes_run = sum(1 for c in missing_corners if admits(c)) if listed is None else 0
+    # what stands behind the parent: a proof, or the probe's draws
+    proven = str(parent.verdict or "").split(":", 1)[0] == "proven"
+    standing = (f"{parent.name} is mathematically proven" if proven else
+                f"{parent.name} holds on the probe's draws, where derive "
+                f"did not decide it")
+    said = f"{parent.name} is proven" if proven else standing
     progress = C.StabilitySweep()
     try:
         sweep = _with_timeout(
@@ -2379,6 +2950,8 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
     else:
         inner = max(0, sweep.checked - corner_count)
         listing = ["every corner",
+                   *([f"{small_count} small point{'s' if small_count != 1 else ''}"]
+                     if small_count else []),
                    f"{inner} interior point{'s' if inner != 1 else ''}"]
         what = (f"the {representation_word} computation of {parent.name} ran at "
                 f"{numbers} points: " + _and_words(", ".join(listing))
@@ -2401,7 +2974,12 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
         # states one and the failing point lies outside it
         from .compendium import computation_diagnosis
         covered = computation_diagnosis(fn, facts, sweep.fragile_point)
+        from .conjecture import _inside_as_written
+        # a point outside the domain as written (a double past a written
+        # end) is the computation's, never the mathematics'
         exact = _exact_claim_at(cj, fn, facts, sweep.fragile_point, assum)
+        if exact is False and not _inside_as_written(cj, sweep.fragile_point):
+            exact = None
         if exact is False:
             # the claim is false at the executed point in exact
             # arithmetic too: the proof, not the computation, failed
@@ -2409,9 +2987,12 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
                 name, parent.statement, "falsified", route=float_route,
                 n=numbers, counterexample=f"{pt}: {sweep.detail}",
                 note=what,
-                sketch=f"the proof of {parent.name} failed: at {pt} the "
-                       f"claim is false in exact arithmetic as well as in "
-                       f"the computation ({sweep.detail})",
+                sketch=(f"the proof of {parent.name} failed: at {pt} the "
+                        f"claim is false in exact arithmetic as well as in "
+                        f"the computation ({sweep.detail})" if proven else
+                        f"{standing}, but at {pt} the claim is false in "
+                        f"exact arithmetic as well as in the computation "
+                        f"({sweep.detail})"),
                 meta={"mathema.proof_contradicted": pt})
         if sweep.detail.startswith("f returned None from present inputs"):
             # a None the return type does not declare: no value, whatever
@@ -2419,9 +3000,10 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
             return Probe(
                 name, parent.statement, "falsified", route=float_route,
                 n=numbers, counterexample=f"{pt}: {sweep.detail}", note=what,
-                sketch=f"{parent.name} is proven, but its computation gives "
-                       f"no value at {pt}: {sweep.detail}",
-                stratum={"mathematics": "sound", "blame": "implementation",
+                sketch=f"{said}, but its computation gives no value "
+                       f"at {pt}: {sweep.detail}",
+                stratum={**({"mathematics": "sound"} if proven else {}),
+                         "blame": "implementation",
                          "cause": "implementation:absent", "witness": pt},
                 meta=tried_meta or None)
         relation_failed = sweep.detail.startswith("the relation fails")
@@ -2447,7 +3029,7 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
             return Probe(
                 name, parent.statement, "falsified", route=float_route,
                 n=numbers, counterexample=pt, note=what,
-                sketch=f"{parent.name} is proven, but its computation "
+                sketch=f"{said}, but its computation "
                        f"fails at {pt}: {sweep.detail}{conditioned}; "
                        + (f"{covered}; " if covered else "")
                        + f"{remedy}",
@@ -2455,7 +3037,7 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
         return Probe(
             name, parent.statement, "falsified", route=float_route,
             n=numbers, counterexample=pt, note=what,
-            sketch=f"{parent.name} is mathematically proven, but its "
+            sketch=f"{standing}, but its "
                    f"computation fails at {pt}: {sweep.detail}"
                    + (": precision loss" if relation_failed else "")
                    + ("; the claim holds there in exact arithmetic"
@@ -2463,9 +3045,11 @@ def _float_companion(parent, cj, fn, facts, cj_domain, bound_funcs,
                    + f"{conditioned}; "
                    + (f"{covered}; " if covered else "")
                    + f"{remedy}",
-            # the proof that coexists with the executed break is the
-            # evidence that the mathematics is sound and the code is not
-            stratum={"mathematics": "sound", "blame": "implementation",
+            # a proof that coexists with the executed break is the
+            # evidence that the mathematics is sound and the code is not;
+            # the probe's draws are no such evidence
+            stratum={**({"mathematics": "sound"} if proven else {}),
+                     "blame": "implementation",
                      "cause": "implementation:numerical-instability",
                      "representation": representation.tag, "witness": pt},
             meta={**(tried_meta or {}), **found_meta} or None)
