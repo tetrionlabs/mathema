@@ -89,9 +89,11 @@ from .measurement import (
     Measurement,
     Population,
     Retirement,
+    RULE_UNDER,
     Score,
     Settings,
     Transition,
+    in_scope,
 )
 from .run_evidence import RunEvidence
 
@@ -263,29 +265,12 @@ def _population(targets: Sequence[str] | None, root: str,
     return out
 
 
-def _in_scope(key: str, targets: Sequence[str] | None) -> bool:
-    """Intent:
-        Whether `key` lies under one of `targets` (a module or package,
-        or `module:qualname`); every key does when there are none.
-    """
-    if not targets:
-        return True
-    for t in targets:
-        if ":" in t:
-            mod, qual = t.split(":", 1)
-            if key == f"{mod}.{qual}":
-                return True
-        elif key == t or key.startswith(t + "."):
-            return True
-    return False
-
-
 def _rule(targets: Sequence[str] | None) -> str:
     """Intent:
         The population rule in plain words.
     """
     if targets:
-        return "functions defined under " + ", ".join(targets)  # :draft
+        return RULE_UNDER + ", ".join(targets)  # :draft
     return "every function defined under the root"  # :draft
 
 
@@ -779,7 +764,7 @@ def measure(root: str = ".", evidence: RunEvidence | None = None, *,
         failed: dict[str, str] = {}
         if not ignore_current:
             stale = sorted(k for k, f in found.items()
-                           if _in_scope(k, targets)
+                           if in_scope(k, targets)
                            and f.state in ("not current", "unrecorded"))
             if stale:
                 from ..verify import verify_project
@@ -814,7 +799,7 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
     from . import intent
 
     keys = sorted(set(population) | {
-        k for k in found if _in_scope(k, targets)
+        k for k in found if in_scope(k, targets)
         and (targets or k in population or _in_project(k, None, root))})
     verified, declared = load_verified(root), load_declared(root)
     actions = load_actions(root)
@@ -949,6 +934,7 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
     return Measurement(identity=identity,
                        population=Population(
                            rule=_rule(targets), count=len(rows),
+                           targets=tuple(sorted(targets)) if targets else None,
                            excluded=({"could not import": dict(unimported)}
                                      if unimported else {})),
                        scores=totals, functions=rows)

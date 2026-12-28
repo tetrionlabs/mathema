@@ -30,7 +30,7 @@ Notes:
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -203,20 +203,60 @@ class Identity:
                            if doc.get("budget") is not None else None))
 
 
+RULE_UNDER = "functions defined under "
+
+
+def in_scope(key: str, targets: Sequence[str] | None) -> bool:
+    """Intent:
+        Whether `key` lies under one of `targets` (a module or package,
+        or `module:qualname`); every key does when there are none.
+    """
+    if not targets:
+        return True
+    for t in targets:
+        if ":" in t:
+            mod, qual = t.split(":", 1)
+            if key == f"{mod}.{qual}":
+                return True
+        elif key == t or key.startswith(t + "."):
+            return True
+    return False
+
+
+def _targets_of(doc: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """Intent:
+        The targets a population document states: its `targets`, sorted,
+        when it has the field; else the names its rule lists after
+        `functions defined under `; else None, the whole root.
+    """
+    if "targets" in doc:
+        listed = doc["targets"]
+        return None if not listed else tuple(sorted(str(t) for t in listed))
+    rule = str(doc.get("rule") or "")
+    if rule.startswith(RULE_UNDER):
+        names = [n.strip() for n in rule[len(RULE_UNDER):].split(",") if n.strip()]
+        return tuple(sorted(names)) or None
+    return None
+
+
 @dataclass(frozen=True)
 class Population:
     """Intent:
         Which functions were counted: the `rule` that chose them, how
-        many (`count`), and what was left out and why (`excluded`).
+        many (`count`), what was left out and why (`excluded`), and the
+        `targets` they were chosen under, a sorted tuple of module or
+        package names, or None for every function under the root.
     """
     rule: str
     count: int
     excluded: Mapping[str, Any] = field(default_factory=dict)
+    targets: tuple[str, ...] | None = None
 
     def to_dict(self) -> dict:
         """The population as the document states it."""
         return {"rule": self.rule, "count": self.count,
-                "excluded": thawed(self.excluded)}
+                "excluded": thawed(self.excluded),
+                "targets": list(self.targets) if self.targets is not None else None}
 
     @classmethod
     def from_dict(cls, doc: Any) -> Population:
@@ -224,7 +264,8 @@ class Population:
         doc = _need(doc, dict, "population")
         return cls(rule=str(doc.get("rule") or ""),
                    count=_need(doc.get("count"), int, "population count"),
-                   excluded=frozen(doc.get("excluded") or {}))
+                   excluded=frozen(doc.get("excluded") or {}),
+                   targets=_targets_of(doc))
 
 
 @dataclass(frozen=True)
