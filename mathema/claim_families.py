@@ -2092,7 +2092,8 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
         through whole; the row says so in its sketch and in its
         `mathema.excluded` meta (the domain as written, whether each
         element is checked, and `let_through`, the classes admitted
-        whole), so the row states exactly what it excludes. Undecided (None) otherwise:
+        whole), so the row states exactly what it excludes. isinstance
+        decides what is an instance, and the sketch says so. Undecided (None) otherwise:
         the trials at concrete out-of-domain values decide empirically.
 
     Notes:
@@ -2129,9 +2130,12 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
         if let_through:
             # an instance of a class of the union is let through whole;
             # the domain bounds the union's other members
-            aside = ("; an instance of " + " or ".join(
-                c.__name__ for c in held[2]) + ", which the annotation's "
-                "union admits, is let through")
+            named = " or ".join(c.__name__ for c in held[2])
+            aside = (f"; an instance of {named}, which the annotation's "
+                     f"union admits, is let through; isinstance decides what "
+                     f"is an instance of {named}, so a class whose "
+                     f"__instancecheck__ or __subclasshook__ accepts any "
+                     f"value lets any value through")
         from .domain import render_domain
         return ProofResult(
             "proven",
