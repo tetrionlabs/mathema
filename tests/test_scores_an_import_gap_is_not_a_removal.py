@@ -7,6 +7,14 @@ import`, on root discovery and on targeted discovery alike, and compare
 refuses (`could not run`, exit 2), naming the module, rather than read
 the missing rows as removals.
 
+A module one side imported and the other could not refuses the same
+way, in both directions, whether or not either side had functions in
+it: the head's failure leaves its new functions ungraded, the base's
+reads the head's functions as new. A module neither side could import
+passes, and the verdict names it with the head's error (and the base's
+when it differs). Only modules inside the scope both sides were
+measured over count.
+
 Each case runs the real measure, round trips the measurement through
 JSON, and compares. Only the import's availability varies between the
 sides, through `sys.modules`, unless a case edits the sources."""
@@ -129,14 +137,14 @@ def test_the_same_sources_compare_clean(project, targets):
     assert (v.result, v.exit, v.functions) == ("passes", 0, ())
 
 
-def test_a_narrower_target_set_reads_the_functions_outside_it_as_removed(project):
+def test_a_narrower_target_set_reads_the_functions_outside_it_as_outside_the_scope(project):
     base = _measured(str(project), [PACKAGE])
     head = _measured(str(project), [f"{PACKAGE}.helpers"])
     assert head.population.excluded == {}
     v = compare(base, head, Policy(), base_tree=base.identity.tree)
-    assert (v.result, v.exit) == ("passes", 0)
-    assert _kinds(v) == {f"{PACKAGE}.shapes.doubled": "removed",
-                         f"{PACKAGE}.shapes.half_sum": "removed"}
+    assert (v.result, v.exit, v.functions) == ("passes", 0, ())
+    assert {(o.key, o.side) for o in v.outside_scope} == {
+        (f"{PACKAGE}.shapes.doubled", "base"), (f"{PACKAGE}.shapes.half_sum", "base")}
 
 
 def test_the_same_targets_in_another_order_compare_clean(project):
