@@ -1068,8 +1068,10 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
 
     Raises:
         DomainError: `for_each` names a parameter that is not a
-            number parameter of `fn`, or a parameter's default is of a
-            likeness its annotation does not admit.
+            number parameter of `fn`, a parameter's default is of a
+            likeness its annotation does not admit, or a class member
+            of a parameter's union is a Protocol isinstance cannot
+            check (`_unchecked_protocol`).
     """
     import inspect
     import warnings
@@ -1129,6 +1131,10 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
                        classes, written)
     if for_each is not False and for_each is not None:
         _mark_for_each(fn, out, for_each)
+    for p, held in out.items():
+        problem = _unchecked_protocol(p, held)
+        if problem is not None:
+            raise DomainError(f"enforce_domain(): {fn.__name__}(): {problem}")
     for p, (by, held_by) in advice.items():
         if p not in out:
             continue
@@ -1137,6 +1143,21 @@ def _parameter_likeness(fn, sig, merged_domain: dict, for_each,
         if problem is not None:
             raise DomainError(f"enforce_domain(): {fn.__name__}(): {problem}")
     return out
+
+
+def _unchecked_protocol(name: str, held: _Held) -> "str | None":
+    """Why a class member of the union the parameter `name` is held to
+    (`held.classes`) cannot be taken by isinstance, as a sentence naming
+    the parameter, the member and the fix: a `typing.Protocol` not
+    marked `@runtime_checkable`, for which isinstance raises
+    `TypeError`. None when every member can be checked."""
+    for member in held.classes:
+        if getattr(member, "_is_protocol", False) \
+                and not getattr(member, "_is_runtime_protocol", False):
+            return (f"{name}'s union has the member {member.__name__}, "
+                    f"a Protocol that isinstance cannot check. Mark "
+                    f"{member.__name__} @runtime_checkable")
+    return None
 
 
 def _default_violation(name: str, default, by: str, held_by, held: tuple) -> "str | None":
