@@ -25,6 +25,14 @@ Notes:
     - `untouched`: a key on both sides with the same form, dependencies,
       claims and retirement rows.
 
+    When the base and the head were measured over different targets,
+    only the functions under targets both sides covered are classified
+    and graded (`shared`, `in_scope`): a target set of None covers every
+    key. Each function outside that shared scope is listed in the
+    verdict's `outside_scope` with the side that had it (`base`, `head`
+    or `both`), and is never removed, new or moved. With the same targets
+    on both sides, or the whole root on both, every function is in scope.
+
     compare refuses (`could not run`, exit 2) when the base measurement
     is not of the tree asked for, when a function the base has and the
     head does not lies in a module the head lists under `could not
@@ -82,7 +90,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..identity import namespaced_form, same_form
@@ -96,6 +104,7 @@ from .measurement import (
     Measurement,
     Score,
     Transition,
+    in_scope,
     thawed,
 )
 
@@ -304,6 +313,20 @@ class Debt:
 
 
 @dataclass(frozen=True)
+class OutsideScope:
+    """Intent:
+        A function outside the compared scope: its `key` and the side
+        that had it (`base`, `head` or `both`).
+    """
+    key: str
+    side: str
+
+    def to_dict(self) -> dict:
+        """The entry as the verdict document states it."""
+        return {"key": self.key, "side": self.side}  # :draft
+
+
+@dataclass(frozen=True)
 class Verdict:
     """Intent:
         The gate's verdict: `result` (`passes`, `fails` or `could not
@@ -311,8 +334,9 @@ class Verdict:
         could not run, a row per function the change touched (untouched
         functions are counted in `debt` only), each score's grade, the
         scores not compared, the scores whose base needs re-scoring under
-        the head's definition (`rescore`), and the goal when the policy
-        set one.
+        the head's definition (`rescore`), the goal when the policy set
+        one, and each function outside the compared scope
+        (`outside_scope`).
     """
     result: str
     exit: int
@@ -323,6 +347,7 @@ class Verdict:
     goal: GoalGrade | None
     debt: Debt
     rescore: tuple[str, ...] = ()
+    outside_scope: tuple[OutsideScope, ...] = ()
 
     def to_dict(self) -> dict:
         """The verdict as its JSON document."""
@@ -332,7 +357,8 @@ class Verdict:
                 "not_compared": list(self.not_compared),
                 "rescore": {name: RESCORE for name in self.rescore},
                 "goal": self.goal.to_dict() if self.goal else None,
-                "debt": self.debt.to_dict()}
+                "debt": self.debt.to_dict(),
+                "outside_scope": [o.to_dict() for o in self.outside_scope]}  # :draft
 
 
 # --- classification ------------------------------------------------------
@@ -455,6 +481,45 @@ def classify(base: Measurement, head: Measurement) -> dict[str, Change]:
     return out
 
 
+# --- scope ---------------------------------------------------------------
+
+
+def shared(key: str, base: Measurement, head: Measurement) -> bool:
+    """Intent:
+        Whether `key` lies under some target of the base and some target
+        of the head (`in_scope`), a side measured over the whole root
+        covering every key.
+    """
+    return (in_scope(key, base.population.targets)
+            and in_scope(key, head.population.targets))
+
+
+def outside_scope(base: Measurement, head: Measurement) -> tuple[OutsideScope, ...]:
+    """Intent:
+        Each key of `base` or `head` outside the shared scope (`shared`),
+        sorted, with the side that had it.
+    """
+    out = []
+    for key in sorted(set(base.functions) | set(head.functions)):
+        if shared(key, base, head):
+            continue
+        side = ("both" if key in base.functions and key in head.functions
+                else "base" if key in base.functions else "head")
+        out.append(OutsideScope(key, side))
+    return tuple(out)
+
+
+def within_scope(base: Measurement, head: Measurement) -> tuple[Measurement, Measurement]:
+    """Intent:
+        `base` and `head` with only the functions in the shared scope
+        (`shared`); everything else about each is as it was.
+    """
+    def kept(m: Measurement) -> Measurement:
+        return replace(m, functions={k: r for k, r in m.functions.items()
+                                     if shared(k, base, head)})
+    return kept(base), kept(head)
+
+
 # --- refusal -------------------------------------------------------------
 
 
@@ -496,11 +561,14 @@ def _not_current(key: str, row: FunctionRow) -> str:
     return f"{key} is not current{why}: run mathema verify on the head, then compare again"
 
 
-def _refused(reasons: list[str], functions: tuple[FunctionGrade, ...] = ()) -> Verdict:
+def _refused(reasons: list[str], functions: tuple[FunctionGrade, ...] = (),
+             outside: tuple[OutsideScope, ...] = ()) -> Verdict:
     """Intent:
-        The verdict `could not run`, exit 2, with its `reasons`.
+        The verdict `could not run`, exit 2, with its `reasons`, the rows
+        `functions` and the functions outside the compared scope.
     """
-    return Verdict("could not run", 2, tuple(reasons), functions, {}, (), None, Debt())
+    return Verdict("could not run", 2, tuple(reasons), functions, {}, (), None, Debt(),
+                   outside_scope=outside)
 
 
 # --- claims --------------------------------------------------------------
@@ -739,6 +807,8 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
     if base.identity.tree != base_tree:
         return _refused([f"the base measurement is of tree {base.identity.tree}, "
                          f"not of the base asked for, tree {base_tree}"])
+    outside = outside_scope(base, head)
+    base, head = within_scope(base, head)
     failed = head.population.excluded.get("could not import") or {}
     missing = unenumerated(base, head)
     gaps = [_gap(module, failed[module], keys) for module, keys in missing.items()]
@@ -754,7 +824,7 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
                                    else None, ch.reasons)
                      for key, ch in sorted(changes.items())
                      if ch.kind != "untouched" and key not in unlisted)
-        return _refused(refusals, rows)
+        return _refused(refusals, rows, outside)
 
     clarity_unlike = _unlike("clarity", base, head)
     if clarity_unlike and clarity_unlike.startswith("definition"):
@@ -826,4 +896,4 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
                    tuple(rows_out), scores,
                    tuple(n for n in SCORES if not scores[n].compared), goal,
                    Debt(falsified, unknown, transitions, newly_blocking, carried),
-                   rescore)
+                   rescore, outside)
