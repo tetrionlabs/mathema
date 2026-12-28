@@ -34,14 +34,21 @@ Notes:
     on both sides, or the whole root on both, every function is in scope.
 
     compare refuses (`could not run`, exit 2) when the base measurement
-    is not of the tree asked for, when a function the base has and the
-    head does not lies in a module the head lists under `could not
-    import` (or under a package it lists there): the head could not
-    enumerate that module, so the function is not known to be removed;
-    or when a function it would grade (new,
+    is not of the tree asked for; when one side lists a module in the
+    compared scope under `could not import` (it, or a package holding
+    it) and the other side does not (`unenumerated`), whether or not
+    either side has functions under it, naming the module, the side that
+    could not import it and its error: that side could not enumerate the
+    module, so a function the other side has there is not known to be
+    removed or new; or when a function it would grade (new,
     edited, moved, affected or claims changed) is not current on the
     head or verify failed on it in the head's own run, naming each, and
     naming a function verify failed on as such with verify's error.
+
+    A module in the compared scope that both sides list under `could not
+    import` is left out of the comparison and named in the verdict's
+    `left_out` with the head's error, and the base's when it differs
+    (`left_out`). It changes neither the result nor the exit code.
 
     A graded function that could not import on the head is a finding:
     the import error is its row's `error` and its claims and clarity are
@@ -327,6 +334,37 @@ class OutsideScope:
 
 
 @dataclass(frozen=True)
+class ImportGap:
+    """Intent:
+        A module in the compared scope one side could not import and the
+        other could: its name, the `side` that could not (`base` or
+        `head`), its error there, and the keys, sorted, the other side
+        has under it and that side does not.
+    """
+    module: str
+    side: str
+    error: str
+    keys: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """Intent:
+        A module in the compared scope neither side could import: its
+        name, the head's import error, and the base's when it differs
+        (else None).
+    """
+    module: str
+    head_error: str
+    base_error: str | None = None
+
+    def to_dict(self) -> dict:
+        """The entry as the verdict document states it."""
+        return {"module": self.module, "head_error": self.head_error,
+                "base_error": self.base_error}  # :draft
+
+
+@dataclass(frozen=True)
 class Verdict:
     """Intent:
         The gate's verdict: `result` (`passes`, `fails` or `could not
@@ -335,8 +373,8 @@ class Verdict:
         functions are counted in `debt` only), each score's grade, the
         scores not compared, the scores whose base needs re-scoring under
         the head's definition (`rescore`), the goal when the policy set
-        one, and each function outside the compared scope
-        (`outside_scope`).
+        one, each function outside the compared scope (`outside_scope`),
+        and each module in it neither side could import (`left_out`).
     """
     result: str
     exit: int
@@ -348,6 +386,7 @@ class Verdict:
     debt: Debt
     rescore: tuple[str, ...] = ()
     outside_scope: tuple[OutsideScope, ...] = ()
+    left_out: tuple[LeftOut, ...] = ()
 
     def to_dict(self) -> dict:
         """The verdict as its JSON document."""
@@ -358,7 +397,8 @@ class Verdict:
                 "rescore": {name: RESCORE for name in self.rescore},
                 "goal": self.goal.to_dict() if self.goal else None,
                 "debt": self.debt.to_dict(),
-                "outside_scope": [o.to_dict() for o in self.outside_scope]}  # :draft
+                "outside_scope": [o.to_dict() for o in self.outside_scope],  # :draft
+                "left_out": [m.to_dict() for m in self.left_out]}  # :draft
 
 
 # --- classification ------------------------------------------------------
@@ -509,6 +549,29 @@ def outside_scope(base: Measurement, head: Measurement) -> tuple[OutsideScope, .
     return tuple(out)
 
 
+def _nested(a: str, b: str) -> bool:
+    """Intent:
+        Whether one of the dotted names `a` and `b` lies under the other
+        or equals it; the empty name, the whole root, holds every name.
+    """
+    return (not a or not b or a == b or a.startswith(b + ".")
+            or b.startswith(a + "."))
+
+
+def module_shared(module: str, base: Measurement, head: Measurement) -> bool:
+    """Intent:
+        Whether some key under `module` can lie in the shared scope: for
+        some base target and some head target (`module:qualname` read as
+        the dotted name, None as the whole root), the module and the two
+        targets lie each under or over the others.
+    """
+    def names(m: Measurement) -> tuple[str, ...]:
+        targets = m.population.targets
+        return tuple(t.replace(":", ".") for t in targets) if targets else ("",)
+    return any(_nested(module, b) and _nested(module, h) and _nested(b, h)
+               for b in names(base) for h in names(head))
+
+
 def within_scope(base: Measurement, head: Measurement) -> tuple[Measurement, Measurement]:
     """Intent:
         `base` and `head` with only the functions in the shared scope
@@ -523,31 +586,92 @@ def within_scope(base: Measurement, head: Measurement) -> tuple[Measurement, Mea
 # --- refusal -------------------------------------------------------------
 
 
-def unenumerated(base: Measurement, head: Measurement) -> dict[str, tuple[str, ...]]:
+def _failed(m: Measurement) -> Mapping[str, Any]:
     """Intent:
-        Each module the head lists under `could not import` mapped to
-        the keys, sorted, the base has and the head does not that lie in
-        it or under it; modules no such key lies under are left out.
+        The modules `m` lists under `could not import`, each to its
+        error.
     """
-    failed = head.population.excluded.get("could not import") or {}
-    gone = sorted(set(base.functions) - set(head.functions))
-    out: dict[str, tuple[str, ...]] = {}
-    for module in sorted(failed):
-        keys = tuple(k for k in gone if k.startswith(module + "."))
-        if keys:
-            out[module] = keys
-    return out
+    return m.population.excluded.get("could not import") or {}
 
 
-def _gap(module: str, error: Any, keys: tuple[str, ...]) -> str:
+def could_not_import(module: str, failed: Mapping[str, Any]) -> tuple[str, str] | None:
     """Intent:
-        Why the functions `keys`, missing from the head under `module`,
-        which the head could not import with `error`, cannot be read as
-        removed.
+        The module of `failed` that is `module` or the nearest package
+        holding it, with its error; None when there is none.
     """
-    return (f"the head could not import {module} ({error}), so "
-            f"{', '.join(keys)} cannot be read as removed: fix the import "
-            f"on the head, then compare again")  # :draft
+    parts = module.split(".")
+    for end in range(len(parts), 0, -1):
+        name = ".".join(parts[:end])
+        if name in failed:
+            return name, str(failed[name])
+    return None
+
+
+def _unimported(base: Measurement, head: Measurement
+                ) -> list[tuple[str, tuple[str, str] | None, tuple[str, str] | None]]:
+    """Intent:
+        Each module either side lists under `could not import` that lies
+        in the shared scope (`module_shared`), sorted, with what each
+        side, base then head, could not import of it
+        (`could_not_import`).
+    """
+    b_failed, h_failed = _failed(base), _failed(head)
+    return [(module, could_not_import(module, b_failed), could_not_import(module, h_failed))
+            for module in sorted(set(b_failed) | set(h_failed))
+            if module_shared(module, base, head)]
+
+
+def unenumerated(base: Measurement, head: Measurement) -> tuple[ImportGap, ...]:
+    """Intent:
+        Each module in the shared scope one side could not import and
+        the other could (`_unimported`), with the keys in the shared
+        scope the other side has under it and that side does not.
+    """
+    out = []
+    for module, on_base, on_head in _unimported(base, head):
+        if (on_base is None) == (on_head is None):
+            continue
+        if on_base is not None:
+            side, error, had, lacks = "base", on_base[1], head, base
+        else:
+            assert on_head is not None
+            side, error, had, lacks = "head", on_head[1], base, head
+        keys = tuple(sorted(k for k in had.functions
+                            if k.startswith(module + ".") and k not in lacks.functions
+                            and shared(k, base, head)))
+        out.append(ImportGap(module, side, error, keys))
+    return tuple(out)
+
+
+def left_out(base: Measurement, head: Measurement) -> tuple[LeftOut, ...]:
+    """Intent:
+        Each module in the shared scope neither side could import
+        (`_unimported`), with the head's error and the base's when it
+        differs.
+    """
+    out = []
+    for module, on_base, on_head in _unimported(base, head):
+        if on_base is None or on_head is None:
+            continue
+        out.append(LeftOut(module, on_head[1],
+                           on_base[1] if on_base[1] != on_head[1] else None))
+    return tuple(out)
+
+
+def _gap(gap: ImportGap) -> str:
+    """Intent:
+        Why compare cannot run while the `gap.side` could not import
+        `gap.module` and the other side could, naming the functions the
+        other side has there, and what to do.
+    """
+    other = "head" if gap.side == "base" else "base"
+    read = "new" if gap.side == "base" else "removed"
+    so = (f"{', '.join(gap.keys)} cannot be read as {read}" if gap.keys
+          else "the functions under it cannot be compared")
+    then = ("fix the import on the head, then compare again" if gap.side == "head"
+            else "compare against a base that imports it")
+    return (f"the {gap.side} could not import {gap.module} ({gap.error}) and the "
+            f"{other} did not fail on it, so {so}: {then}")  # :draft
 
 
 def _not_current(key: str, row: FunctionRow) -> str:
@@ -562,13 +686,15 @@ def _not_current(key: str, row: FunctionRow) -> str:
 
 
 def _refused(reasons: list[str], functions: tuple[FunctionGrade, ...] = (),
-             outside: tuple[OutsideScope, ...] = ()) -> Verdict:
+             outside: tuple[OutsideScope, ...] = (),
+             skipped: tuple[LeftOut, ...] = ()) -> Verdict:
     """Intent:
         The verdict `could not run`, exit 2, with its `reasons`, the rows
-        `functions` and the functions outside the compared scope.
+        `functions`, the functions outside the compared scope and the
+        modules neither side could import.
     """
     return Verdict("could not run", 2, tuple(reasons), functions, {}, (), None, Debt(),
-                   outside_scope=outside)
+                   outside_scope=outside, left_out=skipped)
 
 
 # --- claims --------------------------------------------------------------
@@ -808,13 +934,12 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
         return _refused([f"the base measurement is of tree {base.identity.tree}, "
                          f"not of the base asked for, tree {base_tree}"])
     outside = outside_scope(base, head)
+    gaps = unenumerated(base, head)
+    skipped = left_out(base, head)
+    unlisted = {k for gap in gaps for k in gap.keys}
     base, head = within_scope(base, head)
-    failed = head.population.excluded.get("could not import") or {}
-    missing = unenumerated(base, head)
-    gaps = [_gap(module, failed[module], keys) for module, keys in missing.items()]
-    unlisted = {k for keys in missing.values() for k in keys}
     changes = classify(base, head)
-    refusals = gaps + [_not_current(key, head.functions[key])
+    refusals = [_gap(gap) for gap in gaps] + [_not_current(key, head.functions[key])
                 for key, ch in sorted(changes.items())
                 if ch.kind in GRADED and (head.functions[key].state == "not current"
                                           or head.functions[key].verify_failed)]
@@ -824,7 +949,7 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
                                    else None, ch.reasons)
                      for key, ch in sorted(changes.items())
                      if ch.kind != "untouched" and key not in unlisted)
-        return _refused(refusals, rows, outside)
+        return _refused(refusals, rows, outside, skipped)
 
     clarity_unlike = _unlike("clarity", base, head)
     if clarity_unlike and clarity_unlike.startswith("definition"):
@@ -896,4 +1021,4 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
                    tuple(rows_out), scores,
                    tuple(n for n in SCORES if not scores[n].compared), goal,
                    Debt(falsified, unknown, transitions, newly_blocking, carried),
-                   rescore, outside)
+                   rescore, outside, skipped)
