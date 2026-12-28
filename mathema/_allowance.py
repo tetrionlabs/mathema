@@ -47,6 +47,8 @@ UNIT_ROUNDOFF = 2.0 ** -53
 #: the values it is read against: what a correctly rounded chain of a
 #: handful of operations may lose
 PRECISION_FACTOR = 8
+#: the smallest positive float64, 2^-1074: no rounding is finer
+SMALLEST_FLOAT64 = 2.0 ** -1074
 #: the growth a backward-stable computation may show over its condition
 #: number times the unit roundoff before the loss is the code's
 STABILITY_FACTOR = 2 ** 10
@@ -58,11 +60,17 @@ def _magnitude(value):
     value that is not a real number."""
     if isinstance(value, decimal.Decimal):
         return abs(Fraction(value)) if value.is_finite() else None
+    from ._linalg_eval import ExactComplex, _exact
+    if isinstance(value, ExactComplex):
+        return max(abs(_exact(value.real)), abs(_exact(value.imag)))
     if isinstance(value, bool) or not isinstance(value, (int, float, Fraction,
                                                           complex)):
         return None
     if isinstance(value, complex):
-        return abs(value)
+        try:
+            return abs(value)
+        except OverflowError:
+            return max(abs(value.real), abs(value.imag))
     if isinstance(value, Fraction):
         return abs(value)
     if isinstance(value, int):
@@ -191,6 +199,7 @@ def _reference_of(u, v, side) -> object:
 
 def _scalar(u, v, relation: str, declared, input_scaled, side,
             exact_inequality: bool, scale=None):
+    from ._linalg_eval import ExactComplex
     from .probing import _exact_pair, holds_inf, holds_nan, same_infinity
     if holds_nan(u) or holds_nan(v):
         return False
@@ -220,6 +229,9 @@ def _scalar(u, v, relation: str, declared, input_scaled, side,
         # where that is larger
         from .conjecture import DEFAULT_TOLERANCE
         tol = max(tol, DEFAULT_TOLERANCE)
+    if isinstance(u, ExactComplex) or isinstance(v, ExactComplex):
+        return _exact_complex(u, v, relation, declared, input_scaled, side,
+                              exact_inequality)
     if isinstance(u, complex) or isinstance(v, complex):
         if relation not in ("==", "~=", "!="):
             return None
@@ -250,11 +262,38 @@ def _scalar(u, v, relation: str, declared, input_scaled, side,
         return u <= v + tol
     if relation == ">=":
         return u >= v - tol
+    # a tolerance the claim declares on a strict ordering is read as ε
+    # on the computation line, as for the closed ones
+    strict_slack = tol if declared is not None and tol > 0 else None
     if relation == "<":
-        return u < v
+        return u < v or (strict_slack is not None and u - v <= strict_slack)
     if relation == ">":
-        return u > v
+        return u > v or (strict_slack is not None and v - u <= strict_slack)
     return None
+
+
+def _exact_complex(u, v, relation, declared, input_scaled, side,
+                   exact_inequality):
+    """Intent:
+        `u <relation> v` where a side is an `ExactComplex`: the real
+        parts and the imaginary parts are each compared as real numbers,
+        and `==`/`~=` hold when both parts agree. A complex number has no
+        order, so an ordering is None.
+    """
+    from ._linalg_eval import ExactComplex
+    if relation not in ("==", "~=", "!="):
+        return None
+
+    def parts(x):
+        return (x.real, x.imag) if isinstance(
+            x, (ExactComplex, complex)) else (x, 0)
+
+    agree = [_scalar(a, b, "==" if relation == "!=" else relation, declared,
+                     input_scaled, side, exact_inequality)
+             for a, b in zip(parts(u), parts(v))]
+    if None in agree:
+        return None
+    return not all(agree) if relation == "!=" else all(agree)
 
 
 def _within_kind(u, v, relation: str, kind) -> "bool | None":
@@ -300,12 +339,23 @@ def relation_within(lv, rv, relation: str, declared=None,
         arrays are one fact about the whole value, so `!=` holds when
         some element differs and two values of different shapes are
         unequal outright; an ordering holds when it holds at every
-        element and is None (unanswerable) over mismatched shapes or
-        values that do not order. `exact_inequality` makes `!=` fail
-        only at an actual equality.
+        element, does not hold over any value with no elements except
+        between two strings (`probing.orders_nothing`), and is
+        None (unanswerable) over mismatched shapes or values that do not
+        order. A value that is not a
+        sequence against a sequence is read at each element only as
+        `probing.scalar_spreads` says. `exact_inequality` makes `!=`
+        fail only at an actual equality.
     """
-    from .probing import _is_matrix_value, plain_value
+    from .probing import (_is_matrix_value, empty_text_order, orders_nothing,
+                          plain_value, scalar_spreads)
     lv, rv = plain_value(lv), plain_value(rv)
+    if relation not in ("==", "~=", "!="):
+        if orders_nothing(lv, rv):
+            return False
+        text_order = empty_text_order(lv, rv, relation)
+        if text_order is not None:
+            return text_order
     arrays = _is_matrix_value(lv) or _is_matrix_value(rv)
     # over arrays the result's magnitude is its largest entry: an entry
     # that is exactly 0 beside entries near 1 (the off-diagonal of an
@@ -322,15 +372,27 @@ def relation_within(lv, rv, relation: str, declared=None,
     if not arrays:
         return leaf(lv, rv)
 
+    ordering = relation not in ("==", "~=", "!=")
+
     def walk(x, y):
         xs, ys = isinstance(x, (list, tuple)), isinstance(y, (list, tuple))
+        if ordering and ((xs and not x) or (ys and not y)):
+            # an ordering over no elements does not hold
+            return False
         if xs and ys:
             if len(x) != len(y):
                 return None
+            if not x:
+                # two sequences with no elements are one value
+                return True if relation in ("==", "~=") else None
             parts = [walk(a, b) for a, b in zip(x, y)]
         elif xs:
+            if not scalar_spreads(y, x, relation):
+                return None
             parts = [walk(a, y) for a in x]
         elif ys:
+            if not scalar_spreads(x, y, relation):
+                return None
             parts = [walk(x, b) for b in y]
         else:
             return leaf(x, y)
@@ -382,7 +444,8 @@ def float_miss(lv, rv, relation: str, declared=None,
         declared tolerance is a tolerance kind.
     """
     from ._tolerance import ToleranceKind
-    from .probing import _is_matrix_value, holds_inf, holds_nan, plain_value
+    from .probing import (_is_matrix_value, holds_inf, holds_nan, plain_value,
+                          scalar_spreads)
     if isinstance(declared, ToleranceKind):
         return None
     lv, rv = plain_value(lv), plain_value(rv)
@@ -400,7 +463,14 @@ def float_miss(lv, rv, relation: str, declared=None,
             u = Fraction(u)
         if isinstance(v, decimal.Decimal):
             v = Fraction(v)
-        if relation in ("<", ">", "!="):
+        if relation in ("<", ">") and declared is not None \
+                and float(declared) > 0:
+            # how far a strict ordering is passed, against the tolerance
+            # the claim declares on it
+            diff = Fraction(u) - Fraction(v)
+            gap = max(Fraction(0), diff if relation == "<" else -diff)
+            tol = allowance(None, declared, input_scaled)
+        elif relation in ("<", ">", "!="):
             gap, tol = Fraction(0), Fraction(0)
         else:
             reference = _reference_of(u, v, side) if scale is None else scale
@@ -422,9 +492,9 @@ def float_miss(lv, rv, relation: str, declared=None,
         if xs and ys:
             return len(x) == len(y) and all(walk(a, b) for a, b in zip(x, y))
         if xs:
-            return all(walk(a, y) for a in x)
+            return scalar_spreads(y, x, relation) and all(walk(a, y) for a in x)
         if ys:
-            return all(walk(x, b) for b in y)
+            return scalar_spreads(x, y, relation) and all(walk(x, b) for b in y)
         return leaf(x, y)
 
     try:
@@ -445,7 +515,8 @@ def precision_miss(lv, rv, relation: str, declared=None,
         passes ε, the bare `declared` tolerance else `DEFAULT_TOLERANCE`,
         and 0 for a relation they satisfy outright); float64's own
         precision at the point, `PRECISION_FACTOR` unit roundoffs of
-        `magnitude + kappa * returned`; and `magnitude`, that of the
+        `magnitude + kappa * returned`, and never less than one ulp of
+        `magnitude` or `SMALLEST_FLOAT64`; and `magnitude`, that of the
         value compared against (the reference side's, `side`, else the
         larger side's; the largest entry over arrays). `kappa` is the
         computation's relative condition number at the point and
@@ -477,22 +548,30 @@ def precision_miss(lv, rv, relation: str, declared=None,
     except OverflowError:
         magnitude = float("inf")
     spread = kappa * float(returned) if kappa is not None else 0.0
-    return (miss, PRECISION_FACTOR * UNIT_ROUNDOFF * (magnitude + spread),
-            magnitude)
+    bound = PRECISION_FACTOR * UNIT_ROUNDOFF * (magnitude + spread)
+    # never below one unit in the last place of the value compared
+    # against, nor below the smallest positive float64, 2^-1074: at a
+    # subnormal or zero value rounding is absolute, not relative
+    import math
+    floor = math.ulp(magnitude) if math.isfinite(magnitude) else 0.0
+    return (miss, max(bound, floor, SMALLEST_FLOAT64), magnitude)
 
 
 def _exactly_equal(lv, rv) -> bool:
     """Whether two values (numbers, or nested lists of them) are equal
-    exactly, element by element; different shapes are unequal."""
-    from .probing import holds_nan
+    exactly, element by element; different shapes are unequal, a value
+    that is not a list against a list unequal (`probing.scalar_spreads`)."""
+    from .probing import holds_nan, scalar_spreads
     xs, ys = isinstance(lv, (list, tuple)), isinstance(rv, (list, tuple))
     if xs and ys:
         return len(lv) == len(rv) and all(_exactly_equal(a, b)
                                           for a, b in zip(lv, rv))
     if xs:
-        return all(_exactly_equal(a, rv) for a in lv)
+        return scalar_spreads(rv, lv, "==") and all(_exactly_equal(a, rv)
+                                                    for a in lv)
     if ys:
-        return all(_exactly_equal(lv, b) for b in rv)
+        return scalar_spreads(lv, rv, "==") and all(_exactly_equal(lv, b)
+                                                    for b in rv)
     if holds_nan(lv) or holds_nan(rv):
         return False
     try:

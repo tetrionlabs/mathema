@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 __all__ = ["PremiseRejected", "PremiseGuard", "compile_premises", "admits",
+           "decides",
            "premise_draws", "solve_equality", "place_solved", "active",
            "current", "unguarded"]
 
@@ -50,6 +51,33 @@ class Conjunct:
     right: Any
     op: Callable
     names: frozenset
+    text: str = ""
+
+
+@dataclass(frozen=True)
+class Disjunct:
+    """One premise conjunct joined by `or`: each alternative a tuple of
+    compiled links (`Conjunct` or `Disjunct`) that hold together, and
+    the names every alternative reads."""
+    alternatives: tuple
+    names: frozenset
+
+
+def holds(link, env: dict) -> bool:
+    """Intent:
+        Whether one compiled premise link holds in `env`: a `Conjunct`
+        by its comparison, a `Disjunct` when any alternative has every
+        link holding, tried left to right as Python evaluates `or` and
+        `and`.
+
+    Raises:
+        Whatever evaluating a side raises, unchanged.
+    """
+    if isinstance(link, Disjunct):
+        return any(all(holds(part, env) for part in alternative)
+                   for alternative in link.alternatives)
+    return link.op(eval(link.left, {"__builtins__": {}}, env),
+                   eval(link.right, {"__builtins__": {}}, env))
 
 
 @dataclass(frozen=True)
@@ -60,24 +88,63 @@ class CompiledPremises:
     aux: frozenset
 
 
+def _shaped(value) -> bool:
+    from ._linalg_eval import is_array
+    return is_array(value) or isinstance(value, (list, tuple))
+
+
+def _plain(value):
+    """A value as a premise compares it: a pandas or polars table as its
+    rows, anything else as `probing.plain_value` reads it."""
+    from .probing import plain_value
+    if type(value).__name__ == "DataFrame" and hasattr(value, "to_numpy"):
+        return value.to_numpy().tolist()
+    return plain_value(value)
+
+
+def premise_relation(a, b, relation: str, tolerance: float,
+                     rel_tol: float) -> bool:
+    """Intent:
+        A premise relation between two values of which at least one has
+        a shape, as every route reads it: element by element, and 0 under
+        `==` or `!=` is the zero of the other side's shape (`x != 0` holds
+        when some element of `x` is not 0, the vector is not the zero
+        vector). Any other number against a shape is a different shape. A
+        claim's own sides have no such reading
+        (`probing.scalar_spreads`).
+    """
+    from ._linalg_eval import _np
+    from .probing import _is_number, relation_holds_elementwise
+
+    def zero_of(number, shape):
+        if relation in ("==", "!=") and _is_number(number) and number == 0:
+            return _np().zeros_like(shape, dtype=float)
+        return number
+
+    a, b = _plain(a), _plain(b)
+    try:
+        if _shaped(b) and not _shaped(a):
+            a = zero_of(a, b)
+        elif _shaped(a) and not _shaped(b):
+            b = zero_of(b, a)
+    except ValueError:
+        # a ragged value has no zero of its shape, so it is not the zero
+        return relation == "!="
+    return bool(relation_holds_elementwise(
+        a, b, relation, tolerance if relation in ("==", "!=") else 0.0,
+        rel_tol=rel_tol))
+
+
 def _premise_op(scalar_op, relation: str, tolerance: float, rel_tol: float):
     """Intent:
-        A premise relation as the probe filters with it: `scalar_op`
-        between two numbers, and between a vector or matrix and
-        anything the relation element by element, a number
-        broadcasting (`x != 0` holds when some element of `x` is not
-        0, the vector is not the zero vector).
+        A premise relation as every route filters with it: `scalar_op`
+        between two values with no shape, and `premise_relation`
+        otherwise.
     """
-    from ._linalg_eval import is_array
-    from .probing import relation_holds_elementwise
-
     def op(a, b):
-        if not (is_array(a) or is_array(b)):
-            return scalar_op(a, b)
-        return bool(relation_holds_elementwise(
-            a, b, relation,
-            tolerance if relation in ("==", "!=") else 0.0,
-            rel_tol=rel_tol))
+        if _shaped(_plain(a)) or _shaped(_plain(b)):
+            return premise_relation(a, b, relation, tolerance, rel_tol)
+        return scalar_op(a, b)
     return op
 
 
@@ -110,13 +177,27 @@ def _epsilon_as_value(src: str, tolerance: float, kinds) -> str:
     return ast.unparse(ast.fix_missing_locations(tree))
 
 
+def leaf_links(assumption) -> list:
+    """Every plain relation among the premise links `assumption`, the
+    links of each alternative of a link joined by `or` included."""
+    out: list = []
+    for acj in assumption or ():
+        if acj.relation == "or":
+            for alternative in acj.disjuncts:
+                out += leaf_links(alternative)
+        else:
+            out.append(acj)
+    return out
+
+
 def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
     """Intent:
         The conjuncts of `assumption` (the parsed `assuming` clause of
         `cj`) compiled over the parameters `kinds` and the bound
         function letters `extra`: `==` and `!=` compare within the
         claim's tolerance, every relation applies element by element
-        to vectors and matrices.
+        to vectors and matrices. A conjunct joined by `or` (relation
+        `"or"`) compiles to a `Disjunct` of its alternatives.
 
     Raises:
         InvalidConjecture: a conjunct is not an expression the probe
@@ -130,7 +211,7 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
     from .probing import _close, values_differ
     if isinstance(cj.tolerance, ToleranceKind):
         # a premise compares within the claim's tolerance as one number
-        for acj in assumption:
+        for acj in leaf_links(assumption):
             if acj.relation in ("==", "!=") or (
                     (_names(acj.lhs) | _names(acj.rhs or ""))
                     & (_EPSILON_NAMES - set(kinds))):
@@ -143,9 +224,15 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
                         f"declare a bare number") from None
     tol = cj.tolerance if cj.tolerance is not None else DEFAULT_TOLERANCE
     rel = _declared_rel_tol(cj)
-    conjuncts: list = []
     aux: set = set()
-    for acj in assumption:
+
+    def compiled(acj):
+        if acj.relation == "or":
+            alternatives = tuple(tuple(compiled(link) for link in alternative)
+                                 for alternative in acj.disjuncts)
+            return Disjunct(alternatives, frozenset().union(
+                *(link.names for alternative in alternatives
+                  for link in alternative)))
         lhs = _epsilon_as_value(acj.lhs, tol, kinds)
         rhs = _epsilon_as_value(acj.rhs, tol, kinds)
         code_l, aux_l = _validate(lhs, set(kinds), extra)
@@ -157,26 +244,82 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
                   "!=": lambda a, b, t=tol, r=rel:
                       values_differ(a, b, tolerance=t, rel_tol=r),
                   }[acj.relation]
-        conjuncts.append(Conjunct(
+        aux.update(aux_l | aux_r)
+        return Conjunct(
             code_l, code_r, _premise_op(scalar, acj.relation, tol, rel),
-            _names(acj.lhs) | _names(acj.rhs)))
-        aux |= aux_l | aux_r
-    return CompiledPremises(tuple(conjuncts), frozenset(aux))
+            _names(acj.lhs) | _names(acj.rhs),
+            f"{acj.lhs} {acj.relation} {acj.rhs}")
+    conjuncts = tuple(compiled(acj) for acj in assumption)
+    return CompiledPremises(conjuncts, frozenset(aux))
+
+
+def _holds_or_no_value(link, env: dict) -> bool:
+    """`holds`, read three ways where a side has no value: a side that
+    raises is `conjecture.PremiseNoValue` naming its part, and a
+    `Disjunct` is true where any alternative is true and false where
+    every one is false (`conjecture.premise_links_value`)."""
+    from .conjecture import (PremiseCannotApply, PremiseNoValue,
+                             premise_links_value)
+    if isinstance(link, Disjunct):
+        return premise_links_value(
+            [lambda alternative=alternative: premise_links_value(
+                [lambda part=part: _holds_or_no_value(part, env)
+                 for part in alternative], conjunction=True)
+             for alternative in link.alternatives], conjunction=False)
+    try:
+        left = eval(link.left, {"__builtins__": {}}, env)
+        right = eval(link.right, {"__builtins__": {}}, env)
+    except Exception:
+        raise PremiseNoValue(link.text) from None
+    try:
+        return bool(link.op(left, right))
+    except TypeError:
+        raise PremiseCannotApply(link.text) from None
+    except Exception:
+        return False
+
+
+class CannotApply(str):
+    """The text of a premise part whose comparison cannot apply to its
+    values at a point (a complex value against a number)."""
+
+
+def decides(compiled: CompiledPremises, env: dict,
+            ignore: frozenset = frozenset()) -> "bool | str":
+    """Intent:
+        Whether the point bound in `env` satisfies every conjunct of
+        `compiled`, skipping a conjunct that reads a name in `ignore`:
+        True or False, or the text of the first part read whose sides
+        have no value there (a function it calls raises, its own
+        arithmetic divides by zero, or it reads a name the environment
+        does not bind) where the parts with a value do not decide it, a
+        `CannotApply` where the part that leaves it undecided is a
+        comparison that cannot apply to its values, which admits the
+        point, to be judged by the claim.
+        `and` is false where any part is false and `or` true where any
+        part is true, whatever the order of the parts. A comparison that
+        `env` carries the
+        parameters, the function vocabulary and the exact premise words.
+    """
+    from .conjecture import (PremiseCannotApply, PremiseNoValue,
+                             premise_links_value)
+    try:
+        return premise_links_value(
+            [lambda c=c: _holds_or_no_value(c, env)
+             for c in compiled.conjuncts if not (c.names & ignore)],
+            conjunction=True)
+    except PremiseCannotApply as e:
+        return CannotApply(e.part)
+    except PremiseNoValue as e:
+        return e.part
 
 
 def admits(compiled: CompiledPremises, env: dict,
            ignore: frozenset = frozenset()) -> bool:
     """Whether the point bound in `env` satisfies every conjunct of
-    `compiled`, skipping a conjunct that reads a name in `ignore`. An
-    evaluation error is a rejection. `env` carries the parameters, the
-    function vocabulary and the exact premise words."""
-    try:
-        return all(
-            c.op(eval(c.left, {"__builtins__": {}}, env),
-                 eval(c.right, {"__builtins__": {}}, env))
-            for c in compiled.conjuncts if not (c.names & ignore))
-    except Exception:
-        return False
+    `compiled` (`decides` is True there), skipping a conjunct that reads
+    a name in `ignore`."""
+    return decides(compiled, env, ignore) is True
 
 
 _WORDS: dict = {}
@@ -318,13 +461,57 @@ def _band_draw(centre: float, width: float, bound):
     return draw
 
 
+def _is_vector(name: str, kinds: dict, domain: "dict | None") -> bool:
+    """Whether a parameter is a vector or a matrix, by its kind or by the
+    dimensions of its binding."""
+    from .runtime_types import SEQUENCE_KINDS
+    from ._shapes import dims_of
+    return kinds.get(name) in SEQUENCE_KINDS \
+        or bool(dims_of((domain or {}).get(name)))
+
+
+def pinned_container_words(assumption, kinds: dict, domain: "dict | None",
+                           marked: frozenset = frozenset()) -> "str | None":
+    """Intent:
+        The words for a premise `p == value` that pins a whole vector or
+        matrix parameter to a number or a literal, which is not read yet;
+        None when no premise does. `marked` names the parameters a
+        signature's shape marker makes containers. A relation on a value
+        (`f(x) == 0`, `x != 0`) or on an element (`x[0] == 0`) is no pin.
+    """
+    from ._shapes import dims_of
+    for acj in assumption or ():
+        if getattr(acj, "relation", None) != "==" or not acj.rhs:
+            continue
+        try:
+            sides = (ast.parse(acj.lhs, mode="eval").body,
+                     ast.parse(acj.rhs, mode="eval").body)
+        except SyntaxError:
+            continue
+        for side, other in (sides, sides[::-1]):
+            if not isinstance(side, ast.Name) or side.id not in kinds \
+                    or not (isinstance(other, (ast.List, ast.Tuple))
+                            or _constant(other) is not None):
+                continue
+            name = side.id
+            if name in marked or _is_vector(name, kinds, domain):
+                kind = ("matrix" if kinds.get(name) == "mat"
+                        or len(dims_of((domain or {}).get(name))) > 1
+                        else "vector or matrix" if name in marked else "vector")
+                return (f"the premise {acj.lhs} == {acj.rhs} pins the whole "
+                        f"{kind} {name} to a value, which is not read yet, so "
+                        f"no point was drawn")
+    return None
+
+
 def premise_draws(assumption, kinds: dict, domain: "dict | None" = None,
                   tolerance: "float | None" = None) -> dict:
     """Intent:
         Draws that satisfy an equality premise by construction, for the
         premises random sampling essentially never lands on, keyed by
         parameter: `det(a) == 0` a singular square matrix, `x == c` the
-        constant itself, and a zero spread (`std(a, ddof=k) == 0`,
+        constant itself (a vector or a matrix draws nothing here,
+        `pinned_container_words`), and a zero spread (`std(a, ddof=k) == 0`,
         `var(a, ...) == 0`, `max(a) == min(a)`, `max(a) - min(a) == 0`)
         a constant sequence whose element comes from the declared
         bound in `domain`; a band `abs(x - c) <= t` (what `x ~= c`
@@ -347,6 +534,9 @@ def premise_draws(assumption, kinds: dict, domain: "dict | None" = None,
         return found[0] if found and not (found[1] or found[2]) else None
 
     def draw_for(node, c):
+        if isinstance(node, ast.Name) and node.id in kinds \
+                and _is_vector(node.id, kinds, domain):
+            return None
         if isinstance(node, ast.Name) and node.id in kinds:
             value = int(c) if kinds[node.id] == "int" \
                 and float(c).is_integer() else c
@@ -407,12 +597,13 @@ def premise_draws(assumption, kinds: dict, domain: "dict | None" = None,
     return out
 
 
-def solve_equality(assumption, kinds) -> "tuple | None":
+def solve_equality(assumption, kinds, domain: "dict | None" = None) -> "tuple | None":
     """Intent:
         The first scalar equality conjunct of `assumption` solved for
         one variable, parameters first: `(name, others, compute)`, where
         `compute(*values_of_others)` is that variable's value on the
-        surface. None when no equality has a single solution.
+        surface. None when no equality has a single solution. A conjunct
+        over a vector or a matrix parameter has no scalar solution.
 
     Notes:
         Each solve runs under the fast wall-clock cap.
@@ -432,6 +623,8 @@ def solve_equality(assumption, kinds) -> "tuple | None":
             continue
         surface = l_expr - r_expr
         syms = {str(s): s for s in surface.free_symbols}
+        if any(p in kinds and _is_vector(p, kinds, domain) for p in syms):
+            continue
         for p_name in [p for p in kinds if p in syms] + \
                       [a for a in sorted(syms) if a not in kinds]:
             try:
@@ -485,7 +678,9 @@ class PremiseGuard:
         `admits_point` decides whether a point is inside the premises,
         and `wrap` returns the function guarded so a call outside them
         raises `PremiseRejected` without running. `admitted` and
-        `rejected` count the points decided.
+        `rejected` count the points decided. A point where a premise
+        part has no value is rejected, and `unvalued` holds the first
+        such part.
 
     Notes:
         `ignore` names parameters whose conjuncts are not applied: a
@@ -505,6 +700,7 @@ class PremiseGuard:
     seed: int = 0
     admitted: int = 0
     rejected: int = 0
+    unvalued: "str | None" = None
 
     def __post_init__(self):
         import random as _random
@@ -535,7 +731,11 @@ class PremiseGuard:
     def admits_point(self, point: dict) -> bool:
         """Whether `point` (parameter to value) is inside the premises;
         counted in `admitted` or `rejected`."""
-        ok = admits(self.compiled, self.env_for(point), self.ignore)
+        decided = decides(self.compiled, self.env_for(point), self.ignore)
+        if isinstance(decided, str) and not isinstance(decided, CannotApply) \
+                and self.unvalued is None:
+            self.unvalued = decided
+        ok = decided is True or isinstance(decided, CannotApply)
         if ok:
             self.admitted += 1
         else:

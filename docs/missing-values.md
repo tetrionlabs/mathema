@@ -264,7 +264,7 @@ print(mathema.check(clamp_discount, claims=[mathema.claim(
 
 <!-- example: core output -->
 ```text
-mathema.Record(clamp_discount) · source, no side effects · form py:bc9fa73b5bd1
+mathema.Record(clamp_discount) · source, no side effects · form py:553f54a358ec
   in_unit  for rate in R|missing, 0 <= clamp_discount(rate) <= 1   falsified at f(nan)
     proven     mathematics  for rate in R, 0 <= clamp_discount(rate) <= 1
     holds      computation  for rate in R, 0 <= clamp_discount(rate) <= 1   43 draws
@@ -302,7 +302,7 @@ print(mathema.check(risk_label, claims=[mathema.claim(
 
 <!-- example: core output -->
 ```text
-mathema.Record(risk_label) · source, no side effects · form py:ba84c5dc4cc6
+mathema.Record(risk_label) · source, no side effects · form py:3ae935da0351
   labels  for score in [0.0, 1.0] : float|absent|missing, risk_label(score) in {"high", "low"}   falsified at f(nan)
     holds      computation  for score in [0.0, 1.0] : float, risk_label(score) in {"high", "low"}   34 draws
     falsified  policy       f(nan)   f(nan) returns "low"
@@ -346,17 +346,17 @@ print(mathema.check(in_base_currency, claims=[mathema.claim(
 
 <!-- example: core output -->
 ```text
-mathema.Record(volatility) · source, no side effects · form py:fafd8ee932cd
+mathema.Record(volatility) · source, no side effects · form py:c83d5a183be8
   nonneg  for variance in [0.0, 1.0] : float|missing, volatility(variance) >= 0   holds
     proven     mathematics  for variance in [0.0, 1.0] ⊂ ℝ, volatility(variance) >= 0
     holds      computation  for variance in [0.0, 1.0] : float, volatility(variance) >= 0   43 draws
     proven     policy       f(nan)   propagates, from math.sqrt's own policy row, which f calls
-mathema.Record(log_return) · source, no side effects · form py:cdfe6bbcc84d
+mathema.Record(log_return) · source, no side effects · form py:409809bffd47
   bounded  for ratio in [0.5, 2.0] : float|missing, log_return(ratio) <= 1   holds
     proven     mathematics  for ratio in [0.5, 2.0] ⊂ ℝ, log_return(ratio) <= 1
     holds      computation  for ratio in [0.5, 2.0] : float, log_return(ratio) <= 1   42 draws
     proven     policy       f(nan)   raises(ValueError), from the guard on line 3
-mathema.Record(in_base_currency) · source, no side effects · form py:c0f6dfdbe44d
+mathema.Record(in_base_currency) · source, no side effects · form py:dc28f008d9b6
   scales  for amount in [0.0, 100.0] : float|missing, fx_rate in [0.5, 2.0] : float|absent|missing, in_base_currency(amount, fx_rate) = amount*fx_rate   holds
     holds      computation  for amount in [0.0, 100.0] : float, fx_rate in [0.5, 2.0] : float, in_base_currency(amount, fx_rate) = amount*fx_rate   161 draws; differs by 1.34e-14 at amount = 89.64787909445818, fx_rate = 1.5085973865860938, within the default tolerance (1.35e-05)
     holds      policy       f(amount=nan)   no missing policy stated; assumed propagates
@@ -382,7 +382,7 @@ print(mathema.check(fee_rate, claims=[mathema.claim(
 
 <!-- example: core output -->
 ```text
-mathema.Record(fee_rate) · source, no side effects · form py:c1cba0e35dda
+mathema.Record(fee_rate) · source, no side effects · form py:f3dc7f1f8d03
   below_one  for tier in [0, 3] : int, fee_rate(tier) < 1   proven
     proven     mathematics  for tier in [0, 3] ⊂ ℤ, fee_rate(tier) < 1
     proven     policy       absent(f) introduces   from the return type Optional[float]: f returned None at tier = 0 from present inputs; confirmed on the draws of below_one
@@ -395,6 +395,21 @@ same way, and so do the types that admit `None` themselves (`-> None`,
 `-> Any`, `-> object`). The same body annotated `-> float`, or with no
 return annotation at all, fails the claim at that point: a `None` from
 inputs that were all there is no value.
+
+A claim that states None as a value f gives (`f(x) == None`) declares
+the absence, as an `Optional[...]` return type does: a None f returns
+from present inputs is the value claimed, with or without a return
+annotation, on the claim's own call, a sweep, the probe and the float64
+line alike. A function that returns a value there still fails the claim.
+A None passed as an argument (`f(x, None)`) declares nothing about what
+f returns, and a claim that states no None keeps reading an undeclared
+None as no value. `f(x) is None` and `None == f(x)` are the same claim
+as `f(x) == None`.
+
+A claim comparing a None f returns with another of f's results (`f(x) ==
+f(y)`), where f's return type does not declare the None, is falsified on
+every route with the same witness: the call, and that f returned None
+from present inputs which its return type does not declare.
 
 ## Containers: lists, arrays and series
 
@@ -433,7 +448,7 @@ print(mathema.check(average_return, claims=[mathema.claim(
 
 <!-- example: containers output -->
 ```text
-mathema.Record(total_exposure) · source, no side effects · form py:dacf931fef1e
+mathema.Record(total_exposure) · source, no side effects · form py:1c2f59958699
   nonneg  for positions in ([0.0, 1.0] | {missing})^n : float, total_exposure(positions) >= 0   falsified at f([null])
     proven     mathematics  for positions in ([0.0, 1.0])^n ⊂ ℝ, total_exposure(positions) >= 0
     holds      computation  for positions in ([0.0, 1.0])^n : float, total_exposure(positions) >= 0   208 entries across 44 draws, sizes (1, 1) to (8, 1)
@@ -444,10 +459,10 @@ mathema.Record(total_exposure) · source, no side effects · form py:dacf931fef1
                               (ii) exclude null
                               (iii) handle null at entry
     holds      policy       f([..., nan, ...])   no missing policy stated; assumed propagates
-mathema.Record(average_return) · source, no side effects · form py:ce47d44bdab7
+mathema.Record(average_return) · source, no side effects · form py:0c3229e6186a
   unit  for returns in ([0.0, 1.0] | {missing})^n : float, 0 <= average_return(returns) <= 1   holds
     holds      computation  for returns in ([0.0, 1.0])^n : float, 0 <= average_return(returns) <= 1   418 entries across 102 draws, sizes (1, 1) to (8, 1)
-    proven     policy       f([..., nan, ...])   propagates, from numpy.mean's own policy row, which f calls
+    holds      policy       f([..., nan, ...])   propagates, from numpy.mean's own policy row, which f calls
 ```
 
 `sum` treats the two members of a list slot differently: it raises on a
@@ -485,7 +500,7 @@ print(mathema.check(greeting, claims=[mathema.claim(
 
 <!-- example: strings output match=subset -->
 ```text
-mathema.Record(greeting) · source, no side effects · form py:4ddaf64c7461
+mathema.Record(greeting) · source, no side effects · form py:dccb65908d79
   long_enough  for nickname in L[unicode]|absent, len(greeting(nickname)) >= 3   falsified at f(None)
     holds      computation  for nickname in L[unicode], len(greeting(nickname)) >= 3   223 draws
     falsified  policy       f(None)   f(None) raises AttributeError; f("a😀😀😀😀😀😀") returns "Hi a😀😀😀😀😀😀"
@@ -530,7 +545,7 @@ print(mathema.check(delivery_note, claims=[mathema.claim(
 
 <!-- example: slip output -->
 ```text
-mathema.Record(delivery_note) · source, no side effects · form py:723add5de9a8
+mathema.Record(delivery_note) · source, no side effects · form py:098a891945f3
   has_text  for order.note in {"leave at the door", "ring twice", absent} \ {null}, len(delivery_note(order)) >= 1   falsified at f(order) with order.note unset
     holds      computation  for order.note in {"leave at the door", "ring twice", absent} \ {null}, len(delivery_note(order)) >= 1   87 draws
     falsified  policy       f(order) at order.note unset   f(order) with order.note unset raises KeyError
@@ -657,6 +672,20 @@ The contradicted row is written with the contradiction in its note, so
 the next `mathema verify` fails on it until you change the word, change
 the code, or accept it as a discovery.
 
+A missing-value policy is proven from a guard only when the path to the
+guard's raise is read, the guard's test is a real missing-value test,
+and calling the function runs the body the guard is in. A policy that
+the function was seen to meet only by calling it at a missing value is
+reported as holds, not proven, since a sampled call is not a proof.
+
+A missing-value policy row taken from a library function's own row
+(`from math.sqrt's own policy row, which f calls`) is `proven` only
+where the function's body is that one call: `return math.sqrt(x)`, or
+`return xs.mean()`. A body that does anything more (a guard or another
+statement before the call, a conversion of its result) has the row at
+`holds`, confirmed on the calls made, and `is_missing_safe(f)` is no
+higher than the row.
+
 ## Which values are holes
 
 Which values a runtime holds as missing is a **definition**, stated once
@@ -708,7 +737,7 @@ print(mathema.check(risk_label, claims=[mathema.claim(
 
 <!-- example: core output -->
 ```text
-mathema.Record(risk_label) · source, no side effects · form py:ba84c5dc4cc6
+mathema.Record(risk_label) · source, no side effects · form py:3ae935da0351
   risk_label_score_in_high_low  for score in [0.0, 1.0] : float|absent|missing, risk_label(score) in {"high", "low"}   falsified at f(nan)
     holds      computation  for score in [0.0, 1.0] : float, risk_label(score) in {"high", "low"}   34 draws
     falsified  policy       f(nan)   f(nan) returns "low"
@@ -739,6 +768,15 @@ tried and f drops it, but that is what the code did, not what anyone
 said it should do. Writing `missing(f, score) drops` makes it a stated
 policy, and the gate proven. `is_absent_safe` is falsified by the raise
 on `None`, with the claim to state beneath it.
+
+The safety gate (`is_missing_safe(f)`, `is_absent_safe(f)`) takes, for
+each premise of a parameter's policy, the strongest row that states it,
+a stated row or the library's own row, and is no stronger than its
+weakest premise: a stated `drops` row that holds beside a library row
+proven for the same premise leaves that premise proven, and a guard
+before the call or a premise only a row that holds states keeps the gate
+at holds. Every premise proven, from a stated row, a library row or a
+guard the body reads, proves it.
 
 `@enforce_domain()` turns the policy rows into a runtime check. It is
 opt-in. A `raises` row refuses the input before the function runs, with
@@ -775,6 +813,127 @@ enforce_domain is active and raised TypeError because variance is None
 volatility(): at variance = nan f returned 0.0, dropping the hole, but its policy says propagates (missing(f, variance) propagates)
 2.0
 ```
+
+## Missing values a claim names
+
+A missing value the claim names in a set or a union (`{1, None}`, `[0,
+1] | {None}`, `| {nan}`, `{0.5, nan}`) is judged at that value. Where
+the function returns an ordinary value there, the claim judges it. Where
+it returns None or nan, the return annotation judges it: a type that
+does not admit the result falsifies the claim at that value, and one
+that admits it leaves the value out of the printed domain, with a note.
+A raise behind the function's own guard, or one a stated policy row says
+it raises, leaves the value out of the printed domain, and the policy
+row must hold.
+
+A missing value a type clause admits (`[-5, -1] : float|nan`, `[0, 1] :
+float|absent`) is run at the claim's points the premises admit, and what
+f does there is reported on the parameter's policy row (`at nan: returns
+0.0`); the claim's verdict does not rest on it. A value written in the
+union before a type clause (`[0, 1] | {None} : float|absent`, `[0, 1] |
+{nan} : float|nan`) is the claim's own point, and the printed statement
+keeps the union. A raise at a missing value that the same call with the
+value present also raises is reported as such. `NaN` and `NAN` in a set
+are the nan hole, as `nan` is. A point where two parameters sit at their
+named values (`x = None, y = None`) is judged once. A premise that names
+the value, as in `assuming x == None, f(x) == 0`, makes it a point of
+the claim, judged there.
+
+A listed missing value is run only at points the claim's premises admit,
+and a method bound to an instance or a class is called without its
+receiver.
+
+A claim whose domain lists a missing value (`x in {1, None}`, `x in {1,
+nan}`) is proven only when that value holds at every value of the other
+parameters: beside finite sets every combination is run, and beside an
+interval (or more combinations than the brute-force sweep's budget) the
+listed value is run at sampled points and the claim holds, or is
+falsified at the point that fails. A combination with no value is judged
+as above wherever it falls.
+
+Each named missing value of each parameter is run with the other
+parameters at their ordinary values and at their own named values. A
+raise at one parameter's named value is that parameter's, so it does not
+hide a wrong value at another's: with x guarded and f(0.5, None) = -1,
+`for x in [0, 1] | {None}, y in [0, 1] | {None}, f(x, y) >= 0` is
+falsified at y = None.
+
+A domain printed with a named missing value left out names exactly what
+remains: `[0, 1] | {None}` without None prints as the plain interval
+does, so the printed row read back is judged at the same points. The
+float companion row prints the same domain as its claim.
+
+A written claim and the policy row that judges a missing value it names
+are one group: a falsified row in the group falsifies the claim in its
+headline, in the counts and in the verdict its record row stores, an
+unknown row leaves it unknown, and a note names the row that judges the
+value, the stated one where there is one.
+
+A value claim whose domain lists a missing value beside values that are
+not one finite sweep (`for x in [0, 1] | absent, f(x, 0.5) == 0`, `for x
+in {1, None}, y in [0, 1], f(x, y) == 0`) is run at that missing value,
+each other variable taking a few values of its binding (its members, or
+an interval's ends and midpoint). A failure there falsifies the claim
+with that point as the witness; a claim that holds there keeps its
+reading.
+
+A raises claim is falsified at a named missing value where the call
+returns a value or raises another exception, in a set or a union:
+`raises(f(None), E)`, `for x in {0, None}, raises(f(x), E)`, `for x in
+[0, 1] | {None}, raises(f(x), E)`.
+
+A raises claim over a named missing value is run at every combination of
+the other parameters when each is finite, and at each of their own named
+values.
+
+A derivative claim, which cannot be run at a point, is falsified at a
+named missing value where the function returns None or nan that its
+return type does not admit. Where the function returns a number there,
+on a branch derive did not read, the claim holds over the other values
+instead of being proven.
+
+A claim no route decides is falsified where f returns, at a named
+missing value, a None or nan its return annotation does not admit (`->
+bool`).
+
+`is_defined(f)` over a domain that lists a missing value (`{1, None}`,
+`[0, 1] | absent`) runs f at each listed value: a raise there falsifies
+it, with that call as the witness, and its negation reads the same run.
+
+`is_defined(f)` over single values runs f at a missing value the domain
+lists when derive does not decide the claim either.
+
+### How the claim is stored
+
+A claim's stored text keeps a missing value its author named beside an
+interval or a named type: `x in [0, 1] | {None}` is stored as `[0.0,
+1.0] | {absent}`, `[0, 1] | {nan}` as `[0.0, 1.0] | {nan}`, `R | {None}`
+as `R | {absent}`. A value written into the union is named even where
+the parameter's annotation admits it anyway: beside `y: Optional[int]`,
+`[0, 3] | {None}` and `Z | {None}` are judged at None and are not the
+plain `[0, 3]` and `Z`. Read back from its record, such a claim is
+judged at the values it names and no others. Its text and claim identity
+differ from those of the same claim naming nothing, so a record of a
+claim that names a missing value this way is checked again once. A claim
+that names none keeps its text and claim identity. A type clause (`:
+float|absent`, `: float|nan`, `: float|absent|missing`) names nothing:
+the missing values it admits are the parameter's missing-value policy.
+
+A missing value written in a domain's union (`[0, 1] | {missing} :
+float|missing`, `[0, 1] | {nan}`, `[0, 1] | {None}`) is a point of the
+claim, and the claim is judged there. A missing value only a type clause
+admits (`[0, 1] : float|missing`) is the parameter's policy, and its
+policy row reports what f does there. The canonical text keeps the union
+and each word as written, so `missing` and `nan` are never printed as
+each other; a record of a claim that wrote such a union before its type
+clause is checked again once.
+
+A record that stores such a claim in the text of the plain interval is
+checked again as written and re-recorded once with a note, not shown as
+a changed claim. The stored text decides this, whatever reasoning
+version the record carries. A record that keeps named values says so in its
+lineage (`named_values: kept`), so an edit that adds a named value to
+one of its claims is a re-authored claim, as removing one is.
 
 ## What is not missing
 

@@ -97,6 +97,18 @@ number representation it computes in: `sharpe[float, pandas.Series]`.
 A counterexample shows the drawn values as plain numbers, and the
 sampling note says what they were realised as (`as pandas.Series`).
 
+A parameter's annotation is read by the whole name of its type. A type
+whose name only contains a container or scalar word (`Settings`,
+`Offset`, `Playlist`, an unresolved `IntList`) is read by how the body
+uses it; an alias or a container subclass is read as the type it
+resolves to (`IntList = list[int]` and `class PointSet(set)` are
+sequences, a named tuple is not), each parameter's annotation resolved
+on its own, so one that cannot be resolved (a name imported only for
+type checking) leaves the others as they are. `numbers.Integral`,
+`IntEnum` and `IntFlag` are integers. A container named by its type
+(`list[float]`, `Sequence[int]`, `npt.NDArray`, `frozenset[str]`, a
+`FloatArray` alias) is a sequence.
+
 ## The hint
 
 When the body uses a parameter as a vector, a matrix or a table (a
@@ -346,7 +358,9 @@ for a column by its name. pandas answers `df.sum()` with a Series
 labelled by the column names, read back with its labels, so
 `f(df)["qty"]` is the sum of column `qty` whatever the table's other
 columns and their order; polars answers with a one-row DataFrame, whose
-column `qty` holds the sum. A position reads a position: the columns
+column `qty` is a vector of one element holding the sum, so the claim
+reads the element, `f(df)["qty"][0]`, since a vector of one element is
+not its element. A position reads a position: the columns
 here are drawn `qty` then `fee`, so `f(df)[0]` is the sum of `qty` and
 `f(df)[1]` the sum of `fee`.
 
@@ -359,8 +373,9 @@ for df.qty in [0, 100]^n subset Z \ {missing}, df.fee in [0, 10]^n \ {missing}, 
 
 <!-- example: rt-table verdicts fn=totals_polars requires=polars -->
 ```
-for df.qty in [0, 100]^n subset Z \ {missing}, df.fee in [0, 10]^n \ {missing}, f(df)["qty"] ~= sum(df.qty)   # holds
-for df.qty in [0, 100]^n subset Z \ {missing}, df.fee in [0, 10]^n \ {missing}, f(df)["fee"] ~= sum(df.qty)   # falsified
+for df.qty in [0, 100]^n subset Z \ {missing}, df.fee in [0, 10]^n \ {missing}, f(df)["qty"][0] ~= sum(df.qty)   # holds
+for df.qty in [0, 100]^n subset Z \ {missing}, df.fee in [0, 10]^n \ {missing}, f(df)["qty"] ~= sum(df.qty)   # falsified
+for df.qty in [0, 100]^n subset Z \ {missing}, df.fee in [0, 10]^n \ {missing}, f(df)["fee"][0] ~= sum(df.qty)   # falsified
 ```
 
 Code that reads a table without knowing its library uses the neutral
@@ -473,7 +488,7 @@ for row in proof.meta["mathema.definitions"]:
 
 <!-- example: rt-proofs output -->
 ```text
-mathema.Record(sharpe) · source, no side effects · form py:ef276c12c167
+mathema.Record(sharpe) · source, no side effects · form py:b982324a103e
   f_s_returns_c_approx_f_returns  assuming std(returns, ddof=1) > 0, let s = mathema.f.scale_seq, let c be [0.1, 10.0], for returns in ([-0.1, 0.1] | {missing})^n : float, f(s(returns, c)) ~= f(returns)   falsified at f([nan, -0.009, 0.000606])
     proven     mathematics  assuming std(returns, ddof=1) > 0, let s = mathema.f.scale_seq, let c be [0.1, 10.0], for returns in ([-0.1, 0.1])^n ⊂ ℝ, f(s(returns, c)) ~= f(returns)
     holds      computation  assuming std(returns, ddof=1) > 0, let s = mathema.f.scale_seq, let c be [0.1, 10.0], for returns in ([-0.1, 0.1])^n : float, f(s(returns, c)) ~= f(returns)   210 entries across 36 draws, sizes (2, 1) to (8, 1)

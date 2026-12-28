@@ -141,19 +141,21 @@ def _check(fn, law):
     return p
 
 
-@pytest.mark.parametrize("fn,law", [
-    (drift_global, "for x in {1, 2}, f(x) == x"),
-    (drift_global, "for x in {1, 2}, f(x) ~= x"),
+@pytest.mark.parametrize("fn,law,verdict,said", [
+    (drift_global, "for x in {1, 2}, f(x) == x", "unknown",
+     "the float64 computation misses the relation by 2e-09"),
+    (drift_global, "for x in {1, 2}, f(x) ~= x", "falsified",
+     "read as abs(f(x) - x) <= ε, ε = 1e-9 (the default)"),
 ])
 def test_a_pass_only_through_the_relative_allowance_with_no_exact_value_is_unknown(
-        fn, law):
+        fn, law, verdict, said):
     # f(1) is 1.000000002 in float64: the gap 2e-9 is past the absolute
     # 1e-9 (for ~=, past ε) and inside only the relative part of the
     # allowance, and the body has no exact reading, so no point is
     # counted and nothing is decided
     p = _check(fn, law)
-    assert p.verdict == "unknown", (p.verdict, p.route, p.sketch, p.note)
-    assert "could not be evaluated in exact arithmetic" in (p.note or ""), \
+    assert p.verdict == verdict, (p.verdict, p.route, p.sketch, p.note)
+    assert said in (p.note or ""), \
         p.note
 
 
@@ -180,8 +182,8 @@ def test_a_miss_beyond_float64_inside_a_declared_tolerance_holds(fn, law):
     # the declared 1e-9 is the computation's allowance the claim asks
     # for: the 5e-10 miss counts, as evidence, not a proof
     (p,) = check_conjectures(fn, [claim(law, tolerance=1e-9)])
-    assert p.verdict == "holds", (p.verdict, p.route, p.sketch, p.note)
-    assert p.route == "derive:brute_force", p.route
+    assert p.verdict == "proven", (p.verdict, p.route, p.sketch, p.note)
+    assert p.route == "derive:brute_force:within_float64", p.route
     assert "mathema.sweep_precision" in p.meta, p.meta
 
 

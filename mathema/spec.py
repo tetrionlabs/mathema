@@ -17,6 +17,7 @@ import datetime
 import functools
 import os
 import re
+import sys
 import unicodedata
 
 from . import _run_scope
@@ -28,7 +29,8 @@ from .routes import examine_predicates, is_proof_route
 # The CDD spec version this module's writer/reader conforms to: see the
 # sibling claim-driven-development repo's v0.2.0/record-schema.md and
 # CHANGELOG.md. Stamped into every record's lineage.CDD_spec_version field.
-SPEC_VERSION = "0.2.0"
+SPEC_VERSION = "0.3.0"
+
 
 
 def reasoning_chain(ex) -> list[dict]:
@@ -211,6 +213,11 @@ def to_spec(ex, include_suggestions: bool = False) -> dict:
                     "CDD_spec_version": SPEC_VERSION,
                     "date": datetime.date.today().isoformat()},
     }
+    from ._scan import uses_legacy_named_filled
+    if not uses_legacy_named_filled():
+        # the stored text of each claim keeps the missing values it
+        # names, so a stored text is never one an earlier build wrote
+        spec["lineage"]["named_values"] = "kept"  # :draft
     from .runtime_types import identity_entries
     runtime = identity_entries(f)
     if runtime:
@@ -274,7 +281,8 @@ def to_spec(ex, include_suggestions: bool = False) -> dict:
             # freshness fact) asserts no law and carries no statement;
             # its reason rides `note`
             row["statement"] = p.statement
-        row["verdict"] = p.verdict
+        from .conjecture import grouped_verdict
+        row["verdict"] = grouped_verdict(p.verdict, p.meta)
         if p.n:
             row["n"] = p.n
         if p.counterexample is not None:
@@ -486,6 +494,36 @@ def _dump(value, indent: int = 0) -> str:
     return pad + _scalar(value) + "\n"
 
 
+#: the most decimal digits Python converts between an int and text by
+#: default; a longer int's decimal text cannot be read back by a reader
+#: running under that default
+_INT_DECIMAL_DIGITS = getattr(sys.int_info, "default_max_str_digits", 4300)
+
+
+def _int_text(v: int) -> str:
+    """Intent:
+        `v` as a YAML int that reads back as `v`: its decimal text when
+        that has at most `_INT_DECIMAL_DIGITS` digits, else its YAML
+        hexadecimal spelling (`0x...`, signed `-0x...`), which YAML
+        readers convert in base 16, a base Python's int digit limit
+        does not apply to.
+
+    Notes:
+        The digit count is bounded from the bit length, so no decimal
+        conversion past the limit is attempted.
+    """
+    # a b-bit int has at most ceil(b * log10(2)) decimal digits
+    if v.bit_length() * 0.30103 < _INT_DECIMAL_DIGITS - 1:
+        return int.__repr__(v)
+    try:
+        text = int.__repr__(v)
+    except ValueError:
+        text = None
+    if text is not None and len(text.lstrip("-")) <= _INT_DECIMAL_DIGITS:
+        return text
+    return ("-" if v < 0 else "") + "0x" + format(abs(v), "x")
+
+
 def _scalar(v) -> str:
     if v is None:
         return "null"
@@ -502,7 +540,7 @@ def _scalar(v) -> str:
             r = f"{mantissa}.0e{exponent}"
         return r
     if isinstance(v, int):
-        return int.__repr__(v)
+        return _int_text(v)
     try:
         return _quoted(str(v))
     except ValueError as exc:
@@ -534,13 +572,22 @@ def write_yaml(path: str, data: dict, header: str | None = None) -> str:
 
 def atomic_write_text(path: str, text: str) -> str:
     """Intent:
-        Replace the file at `path` with `text` all at once, creating
-        the parent directory first. The text goes to a temporary file
-        in the same directory, is flushed to disk, and is renamed over
-        `path`; a rename within one filesystem is atomic, so a reader
-        (or an interrupted run) sees either the old file or the new
-        one, never a truncated one. An existing file's permission
-        bits carry over. Returns `path`.
+        Replace the file at `path` with `text`, encoded as UTF-8, all
+        at once (`atomic_write_bytes`). Returns `path`.
+    """
+    return atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def atomic_write_bytes(path: str, data: bytes) -> str:
+    """Intent:
+        Replace the file at `path` with `data` all at once, creating
+        the parent directory first. The bytes go to a temporary file
+        in the same directory, are flushed to disk, and are renamed
+        over `path`; a rename within one filesystem is atomic, so a
+        reader (or an interrupted run) sees either the old file or the
+        new one, never a truncated one. An existing file's permission
+        bits carry over, and the run scope forgets what it kept from
+        the file (`_run_scope.wrote`). Returns `path`.
     """
     import tempfile
     d = os.path.dirname(path)
@@ -550,8 +597,8 @@ def atomic_write_text(path: str, text: str) -> str:
                                prefix=f".{os.path.basename(path)}.",
                                suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         if os.path.exists(path):
@@ -628,10 +675,15 @@ def claims_fingerprint(raw_claims: list, grammar: str = "mathema",
     and emitting the one canonical ascii form. Where the quantifier
     was written (inline `for ...` text, or a split-out `domain` field),
     which glyphs spelled it, and which internal shape a bound landed in
-    are all spelling, and spelling never changes identity. A statement
-    in a foreign grammar (a per-claim or per-set `grammar` other than
-    "mathema") cannot be parsed here and is hashed as its verbatim
-    bytes instead: opaque, but stable.
+    are all spelling, and spelling never changes identity. A dialect of
+    the grammar (`mathema/linalg`, `mathema/language`) is the same
+    parser: its name is a stamp the parse gives a claim, or one a
+    claims file writes, and either way a claim in a dialect is read and
+    named as `mathema` here. A null grammar reads as none given. A
+    statement in a foreign grammar (a per-claim or per-set `grammar`
+    that is neither "mathema" nor one of its dialects) cannot be parsed
+    here and is hashed as its verbatim bytes under its own name instead:
+    opaque, but stable.
 
     A mathema-grammar statement that does not parse cannot be
     fingerprinted: that raises, loudly, at the caller. A claim set
@@ -647,9 +699,10 @@ def claims_fingerprint(raw_claims: list, grammar: str = "mathema",
     def sort_key(c):
         return c.get("name") or c.get("statement") or c.get("law") or ""
 
+    grammar = _identity_grammar(grammar or "mathema")
     parts = [f"grammar={grammar}"]
     for c in sorted(raw_claims or [], key=sort_key):
-        cgrammar = c.get("grammar", grammar)
+        cgrammar = _identity_grammar(c.get("grammar") or grammar)
         statement = (c.get("statement") or c.get("law") or "").strip()
         if cgrammar == "mathema":
             from ._annotation_text import complex_parameters
@@ -661,6 +714,100 @@ def claims_fingerprint(raw_claims: list, grammar: str = "mathema",
         parts.append(f"{c.get('name', '')}|{statement}|{c.get('route', 'best')}"
                      f"|{cgrammar}|{c.get('tolerance')}")
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:12]
+
+
+def _identity_grammar(grammar: str) -> str:
+    """Intent:
+        The grammar a claim's identity is taken under: "mathema" for
+        "mathema" and each of its dialects (`mathema/<dialect>`), any
+        other grammar as it is named.
+    """
+    from .conjecture import GRAMMAR
+    return GRAMMAR if grammar.startswith(GRAMMAR + "/") else grammar
+
+
+def stored_claims_fingerprint(raw_claims: list, grammar: str = "mathema",
+                              fn=None) -> str:
+    """Intent:
+        The value a record stores as `identity.claims_fingerprint`, the
+        one a sweep compares to decide freshness: the claim set's
+        `claims_fingerprint` combined with mathema's reasoning version
+        (`_rules.reasoning_version_in_force`). Under version 0 it is the claims
+        fingerprint itself, so a record written before the reasoning version
+        existed reads as written under 0; raising the number moves
+        every stored value, so each record is checked again once.
+    """
+    import hashlib
+
+    from ._rules import reasoning_version_in_force
+    pure = claims_fingerprint(raw_claims, grammar, fn)
+    rules = reasoning_version_in_force()
+    if not rules:
+        return pure
+    return hashlib.sha256(f"{pure}|rules={rules}".encode()).hexdigest()[:12]
+
+
+# :draft
+def recorded_claims(entry: "dict | None") -> list:
+    """Intent:
+        The authored claims a verified record holds, rebuilt from its
+        live rows as the claim dicts its fingerprint was made over:
+        name, the row's statement (its canonical text; for a row whose
+        printed domain leaves a named missing value out, the claim as
+        written, kept beside it), the route it was authored with, and
+        any grammar or tolerance the row states.
+        Rows mathema adds (suggestions, built-in and type rows, float
+        companions, `dependencies_current`) are left out.
+    """
+    out = []
+    for row in (entry or {}).get("claims") or []:
+        if not isinstance(row, dict) or not row.get("name"):
+            continue
+        meta: dict = row["meta"] if isinstance(row.get("meta"), dict) else {}
+        statement = (meta.get("mathema.statement_as_written")  # :draft
+                     or row.get("statement") or row.get("law"))
+        if (not statement or row.get("name") == "dependencies_current"
+                or meta.get("mathema.surface") in ("mathema", "builtin", "types")
+                or meta.get("mathema.companion_of")):
+            continue
+        rebuilt = {"name": row["name"], "statement": statement,
+                   "route": authored_route(row)}
+        for field_name in ("grammar", "tolerance"):
+            if row.get(field_name) is not None:
+                rebuilt[field_name] = row[field_name]
+        out.append(rebuilt)
+    return out
+
+
+def recorded_claims_fingerprint(entry: "dict | None", fn=None) -> "str | None":
+    """Intent:
+        The stored fingerprint (`stored_claims_fingerprint`), under the
+        rules in force now, of the claims a verified record holds (`recorded_claims`), or None when one of
+        them cannot be fingerprinted.
+    """
+    from .sync import as_recorded
+    claims = [{**c, "statement": as_recorded(c).get("statement")}
+              for c in recorded_claims(entry)]
+    try:
+        return stored_claims_fingerprint(
+            claims, (entry or {}).get("grammar") or "mathema", fn)
+    except Exception:
+        return None
+
+
+# :draft
+def written_under_earlier_rules(entry: "dict | None", fn=None) -> bool:
+    """Intent:
+        Whether a verified record was written under an earlier reasoning
+        version than the one in force (`_rules`): its stored claims
+        fingerprint is not the fingerprint, under the rules now, of the
+        claims it holds. A record with no stored fingerprint, or whose
+        claims cannot be fingerprinted, reads as earlier.
+    """
+    stored = ((entry or {}).get("identity") or {}).get("claims_fingerprint")
+    if not stored:
+        return True
+    return recorded_claims_fingerprint(entry, fn) != stored
 
 
 def _declared_conjecture(c: dict, default_grammar: str = "mathema"):
@@ -687,7 +834,7 @@ def _declared_conjecture(c: dict, default_grammar: str = "mathema"):
     cj = _claim(c.get("statement") or c.get("law"), name=c.get("name"),
                 source=c.get("source", c.get("family", "declared")),
                 route=c.get("route", "best"),
-                grammar=c.get("grammar", default_grammar),
+                grammar=c.get("grammar") or default_grammar or "mathema",
                 funcs=c.get("funcs"),
                 tolerance=c.get("tolerance"),
                 pseudo_infinity=c.get("pseudo_infinity"),
@@ -702,6 +849,9 @@ def _declared_conjecture(c: dict, default_grammar: str = "mathema"):
     # serialized dotted refs, which are only their fallback spelling
     for name, target in (c.get("__live_funcs__") or {}).items():
         cj.funcs[name] = target
+    if c.get("__written__"):
+        from dataclasses import replace as _replace
+        cj = _replace(cj, written=c["__written__"])
     return cj
 
 
@@ -1002,12 +1152,13 @@ def authored_route(row: dict) -> str:
 
 def record(ex, key: str | None = None, root: str = ".",
           claims: list | None = None, declared_intent: str | None = None,
-          grammar: str = "mathema", fn=None) -> str:
+          grammar: str = "mathema", fn=None,
+          keep_rows: "list | None" = None) -> str:
     """Write this explanation into the machine layer of the project store:
     one file per function under .mathema/verified/. `claims` (the declared
     entry's raw claim dicts this record was checked against, if any) gets
-    folded into `identity.claims_fingerprint` via claims_fingerprint()
-    above, so a later `mathema verify` can detect a claim being added or
+    folded into `identity.claims_fingerprint` via
+    stored_claims_fingerprint() above, so a later `mathema verify` can detect a claim being added or
     edited even when the code itself hasn't changed. Pass the raw declared
     dicts (as loaded from YAML), not Conjecture objects, the fingerprint
     must stay comparable across implementations, and Conjecture is a
@@ -1020,7 +1171,11 @@ def record(ex, key: str | None = None, root: str = ".",
     own `intent` when the docstring provided none, and stamps
     `meta["mathema.intent_provenance"]: declared`. Every stated intent
     starts on the `declared` rung; `documented` is the human act of
-    accepting it (`mathema accept --intent`)."""
+    accepting it (`mathema accept --intent`).
+
+    `keep_rows` names claims whose row in the record already on disk is
+    written again exactly as it stands, beside the rows `ex` gives (a
+    claim this run did not check)."""
     key = key or getattr(ex.facts, "name", "unknown")
     path = record_path(verified_dir(root), key)
     if os.path.exists(path):
@@ -1033,7 +1188,7 @@ def record(ex, key: str | None = None, root: str = ".",
                 f"and superseded row from both sides of a merge), or "
                 f"restore it from git, and run again")
     spec = to_spec(ex)
-    spec["identity"]["claims_fingerprint"] = claims_fingerprint(claims or [],
+    spec["identity"]["claims_fingerprint"] = stored_claims_fingerprint(claims or [],
                                                                 grammar, fn)
     _stamp_authored_routes(spec, claims or [])
     if declared_intent and not spec.get("intent"):
@@ -1044,6 +1199,7 @@ def record(ex, key: str | None = None, root: str = ".",
     _relativize_record_paths(spec, root)
     _annotate_dependency_freshness(spec, root)
     _apply_verdict_history(spec, key, path)
+    _drop_cause_only_triggers(spec)
     from .acceptance import carry_acceptance, carry_intent_acceptance
     carry_acceptance(spec, key, path)
     carry_intent_acceptance(spec, key, path)
@@ -1069,6 +1225,9 @@ def record(ex, key: str | None = None, root: str = ".",
                                 & set(sum(sources.values(), [])))
             if documented:
                 sources["documented"] = documented
+    if keep_rows:
+        spec["claims"].extend(_prior_rows(path, key, keep_rows,
+                                          {c.get("name") for c in spec["claims"]}))
     # deterministic claim order, so a re-adjudication never reorders rows
     # in the diff (identity and the checksum sort independently, so this is
     # purely for a clean file)
@@ -1085,7 +1244,9 @@ def record(ex, key: str | None = None, root: str = ".",
     if os.path.exists(path):
         import yaml
         try:
-            prior = (yaml.safe_load(open(path)) or {}).get(key)
+            with open(path) as fh:
+                prior = (yaml.load(fh, Loader=_SAFE_LOADER)
+                         or {}).get(key)
         except Exception:
             prior = None
     prior_lineage = (prior or {}).get("lineage") or {}
@@ -1104,6 +1265,23 @@ def record(ex, key: str | None = None, root: str = ".",
     out = write_yaml(path, {key: spec},
                      header=f"machine record; binds to form {ex.facts.form}")
     return out
+
+
+def _prior_rows(path: str, key: str, names: list, have: set) -> list:
+    """Intent:
+        The live claim rows of the record at `path` for `key` named in
+        `names` and not in `have`, as they stand on disk; none when the
+        record does not exist or does not read.
+    """
+    import copy
+    if not os.path.exists(path):
+        return []
+    data, reason = read_verified_file(path)
+    if reason is not None or not isinstance(data, dict):
+        return []
+    rows = ((data.get(key) or {}).get("claims") or [])
+    return [copy.deepcopy(r) for r in rows if isinstance(r, dict)
+            and r.get("name") in set(names) and r.get("name") not in have]
 
 
 def save_verified_entry(key: str, entry: dict, root: str = ".") -> str:
@@ -1127,7 +1305,6 @@ def save_verified_entry(key: str, entry: dict, root: str = ".") -> str:
                       header=f"machine record; binds to form {form}")
 
 
-_REGRESSABLE = ("falsified", "unknown", "skipped")
 
 
 def _installed_outside(path: "str | None", root: str) -> bool:
@@ -1168,19 +1345,24 @@ def _dependency_file(dep: dict, root: str) -> "str | None":
 def _dependency_state(dep: dict, verified: dict,
                       root: "str | None" = None) -> str | None:
     """One function-kind dependency's freshness against the verified
-    store: `current` / `stale` / `invalidated` / `unverified`, or
-    `None` for a dependency that carries no form (modules, classes,
-    signature callables); those have no verification to be fresh
-    against. Given the project `root`, a callee installed outside it
-    (the standard library, a third-party package) with no record is
-    `None` too: the project's store records it only when a claims file
-    states claims about it, and then it is compared like any other.
-    A callee whose body arrived as KOINE is also `stale` when its body
-    provenance (`provenance`, its `koine_hash` and frontend) differs
-    from its record's, even under the same form."""
+    store: `current` (its record's form and body provenance match its
+    live ones), `invalidated` (the function changed since its record:
+    its form, or under the same form its body provenance), or
+    `unverified` (no record). Freshness only: a callee whose claim
+    regressed while its code did not change is `current`, the
+    regression showing on the callee's own record.
+
+    `None` for a dependency that carries no form (modules, signature
+    callables) or is not a function: a class has no record of its own,
+    its form and reach are compared against the ones this function's
+    record stored when it was adjudicated. Given the project `root`, a
+    callee installed outside it (the standard library, a third-party
+    package) with no record is `None` too: the project's store records
+    it only when a claims file states claims about it, and then it is
+    compared like any other."""
     form = dep.get("form")
     key = dep.get("key")
-    if not form or not key:
+    if not form or not key or dep.get("kind", "function") != "function":
         return None
     stored = verified.get(key)
     if stored is None:
@@ -1189,83 +1371,244 @@ def _dependency_state(dep: dict, verified: dict,
             return None
         return "unverified"
     entry = stored.get("entry") or {}
-    if any(classify_verdict(c.get("verdict") or "") == "invalidated"
-           for c in entry.get("claims") or []):
-        return "invalidated"
     stored_form = (entry.get("identity") or {}).get("form")
     from .identity import same_form
     if not same_form(stored_form, form):
-        return "stale"
+        return "invalidated"
     from .koine.facts import provenance_change
     moved = provenance_change(dep.get("provenance"),
                               (entry.get("meta") or {}).get("mathema.provenance"))
-    return "current" if moved is None else "stale"
+    return "current" if moved is None else "invalidated"
 
 
-def dependencies_current_probe(dependencies: list, root: str = "."):
+def _chain_functions(dependencies: list) -> dict:
+    """Every function along the chains of `dependencies`, direct and
+    reached, keyed by dotted key, each as a dependency entry carrying
+    its live form."""
+    out: dict = {}
+    for dep in dependencies or []:
+        if dep.get("kind", "function") == "function" and dep.get("key") and dep.get("form"):
+            out[dep["key"]] = dep
+        for r in dep.get("reaches") or []:
+            if r.get("kind") == "function" and r.get("key") and r.get("form"):
+                out.setdefault(r["key"], r)
+    return out
+
+
+def _chain_roots(changed: list[str], reaches: "dict[str, list[dict]]") -> list[str]:
+    """The roots of a broken chain: each changed function whose own
+    chain reaches no other changed function, the deepest place a
+    change sits and so where reverifying starts."""
+    moved = set(changed)
+    return sorted(k for k in changed
+                  if not moved & {r.get("key") for r in reaches.get(k) or []} - {k})
+
+
+def _live_reach(key: str, known: dict) -> list[dict]:
+    if known.get(key, {}).get("reaches") is not None:
+        return known[key]["reaches"]
+    from .conjecture import _resolve_func_ref
+    from .inventory import dependency_reach
+    try:
+        obj = _resolve_func_ref(key)
+    except Exception:
+        return []
+    return dependency_reach(obj) if obj is not None else []
+
+
+#: the meta field of a `dependencies_current` line naming the state of
+#: its chain: "current" (every function along it matches a verified
+#: record), "changed" (one changed since its record), "pending" (one has
+#: claims and no record yet) or "unclaimed" (one has no claims, and its
+#: fingerprint is tracked through the caller's record)
+CHAIN_STATE = "mathema.chain_state"  # :draft
+
+
+#: `(root, key)` to the defining key of the function `key` names
+_CANONICAL: dict = {}
+
+
+def canonical_key(key: str, root: str = ".") -> str:  # :draft
+    """Intent:
+        The defining key of the function or class a dotted `key` names,
+        `module.qualname` of the object it resolves to (`pkg.g`, a
+        package's re-export of `pkg.core.g`, gives `pkg.core.g`), or
+        `key` itself when it does not resolve or that defining key now
+        names another object.
+    """
+    hit = _CANONICAL.get((root, key))
+    if hit is not None:
+        return hit
+    found = key
+    try:
+        from .conjecture import _resolve_func_ref
+        obj = _resolve_func_ref(key, root=root)
+        obj = getattr(obj, "__func__", obj)
+        module = getattr(obj, "__module__", None)
+        qual = getattr(obj, "__qualname__", None)
+        if module and qual and "<" not in qual:
+            there = _resolve_func_ref(f"{module}.{qual}", root=root)
+            # an alias of a function its name was later bound away from
+            # (`g_v1 = g`, then `def g`) names another object there
+            if getattr(there, "__func__", there) is obj:
+                found = f"{module}.{qual}"
+    except Exception:
+        found = key
+    _CANONICAL[(root, key)] = found
+    return found
+
+
+def _by_defining_key(verified: dict, root: str) -> dict:
+    """Intent:
+        `verified` with each record also found under the defining key of
+        the function its key names (`canonical_key`), a key already
+        present keeping its own record.
+    """
+    out = dict(verified)
+    for key, info in verified.items():
+        out.setdefault(canonical_key(key, root), info)
+    return out
+
+
+def _stale_through_chain(entry: dict, live: dict) -> bool:
+    """Intent:
+        Whether a record whose own form is current rests on a chain that
+        moved: a function its stored dependencies list, directly or in
+        their reach, whose live form (`live`, key to the dependency entry
+        of the chain being checked, which holds every function the
+        record's own chain reaches) differs from the stored one.
+    """
+    from .identity import same_form
+    for d in entry.get("dependencies") or []:
+        for e in [d, *(d.get("reaches") or [])]:
+            k = e.get("key")
+            if e.get("kind", "function") != "function" or k not in live:
+                continue
+            now = live[k].get("form")
+            if e.get("form") and now and not same_form(e.get("form"), now):
+                return True
+    return False
+
+
+def _claimed_keys(root: str) -> set:
+    """Intent:
+        The keys the project declares claims for (`load_declared`).
+    """
+    try:
+        return set(load_declared(root))
+    except Exception:
+        return set()
+
+
+def dependencies_current_probe(dependencies: list, root: str = ".",
+                               claimed: "set | None" = None,
+                               own: "str | None" = None):
     """Adjudicate the `dependencies_current` fact for one function: a
-    machine-generated derive-route claim stating that every direct
-    function dependency's form hash matches its own verified record
-    (and none of those records is invalidated). This is the
-    memoization rung of the freshness design, a caller trusts its
-    callee's `dependencies_current` instead of walking deeper, so
-    transitive freshness stays one comparison per level.
+    machine-generated derive-route claim that every function along its
+    dependency chain, the functions it calls and transitively the ones
+    they and the classes it reads call, is current against its own
+    verified record. Its state is `CHAIN_STATE`.
 
-    Verdicts: `proven` when every function dependency is current
-    (vacuously, when there are none); `falsified` when any is stale or
-    invalidated (they are the counterexample); `unknown` when none
-    regressed but at least one has no verified record yet, the fact
-    can't be established either way until the callee is verified."""
+    Verdicts: `proven` when every one is current (vacuously, when there
+    are none), state "current"; `falsified` when any changed since its
+    record, state "changed", the counterexample naming the chain's roots
+    (the deepest functions that changed, `mathema.chain_roots`), where
+    reverifying starts; `unknown` when none changed but one that has
+    claims (`claimed`, the declared keys when None) has no record yet,
+    state "pending"; `proven` when the only functions with no record
+    have no claims, state "unclaimed": a function with no claims has
+    none to go out of date, and a change to it is caught through the
+    chain the caller's record stores. The functions with no record are
+    listed under `mathema.chain_unrecorded`. Freshness only: a callee's
+    regression without a change does not break the chain. `own`, the
+    key of the function asking, is never named as a changed callee: its
+    own change is its record's to say."""
     from .records import Probe
 
     verified = _verified_view(root)
-    states = [(dep, _dependency_state(dep, verified, root))
-              for dep in dependencies or []]
-    checked = [(dep, st) for dep, st in states if st is not None]
+    chain = _chain_functions(dependencies)
+    if chain and any(k not in verified for k in chain):
+        verified = _by_defining_key(verified, root)
+    states = {key: _dependency_state(dep, verified, root) for key, dep in chain.items()}
+    for key, st in list(states.items()):
+        if st != "current":
+            continue
+        entry = (verified.get(key) or {}).get("entry") or {}
+        if _stale_through_chain(entry, chain):
+            # a callee whose record stands on code that moved under it
+            states[key] = "invalidated"
+    checked = {k: st for k, st in states.items() if st is not None}
     note = "generated by mathema verify; checked against the verified store"
+    meta = {"mathema.surface": "builtin"}
     if not checked:
         return Probe("dependencies_current", "", "proven",
                      route="derive", note=note,
-                     meta={"mathema.surface": "builtin"},
-                     sketch="no direct function dependencies, vacuously current")
-    bad = [(dep, st) for dep, st in checked if st in ("stale", "invalidated")]
-    if bad:
-        cx = ", ".join(f"{dep['key']} is {st}" for dep, st in bad)
+                     meta={**meta, CHAIN_STATE: "current"},
+                     sketch="no function dependencies, vacuously current")
+    changed = sorted(k for k, st in checked.items()
+                     if st == "invalidated" and k != own)
+    if changed:
+        # inside a cycle every changed function reaches another, and the
+        # chain broke at all of them
+        roots = (_chain_roots(changed, {k: _live_reach(k, chain) for k in changed})
+                 or changed)
+        rest = [k for k in changed if k not in roots]
+        cx = "chain broken at " + ", ".join(roots) + ": changed since its record"
+        if rest:
+            cx += "; above it, also changed: " + ", ".join(rest)
         return Probe("dependencies_current", "", "falsified",
                      route="derive", note=note,
-                     meta={"mathema.surface": "builtin"}, counterexample=cx,
-                     sketch="a direct dependency's verified record no longer "
-                            "matches its live form")
-    unverified = [dep for dep, st in checked if st == "unverified"]
-    if unverified:
-        names = ", ".join(dep["key"] for dep in unverified)
+                     meta={**meta, "mathema.chain_roots": roots,
+                           "mathema.chain_invalidated": changed,
+                           CHAIN_STATE: "changed"},
+                     counterexample=cx,
+                     sketch="a function this one rests on changed since its "
+                            "verified record")
+    unrecorded = sorted(k for k, st in checked.items() if st == "unverified")
+    if unrecorded:
+        meta["mathema.chain_unrecorded"] = unrecorded
+    if unrecorded and claimed is None:
+        claimed = _claimed_keys(root)
+    if unrecorded and claimed:
+        claimed = set(claimed) | {canonical_key(k, root) for k in claimed}
+    pending = sorted(k for k in unrecorded if k in (claimed or set()))
+    if pending:
+        names = ", ".join(pending)
+        meta[CHAIN_STATE] = "pending"
+        said = (f"pending: {names} {'has' if len(pending) == 1 else 'have'} "
+                f"claims and no record yet; verify "
+                f"{'it' if len(pending) == 1 else 'them'} with "
+                f"mathema verify")  # :draft
         return Probe("dependencies_current", "", "unknown",
-                     route="derive",
-                     note=(f"no verified record yet for {names}; state "
-                           f"claims about it and run mathema verify"),
-                     meta={"mathema.surface": "builtin"},
-                     sketch=f"no verified record yet for: {names}")
+                     route="derive", note=said, meta=meta, sketch=said)
+    if unrecorded:
+        names = ", ".join(unrecorded)
+        meta[CHAIN_STATE] = "unclaimed"
+        said = (f"current over the code of {names}, which "
+                f"{'has' if len(unrecorded) == 1 else 'have'} no claims; "
+                f"{'its' if len(unrecorded) == 1 else 'their'} fingerprint "
+                f"is tracked through this record")  # :draft
+        return Probe("dependencies_current", "", "proven",
+                     route="derive", note=said, meta=meta,
+                     sketch=("every function along the dependency chain "
+                             "with claims matches its verified record; "
+                             + said))
+    meta[CHAIN_STATE] = "current"
     return Probe("dependencies_current", "", "proven",
-                 route="derive", note=note,
-                     meta={"mathema.surface": "builtin"},
-                 sketch="every direct function dependency's form matches its "
-                        "verified record")
+                 route="derive", note=note, meta=meta,
+                 sketch=("every function along the dependency chain matches "
+                         "its verified record"))
 
 
 def _annotate_dependency_freshness(spec: dict, root: str) -> None:
     """Intent:
-        Stamp each of the record's one-deep dependencies with its
-        freshness against the store: `current` (the callee's verified
-        record exists and its recorded form matches the callee's live
-        form), `stale` (recorded form differs, the callee changed
-        since its claims were verified, so this function's claims about
-        it can't be trusted either), `invalidated` (the callee's own
-        record carries an invalidated claim, the regression
-        propagates one level up as a freshness state, exactly the
-        composition that makes one-deep dependencies enough), or
-        `unverified` (no record at all). Non-function dependencies
-        (modules, classes, signature callables) carry no form and get
-        no freshness verdict.
+        Stamp each of the record's function dependencies with its
+        freshness against the store (`_dependency_state`): `current`
+        when its verified record matches its live form, `invalidated`
+        when it changed since that record, `unverified` when it has
+        none. A callee's regression without a change leaves it
+        `current`. Classes carry no stamp: they have no record, and
+        their chain is compared against the one this record stored.
     """
     deps = spec.get("dependencies") or []
     if not any(d.get("form") for d in deps):
@@ -1277,72 +1620,155 @@ def _annotate_dependency_freshness(spec: dict, root: str) -> None:
             dep["freshness"] = state
 
 
+def _triggers(spec: dict, prior_entry: dict) -> list[str]:
+    """What changed between the prior record and this one, for a
+    transition's cause: the triggers verify found
+    (`meta["mathema.invalidated_by"]`), else the function's own form and
+    its dependencies' chains as the two records store them."""
+    stated = (spec.get("meta") or {}).get("mathema.invalidated_by")
+    if stated is not None:
+        return list(stated)
+    from .identity import same_form
+    out = []
+    if not same_form((spec.get("identity") or {}).get("form"),
+                     (prior_entry.get("identity") or {}).get("form")):
+        out.append("form")
+
+    def chains(entry):
+        return {d.get("key"): d.get("chain") or d.get("form")
+                for d in entry.get("dependencies") or [] if d.get("key")}
+    if chains(spec) != chains(prior_entry):
+        out.append("dependency")
+    return out
+
+
+#: triggers that name the cause of one run's moves and say nothing about
+#: the record afterwards
+_CAUSE_ONLY_TRIGGERS = ("reasoning-version", "newly-read")
+
+
+def _drop_cause_only_triggers(spec: dict) -> None:
+    """Intent:
+        Remove, in place, from a record's `mathema.invalidated_by` the
+        triggers that only name the cause of this run's moves
+        (`_CAUSE_ONLY_TRIGGERS`), once its history is written.
+    """
+    meta = spec.get("meta") or {}
+    stated = meta.get("mathema.invalidated_by")
+    if stated:
+        meta["mathema.invalidated_by"] = [
+            t for t in stated if t not in _CAUSE_ONLY_TRIGGERS]
+
+
 def _apply_verdict_history(spec: dict, key: str, path: str) -> None:
     """Intent:
         The record layer's memory: compare each claim's fresh verdict
-        against the prior record at `path` and (a) stamp
-        `meta["mathema.previous_verdict"]` whenever the verdict
-        changed, (b) turn a supported->unsupported transition into the
-        `invalidated` error state; a claim that was `proven`/`holds`
-        and can no longer be established is a regression, categorically
-        different from a claim that was never supported. The raw fresh
-        outcome is kept in `meta["mathema.regressed_to"]`, and an
-        already-`invalidated` claim that still fails stays
-        `invalidated` (the error stands until the claim is re-
-        supported).
+        against the prior record at `path`, stamp
+        `meta["mathema.previous_verdict"]` whenever the verdict changed,
+        and keep the move as a transition beside the claim
+        (`meta["mathema.transitions"]`, see `mathema.transitions`): its
+        kind, its cause, the date and commit. The claim's verdict is
+        always the fresh one. Open transitions carry forward until a
+        person acknowledges them or the claim is back at the level it
+        fell from. A claim whose statement changed is a different claim,
+        and starts with no history.
 
     Notes:
         Runs at write time, in `record()`, because this is the one
         place that holds both the fresh adjudication and the history.
-        The reasoning chain reflects the raw adjudication (built before
-        this pass); the claim's own `verdict` reflects the state.
-        Degrades to a plain write when the prior record can't be read.
+        A prior record written before 0.6.5 with the verdict
+        `invalidated` is read as the verdict it fell to plus its
+        regression (`transitions.read_invalidated_verdict`). Degrades
+        to a plain write when the prior record can't be read.
     """
     if not os.path.exists(path):
         return
     try:
         import yaml
         with open(path) as fh:
-            prior_doc = yaml.safe_load(fh) or {}
+            prior_doc = yaml.load(fh, Loader=_SAFE_LOADER) or {}
         prior_entry = prior_doc.get(key) or {}
         prior_claims = prior_entry.get("claims") or []
-        prior = {c.get("name"): c.get("verdict") for c in prior_claims
-                if c.get("name") and c.get("verdict")}
         prior_commit = (prior_entry.get("lineage") or {}).get("commit")
-        prior_meta = {c.get("name"): c.get("meta") or {}
-                      for c in prior_claims if c.get("name")}
     except Exception:
         return
+    import datetime
+    from .transitions import carry, read_invalidated_verdict, transition
+    prior, prior_meta, prior_statement = {}, {}, {}
+    for pc in prior_claims:
+        name = pc.get("name")
+        if not name:
+            continue
+        verdict, meta = read_invalidated_verdict(pc.get("verdict") or "",
+                                                 pc.get("meta") or {})
+        prior[name], prior_meta[name] = verdict, meta
+        prior_statement[name] = pc.get("statement") or pc.get("law")
+    triggers = _triggers(spec, prior_entry)
+    roots = (spec.get("meta") or {}).get("mathema.chain_moved")
+    commit = (spec.get("lineage") or {}).get("commit")
+    today = datetime.date.today().isoformat()
     for c in spec.get("claims") or []:
+        name = c.get("name")
+        if name not in prior or prior_statement.get(name) != (
+                c.get("statement") or c.get("law")):
+            continue
+        meta = dict(c.get("meta") or {})
         # the last-supported pointer survives every rewrite: set when a
         # supported verdict is left behind, carried forward otherwise,
         # what a historical acceptance points at ("the commit when the
         # previous version of this truth held")
-        carried = prior_meta.get(c.get("name"), {}).get(
-            "mathema.last_supported_commit")
+        carried = prior_meta[name].get("mathema.last_supported_commit")
         if carried:
-            meta0 = dict(c.get("meta") or {})
-            meta0.setdefault("mathema.last_supported_commit", carried)
-            c["meta"] = meta0
-        prev = prior.get(c.get("name"))
-        if prev is None or prev == c.get("verdict"):
-            continue
-        meta = dict(c.get("meta") or {})
-        meta["mathema.previous_verdict"] = prev
-        if classify_verdict(prev) in SUPPORTED_VERDICTS and prior_commit:
-            meta["mathema.last_supported_commit"] = prior_commit
-        base_prev = classify_verdict(prev)
-        base_new = classify_verdict(c["verdict"] or "")
-        if base_prev in SUPPORTED_VERDICTS and base_new in _REGRESSABLE:
-            meta["mathema.regressed_to"] = c["verdict"]
-            c["verdict"] = "invalidated"
-        elif base_prev == "invalidated" and base_new in _REGRESSABLE:
-            # the standing error persists until the claim is genuinely
-            # re-supported; a still-failing re-run never launders an
-            # invalidation back into an ordinary failure.
-            meta["mathema.regressed_to"] = c["verdict"]
-            c["verdict"] = "invalidated"
+            meta.setdefault("mathema.last_supported_commit", carried)
+        prev, now = prior[name], c.get("verdict") or ""
+        new = None
+        if prev and prev != now:
+            meta["mathema.previous_verdict"] = prev
+            if classify_verdict(prev) in SUPPORTED_VERDICTS and prior_commit:
+                meta["mathema.last_supported_commit"] = prior_commit
+            new = transition(prev, now, triggers, commit=commit, at=today,
+                             chain_moved=roots)
+        kept = carry(prior_meta[name].get("mathema.transitions") or [], new,
+                     now, commit=commit, at=today)
+        if kept:
+            meta["mathema.transitions"] = kept
+        else:
+            meta.pop("mathema.transitions", None)
+        meta.pop("mathema.regressed_to", None)
         c["meta"] = meta
+
+
+def resettle_history(claim: dict, verdict: str, triggers, *, before: str,
+                     commit: "str | None", at: str,
+                     chain_moved=None) -> None:
+    """Re-derive one claim's history when its verdict is settled again
+    after the record was written: `dependencies_current` is adjudicated
+    against the completed store once the sweep is over. The move this
+    run recorded from `before` is replaced by the move from `before` to
+    `verdict`, and the transitions carried from earlier runs are read
+    against `verdict` again. `chain_moved` is the run's moved chain
+    roots, kept on the new move as `transitions.transition` keeps them."""
+    from .transitions import carry, drop_move, transition
+    meta = dict(claim.get("meta") or {})
+    first = claim.get("verdict") or ""
+    older = drop_move(meta.get("mathema.transitions") or [], before, first, at=at)
+    for t in older:
+        if isinstance(t.get("recovered"), dict) and t["recovered"].get("at") == at:
+            t.pop("recovered")
+    new = None
+    if before != verdict:
+        meta["mathema.previous_verdict"] = before
+        new = transition(before, verdict, triggers, commit=commit, at=at,
+                         chain_moved=chain_moved)
+    else:
+        meta.pop("mathema.previous_verdict", None)
+    kept = carry(older, new, verdict, commit=commit, at=at)
+    if kept:
+        meta["mathema.transitions"] = kept
+    else:
+        meta.pop("mathema.transitions", None)
+    claim["meta"] = meta
+    claim["verdict"] = verdict
 
 
 #: directories a claims-file scan never enters: tool, environment, build
@@ -1438,7 +1864,7 @@ def record_file_name(key: str) -> str:
     return quote(key, safe="") + _RECORD_SUFFIX
 
 
-def record_key(rel_path: str) -> str:
+def record_key(rel_path: str, held: "list | None" = None) -> str:
     """Intent:
         The key of the record file at `rel_path`, relative to its store
         directory: the decoded name of a file `record_file_name` named,
@@ -1448,8 +1874,12 @@ def record_key(rel_path: str) -> str:
 
     Notes:
         A name is read as encoded when decoding and encoding it again
-        gives it back. An older name holding a literal `%` followed by
-        two hex digits reads as encoded.
+        gives it back. A name alone cannot tell an older name holding a
+        literal `%` and two hex digits (`a%25.yaml` for the key `a%25`)
+        from the encoded name of another key (`a%`). `held`, the keys
+        the file holds, settles it: when the file holds the undecoded
+        name and not the decoded one, the name is the older naming and
+        is the key. Without `held` the name is read as encoded.
     """
     from urllib.parse import quote, unquote
     stem = rel_path.replace(os.sep, "/")
@@ -1458,7 +1888,13 @@ def record_key(rel_path: str) -> str:
     if "/" in stem:
         return stem
     decoded = unquote(stem)
-    return decoded if quote(decoded, safe="") == stem else stem
+    if quote(decoded, safe="") != stem:
+        return stem
+    if held is not None:
+        keys = set(held)
+        if stem in keys and decoded not in keys:
+            return stem
+    return decoded
 
 
 def _record_files(store_dir: str) -> list:
@@ -1474,9 +1910,30 @@ def _record_files(store_dir: str) -> list:
     return sorted(found, key=lambda p: os.path.relpath(p, store_dir))
 
 
-def _is_current_name(path: str, store_dir: str) -> bool:
+def _is_current_name(path: str, store_dir: str,
+                     held: "list | None" = None) -> bool:
     rel = os.path.relpath(path, store_dir)
-    return rel == record_file_name(record_key(rel))
+    return rel == record_file_name(record_key(rel, held))
+
+
+def _held_keys(path: str) -> list:
+    """Intent:
+        The keys the record file at `path` holds, or an empty list when
+        it does not read as a record or cannot be read. Only a name
+        whose decoded form still holds a `%` can collide with the
+        encoded name of another key, so any other file is not opened.
+    """
+    from urllib.parse import unquote
+    stem = os.path.basename(path)
+    if stem.endswith(_RECORD_SUFFIX):
+        stem = stem[:-len(_RECORD_SUFFIX)]
+    if "%" not in unquote(stem):
+        return []
+    try:
+        data, _reason = read_verified_file(path)
+    except (OSError, ValueError):
+        return []
+    return list(data) if isinstance(data, dict) else []
 
 
 def migrate_record_names(store_dir: str) -> list:
@@ -1486,16 +1943,24 @@ def migrate_record_names(store_dir: str) -> list:
         subdirectories that leaves empty. A file whose new name is
         already taken stays where it is. Returns the `(old, new)` paths
         renamed.
+
+    Notes:
+        Inside a `_run_scope.run_scope()` each rename drops what the run
+        kept from both paths, as a write through `atomic_write_text`
+        does.
     """
     moved = []
     for path in _record_files(store_dir):
-        if _is_current_name(path, store_dir):
+        held = _held_keys(path)
+        if _is_current_name(path, store_dir, held):
             continue
-        key = record_key(os.path.relpath(path, store_dir))
+        key = record_key(os.path.relpath(path, store_dir), held)
         target = os.path.join(store_dir, record_file_name(key))
         if os.path.exists(target):
             continue
         os.replace(path, target)
+        _run_scope.wrote(path)
+        _run_scope.wrote(target)
         moved.append((path, target))
     for dirpath, _dirnames, _filenames in os.walk(store_dir,
                                                   topdown=False):
@@ -1555,7 +2020,7 @@ def load_verified(root: str = ".") -> dict:
     current: set = set()
     store = verified_dir(root)
     for path, data, _reason in _verified_reads(root):
-        named = _is_current_name(path, store)
+        named = _is_current_name(path, store, list(data or ()))
         for key, entry in (data or {}).items():
             if key in current and not named:
                 continue
@@ -1963,6 +2428,9 @@ def validate_claims_file(data, rel_path: str) -> None:
             if not isinstance(text, str) or not text.strip():
                 fail(key, f"{label}: `statement` must be the claim's text, "
                           f"not {text!r}")
+            premise_problem = _policy_premise_problem(text)
+            if premise_problem:
+                fail(key, f"{label}: {premise_problem}")
             name = c.get("name")
             if name is not None:
                 if not isinstance(name, str) or not name.strip():
@@ -2026,6 +2494,27 @@ def validate_claims_file(data, rel_path: str) -> None:
                     problem = _domain_problem(bound)
                     if problem:
                         fail(key, f"{label}: `domain` for {param}: {problem}")
+
+
+def _policy_premise_problem(text: str) -> "str | None":
+    """Intent:
+        Why a policy claim's premise is refused, as `claim()` refuses it
+        (`conjecture._premise_in_the_grammar`), or None when the
+        statement is no policy claim or its premise is in the grammar.
+    """
+    from .conjecture import InvalidConjecture, _premise_in_the_grammar
+    from .policy import parse_policy
+    try:
+        stated = parse_policy(text)
+    except Exception:
+        return None
+    if stated is None or not stated.premise:
+        return None
+    try:
+        _premise_in_the_grammar(stated.premise, text)
+    except InvalidConjecture as e:
+        return str(e)
+    return None
 
 
 def _defines_problem(key: str, value) -> "str | None":
@@ -2243,6 +2732,40 @@ def read_claims_file(path: str, rel_path: str) -> "dict | None":
     return data
 
 
+def claim_statement_line(path: str, key: str, name: str) -> "int | None":
+    """Intent:
+        The 1-based line of the statement of claim `name` under `key`
+        in the claims file or verified record at `path` (the
+        `{key: {claims: [{name, statement}, ...]}}` shape both share),
+        or None when the file does not read or holds no such claim.
+    """
+    import yaml
+    try:
+        with open(path, encoding="utf-8") as fh:
+            node = yaml.compose(fh, Loader=yaml.SafeLoader)
+    except (OSError, yaml.YAMLError, UnicodeDecodeError):
+        return None
+
+    def value(mapping, word):
+        if not isinstance(mapping, yaml.MappingNode):
+            return None
+        for k, v in mapping.value:
+            if getattr(k, "value", None) == word:
+                return v
+        return None
+
+    claims = value(value(node, key), "claims")
+    if not isinstance(claims, yaml.SequenceNode):
+        return None
+    for row in claims.value:
+        named = value(row, "name")
+        if getattr(named, "value", None) != name:
+            continue
+        stated = value(row, "statement") or value(row, "law") or named
+        return stated.start_mark.line + 1
+    return None
+
+
 def stamp_library_rows(data: dict, tag: str) -> None:
     """Intent:
         Mark every claim row of a library claims file (one declaring
@@ -2433,7 +2956,8 @@ def load_claims(path: str) -> dict:
     import yaml
 
 
-    data = yaml.safe_load(open(path)) or {}
+    with open(path) as fh:
+        data = yaml.load(fh, Loader=_SAFE_LOADER) or {}
     if not isinstance(data, dict):
         return {}
     from .compendium import pop_library_fields
@@ -2939,8 +3463,145 @@ def canonical_claim_text(cj) -> str:
     unicode, symbology-renamed) parses to the same Conjecture; this is
     the spelling mathema's own artifacts write back, and the basis
     `claims_fingerprint` hashes. Unicode output stays a display
-    rendering, recomputed from the parse at read time, never stored."""
-    return render_claim_text(cj, unicode=False, canonical=True)
+    rendering, recomputed from the parse at read time, never stored.
+
+    The text is read back before it is returned: it must parse, and
+    state the same relation, the same bound names and the same string
+    literal values (in expressions and in domain sets) as the claim.
+    Text that fails raises `CanonicalTextError`, an `InvalidConjecture`
+    naming the claim and the text."""
+    from ._scan import uses_legacy_rendering
+    text = render_claim_text(cj, unicode=False, canonical=True)
+    if uses_legacy_rendering() or getattr(cj, "relation", None) == "policy" \
+            or getattr(cj, "grammar", "mathema") != "mathema":
+        return text
+    problem = _reads_back_problem(cj, text)
+    if problem is not None:
+        from .conjecture import CanonicalTextError
+        # :draft
+        raise CanonicalTextError(
+            f"the stored text of claim {getattr(cj, 'name', None)!r} does "
+            f"not read back as the claim ({problem}): {text}",
+            claim_name=getattr(cj, "name", None), problem=problem, text=text)
+    return text
+
+
+def _literal_values(text: str) -> list:
+    """Intent:
+        The value of each string literal in one expression text, as
+        Python reads the expression: implicitly concatenated literals
+        (`'a' 'b'`) are one value, and triple quotes and prefixes (`r`,
+        `u`, `b`) are read as Python reads them. A text Python does not
+        read as an expression (an `assuming` conjunct in words, say) is
+        read one quoted token at a time (`_scan.mask_strings`), each
+        token decoded as a literal on its own.
+    """
+    import ast
+
+    from ._scan import mask_strings
+    try:
+        tree = ast.parse(text, mode="eval")
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        tree = None
+    if tree is not None:
+        return [repr(node.value) for node in ast.walk(tree)
+                if isinstance(node, ast.Constant)
+                and isinstance(node.value, (str, bytes))]
+    values = []
+    for literal in mask_strings(text)[1]:
+        try:
+            values.append(repr(ast.literal_eval(literal)))
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            values.append(literal)
+    return values
+
+
+def _string_values(cj) -> list:
+    """Intent:
+        Every string literal value a conjecture states, sorted: those in
+        its expressions (sides, chain links, and each conjunct of its
+        premise, as `_literal_values` reads them) and the string members
+        of its domain sets (read as written), each tagged with where it
+        sits.
+    """
+    from .conjecture import _split_top_and
+    texts = [cj.lhs, cj.rhs]
+    texts += [t for link in (getattr(cj, "links", None) or []) for t in (link[0], link[2])]
+    if isinstance(cj.assuming, str) and cj.assuming:
+        premise = re.sub(r"^assuming\s+", "", cj.assuming.strip())
+        try:
+            texts += _split_top_and(premise)
+        except Exception:
+            texts.append(premise)
+    values = [("expression", v) for t in texts if isinstance(t, str) and t
+              for v in _literal_values(t)]
+    from .domain import _as_domain
+    for name, bound in (cj.domain or {}).items():
+        try:
+            pieces = _as_domain(bound).pieces
+        except Exception:
+            pieces = ()
+        for piece in pieces:
+            if isinstance(piece, frozenset):
+                values.extend(("domain", name, v) for v in piece if isinstance(v, str))
+    return sorted(values)
+
+
+def _read_back_shape(cj) -> tuple:
+    """Intent:
+        What a reading of a claim's stored text has to keep: its
+        relation, its negation, its bound domain names, and its string
+        literal values.
+    """
+    return (cj.relation, bool(getattr(cj, "negated", False)),
+            tuple(sorted(cj.domain or {})), tuple(_string_values(cj)))
+
+
+def _reread(text: str, context: tuple) -> tuple:
+    """Intent:
+        `text` read back as a claim: `(None, its read-back shape)`, or
+        `(the reason, None)` when it does not parse. `context` is the
+        render context the reading happens under. Inside a run scope
+        (`_run_scope.run_scope`) a text read once under one context is
+        not read again in that run; outside one, every call reads it.
+    """
+    from .conjecture import InvalidConjecture
+    from .conjecture import claim as _claim
+    kept = _run_scope.kept("claim_read_back")
+    if kept is not None and (text, context) in kept:
+        return kept[(text, context)]
+    try:
+        back = _claim(text)
+    except InvalidConjecture as e:
+        # :draft
+        found: tuple = (f"it does not parse ({e})", None)
+    else:
+        found = (None, _read_back_shape(back))
+    if kept is not None:
+        kept[(text, context)] = found
+    return found
+
+
+def _reads_back_problem(cj, text: str) -> "str | None":
+    """Intent:
+        Why `text`, rendered as `cj`'s canonical text, does not read
+        back as `cj`, or None when it does: it parses and keeps the
+        relation, the bound names and the string literal values.
+    """
+    from .grammar import (_BAR_MATRICES, _COMPLEX_NAMES, _ORDERED_MATRICES,
+                          _RENDER_MATRICES)
+    context = (_BAR_MATRICES.get(), _COMPLEX_NAMES.get(),
+               _ORDERED_MATRICES.get(), _RENDER_MATRICES.get())
+    problem, shape = _reread(text, context)
+    if problem is not None:
+        return problem
+    want = _read_back_shape(cj)
+    for i, what in enumerate(("relation", "negation", "bound names",
+                              "string literal values")):
+        if shape[i] != want[i]:
+            # :draft
+            return f"it reads back with other {what}"
+    return None
 
 
 def _strip_pinned_regions(assuming: str) -> str:
@@ -2948,7 +3609,9 @@ def _strip_pinned_regions(assuming: str) -> str:
         The assuming clause with every `--> <region>` pin removed, per
         conjunct: `assuming f is defined --> b != 0 and lemma --> x > 0`
         becomes `assuming f is defined and lemma`. A conjunct with no
-        arrow (a plain relation premise) passes through whole.
+        arrow (a plain relation premise) passes through whole. An arrow
+        or an ` and ` inside a string literal (as `_scan.mask_strings`
+        reads them) is part of the literal and never cuts or splits.
 
     Notes:
         The pinned region is resolved evidence, recomputed at
@@ -2958,11 +3621,27 @@ def _strip_pinned_regions(assuming: str) -> str:
     """
     import re as _re
 
+    from ._scan import mask_strings, unmask_strings
     from .conjecture import _split_top_and
     text = _re.sub(r"^assuming\s+", "", assuming.strip())
-    kept = [_re.sub(r"\s*(?:-->|=>|⟹).*$", "", part, flags=_re.DOTALL).strip()
-            for part in _split_top_and(text)]
-    return "assuming " + " and ".join(k for k in kept if k)
+    masked, literals = mask_strings(text)
+    kept = [_before_region_arrow(part) for part in _split_top_and(masked)]
+    return "assuming " + unmask_strings(" and ".join(k for k in kept if k), literals)
+
+
+def _before_region_arrow(part: str) -> str:
+    """Intent:
+        The text of one `assuming` conjunct before the first arrow
+        (`-->`, `=>` or `⟹`) that begins an advisory region, with
+        leading and trailing whitespace removed. A conjunct with no
+        arrow comes back stripped and otherwise unchanged.
+    """
+    cut = len(part)
+    for arrow in ("-->", "=>", "⟹"):
+        at = part.find(arrow)
+        if at != -1 and at < cut:
+            cut = at
+    return part[:cut].strip()
 
 
 def fingerprint_text(cj) -> str:
@@ -3046,6 +3725,12 @@ def render_claim_text(cj, *, unicode: bool | None = None,
 
     Bars around a matrix read as its determinant, so the `abs` of a
     matrix the claim's domain declares keeps its call spelling."""
+    if getattr(cj, "relation", None) == "domains":
+        from . import domain_relations
+        from .grammar import get_unicode_output
+        glyphs = get_unicode_output() if unicode is None else unicode
+        stated = domain_relations.parse(f"{cj.lhs} {cj.rhs}")
+        return stated.text(unicode=bool(glyphs) and not canonical)
     if getattr(cj, "relation", None) == "policy":
         from .policy import parse_policy, policy_text
         body = f"{cj.lhs} {cj.rhs}".strip()
@@ -3405,9 +4090,14 @@ def _render_constant(bound, unicode: bool, show_missing: bool) -> str:
     import math
 
     from .domain import MissingDefaults, _as_domain, admitted, complete, render_domain
+    from dataclasses import replace
     dom = _as_domain(bound)
     if dom.policy is None:
         dom = complete(dom, MissingDefaults(False, (), "constant", annotated=False))
+    # a constant is no parameter, so nothing is judged at a missing
+    # value written beside it: its bound states the whole of what it
+    # admits in a type clause
+    dom = replace(dom, named=())
     absent, holes = admitted(dom)
     if not absent and not holes and not dom.explicit_type and dom.base_type == "R":
         point = _single_value(dom)

@@ -217,9 +217,11 @@ def claim_row(c, *, accepted_risk: frozenset = frozenset()) -> dict:
     never be misread the way null or "" can. `gates` says whether the
     row is in the gated population at all (suggestions and foreign-
     grammar claims are not); an accepted-risk unknown stays in the
-    population, its verdict itself saying why it passes. An invalidated
-    row's `reason` is its note, else its derivation sketch, and its
-    `evidence` adds the sketch, `previous_verdict` and `regressed_to`."""
+    population, its verdict itself saying why it passes. A row with an
+    open transition has its note, else its derivation sketch, as its
+    `reason`, and its `evidence` adds the sketch, `previous_verdict` and
+    the open `transitions` (a record written before 0.6.5 keeps
+    `regressed_to`)."""
     if isinstance(c, dict):
         name, verdict = c.get("name") or "", c.get("verdict") or ""
         meta, note = c.get("meta") or {}, str(c.get("note") or "")
@@ -263,9 +265,13 @@ def claim_row(c, *, accepted_risk: frozenset = frozenset()) -> dict:
         row["accepted"] = "risk"
     if meta.get("mathema.let_warning"):
         row["warnings"] = list(meta["mathema.let_warning"])
-    if classify_verdict(verdict) == "invalidated":
-        # a regression says why through what the record holds: its note
-        # or derivation, and the verdict it fell from and to
+    open_moves = [t for t in meta.get("mathema.transitions") or []
+                  if isinstance(t, dict) and not t.get("acknowledged")
+                  and not t.get("recovered")]
+    if open_moves or classify_verdict(verdict) == "invalidated":
+        # a claim that moved says why through what the record holds:
+        # its note or derivation, the verdict before the move and the
+        # moves still waiting on a person
         sketch = c.get("sketch") if isinstance(c, dict) else c.sketch
         row["reason"] = note or sketch or row["reason"]
         if sketch:
@@ -273,6 +279,8 @@ def claim_row(c, *, accepted_risk: frozenset = frozenset()) -> dict:
         for k in ("previous_verdict", "regressed_to"):
             if meta.get(f"mathema.{k}"):
                 row["evidence"][k] = meta[f"mathema.{k}"]
+        if open_moves:
+            row["evidence"]["transitions"] = open_moves
     if st == "refuted":
         row["counterexample"] = counterexample
         if stratum:
@@ -351,6 +359,51 @@ def _checked_magnitude(value) -> float:
     return _parse_pseudo_infinity("bars", str(value))
 
 
+def _checked_range(value) -> tuple:
+    """Intent:
+        A claim's `(lo, hi)` pseudo-infinity pair, the two sides of the
+        operational range stated separately: `lo` stands for -oo and `hi`
+        for +oo, so both are finite real numbers with `lo < 0 < hi`,
+        returned as floats.
+
+    Raises:
+        InvalidDomain: not a pair, a part that is not a finite real
+            number (a nan, an infinity, a bool, a string), or `lo` not
+            below zero or `hi` not above it.
+    """
+    import math
+    import numbers
+
+    from .domain import InvalidDomain
+    parts = tuple(value)
+    finite = len(parts) == 2 and all(
+        isinstance(v, numbers.Real) and not isinstance(v, bool)
+        and math.isfinite(v) for v in parts)
+    if not finite or not parts[0] < 0 < parts[1]:
+        raise InvalidDomain(
+            f"a pseudo_infinity pair (lo, hi) must be two finite numbers, "
+            f"lo below zero standing for -oo and hi above zero for +oo "
+            f"(pseudo_infinity=(-1e6, 1e6)); got {value!r}")
+    return float(parts[0]), float(parts[1])
+
+
+def checked_pseudo_infinity(value):
+    """Intent:
+        A claim's `pseudo_infinity` value as the operational range reads
+        it: a magnitude read as `let |inf| be` reads its own, a pair
+        checked by `_checked_range`. None stays None.
+
+    Raises:
+        InvalidDomain: a magnitude `let |inf| be` would refuse, or a
+            pair `_checked_range` refuses.
+    """
+    if value is None:
+        return None
+    if isinstance(value, (tuple, list)):
+        return _checked_range(value)
+    return _checked_magnitude(value)
+
+
 def environment_pseudo_infinity() -> "float | None":
     """Intent:
         The project-level pseudo-infinity, `MATHEMA_PSEUDO_INFINITY`,
@@ -374,11 +427,16 @@ def resolve_pseudo_infinity(claim_value,
         and every consumer keeps its default.
 
     Raises:
-        InvalidDomain: a function-level or environment value `let
-            |inf| be` would refuse.
+        InvalidDomain: a claim, function-level or environment magnitude
+            `let |inf| be` would refuse, or a claim pair that is not two
+            finite numbers with lo below zero and hi above it.
+
+    Notes:
+        A claim value that is a `(lo, hi)` pair states both sides of
+        the range (`checked_pseudo_infinity`).
     """
     if claim_value is not None:
-        return PseudoInfinity(claim_value, "claim")
+        return PseudoInfinity(checked_pseudo_infinity(claim_value), "claim")
     if function_value is not None:
         return PseudoInfinity(_checked_magnitude(function_value), "function")
     env = environment_pseudo_infinity()
@@ -419,7 +477,7 @@ def statement_text(relation: str, lhs: str, rhs: str | None) -> str:
         return f"raises({lhs}, {rhs})" if rhs else f"raises({lhs})"
     if relation in examine_predicates():
         return f"{relation}({lhs})"
-    if relation == "policy":
+    if relation in ("policy", "domains"):
         return f"{lhs} {rhs}".strip()
     return f"{lhs} {relation} {rhs}"
 

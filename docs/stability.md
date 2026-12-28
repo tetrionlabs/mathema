@@ -6,7 +6,7 @@ at your own code owes you a straight answer about its own churn.
 
 ## Where mathema is today
 
-mathema is at **0.6.3 and pre-1.0**. It is feature-complete and
+mathema is at **0.6.6.7 and pre-1.0**. It is feature-complete and
 heavily tested (over 10,000 tests), and the concepts are settled. The
 Python API is **likely to change before 1.0**. That is the honest
 statement, not a formality: if you build on the library surface today,
@@ -28,10 +28,15 @@ change to the spec and not a change to mathema. Every record stamps
 so a record always states the vocabulary it was adjudicated under.
 
 **The verdict vocabulary.** `proven`, `holds`, `falsified`,
-`invalidated`, `unknown` and `skipped` mean what
+`unknown` and `skipped` mean what
 [Guarantees and limits](guarantees.md) says they mean. A verdict never silently changes
 meaning; new evidence strengths arrive as colon subroutes on the
-`route` field, which is documented as an open string.
+`route` field, which is documented as an open string. `invalidated`
+left the claim vocabulary in 0.6.5: it names a function that changed
+since its record, and a claim that fell keeps the verdict it fell to
+with the move recorded beside it (`mathema.transitions`). A record
+written before 0.6.5 is read that way too, and `schema_version` 0.3.0
+marks the records written since.
 
 **Reason codes.** `ReasonCode` and `Category` values are interface.
 An existing name is never repointed at a different meaning and never
@@ -90,7 +95,8 @@ Security reports are handled per [SECURITY.md](https://github.com/tetrionlabs/ma
 | | Supported |
 |---|---|
 | Python | 3.10, 3.11, 3.12, 3.13, 3.14 (3.10 and 3.14 on every push, all five weekly and before each release) |
-| sympy | >= 1.12, < 2 |
+| sympy | 1.13.3 exactly |
+| z3-solver (`smt` extra) | 5.5.0.0 exactly |
 | PyYAML | >= 6 |
 | Operating system | Linux, macOS, Windows (pure Python; CI runs Linux) |
 
