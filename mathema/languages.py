@@ -479,6 +479,39 @@ class UnknownLanguage(InvalidDomain):
             + hint + (f" ({detail})" if detail else ""))
 
 
+class LibraryNotInstalled(UnknownLanguage):  # :draft
+    """Raised when `L[<name>]` cannot resolve because a library its
+    language or adaptor needs is not installed. `reason` names the
+    library and, when the failing import says which, the extra that
+    installs it."""
+
+    def __init__(self, name: str, library: str, extra: "str | None" = None):
+        self.name = name
+        self.vocabulary = ()
+        self.library = library
+        self.extra = extra
+        self.reason = (f"L[{name}] needs {library}, which is not installed"  # :draft
+                       + (f"; install mathema-language[{extra}]" if extra else ""))  # :draft
+        InvalidDomain.__init__(self, self.reason)
+
+
+def _missing_library(exc: BaseException) -> "tuple[str, str | None] | None":  # :draft
+    """`(library, extra)` when a load failure says a library is not
+    installed through a `missing_library` attribute (and optionally an
+    `extra` one), else `None`."""
+    library = getattr(exc, "missing_library", None)
+    if not isinstance(library, str) or not library:
+        return None
+    extra = getattr(exc, "extra", None)
+    return library, extra if isinstance(extra, str) and extra else None
+
+
+#: languages and adaptors whose load failed for a library not installed,
+#: by entry-point name: `(library, extra)`
+_UNLOADED_LANGUAGES: dict = {}
+_UNLOADED_ADAPTORS: dict = {}
+
+
 REFINEMENT_GROUP = "mathema.language_refinements"
 
 #: refinements registered in this process, by key
@@ -491,6 +524,10 @@ def _discovered_refinements() -> dict:
 
 
 _GENERATION = [0]
+
+#: the language an adaptor made for each dotted name, with what it was
+#: made from: `{name: (object, adaptors, generation, language, source)}`
+_ADAPTED: dict = {}
 
 
 def _changed() -> None:
@@ -563,6 +600,284 @@ class UnknownRefinement(UnknownLanguage):
             f"and width")
         self.name = ref.text
         self.vocabulary = refinement_keys()
+
+
+@dataclass(frozen=True)
+class PredicateWord:
+    """One predicate word `L[...]` accepts, `starts with` say, and
+    everything core needs to read, render and refuse it without knowing
+    what it means.
+
+    `word` is the canonical spelling, lower-case words; it is matched
+    regardless of case, spacing and underscores. `refine(language,
+    arguments, negated)` returns the language of the members of
+    `language` the predicate holds of (or, negated, does not), the
+    arguments as their canonical texts; it may read the arguments by
+    the kind of language it is given. `sugar` lists the operators that
+    read as this word (`^=`), `keyword` allows the spelling `word
+    "text"`, and `arguments(arguments, sugar)` returns the canonical
+    argument texts or raises `ValueError` saying why they are refused
+    (`sugar` is the operator the predicate was written with, or None).
+
+    `applies(language)` says whether the word has a meaning over a base
+    language (every language when None). Where it has none the claim is
+    refused with `kinds`, the phrases naming what the word applies to
+    (`a path`, `a date`), one of `examples` (a phrase mapped to the
+    text of a language using the word there) and `suggest(base,
+    arguments)`, the text of the language the author probably meant, or
+    None. `base` is None when an object was named as a language by
+    itself (`L[app.SLUG]`) and the word reading the `in` operator is
+    asked what was meant.
+
+    `reads_call(callable_object)` says whether the truth of a call in
+    code is this predicate of the text passed to it: given the object a
+    function calls (the bound method `PAT.fullmatch` of a compiled
+    pattern, say), it returns the canonical argument texts under which
+    `word (arguments)` holds of a text exactly when the call succeeds
+    on it, or None when the word does not read that call."""
+    word: str
+    refine: Callable
+    sugar: tuple = ()
+    keyword: bool = False
+    arguments: "Callable | None" = None
+    applies: "Callable | None" = None
+    kinds: tuple = ()
+    examples: dict = field(default_factory=dict)
+    suggest: "Callable | None" = None
+    reads_call: "Callable | None" = None
+
+
+@dataclass(frozen=True)
+class AlphabetConstructor:
+    """What builds the language an alphabet expression heads (`L[lower
+    + digit + "_"]`, every string over the combined alphabet).
+    `build(pieces)` returns the language for `("name", name)` and
+    `("char", character)` pieces, or raises `ValueError` saying which
+    piece it refuses; `order(pieces)` returns the same pieces in the
+    order the expression is written in (written order when None)."""
+    build: Callable
+    order: "Callable | None" = None
+
+
+_ALPHABETS: list = []
+
+
+def register_alphabet_constructor(constructor: AlphabetConstructor) -> None:
+    """Serve alphabet expressions in this process with `constructor`.
+    An in-process registration wins over an entry point; a package
+    registers an `AlphabetConstructor` under the
+    `mathema.language_refinements` entry-point group."""
+    _ALPHABETS[:] = [constructor]
+    _changed()
+
+
+def unregister_alphabet_constructor() -> None:
+    """Remove the in-process alphabet constructor."""
+    _ALPHABETS.clear()
+    _changed()
+
+
+@functools.lru_cache(maxsize=1)
+def _discovered_alphabet_constructor() -> "AlphabetConstructor | None":
+    for name, ep in sorted(_discovered_refinements().items()):
+        try:
+            loaded = ep.load()
+        except Exception:
+            continue
+        if isinstance(loaded, AlphabetConstructor):
+            return loaded
+    return None
+
+
+def alphabet_constructor() -> "AlphabetConstructor | None":
+    """The alphabet constructor serving this process, or None."""
+    return _ALPHABETS[0] if _ALPHABETS else _discovered_alphabet_constructor()
+
+
+#: predicate words registered in this process, by matching key
+_PREDICATES: dict = {}
+
+
+def register_predicate(word: PredicateWord) -> None:
+    """Intent:
+        Serve the predicate `word` inside `L[...]` in this process. An
+        in-process registration wins over an entry point of the same
+        word. A package registers a `PredicateWord` under the
+        `mathema.language_refinements` entry-point group, beside the
+        measure refinements.
+    """
+    from .domain import predicate_key
+    _PREDICATES[predicate_key(word.word)] = word
+    _changed()
+
+
+def unregister_predicate(word: str) -> None:
+    """Remove an in-process predicate registration."""
+    from .domain import predicate_key
+    _PREDICATES.pop(predicate_key(word), None)
+    _changed()
+
+
+@functools.lru_cache(maxsize=1)
+def _discovered_predicates() -> dict:
+    """The predicate words the entry points register, by matching key;
+    an entry that fails to load is skipped with a warning."""
+    from .domain import predicate_key
+    found: dict = {}
+    for name, ep in _discovered_refinements().items():
+        try:
+            loaded = ep.load()
+        except Exception as e:
+            warnings.warn(f"mathema: language refinement {ep.value!r} registered "
+                          f"under {name!r} failed to load ({e!r}), skipping it",
+                          stacklevel=2)
+            continue
+        if isinstance(loaded, PredicateWord):
+            found[predicate_key(loaded.word)] = loaded
+    return found
+
+
+def predicate_words() -> tuple:
+    """Every predicate word `L[...]` accepts in this process, sorted by
+    word. mathema itself registers none."""
+    words = {**_discovered_predicates(), **_PREDICATES}
+    return tuple(sorted(words.values(), key=lambda w: w.word))
+
+
+def predicate_word(word: str) -> "PredicateWord | None":
+    """The registered predicate `word` names, however it is cased,
+    spaced or underscored, or None."""
+    from .domain import predicate_key
+    key = predicate_key(word)
+    return _PREDICATES.get(key) or _discovered_predicates().get(key)
+
+
+def word_reading_call(callee) -> "tuple | None":
+    """Intent:
+        `(word, arguments)` for the registered predicate word that
+        reads a call of the object `callee`, the arguments as the word
+        gives them, or None when no word reads it. A word whose hook
+        raises is skipped.
+    """
+    for word in predicate_words():
+        if word.reads_call is None:
+            continue
+        try:
+            arguments = word.reads_call(callee)
+        except Exception:
+            continue
+        if arguments is not None:
+            return word, tuple(str(a) for a in arguments)
+    return None
+
+
+def word_for_sugar(operator: str) -> "PredicateWord | None":
+    """The registered predicate the operator reads as, or None."""
+    return next((w for w in predicate_words() if operator in w.sugar), None)
+
+
+def _as_a_predicate(name: str) -> "str | None":
+    """The language an object named as a language was probably meant
+    as: the text the word reading the `in` operator suggests for the
+    object as its argument, or None when no such word offers one."""
+    word = word_for_sugar("in")
+    if word is None or word.suggest is None:
+        return None
+    try:
+        meant = word.suggest(None, (name,))
+    except Exception:
+        return None
+    return meant if isinstance(meant, str) and meant else None
+
+
+def _edit_distance(a: str, b: str) -> int:
+    """The number of single-character insertions, deletions and
+    substitutions that turn `a` into `b`."""
+    row = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, cb in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (ca != cb))
+    return row[-1]
+
+
+#: how many edits apart an unknown word may be from a registered one
+#: and still be offered as it
+_NEAR_WORD = 2
+
+
+def _listed(phrases) -> str:
+    """`a`, `a or b`, `a, b or c`: alternatives as a sentence lists them."""
+    shown = list(phrases)
+    if len(shown) <= 1:
+        return "".join(shown)
+    return ", ".join(shown[:-1]) + " or " + shown[-1]
+
+
+def _with_predicate(ref, old, new: PredicateWord) -> str:
+    """The text of `ref` with the predicate `old` stated under the
+    registered word `new`, its arguments as that word writes them."""
+    from .domain import Predicate
+    arguments = old.arguments
+    if new.arguments is not None:
+        try:
+            arguments = tuple(new.arguments(arguments, None))
+        except ValueError:
+            pass
+    kept = {p for p in ref.predicates if p != old} | {
+        Predicate(new.word, arguments, old.negated)}
+    return f"L[{LanguageRef(ref.name, ref.refinements, tuple(sorted(kept))).text}]"
+
+
+class UnknownPredicate(UnknownRefinement):
+    """Raised when a piece applies a predicate no registered word
+    serves; a registered word a couple of edits away is offered as the
+    whole language rewritten with it."""
+
+    def __init__(self, ref, predicate):
+        from .domain import predicate_key
+        self.key = predicate.word
+        self.suggestion = None
+        key = predicate_key(predicate.word)
+        near = sorted((_edit_distance(key, predicate_key(w.word)), w.word, w)
+                      for w in predicate_words())
+        said = f"L[{ref.text}]: '{predicate.word}' is not a registered predicate"
+        if near and near[0][0] <= _NEAR_WORD:
+            self.suggestion = _with_predicate(ref, predicate, near[0][2])
+            said += f". Did you mean {self.suggestion}?"
+        else:
+            known = ", ".join(w.word for w in predicate_words()) or "none in this process"
+            said += (f"; known predicates are {known}; a package adds one under "
+                     f"the {REFINEMENT_GROUP!r} entry-point group")
+        InvalidDomain.__init__(self, said)
+        self.name = ref.text
+        self.vocabulary = tuple(w.word for w in predicate_words())
+
+
+class MeaninglessPredicate(InvalidDomain):
+    """Raised when a piece applies a registered predicate to a base
+    language the word has no meaning over. The message names the word
+    and the base, the kinds the word applies to with an example, and,
+    when the word offers one, the language the author probably meant
+    (`suggestion`; `example` is the example shown)."""
+
+    def __init__(self, ref, predicate, word: PredicateWord):
+        self.key = word.word
+        self.example = next(iter(word.examples.values()), None)
+        try:
+            self.suggestion = (word.suggest(ref.name, predicate.arguments)
+                               if word.suggest is not None else None)
+        except Exception:
+            self.suggestion = None
+        said = f"L[{ref.text}]: '{word.word}' has no meaning for L[{ref.name}]"
+        if word.kinds:
+            said += f": it applies to {_listed(word.kinds)}"
+        if self.example:
+            said += f", for example {self.example}"
+        said += "."
+        if self.suggestion:
+            said += f" Did you mean {self.suggestion}?"
+        super().__init__(said)
 
 
 #: how many measures inside (or past) a bound are tried when no member
@@ -759,6 +1074,9 @@ def _load_language(name: str):
     try:
         language = ep.load()
     except Exception as e:
+        missing = _missing_library(e)
+        if missing is not None:
+            _UNLOADED_LANGUAGES[name] = missing
         warnings.warn(f"mathema: language {ep.value!r} registered under "
                       f"{name!r} failed to load ({e!r}), skipping it",
                       stacklevel=2)
@@ -775,10 +1093,14 @@ def _load_language(name: str):
 @functools.lru_cache(maxsize=1)
 def _loaded_adaptors() -> tuple:
     out = []
+    _UNLOADED_ADAPTORS.clear()
     for ep in _discovered_adaptors():
         try:
             out.append((ep.name, ep.load()))
         except Exception as e:
+            missing = _missing_library(e)
+            if missing is not None:
+                _UNLOADED_ADAPTORS[ep.name] = missing
             warnings.warn(f"mathema: language adaptor {ep.value!r} registered "
                           f"under {ep.name!r} failed to load ({e!r}), "
                           f"skipping it", stacklevel=2)
@@ -824,6 +1146,30 @@ def _import_dotted(name: str):
     return None
 
 
+#: the key of a language's persisted form that holds its regular-language
+#: term
+TERM_KEY = "term"
+
+
+def _term_of(language) -> "dict | None":
+    """Intent:
+        The regular-language term a language's persisted form states
+        under `TERM_KEY`, or under the earlier key `definition` when the
+        form carries no `term`; None when it states neither or the form
+        cannot be read.
+    """
+    try:
+        form = language.to_json()
+    except Exception:
+        return None
+    if not isinstance(form, dict):
+        return None
+    if TERM_KEY in form:
+        return form[TERM_KEY]
+    # a form with no `term` is read by the earlier key
+    return form.get("definition")  # :draft
+
+
 def language_vocabulary() -> tuple:
     """Every name `L[...]` resolves by name alone: the in-process
     registrations and the entry-point languages, sorted."""
@@ -839,7 +1185,7 @@ def resolve(ref) -> tuple:
     Raises:
         UnknownLanguage: nothing serves the name.
     """
-    if isinstance(ref, LanguageRef) and ref.refinements:
+    if isinstance(ref, LanguageRef) and ref.refinements and not ref.predicates:
         language, source = resolve(LanguageRef(ref.name))
         for key, interval in ref.refinements:
             refine = _refinement(key)
@@ -847,12 +1193,43 @@ def resolve(ref) -> tuple:
                 raise UnknownRefinement(ref, key)
             language = refine(language, interval)
         return language, source
+    if isinstance(ref, LanguageRef) and ref.predicates:
+        language, source = resolve(LanguageRef(ref.name, ref.refinements))
+        for predicate in ref.predicates:
+            word = predicate_word(predicate.word)
+            if word is None:
+                raise UnknownPredicate(ref, predicate)
+            if word.applies is not None and not word.applies(language):
+                raise MeaninglessPredicate(ref, predicate, word)
+            try:
+                language = word.refine(language, predicate.arguments, predicate.negated)
+            except ValueError as e:
+                # the word's own refusal, after the language it refuses
+                raise InvalidDomain(f"L[{ref.text}]: {e}") from e
+        return language, source
     name = ref.name if isinstance(ref, LanguageRef) else str(ref)
     if name in _REGISTRY:
         return _REGISTRY[name], "registered"
+    from .domain import alphabet_pieces
+    pieces = alphabet_pieces(name)
+    if pieces is not None:
+        constructor = alphabet_constructor()
+        if constructor is None:
+            raise UnknownLanguage(name, language_vocabulary(),
+                                  "no alphabet constructor is registered")
+        try:
+            built = constructor.build(pieces)
+        except ValueError as e:
+            raise UnknownLanguage(name, language_vocabulary(), str(e)) from e
+        problems = language_problems(built)
+        if problems:
+            raise UnknownLanguage(name, language_vocabulary(), "; ".join(problems))
+        return built, "alphabet constructor"
     loaded = _load_language(name)
     if loaded is not None:
         return loaded, f"entry point {_discovered_languages()[name].value}"
+    if name in _discovered_languages() and name in _UNLOADED_LANGUAGES:
+        raise LibraryNotInstalled(name, *_UNLOADED_LANGUAGES[name])
     detail = ""
     if "." in name:
         from ._claim_reach import walk_refusal
@@ -865,19 +1242,35 @@ def resolve(ref) -> tuple:
         else:
             if not language_problems(obj):
                 return obj, "object"
-            for adaptor_name, adapt in _loaded_adaptors():
+            adaptors = _loaded_adaptors()
+            made = _ADAPTED.get(name)
+            if made is not None and made[0] is obj and made[1] is adaptors \
+                    and made[2] == _GENERATION[0]:
+                return made[3], made[4]
+            for adaptor_name, adapt in adaptors:
                 try:
                     adapted = adapt(obj)
                 except Exception as e:
+                    missing = _missing_library(e)
+                    if missing is not None:
+                        _UNLOADED_ADAPTORS.setdefault(adaptor_name, missing)
                     warnings.warn(f"mathema: language adaptor {adaptor_name!r} "
                                   f"failed on L[{name}] ({e!r}), skipping it",
                                   stacklevel=2)
                     continue
                 if adapted is not None and not language_problems(adapted):
-                    return adapted, f"adaptor {adaptor_name}"
+                    source = f"adaptor {adaptor_name}"
+                    _ADAPTED[name] = (obj, adaptors, _GENERATION[0], adapted, source)
+                    return adapted, source
+            if _UNLOADED_ADAPTORS:
+                raise LibraryNotInstalled(
+                    name, *_UNLOADED_ADAPTORS[sorted(_UNLOADED_ADAPTORS)[0]])
             detail = ("the object imports but no adaptor accepts it"
                       if _loaded_adaptors() else
                       "the object imports but no language adaptor is installed")
+            meant = _as_a_predicate(name)
+            if meant is not None:
+                detail += f". Did you mean {meant}?"
     raise UnknownLanguage(name, language_vocabulary(), detail)
 
 
@@ -968,6 +1361,10 @@ __all__ = [
     "KINDS", "LANGUAGE_GROUP", "LEVELS", "Language", "Problem",
     "STRING_HAZARDS", "StringLanguage", "UnknownLanguage",
     "REFINEMENT_GROUP", "RefinedLanguage", "UnknownRefinement",
+    "AlphabetConstructor", "alphabet_constructor", "register_alphabet_constructor",
+    "unregister_alphabet_constructor",
+    "MeaninglessPredicate", "PredicateWord", "UnknownPredicate", "predicate_word",
+    "predicate_words", "register_predicate", "unregister_predicate", "word_reading_call",
     "adapt_annotation", "describe_language", "language_adaptors", "language_problems",
     "derive_strategy", "refinement_keys", "register_refinement", "unregister_refinement",
     "language_vocabulary", "register_language", "resolve",

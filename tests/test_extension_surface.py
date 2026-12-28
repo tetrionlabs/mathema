@@ -55,6 +55,10 @@ EXPECTED_SURFACE = {
     "sampling": ("sample_bound", "shrink"),
     "body_scope": ("sibling_scope",),
     "body_equivalence": ("prove_bodies_equal", "BodyEquivalence"),
+    "language_terms": ("Found", "InvalidTerm", "KIND", "VERSION", "alphabet_of", "atoms",
+                       "bounds", "canonical", "canonical_text", "MatchBudget", "contains",
+                       "matcher", "shortest_member", "find_member", "is_definition",
+                       "term_hash", "validate"),
 }
 
 MODULE_LEVEL = {"EXTENSION_API_VERSION", "SURFACE", "CAPABILITY_PROTOCOLS",

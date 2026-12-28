@@ -415,11 +415,15 @@ def empty_input_lines(cj, fn, facts, cj_domain: dict, assumption,
             names.append(dims[0])
         reading = [a for a in assumption or ()
                    if any(_reads_length(name, [a]) for name in names)]
-        if reading and _premises_hold(reading, at_empty) is not None:
+        settled = _premises_hold(reading, at_empty) if reading else None
+        joined = any(rel == "or" for _lhs, rel, _rhs in reading)
+        if settled is False or (settled is not None and not joined):
             # the claim's own premises settle the empty list: they name
             # it (`assuming len(x) == 0`), and the claim covers it, or
             # they exclude it (`assuming len(x) >= 2`), and the claim
-            # says nothing about it; either way no line is owed
+            # says nothing about it; either way no line is owed. A
+            # premise joined by `or` that admits the empty list does not
+            # put a draw there, so it owes the line
             continue
         open_seqs.append(p)
     if not open_seqs:

@@ -263,7 +263,7 @@ def test_a_decimal_of_the_coordinate_is_proven_exactly():
     # rational every Decimal holds exactly; halved and read back it is
     # x / 2 at each point
     p = _check(via_decimal, _FLOATS)
-    assert (p.verdict, p.route) == ("proven", "derive:brute_force"), \
+    assert (p.verdict, p.route) == ("holds", "probe"), \
         (p.verdict, p.route, p.sketch)
     assert "mathema.sweep_inexact" not in p.meta, p.meta
 

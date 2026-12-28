@@ -17,7 +17,9 @@ falsified):
 
 A claim never supported that becomes falsified is a finding, not a
 transition. Each transition names its cause: `this function changed`,
-`a callee changed`, or `nothing changed`, a regression with nothing
+`a callee changed`, `a callee this release reads for the first
+time`, `a callee has no record yet`, `mathema's claim rules changed`,
+or `nothing changed`, a regression with nothing
 changed being a contradiction between two runs (engine, library
 version, seed or timeout). A transition after a code change also keeps
 the triggers that fired (`invalidated_by`) and, when a dependency
@@ -29,7 +31,9 @@ records the level the claim fell from (`needs_risk_signoff`).
 
 `invalidated` names a function, not a claim: a function is invalidated
 when it changed since its record, by the triggers in
-`OWN_TRIGGERS` or along its dependency chain (`dependency`).
+`OWN_TRIGGERS` or along its dependency chain (`dependency`), or when its
+record predates the current form-hash scheme (`record-format`, see
+`FORM_SCHEME`), which asks for the function to be verified again.
 """
 from __future__ import annotations
 
@@ -44,7 +48,8 @@ _RANK = {"proven": 3, "holds": 2, "unknown": 1, "skipped": 1, "falsified": 0}
 
 #: what changing in the function itself makes it invalidated
 OWN_TRIGGERS = ("form", "provenance", "defaults", "claims", "pseudo-infinity",
-                "library-version", "definition-rows", "premises")
+                "library-version", "definition-rows", "premises",
+                "language-definition")
 
 #: what the gate does with an unacknowledged transition of each kind,
 #: in strict and in lenient mode, unless the project's policy says
@@ -77,14 +82,55 @@ def kind_of(before: str, after: str, *, function_changed: bool) -> "str | None":
     return "weakened" if _RANK[b] < _RANK[a] else "strengthened"
 
 
+#: the record schema version at which form hashes were last
+#: redefined: a record older than it cannot be compared by form, so the
+#: first verify re-adjudicates its function under the `record-format`
+#: trigger
+FORM_SCHEME = "0.3.0"
+
+#: the mathema release that introduced `FORM_SCHEME`
+FORM_SCHEME_RELEASE = "0.6.5"
+
+#: the cause a `record-format` move records
+REVERIFY_CAUSE = f"recorded before {FORM_SCHEME_RELEASE}, reverification needed"
+
+
+def _version_tuple(text) -> tuple:
+    """Intent:
+        A dotted version as a tuple of numbers, `()` for anything else.
+    """
+    try:
+        return tuple(int(part) for part in str(text).split("."))
+    except ValueError:
+        return ()
+
+
+def predates_form_scheme(entry: dict) -> bool:
+    """Whether a record entry was written under an earlier form-hash
+    scheme than `FORM_SCHEME`: its `schema_version` is older, or it
+    states none."""
+    found = _version_tuple((entry or {}).get("schema_version") or "")
+    return not found or found < _version_tuple(FORM_SCHEME)
+
+
 def cause_of(triggers) -> str:
     """The cause of a move, from the triggers that made the function
-    re-adjudicate."""
+    re-adjudicate. `record-format` names a record from before
+    `FORM_SCHEME`, re-adjudicated because its form hash cannot be
+    compared: nothing shows that the function itself changed."""
     triggers = list(triggers or [])
+    if "record-format" in triggers:
+        return REVERIFY_CAUSE
     if any(t in OWN_TRIGGERS for t in triggers):
         return "this function changed"
     if "dependency" in triggers:
         return "a callee changed"
+    if "newly-read" in triggers:
+        return "a callee this release reads for the first time"  # :draft
+    if "dependency-unrecorded" in triggers:
+        return "a callee has no record yet"  # :draft
+    if "reasoning-version" in triggers:
+        return "mathema's claim rules changed"  # :draft
     return "nothing changed"
 
 
@@ -131,21 +177,36 @@ def action_for(t: dict, mode: str, actions: "dict | None" = None) -> str:
     return entry.get(mode, "fail")
 
 
-def open_transitions(meta: dict) -> list[dict]:
+def lapsed(acceptance, today: "str | None") -> bool:
+    """Whether an acceptance carrying an `expires` date has lapsed on
+    `today` (ISO): it holds up to the day before that date. One with no
+    `expires`, or no `today` to compare with, never lapses."""
+    if not isinstance(acceptance, dict) or not today:
+        return False
+    expires = acceptance.get("expires")
+    return bool(expires) and str(today) >= str(expires)
+
+
+def open_transitions(meta: dict, today: "str | None" = None) -> list[dict]:
     """The transitions on a claim still waiting on a person: neither
-    acknowledged nor recovered."""
+    acknowledged nor recovered, or carrying a risk sign-off that has
+    lapsed on `today` (`lapsed`)."""
+    def waiting(t):
+        ack = t.get("acknowledged")
+        return not ack or ((ack or {}).get("as") == "risk"
+                           and lapsed(ack, today))
     return [t for t in (meta or {}).get("mathema.transitions") or []
-            if isinstance(t, dict) and not t.get("acknowledged")
-            and not t.get("recovered")]
+            if isinstance(t, dict) and not t.get("recovered") and waiting(t)]
 
 
-def risk_signed(meta: dict) -> bool:
+def risk_signed(meta: dict, today: "str | None" = None) -> bool:
     """Whether a person has accepted the risk of a fall on this claim
-    (`acknowledged: {as: risk}`) and the claim has not recovered: the
-    claim's accepted risk at the level it fell from, as `accept --as
-    risk` would make it."""
+    (`acknowledged: {as: risk}`), the claim has not recovered, and the
+    sign-off has not lapsed on `today`: the claim's accepted risk at
+    the level it fell from, as `accept --as risk` would make it."""
     return any(isinstance(t, dict) and not t.get("recovered")
                and (t.get("acknowledged") or {}).get("as") == "risk"
+               and not lapsed(t.get("acknowledged"), today)
                for t in (meta or {}).get("mathema.transitions") or [])
 
 

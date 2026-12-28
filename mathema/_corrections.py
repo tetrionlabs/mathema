@@ -224,7 +224,9 @@ def with_corrections(probe, cj, adjudicate_claim: Callable) -> object:
     """Intent:
         `probe` with what its claim's last miss corrects added to its
         note, as the last lines, where `remedy_statements` reads them.
-        Unchanged unless the row is the claim's own and falsified.
+        Unchanged unless the row is the claim's own and falsified. A
+        correction whose adjudication raises is left out, unless the
+        process ran out of memory or stack, which raises.
     """
     miss = last_miss()
     if miss is None or adjudicating() or probe.name != cj.name \
@@ -235,9 +237,12 @@ def with_corrections(probe, cj, adjudicate_claim: Callable) -> object:
     def adjudicate(text: str) -> tuple:
         token = _ADJUDICATING.set(True)
         forget_miss()
+        from .families import _PackageRaised
         try:
             return adjudicate_claim(text), last_miss()
-        except Exception:
+        except (MemoryError, RecursionError):
+            raise
+        except (Exception, _PackageRaised):
             return None, None
         finally:
             _ADJUDICATING.reset(token)

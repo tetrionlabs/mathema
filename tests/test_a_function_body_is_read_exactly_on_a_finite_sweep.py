@@ -220,14 +220,17 @@ def test_a_float_literal_derive_disproves_is_read_as_written():
         p.meta
 
 
-@pytest.mark.parametrize("fn,law", [
-    (tenth_by_global, "for x in {1, 3}, f(x) == x / 10"),
-    (half_by_numpy, "for x in {1, 3}, f(x) == x / 2"),
+@pytest.mark.parametrize("fn,law,verdict,route", [
+    (tenth_by_global, "for x in {1, 3}, f(x) == x / 10", "unknown",
+     "derive:brute_force"),
+    (half_by_numpy, "for x in {1, 3}, f(x) == x / 2", "proven",
+     "derive:brute_force:within_float64"),
 ])
-def test_a_float_from_outside_the_body_has_no_exact_reading(fn, law):
+def test_a_float_from_outside_the_body_has_no_exact_reading(fn, law, verdict,
+                                                           route):
     p = _check(fn, law)
-    assert p.verdict == "proven", (p.verdict, p.route, p.sketch, p.note)
-    assert p.route == "derive:brute_force:within_float64", p.route
+    assert p.verdict == verdict, (p.verdict, p.route, p.sketch, p.note)
+    assert p.route == route, p.route
     inexact = p.meta["mathema.sweep_inexact"]
     assert inexact["points"] == 2, inexact
     assert "mathema.exact_witness" not in p.meta, p.meta

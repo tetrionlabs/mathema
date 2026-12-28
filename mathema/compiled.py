@@ -174,7 +174,7 @@ def numeric_check(lhs: CompiledForm, rhs: CompiledForm, relation: str,
             # numeric integration carries its own error: a quad-backed
             # comparison only counts a failure past a magnitude-scaled
             # margin, so quadrature noise never manufactures a witness
-            tol = tolerance + 1e-6 * max(abs(lv), abs(rv), 1.0)
+            tol = tol + 1e-6 * max(abs(lv), abs(rv), 1.0)
         ok = (abs(lv - rv) <= tol if relation in ("==", "~=") else
               abs(lv - rv) > tol if relation == "!=" else
               lv <= rv + tol if relation == "<=" else

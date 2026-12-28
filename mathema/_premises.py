@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 __all__ = ["PremiseRejected", "PremiseGuard", "compile_premises", "admits",
+           "decides",
            "premise_draws", "solve_equality", "place_solved", "active",
            "current", "unguarded"]
 
@@ -50,6 +51,33 @@ class Conjunct:
     right: Any
     op: Callable
     names: frozenset
+    text: str = ""
+
+
+@dataclass(frozen=True)
+class Disjunct:
+    """One premise conjunct joined by `or`: each alternative a tuple of
+    compiled links (`Conjunct` or `Disjunct`) that hold together, and
+    the names every alternative reads."""
+    alternatives: tuple
+    names: frozenset
+
+
+def holds(link, env: dict) -> bool:
+    """Intent:
+        Whether one compiled premise link holds in `env`: a `Conjunct`
+        by its comparison, a `Disjunct` when any alternative has every
+        link holding, tried left to right as Python evaluates `or` and
+        `and`.
+
+    Raises:
+        Whatever evaluating a side raises, unchanged.
+    """
+    if isinstance(link, Disjunct):
+        return any(all(holds(part, env) for part in alternative)
+                   for alternative in link.alternatives)
+    return link.op(eval(link.left, {"__builtins__": {}}, env),
+                   eval(link.right, {"__builtins__": {}}, env))
 
 
 @dataclass(frozen=True)
@@ -149,13 +177,27 @@ def _epsilon_as_value(src: str, tolerance: float, kinds) -> str:
     return ast.unparse(ast.fix_missing_locations(tree))
 
 
+def leaf_links(assumption) -> list:
+    """Every plain relation among the premise links `assumption`, the
+    links of each alternative of a link joined by `or` included."""
+    out: list = []
+    for acj in assumption or ():
+        if acj.relation == "or":
+            for alternative in acj.disjuncts:
+                out += leaf_links(alternative)
+        else:
+            out.append(acj)
+    return out
+
+
 def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
     """Intent:
         The conjuncts of `assumption` (the parsed `assuming` clause of
         `cj`) compiled over the parameters `kinds` and the bound
         function letters `extra`: `==` and `!=` compare within the
         claim's tolerance, every relation applies element by element
-        to vectors and matrices.
+        to vectors and matrices. A conjunct joined by `or` (relation
+        `"or"`) compiles to a `Disjunct` of its alternatives.
 
     Raises:
         InvalidConjecture: a conjunct is not an expression the probe
@@ -169,7 +211,7 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
     from .probing import _close, values_differ
     if isinstance(cj.tolerance, ToleranceKind):
         # a premise compares within the claim's tolerance as one number
-        for acj in assumption:
+        for acj in leaf_links(assumption):
             if acj.relation in ("==", "!=") or (
                     (_names(acj.lhs) | _names(acj.rhs or ""))
                     & (_EPSILON_NAMES - set(kinds))):
@@ -182,9 +224,15 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
                         f"declare a bare number") from None
     tol = cj.tolerance if cj.tolerance is not None else DEFAULT_TOLERANCE
     rel = _declared_rel_tol(cj)
-    conjuncts: list = []
     aux: set = set()
-    for acj in assumption:
+
+    def compiled(acj):
+        if acj.relation == "or":
+            alternatives = tuple(tuple(compiled(link) for link in alternative)
+                                 for alternative in acj.disjuncts)
+            return Disjunct(alternatives, frozenset().union(
+                *(link.names for alternative in alternatives
+                  for link in alternative)))
         lhs = _epsilon_as_value(acj.lhs, tol, kinds)
         rhs = _epsilon_as_value(acj.rhs, tol, kinds)
         code_l, aux_l = _validate(lhs, set(kinds), extra)
@@ -196,26 +244,82 @@ def compile_premises(cj, assumption, kinds, extra) -> CompiledPremises:
                   "!=": lambda a, b, t=tol, r=rel:
                       values_differ(a, b, tolerance=t, rel_tol=r),
                   }[acj.relation]
-        conjuncts.append(Conjunct(
+        aux.update(aux_l | aux_r)
+        return Conjunct(
             code_l, code_r, _premise_op(scalar, acj.relation, tol, rel),
-            _names(acj.lhs) | _names(acj.rhs)))
-        aux |= aux_l | aux_r
-    return CompiledPremises(tuple(conjuncts), frozenset(aux))
+            _names(acj.lhs) | _names(acj.rhs),
+            f"{acj.lhs} {acj.relation} {acj.rhs}")
+    conjuncts = tuple(compiled(acj) for acj in assumption)
+    return CompiledPremises(conjuncts, frozenset(aux))
+
+
+def _holds_or_no_value(link, env: dict) -> bool:
+    """`holds`, read three ways where a side has no value: a side that
+    raises is `conjecture.PremiseNoValue` naming its part, and a
+    `Disjunct` is true where any alternative is true and false where
+    every one is false (`conjecture.premise_links_value`)."""
+    from .conjecture import (PremiseCannotApply, PremiseNoValue,
+                             premise_links_value)
+    if isinstance(link, Disjunct):
+        return premise_links_value(
+            [lambda alternative=alternative: premise_links_value(
+                [lambda part=part: _holds_or_no_value(part, env)
+                 for part in alternative], conjunction=True)
+             for alternative in link.alternatives], conjunction=False)
+    try:
+        left = eval(link.left, {"__builtins__": {}}, env)
+        right = eval(link.right, {"__builtins__": {}}, env)
+    except Exception:
+        raise PremiseNoValue(link.text) from None
+    try:
+        return bool(link.op(left, right))
+    except TypeError:
+        raise PremiseCannotApply(link.text) from None
+    except Exception:
+        return False
+
+
+class CannotApply(str):
+    """The text of a premise part whose comparison cannot apply to its
+    values at a point (a complex value against a number)."""
+
+
+def decides(compiled: CompiledPremises, env: dict,
+            ignore: frozenset = frozenset()) -> "bool | str":
+    """Intent:
+        Whether the point bound in `env` satisfies every conjunct of
+        `compiled`, skipping a conjunct that reads a name in `ignore`:
+        True or False, or the text of the first part read whose sides
+        have no value there (a function it calls raises, its own
+        arithmetic divides by zero, or it reads a name the environment
+        does not bind) where the parts with a value do not decide it, a
+        `CannotApply` where the part that leaves it undecided is a
+        comparison that cannot apply to its values, which admits the
+        point, to be judged by the claim.
+        `and` is false where any part is false and `or` true where any
+        part is true, whatever the order of the parts. A comparison that
+        `env` carries the
+        parameters, the function vocabulary and the exact premise words.
+    """
+    from .conjecture import (PremiseCannotApply, PremiseNoValue,
+                             premise_links_value)
+    try:
+        return premise_links_value(
+            [lambda c=c: _holds_or_no_value(c, env)
+             for c in compiled.conjuncts if not (c.names & ignore)],
+            conjunction=True)
+    except PremiseCannotApply as e:
+        return CannotApply(e.part)
+    except PremiseNoValue as e:
+        return e.part
 
 
 def admits(compiled: CompiledPremises, env: dict,
            ignore: frozenset = frozenset()) -> bool:
     """Whether the point bound in `env` satisfies every conjunct of
-    `compiled`, skipping a conjunct that reads a name in `ignore`. An
-    evaluation error is a rejection. `env` carries the parameters, the
-    function vocabulary and the exact premise words."""
-    try:
-        return all(
-            c.op(eval(c.left, {"__builtins__": {}}, env),
-                 eval(c.right, {"__builtins__": {}}, env))
-            for c in compiled.conjuncts if not (c.names & ignore))
-    except Exception:
-        return False
+    `compiled` (`decides` is True there), skipping a conjunct that reads
+    a name in `ignore`."""
+    return decides(compiled, env, ignore) is True
 
 
 _WORDS: dict = {}
@@ -574,7 +678,9 @@ class PremiseGuard:
         `admits_point` decides whether a point is inside the premises,
         and `wrap` returns the function guarded so a call outside them
         raises `PremiseRejected` without running. `admitted` and
-        `rejected` count the points decided.
+        `rejected` count the points decided. A point where a premise
+        part has no value is rejected, and `unvalued` holds the first
+        such part.
 
     Notes:
         `ignore` names parameters whose conjuncts are not applied: a
@@ -594,6 +700,7 @@ class PremiseGuard:
     seed: int = 0
     admitted: int = 0
     rejected: int = 0
+    unvalued: "str | None" = None
 
     def __post_init__(self):
         import random as _random
@@ -624,7 +731,11 @@ class PremiseGuard:
     def admits_point(self, point: dict) -> bool:
         """Whether `point` (parameter to value) is inside the premises;
         counted in `admitted` or `rejected`."""
-        ok = admits(self.compiled, self.env_for(point), self.ignore)
+        decided = decides(self.compiled, self.env_for(point), self.ignore)
+        if isinstance(decided, str) and not isinstance(decided, CannotApply) \
+                and self.unvalued is None:
+            self.unvalued = decided
+        ok = decided is True or isinstance(decided, CannotApply)
         if ok:
             self.admitted += 1
         else:

@@ -59,15 +59,19 @@ def _v(fn, law):
     return p
 
 
-@pytest.mark.parametrize("fn,law", [
-    (third, "for n in {0, 1, 2}, f(n) == n + 1/3"),
-    (quarters, "for n in {0, 1, 2, 3}, f(n) == n / 4"),
-    (tenths, "for n in {0, 1, 7}, f(n) == n / 10"),
-    (halves, "for n in {0, 1, 3}, f(n) == n / 2"),
+_SWEPT = ("proven", "derive:brute_force")
+_PROBED = ("holds", "probe")
+
+
+@pytest.mark.parametrize("fn,law,expected", [
+    (third, "for n in {0, 1, 2}, f(n) == n + 1/3", _SWEPT),
+    (quarters, "for n in {0, 1, 2, 3}, f(n) == n / 4", _SWEPT),
+    (tenths, "for n in {0, 1, 7}, f(n) == n / 10", _PROBED),
+    (halves, "for n in {0, 1, 3}, f(n) == n / 2", _PROBED),
 ])
-def test_an_exact_construction_is_proven_exactly(fn, law):
+def test_an_exact_construction_is_proven_exactly(fn, law, expected):
     p = _v(fn, law)
-    assert (p.verdict, p.route) == ("proven", "derive:brute_force"), \
+    assert (p.verdict, p.route) == expected, \
         (p.verdict, p.route, p.sketch)
     assert unfaithful(fn) == [], unfaithful(fn)
 

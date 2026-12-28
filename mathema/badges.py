@@ -25,7 +25,6 @@ from __future__ import annotations
 import contextlib
 import os
 from dataclasses import dataclass, field
-from datetime import date
 
 # The clarity ALGORITHM is versioned like a route: an open string, so a
 # score is only ever compared against one computed the same way. A
@@ -33,13 +32,6 @@ from datetime import date
 # structural change (a dimension added or removed, an entailment changed)
 # bumps the major (@2). ci_snapshot records it beside the score.
 CLARITY_ALGO = "entropy-dimensions@1.4"
-
-#: The date by which repo clarity is pooled bits, `1 - sum(w * left) /
-#: sum(w * bits)` over every source of every function, the rule
-#: `repo_clarity_aspects` rolls each aspect up by. Until then repo
-#: clarity is a centrality-weighted mean of function scores, so the five
-#: rolled-up aspects do not roll up exactly into it.
-POOLED_REPO_CLARITY_BY = date(2026, 11, 30)
 
 # The @1 constants, one labelled set so a recalibration is a new set plus a
 # version bump and past scores stay reproducible. Every number is the a-
@@ -1121,9 +1113,8 @@ def repo_clarity_aspects(root: str = ".", targets=None) -> dict[str, Aspect]:
         functions where it applies; keyed by aspect id in `_ASPECTS`
         order. A function whose source is unavailable drops out.
     Notes:
-        Repo clarity is still a centrality-weighted mean of function
-        scores, so the five do not yet roll up exactly into it; it
-        becomes pooled bits by `POOLED_REPO_CLARITY_BY`.
+        Repo clarity is a centrality-weighted mean of function scores,
+        so the five do not roll up exactly into it.
     """
     from ._run_scope import run_scope
     from .centrality import centrality_weights
@@ -1362,14 +1353,34 @@ def _test_reading(fn, ctx: dict) -> "tuple[set, set, bool]":
     return stmts, test_cov, fresh
 
 
-def _warning_rows(caught) -> list:
+def _warning_rows(caught, root: str = ".") -> list:
     """Intent:
         Recorded warnings as plain rows, `[category module, category
-        name, text, filename, line]`.
+        name, text, filename, line]`, a file under `root` named relative
+        to it and any other by its base name, so a row carries no
+        absolute local path.
     """
     return [[w.category.__module__, w.category.__qualname__,
-             str(w.message), str(w.filename), int(w.lineno or 0)]
+             str(w.message), _relative_name(str(w.filename), root),
+             int(w.lineno or 0)]
             for w in caught]
+
+
+def _relative_name(filename: str, root: str) -> str:
+    """Intent:
+        `filename` relative to `root` (with `/` separators) when it lies
+        under it, else its base name.
+    """
+    base = os.path.realpath(root)
+    path = os.path.realpath(filename) if os.path.isabs(filename) else filename
+    if os.path.isabs(path):
+        try:
+            inside = os.path.commonpath([path, base]) == base
+        except ValueError:
+            inside = False
+        return (os.path.relpath(path, base) if inside
+                else os.path.basename(path)).replace(os.sep, "/")
+    return filename.replace(os.sep, "/")
 
 
 def _reissue(rows, shown: set) -> None:
@@ -1395,12 +1406,28 @@ def _reissue(rows, shown: set) -> None:
         warnings.warn_explicit(text, category, filename, line)
 
 
+def _source_facts(fn):
+    """Intent:
+        `fn`'s facts as read statically off its source
+        (`analysis.effective_facts`), the warnings that reading raises
+        left to show (a `StateDependenceWarning` for a function that
+        reads a module global or a name with no binding); None when
+        they cannot be read. Nothing in `fn` is called.
+    """
+    from .analysis import effective_facts
+    try:
+        return effective_facts(fn)
+    except Exception:
+        return None
+
+
 def _score_one(key: str, fn, ctx: dict) -> dict:
     """Intent:
         One function's contribution to the badges: `statements` and
         `covered` line counts (None without the coverage pass),
         `intent`, `clarity`, the steps the cap stopped (`capped`), the
-        warnings shown while scoring it (`warnings`), and `timed_out`,
+        warnings shown while scoring it (`warnings`, those raised by
+        reading its source statically included), and `timed_out`,
         whether any wall-clock cap fired while scoring it (a proof cap
         in its check, recorded as `mathema.timeout`, included), which
         makes the result depend on the machine's load.
@@ -1449,12 +1476,13 @@ def _score_one(key: str, fn, ctx: dict) -> dict:
         try:
             out["clarity"] = _capped(lambda: clarity_score(
                 fn, verified_claims=claims, root=root,
+                facts=_source_facts(fn),
                 store=ctx["verified"], library_keys=ctx["library_keys"]))
         except _Capped:
             stopped.append("clarity")
             out["clarity"] = None
     out["capped"] = stopped
-    out["warnings"] = _warning_rows(caught)
+    out["warnings"] = _warning_rows(caught, root)
     out["timed_out"] = bool(stopped or recorded_timeout
                             or _timeout._WallClockExpired.fired != fired)
     return out
@@ -1949,7 +1977,7 @@ DEFAULT_BADGE_DIR = ".mathema/badges"
 # MATHEMA_BADGES is off.
 MOVED_NOTICE = ("badges now come from `mathema-ci measure --out` "
                 "(pip install mathema-ci); set MATHEMA_BADGES=on for the "
-                "built-in writer, which 0.6.5 removes")
+                "built-in writer, which a later release removes")
 
 
 def core_badges_enabled() -> bool:
@@ -2016,14 +2044,12 @@ _DOCS = _DOCS_HOME + "modes/badges/"
 _MEANINGS = (
     ("implementation", "the share of statements reached by a test, a probe "
                        "or a derive proof, taken together",
-     "#the-three-badges"),
+     "#the-three-scores"),
     ("intent", "how much of what the code is meant to do is explicitly "
-               "specified", "#the-three-badges"),
+               "specified", "#the-three-scores"),
     ("clarity", "how much of each function's knowable behaviour its "
                 "verified claims have pinned down", "#how-clarity-is-scored"),
-    ("overall", "the area the three span, where each pair of scores counts "
-                "equally, so a low score pulls it down without zeroing it",
-     "#the-triangle"),
+    ("overall", "the area spanned by all three scores", "#the-triangle"),
 )
 
 

@@ -17,7 +17,7 @@ mathema check path/to/file.py:fn [--claim "..."]
 | `--root` | project root to import dotted targets relative to (default `.`) |
 | `--claim LAW` | ad-hoc claim to adjudicate, e.g. `"f(-x) == -f(x)"` (repeatable) |
 | `--domain name=lo:hi` | declared parameter range (repeatable) |
-| `--strict` / `--lenient` | one strictness pair shared with `verify`; lenient is the default here (the authoring loop iterates while claims are still being written); strict additionally counts skipped (unverifiable) claims and accepted risk as failures, a reporting filter over already-computed verdicts, never an adjudication mode |
+| `--strict` / `--lenient` | one strictness pair shared with `verify`; lenient is the default here (the authoring loop iterates while claims are still being written); strict additionally counts skipped (unverifiable) claims nobody accepted as failures, a reporting filter over already-computed verdicts, never an adjudication mode |
 | `--trials-downscale FACTOR` | shrink the trial budget by `FACTOR` (FACTOR > 0) for a faster dev loop; a value above 1 is clamped to 1, so it never scales upward |
 | `--format` | `text` (default), `json`, `compact`, `junit`, `github`, `md` |
 | `--output FILE` | write the report to a file instead of stdout |
@@ -41,6 +41,25 @@ mathema check path/to/file.py:fn [--claim "..."]
 - **`junit`**: for a GitLab test report widget.
 - **`github`**: GitHub Actions annotation format.
 - **`md`**: for a CI step summary.
+
+`mathema check --format json` and `--format compact` write a value JSON
+has no spelling for in a claim record (a dataclass instance from
+`L[Model]` in a witness, a complex number in a domain) as its repr, the
+text the plain report shows.
+
+## A row for every claim
+
+A falsified claim's witness shows every argument the call passed as a
+literal, keyword arguments included.
+
+`"{²}".format(x)` in a raise message does not stop `check_conjectures`.
+
+A claim whose call takes a remainder by zero (`f(x, 1 % 0)`) gets a row
+that names the argument; it does not stop `check_conjectures`.
+
+A claim whose call holds an integer of more digits than Python writes
+out (`f(x, 2 ** 100000)`) gets a row, with its statement as written; it
+does not stop `check_conjectures`.
 
 ## The trial budget
 

@@ -13,10 +13,13 @@ requires-python = ">=3.10"
 license = "BUSL-1.1"
 license-files = ["LICENSE.md", "LICENSING.md"]
 authors = [{ name = "Tetrion Ltd", email = "contact@tetrion.co" }]
-# sympy is bounded below the next major: a derive-route verdict
-# depends on sympy's own simplification and canonical ordering, so a
-# major release can change what proves without any change here.
-dependencies = ["sympy>=1.12,<2", "pyyaml>=6"]
+# sympy is pinned to the one release the test suite and the verdict
+# families are run on: a derive-route verdict depends on sympy's own
+# simplification, canonical ordering and assumption queries, so another
+# release can change what proves without any change here. A new release
+# is admitted by changing the pin once the dependency canary and the
+# verdict families pass on it.
+dependencies = ["sympy==1.13.3", "pyyaml>=6"]
 keywords = ["claim-driven-development", "spec-driven-development",
             "test-driven-development", "software-verification",
             "property-based-testing", "design-by-contract",
@@ -50,8 +53,10 @@ Changelog = "https://github.com/tetrionlabs/mathema/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # Documentation site tooling only, not needed to use mathema itself.
+# One documentation plugin needs Python 3.11.5 or later: the patched releases
+# of the HTML selector library it parses with no longer support earlier versions.
 docs = ["mkdocs>=1.6", "mkdocs-material>=9.5", "mkdocstrings[python]>=0.25",
-        "mkdocs-llmstxt>=0.2"]
+        "mkdocs-llmstxt>=0.2; python_full_version >= '3.11.5'"]
 # numpy is not a runtime dependency of mathema itself; installed, it
 # turns on the array fast paths (matrix structure checks, array-shaped
 # parameter synthesis) and is exercised unconditionally by the tests.
@@ -82,7 +87,7 @@ test = ["pytest>=7", "pytest-xdist>=3", "pytest-cov>=7", "mathema[numpy,pandas,p
 # still runs and is tested on 3.10.
 dev = ["build>=1; python_version >= '3.11'", "twine>=5; python_version >= '3.11'",
        "pre-commit>=3; python_version >= '3.11'", "ruff>=0.6; python_version >= '3.11'",
-       "mypy>=1.8; python_version >= '3.11'", "filelock>=4.2.1; python_version >= '3.11'"]
+       "mypy>=1.8; python_version >= '3.11'", "filelock>=4.3.0; python_version >= '3.11'"]
 # The MCP interface (mathema mcp serve), the official MCP SDK, only
 # needed to actually serve; the tool functions themselves are SDK-free.
 # Upper bound deliberately: `mcp>=1.2` unbounded resolves to 2.x,
@@ -91,8 +96,12 @@ dev = ["build>=1; python_version >= '3.11'", "twine>=5; python_version >= '3.11'
 mcp = ["mcp>=1.2,<3"]
 # The nlsat extensive rung, z3's nonlinear-real-arithmetic decision
 # procedure as an optional proof backend (a ~100 MB native library;
-# the ladder silently skips the rung without it).
-smt = ["z3-solver>=4.12"]
+# the ladder silently skips the rung without it). Pinned to the one
+# release the test suite and the verdict families are run on: what z3
+# proves, and whether it stays inside its timeout and resource limit,
+# can change between releases. A new release is admitted by the same
+# rule as sympy above.
+smt = ["z3-solver==5.5.0.0"]
 # Reading a NATIVE `.coverage` report for the test source of `mathema
 # coverage` (Apache-2.0, no transitive deps). The pass itself needs no
 # third-party dependency: it traces with the stdlib `sys.settrace` and
@@ -105,7 +114,7 @@ coverage = ["coverage>=7"]
 symbology = ["mathema-symbology>=0.3"]
 # String and structured-value domains, the `L[...]` languages a claim
 # names (see docs/language.md), installed separately.
-language = ["mathema-language>=0.2.0,<0.3"]
+language = ["mathema-language>=0.2.0,<0.5"]
 # Every runtime CAPABILITY at once (not the docs/test dev tooling):
 # `pip install "mathema[all]"`. smt pulls z3-solver (~100 MB native).
 all = ["mathema[numpy,smt,mcp,coverage,language]"]

@@ -112,15 +112,17 @@ def test_a_broken_chain_names_the_deepest_function_that_changed(tmp_path):
 def test_a_function_with_no_record_reads_as_not_checked(tmp_path):
     (tmp_path / "chain.py").write_text(_CHAIN)
     _claims_for(tmp_path, "middle", "top")
-    r = _settle(tmp_path, gate_passes=False)
-    assert "not checked, no record: chain.leaf" in r.stdout
-    # a direct callee with no record leaves the rung open
+    _settle(tmp_path, gate_passes=True)
+    # chain.leaf has no claims: it is tracked by its fingerprint through
+    # the caller's record, and the chain is current over its code
     dc = _claims(tmp_path, "chain.middle")["dependencies_current"]
-    assert dc["verdict"] == "unknown"
-    assert "not checked, no record" in dc["note"] and "chain.leaf" in dc["note"]
+    assert dc["verdict"] == "proven"
+    assert dc["meta"]["mathema.chain_state"] == "unclaimed"
+    assert "chain.leaf" in dc["note"]
     # reached only further down, it is listed and the verdict stands
     dc = _claims(tmp_path, "chain.top")["dependencies_current"]
     assert dc["verdict"] == "proven"
+    assert dc["meta"]["mathema.chain_state"] == "unclaimed"
     assert dc["meta"]["mathema.chain_unrecorded"] == ["chain.leaf"]
 
 

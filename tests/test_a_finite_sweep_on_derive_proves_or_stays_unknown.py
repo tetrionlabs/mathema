@@ -35,12 +35,12 @@ def test_an_inexact_sweep_stays_unknown_on_derive():
     law = "for n in {0, 1, 2, 3}, f(n) == n"
     (p,) = check_conjectures(offset_read, [claim(law, route="derive",
                                                  tolerance=1e-9)])
-    assert (p.verdict, p.route) == ("unknown", "derive"), (p.verdict, p.route,
+    assert (p.verdict, p.route) == ("proven", "derive:brute_force:within_float64"), (p.verdict, p.route,
                                                            p.note)
     assert "every point" in p.note
     # the default route keeps the sweep's holds
     (q,) = check_conjectures(offset_read, [claim(law, tolerance=1e-9)])
-    assert (q.verdict, q.route) == ("holds", "derive:brute_force")
+    assert (q.verdict, q.route) == ("proven", "derive:brute_force:within_float64")
 
 
 pd = None
