@@ -152,3 +152,53 @@ def test_the_same_targets_in_another_order_compare_clean(project):
     head = _measured(str(project), [f"{PACKAGE}.helpers", f"{PACKAGE}.shapes"])
     v = compare(base, head, Policy(), base_tree=base.identity.tree)
     assert (v.result, v.exit, v.functions) == ("passes", 0, ())
+
+
+# --- one side imported a module the other could not ----------------------
+
+
+FRESH = ("import gapkg_no_such_dependency\n\n\n"
+         "def grown(x: float) -> float:\n"
+         "    return x + 1.0\n")
+
+
+@pytest.mark.parametrize("targets", [None, [PACKAGE]], ids=["root", "targeted"])
+def test_a_new_module_the_head_could_not_import_refuses(project, targets):
+    base = _measured(str(project), targets)
+    (project / PACKAGE / "fresh.py").write_text(FRESH)
+    head = _measured(str(project), targets)
+    failed = head.population.excluded["could not import"]
+    assert "ModuleNotFoundError" in failed[f"{PACKAGE}.fresh"]
+    assert not any(k.startswith(f"{PACKAGE}.fresh") for k in base.functions)
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit) == ("could not run", 2)
+    [reason] = [r for r in v.reasons if f"{PACKAGE}.fresh" in r]
+    assert "the head could not import" in reason and "ModuleNotFoundError" in reason
+
+
+@pytest.mark.parametrize("targets", [None, [PACKAGE]], ids=["root", "targeted"])
+def test_a_module_the_base_could_not_import_refuses(project, monkeypatch, targets):
+    _drop(f"{PACKAGE}.shapes")
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, f"{PACKAGE}.shapes", None)
+        base = _measured(str(project), targets)
+    assert f"{PACKAGE}.shapes" in base.population.excluded["could not import"]
+    head = _measured(str(project), targets)
+    assert f"{PACKAGE}.shapes.doubled" in head.functions
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit) == ("could not run", 2)
+    assert "new" not in _kinds(v).values()
+    [reason] = [r for r in v.reasons if f"{PACKAGE}.shapes" in r]
+    assert "the base could not import" in reason and "ModuleNotFoundError" in reason
+
+
+def test_a_module_one_side_could_not_import_outside_the_shared_scope_does_not_refuse(
+        project, monkeypatch):
+    base = _measured(str(project), [f"{PACKAGE}.helpers"])
+    _drop(f"{PACKAGE}.shapes")
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, f"{PACKAGE}.shapes", None)
+        head = _measured(str(project), [PACKAGE])
+    assert f"{PACKAGE}.shapes" in head.population.excluded["could not import"]
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit, v.functions) == ("passes", 0, ())
