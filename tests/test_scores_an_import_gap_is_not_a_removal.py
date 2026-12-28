@@ -202,3 +202,58 @@ def test_a_module_one_side_could_not_import_outside_the_shared_scope_does_not_re
     assert f"{PACKAGE}.shapes" in head.population.excluded["could not import"]
     v = compare(base, head, Policy(), base_tree=base.identity.tree)
     assert (v.result, v.exit, v.functions) == ("passes", 0, ())
+
+
+# --- a module neither side could import ----------------------------------
+
+
+BROKEN = SHAPES + "\nraise RuntimeError('shapes broke')\n"
+
+
+@pytest.mark.parametrize("targets", [None, [PACKAGE]], ids=["root", "targeted"])
+def test_a_module_neither_side_could_import_passes_and_is_named(project, monkeypatch,
+                                                                targets):
+    _drop(f"{PACKAGE}.shapes")
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, f"{PACKAGE}.shapes", None)
+        base = _measured(str(project), targets)
+        head = _measured(str(project), targets)
+    error = head.population.excluded["could not import"][f"{PACKAGE}.shapes"]
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit, v.functions) == ("passes", 0, ())
+    assert [(o.module, o.head_error, o.base_error) for o in v.left_out] == [
+        (f"{PACKAGE}.shapes", error, None)]
+    doc = json.loads(json.dumps(v.to_dict()))
+    assert doc["left_out"] == [{"module": f"{PACKAGE}.shapes", "head_error": error,
+                                "base_error": None}]
+
+
+def test_a_module_neither_side_could_import_names_the_base_error_when_it_differs(
+        project, monkeypatch):
+    _drop(f"{PACKAGE}.shapes")
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, f"{PACKAGE}.shapes", None)
+        base = _measured(str(project), [PACKAGE])
+    (project / PACKAGE / "shapes.py").write_text(BROKEN)
+    _drop(f"{PACKAGE}.shapes")
+    head = _measured(str(project), [PACKAGE])
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert (v.result, v.exit, v.functions) == ("passes", 0, ())
+    [left] = v.left_out
+    assert left.module == f"{PACKAGE}.shapes"
+    assert "RuntimeError: shapes broke" in left.head_error
+    assert "ModuleNotFoundError" in (left.base_error or "")
+
+
+def test_a_change_elsewhere_is_still_graded_beside_a_module_left_out(project, monkeypatch):
+    _drop(f"{PACKAGE}.shapes")
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, f"{PACKAGE}.shapes", None)
+        base = _measured(str(project), [PACKAGE])
+        (project / PACKAGE / "helpers.py").write_text(HELPERS.replace("x * k", "k * x"))
+        _drop(f"{PACKAGE}.helpers")
+        head = _measured(str(project), [PACKAGE])
+    v = compare(base, head, Policy(), base_tree=base.identity.tree)
+    assert v.exit != 2
+    assert _kinds(v) == {f"{PACKAGE}.helpers.scale": "edited"}
+    assert [o.module for o in v.left_out] == [f"{PACKAGE}.shapes"]
