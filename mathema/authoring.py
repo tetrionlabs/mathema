@@ -583,6 +583,10 @@ _FOR_EACH_WORDS = "a number, or numbers for each"
 _FOR_EACH_COLLECTIONS = ("list", "tuple", "AbstractVec", "0-d or 1-d array",
                          "Series")
 
+#: the same collections as a refusal of another iterable names them
+_FOR_EACH_TAKEN = ("a list, a tuple, an AbstractVec, or a numpy or pandas "
+                   "array or Series")
+
 #: the missing values the likeness guard lets through whatever likeness
 #: a parameter takes (`_missing_marker`), as a whole argument or as an
 #: element of a for_each collection: nan (a float, a complex, a Decimal
@@ -997,7 +1001,10 @@ def _likeness_violation(name: str, value, held: tuple) -> "str | None":
         absent element passes only where `element_none` holds (the
         annotation admits None or the domain lists it) and is then the
         null hole the domain judges; elsewhere its refusal names both
-        ways to declare it.
+        ways to declare it. A for_each parameter given another iterable
+        (a polars Series, a set, a generator) is refused with the
+        collections it takes and the iterable's type
+        (`_named_collection`), which it does not take element by element.
     """
     from .domain import is_absent
     likeness, admits_none, for_each, element_none, classes, written = held
@@ -1026,8 +1033,24 @@ def _likeness_violation(name: str, value, held: tuple) -> "str | None":
                         f"{_LIKENESS_WORDS.get(each, each)}; {name} takes "
                         f"{_FOR_EACH_WORDS}{declare}")
         return None
-    return (f"={value!r} is {_LIKENESS_WORDS.get(given, given)}; "
-            f"{name} takes {_taken_words(likeness, for_each, classes)}")
+    taken = _taken_words(likeness, for_each, classes)
+    if for_each and given == "sequence":
+        # an iterable `_collection_elements` does not read element by
+        # element: the refusal names the collections that are read
+        taken = taken.replace(_FOR_EACH_WORDS,
+                              f"{_FOR_EACH_WORDS} in {_FOR_EACH_TAKEN}", 1)
+        taken += f", and {_named_collection(value)} is not taken element by element"
+    return f"={value!r} is {_LIKENESS_WORDS.get(given, given)}; {name} takes {taken}"
+
+
+def _named_collection(value) -> str:
+    """A collection's type as a refusal names it, with its article and,
+    outside the builtins, its package: "a set", "a generator",
+    "a polars Series"."""
+    kind = type(value)
+    package = kind.__module__.split(".", 1)[0]
+    named = kind.__name__ if package == "builtins" else f"{package} {kind.__name__}"
+    return f"{'an' if named[0].lower() in 'aeiou' else 'a'} {named}"
 
 
 def _written_hints(fn) -> dict:
