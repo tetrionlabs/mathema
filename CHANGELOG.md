@@ -2,6 +2,11 @@
 
 Notable changes to mathema are recorded here from its first public release onward.
 
+## Unreleased
+
+### Fixes
+- A language built on the extension kit, a subclass of core's `StringLanguage`, is a basis for a proven relation as a core `StringLanguage` is, where its classes leave to `StringLanguage` its membership test, its `accepts` and `char_ok` tests, how its attributes are looked up and how its fields are assigned and deleted. A subclass that answers any of these itself, or whose classes are made by a metaclass or put another base after `StringLanguage`, is no basis, and a relation over it is not proven on it.
+
 ## 0.6.6.7
 
 ### Highlights
