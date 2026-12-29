@@ -65,7 +65,7 @@ from .authoring import (DomainError, MissingValueError, RangeError,
                         enforce_range,
                         enforce_structure,
                         materialize_declared, parse_docstring_claims,
-                        reject_missing, resolve_declared, retrieve)
+                        resolve_declared, retrieve)
 from .claim_families import _register_builtin_claim_families
 from .conjecture import Conjecture, check_conjectures, claim
 from .probing import quiet_while_probing as _quiet_while_probing
@@ -115,7 +115,7 @@ __all__ = ["claim", "check", "write_spec", "retrieve", "analyze",
            "tagged", "Record", "claims", "registry", "SPEC_VERSION",
            "__version__", "claims_decorator", "declared_from_function",
            "resolve_declared", "materialize_declared",
-           "parse_docstring_claims", "enforce_domain", "MissingValueError", "enforce_dimensions", "enforce_structure", "reject_missing",
+           "parse_docstring_claims", "enforce_domain", "MissingValueError", "enforce_dimensions", "enforce_structure",
            "DomainError", "RangeError", "enforce_range", "docstring_report", "DocstringReport", "lift_symbolic",
            "critical_points", "suggest_claims", "Conjecture",
            "issue", "ReasonCode", "Category", "ClaimReasonCode",
