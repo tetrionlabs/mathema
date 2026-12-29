@@ -63,6 +63,21 @@ def test_the_version_is_single_sourced_from_the_package():
     assert mathema.__version__
 
 
+def test_the_development_version_is_a_pre_release_below_0_7():
+    """The development line carries a PEP 440 pre-release of 0.7: an
+    installer resolving `mathema<0.7` never selects it, and it sorts
+    above every 0.6 release."""
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
+
+    version = Version(mathema.__version__)
+    assert str(version) == mathema.__version__
+    assert version.is_prerelease
+    assert version.release[:2] == (0, 7)
+    assert not SpecifierSet("<0.7").contains(version, prereleases=True)
+    assert version > Version("0.6.6.7")
+
+
 def test_repo_tooling_stays_out_of_the_distribution():
     """`_devtools` shells out to `git ls-files`; it is meaningless in
     an installed wheel."""
