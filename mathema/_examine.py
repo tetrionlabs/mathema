@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import functools
 import importlib
 import importlib.util
 import inspect
@@ -64,11 +65,17 @@ class Site:
     "proc.start", "state.set_env", "state.chdir", "state.write" (state
     the whole process keeps between calls), "state.args" (an argument),
     or "unknown". `path` is the path a file effect touches, as the body
-    writes it, when the body shows it."""
+    writes it, when the body shows it. `param` names the argument a
+    method of unknown type is called on, whose type at the call would
+    say which method it is. `per_call` marks state each call is given
+    afresh and that ends with it: the decimal context (`_exits.user_call`).
+    """
     kind: str
     text: str
     effect: str = ""
     path: str = ""
+    param: str = ""
+    per_call: bool = False
 
 
 #: marks a label for an object that may come from outside the call
@@ -205,6 +212,7 @@ _SAID = {
     "native": ("unknown", "code.native",
                "loads native code mathema cannot read"),
     "print": ("write", "msg.print", "writes to standard output"),
+    "wait": ("unknown", "env.wait", "waits, and no cap stops a wait"),
     "input": ("hidden_read", "msg.read_input", "reads standard input"),
 }
 #: keywords that name a file
@@ -281,9 +289,18 @@ def _draws_shared_generator(obj) -> bool:
 
 def _module_named(name: str):
     """The module `name` names when the process has loaded it, else
-    None. The examination never loads a module: loading runs its top
-    level."""
-    return sys.modules.get(name) if name else None
+    None. The examination loads no module except one on the list whose
+    import runs nothing observable (`_effect_table.IMPORT_PURE_MODULES`),
+    which it reads as a top-level import of it would."""
+    if not name:
+        return None
+    held = sys.modules.get(name)
+    if held is None and name in _tables.IMPORT_PURE_MODULES:
+        try:
+            held = importlib.import_module(name)
+        except Exception:
+            return None
+    return held
 
 
 #: a module's own namespace, read without its type's attribute lookup
@@ -293,6 +310,7 @@ _MODULE_DICT = types.ModuleType.__dict__["__dict__"]
 _TYPE_MRO = type.__dict__["__mro__"]
 _TYPE_MODULE = type.__dict__["__module__"]
 _TYPE_QUALNAME = type.__dict__["__qualname__"]
+_TYPE_DICT = type.__dict__["__dict__"]
 
 
 def _mro(cls) -> tuple:
@@ -426,6 +444,29 @@ def _static_value(obj, name: str, default=None):
     return default if found is _ABSENT or found is _UNREAD else found
 
 
+def _enum_member(obj, name: str):
+    """Intent:
+        Without running code, a member of an enum class read by its name
+        (`Side.BUY`, from the class's own `_member_map_`), or the `value`
+        or `name` of an enum member where the enum module's own property
+        answers it; `_ABSENT` for anything else.
+    """
+    import enum
+    if issubclass(type(obj), enum.EnumMeta):
+        members = _TYPE_DICT.__get__(obj).get("_member_map_")
+        if isinstance(members, dict) and name in members:
+            return members[name]
+        return _ABSENT
+    if name in ("value", "name") and issubclass(type(type(obj)),
+                                                 enum.EnumMeta):
+        found = next((vars(k)[name] for k in _mro(type(obj))
+                      if name in vars(k)), None)
+        if found is not None and found is vars(enum.Enum).get(name):
+            own = object.__getattribute__(obj, "__dict__")
+            return own.get(f"_{name}_", _ABSENT)
+    return _ABSENT
+
+
 def _static_member(obj, name: str):
     """The value `obj.name` has, read without running any code: from
     the namespaces `inspect.getattr_static` reads, a plain function
@@ -469,6 +510,9 @@ def _static_member(obj, name: str):
             else _UNREAD
     if type(obj) is types.ModuleType or isinstance(obj, types.ModuleType):
         return _module_attribute(obj, name)
+    member = _enum_member(obj, name)
+    if member is not _ABSENT:
+        return member
     if _hooks_attributes(type(obj)) or (
             isinstance(obj, type) and _reads_run_code(obj)):
         return _UNREAD
@@ -706,13 +750,14 @@ def _installed_paths() -> tuple:
 _INSTALLED = _installed_paths()
 
 
-def _project_source(fn) -> "ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None":
+def _project_source(fn, python_body: bool = False) -> "ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None":
     """The parsed definition of a project function (Python source outside
     the standard library and the installed packages), or None, as for a
     callable standing for a function another frontend read
-    (`analysis.foreign_body`)."""
+    (`analysis.foreign_body`) unless `python_body` asks for its own
+    Python body."""
     from .analysis import foreign_body
-    if foreign_body(fn):
+    if not python_body and foreign_body(fn):
         return None
     code = getattr(fn, "__code__", None)
     if code is None:
@@ -851,10 +896,19 @@ def _qualified(obj) -> "str | None":
     module = _static_value(obj, "__module__") or ""
     name = _static_value(obj, "__qualname__") or _static_value(
         obj, "__name__", "")
+    if issubclass(type(obj), type) and not (module and name):
+        # a class whose metaclass hooks lookup: the names type itself keeps
+        module, name = _TYPE_MODULE.__get__(obj), _TYPE_QUALNAME.__get__(obj)
     if not isinstance(module, str) or not isinstance(name, str):
         return None
     if module in ("posix", "nt"):
         module = "os"
+    if module in ("_operator", "_bisect", "_heapq") and \
+            sys.modules.get(module[1:]) is not None and _module_attribute(
+                sys.modules[module[1:]], name) is obj:
+        # the C module behind operator, bisect and heapq, read under the
+        # public name that holds the same callable
+        module = module[1:]
     if module in ("posixpath", "ntpath", "genericpath"):
         module = "os.path"
     if module in ("_py_warnings", "_warnings"):
@@ -963,6 +1017,17 @@ def _subclasses(cls) -> "list | None":
         return None
     return found
 
+
+#: the dunder a comparison calls on its left operand, and the one it
+#: calls on its right operand when that is reflected
+_COMPARE_DUNDERS = {
+    ast.Eq: ("__eq__", "__eq__"), ast.NotEq: ("__ne__", "__ne__"),
+    ast.Lt: ("__lt__", "__gt__"), ast.LtE: ("__le__", "__ge__"),
+    ast.Gt: ("__gt__", "__lt__"), ast.GtE: ("__ge__", "__le__")}
+#: builtins that iterate their first argument
+_ITERATING_BUILTINS = frozenset({
+    "iter", "list", "tuple", "set", "frozenset", "sorted", "sum", "min",
+    "max", "any", "all", "enumerate", "zip", "dict", "map", "filter"})
 
 #: the name of the dunder each binary operator calls, without its
 #: underscores
@@ -1186,6 +1251,68 @@ def _class_entry(cls, method: str) -> "str | None":
             return None
         return table[method]
     return None
+
+
+def _pure_class(obj) -> "str | None":
+    """Intent:
+        The qualified name of `obj` when it is a class the effect table
+        lists as pure, read through the slots `type` keeps, so that
+        nothing its metaclass defines runs; None otherwise.
+    """
+    if not issubclass(type(obj), type):
+        return None
+    module, name = _TYPE_MODULE.__get__(obj), _TYPE_QUALNAME.__get__(obj)
+    if type(module) is not str or type(name) is not str:
+        return None
+    qualified = f"{_public_module(obj, module, name)}.{name}"
+    return qualified if _ENTRIES.get(qualified) == "pure" else None
+
+
+def _held_pure(obj, dotted: str) -> bool:
+    """Whether `obj` is the object the loaded module named before the
+    last dot of `dotted` holds under the last part, and the effect table
+    lists `dotted` as pure."""
+    prefix, _, last = dotted.rpartition(".")
+    held = sys.modules.get(prefix) if prefix else None
+    return type(held) is types.ModuleType and _ENTRIES.get(dotted) == \
+        "pure" and _module_attribute(held, last) is obj
+
+
+def _signature_params(fn) -> list:
+    """The names of `fn`'s parameters as its code lists them."""
+    code = getattr(fn, "__code__", None)
+    if code is None:
+        return []
+    count = code.co_argcount + code.co_kwonlyargcount
+    return list(code.co_varnames[:count])
+
+
+def _project_methods(classes: tuple, method: str) -> "list | None":
+    """Intent:
+        The plain functions `method` names on each of `classes`, read
+        without running code, when every class is a project class whose
+        lookup runs no code of its own, defines no property or other
+        descriptor whose reading may run code, and every such function
+        has project source; None otherwise.
+    """
+    found: list = []
+    for cls in classes:
+        if not issubclass(type(cls), type) or _reads_run_code(cls) or \
+                not _project_class(cls) or any(
+                    hasattr(type(v), "__get__") and not isinstance(
+                        v, (types.FunctionType, staticmethod, classmethod,
+                            *_C_DESCRIPTORS))
+                    for k in _mro(cls) if k is not object
+                    for v in _TYPE_DICT.__get__(k).values()):
+            return None
+        value = next((_TYPE_DICT.__get__(k)[method] for k in _mro(cls)
+                      if method in _TYPE_DICT.__get__(k)), None)
+        if not isinstance(value, types.FunctionType) or \
+                _project_source(value) is None:
+            return None
+        if value not in found:
+            found.append(value)
+    return found
 
 
 def _method_entry(classes: tuple, method: str) -> "str | None":
@@ -1759,8 +1886,11 @@ _LITERAL_TYPES = {ast.List: list, ast.Tuple: tuple, ast.Set: set,
 class _Examiner:
     """One function's examination (see `examine`)."""
 
-    def __init__(self, fn, generator, constructing: bool = False):
+    def __init__(self, fn, generator, constructing: bool = False,
+                 python_body: bool = False):
         self.constructing = constructing
+        #: read the Python body of a function another frontend read
+        self.python_body = python_body
         self.fn = _unwrapped(fn)
         self.name = getattr(self.fn, "__name__", "f")
         self.generator = generator
@@ -1772,7 +1902,7 @@ class _Examiner:
         except (TypeError, ValueError):
             pass
         for key, value in list(self.scope.items()):
-            if _type_tests_run_code(value):
+            if _type_tests_run_code(value) and _pure_class(value) is None:
                 self.scope[key] = _Unreadable(key)
         self.module = self.scope.get("__name__", "")
         self.origin: dict = {}      # local name -> ("param", p) | ("global", n)
@@ -1785,7 +1915,8 @@ class _Examiner:
     # entry
 
     def run(self) -> Effects:
-        tree = _project_source(self.fn)
+        tree = (_project_source(self.fn, python_body=True)
+                if self.python_body else _project_source(self.fn))
         if tree is None:
             self.effects.add(Site("unknown", f"{self.name} has no Python "
                                   f"source mathema can read"))
@@ -1888,6 +2019,13 @@ class _Examiner:
                     base[1], types.ModuleType):
                 obj = _module_attribute(base[1], node.attr)
                 if obj is _ABSENT:
+                    # a submodule the list says loads with no observable
+                    # effect (numpy.random) reads as its own import
+                    held = _module_named(f"{_MODULE_DICT.__get__(base[1]).get('__name__')}.{node.attr}")
+                    if held is not None and _module_attribute(
+                            base[1], node.attr) is held:
+                        obj = held
+                if obj is _ABSENT:
                     self.effects.add(Site("unknown", f"{self.name} reads "
                                           f"{base[2]}.{node.attr}, which "
                                           f"the module does not hold "
@@ -1896,6 +2034,10 @@ class _Examiner:
                 return ("value", obj, f"{base[2]}.{node.attr}")
             if base[0] == "value" and isinstance(node, ast.Attribute):
                 obj = _static_member(base[1], node.attr)
+                if obj is _UNREAD and _held_pure(base[1], base[2]):
+                    # an attribute of an object the table lists as pure
+                    # (sympy.S.Reals): a value, read by its name alone
+                    return ("value", None, f"{base[2]}.{node.attr}")
                 if obj is _UNREAD:
                     self.effects.add(Site("unknown", f"{self.name} reads "
                                           f"{base[2]}.{node.attr}, which "
@@ -2257,6 +2399,24 @@ class _Examiner:
             self.param_types[name] = found
         return self.param_types[name]
 
+    def _own_class(self, name: str) -> "tuple | None":
+        """The classes the first parameter of a plain method of a project
+        class defined at module level holds: that class and every class
+        defined so far that inherits from it; None for any other
+        parameter."""
+        parts = (getattr(self.fn, "__qualname__", "") or "").split(".")
+        params = list(_signature_params(self.fn))
+        if len(parts) != 2 or not params or params[0] != name or \
+                name not in self.effects.fixed_params:
+            return None
+        cls = self.scope.get(parts[0])
+        if not issubclass(type(cls), type) or _reads_run_code(cls) or \
+                not _project_class(cls) or _TYPE_DICT.__get__(cls).get(
+                    parts[1]) is not self.fn:
+            return None
+        subclasses = _subclasses(cls)
+        return None if subclasses is None else (cls, *subclasses)
+
     def _param_hint(self, name: str):
         return _static_hint(self.fn, name)
 
@@ -2520,6 +2680,15 @@ class _Examiner:
             if returned is not None and isinstance(node, ast.FunctionDef):
                 self.origin[node.name] = ("local_fn", returned)
             return
+        if isinstance(node, ast.ClassDef):
+            self._class_made(node)
+            return
+        if isinstance(node, ast.Assert):
+            self.expr(node.test)
+            self._truth(node.test)
+            if node.msg is not None:
+                self.expr(node.msg)
+            return
         if isinstance(node, ast.Delete):
             for target in node.targets:
                 if isinstance(target, (ast.Subscript, ast.Attribute)):
@@ -2527,6 +2696,7 @@ class _Examiner:
             return
         if isinstance(node, ast.If):
             self.expr(node.test)
+            self._truth(node.test)
             test = ast.unparse(node.test)
             (self.effects.nested_tests if self.nesting
              else self.effects.own_tests).add(test)
@@ -2579,6 +2749,7 @@ class _Examiner:
         if isinstance(node, (ast.For, ast.AsyncFor)):
             self.expr(node.iter)
             self._iterated(node.iter)
+            self._dunder(node.iter, "__iter__", [], node)
             before = dict(self.origin)
             self._bind(node.target, self._part_of(self._origin_of(node.iter)))
             self._decimal_elements(node.target, node.iter)
@@ -2590,6 +2761,7 @@ class _Examiner:
             return
         if isinstance(node, ast.While):
             self.expr(node.test)
+            self._truth(node.test)
             before = dict(self.origin)
             for stmt in (*node.body, *node.body, *node.orelse):
                 self.visit(stmt)
@@ -2598,6 +2770,8 @@ class _Examiner:
         if isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
                 self.expr(item.context_expr)
+                for dunder in ("__enter__", "__exit__"):
+                    self._dunder(item.context_expr, dunder, [], node)
                 if item.optional_vars is not None:
                     self._bind(item.optional_vars,
                                self._entered(item.context_expr))
@@ -2621,6 +2795,31 @@ class _Examiner:
                         self.visit(sub)
                     elif isinstance(sub, ast.expr):
                         self.expr(sub)
+
+    def _class_made(self, node: ast.ClassDef) -> None:
+        """A class the body defines: its decorators, bases and keywords
+        are read, its body runs now, and each project base's
+        `__init_subclass__` runs on it."""
+        for part in (*node.decorator_list, *node.bases,
+                     *(k.value for k in node.keywords)):
+            self.expr(part)
+        for stmt in node.body:
+            if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.visit(stmt)
+        for base in node.bases:
+            origin = self._origin_of(base)
+            cls = origin[1] if origin[0] == "value" else None
+            if not isinstance(cls, type) or not _project_class(cls):
+                continue
+            owner = next((k for k in _mro(cls)
+                          if "__init_subclass__" in vars(k)), None)
+            if owner is None or owner is object:
+                continue
+            hook = vars(owner)["__init_subclass__"]
+            self._member_code(getattr(hook, "__func__", hook), base,
+                              "__init_subclass__", [],
+                              f"{cls.__name__}.__init_subclass__")
+        self.origin[node.name] = ("opaque", f"the class {node.name}")
 
     def _bind_import(self, node) -> None:
         """Bind the names an `import` in the body binds. The examination
@@ -2870,6 +3069,8 @@ class _Examiner:
                         func=target, args=[value], keywords=[]),
                         bound=target.value)
                 return
+        if self._function_attribute(target):
+            return
         if isinstance(target, (ast.Subscript, ast.Attribute)):
             self._target_parts(target)
             self._write_through(target, f"{self._shown(target)} = ...")
@@ -2897,12 +3098,30 @@ class _Examiner:
                 else:
                     self._store(inner, ast.Constant(None))
 
+    def _function_attribute(self, target) -> bool:
+        """An attribute set on a function the body reaches by name
+        (`f.calls = ...`): state the function object keeps between
+        calls."""
+        if not isinstance(target, ast.Attribute):
+            return False
+        owner = self._origin_of(target.value)
+        if owner[0] != "value" or not isinstance(
+                owner[1], (types.FunctionType, types.MethodType)):
+            return False
+        self.effects.add(Site("write", f"{self.name} sets "
+                              f"{self._shown(target)}, an attribute the "
+                              f"function {owner[2]} keeps between calls",
+                              "state.write"))
+        return True
+
     def _augmented(self, node: ast.AugAssign) -> None:
         target = node.target
         if isinstance(target, ast.Name):
             self.narrowed.pop(target.id, None)
         if self._decimal(target) or self._decimal(node.value):
             self._decimal_flags(node)
+        if self._function_attribute(target):
+            return
         if isinstance(target, (ast.Subscript, ast.Attribute)):
             self._target_parts(target)
             root = target
@@ -3033,6 +3252,7 @@ class _Examiner:
                 return
             if isinstance(node.ctx, ast.Load):
                 self._enum_member_read(node)
+                self._attribute_code(node)
             self.expr(node.value)
             return
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp,
@@ -3107,6 +3327,7 @@ class _Examiner:
                                       f"mathema cannot read"))
         if isinstance(node, ast.BinOp):
             self._operator_dunders(node)
+        self._protocol_uses(node)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.MatMult):
             self.effects.add(Site("order", f"{self.name} computes "
                                   f"{self._shown(node)}, a threaded reduction "
@@ -3117,6 +3338,34 @@ class _Examiner:
                 self.expr(child)
             elif isinstance(child, ast.comprehension):
                 self.expr(child.iter)
+
+    def _protocol_uses(self, node) -> None:
+        """The special methods an expression runs on its operands: a
+        comparison's, a truth test's, an item read's, a format's and a
+        starred iteration's."""
+        if isinstance(node, ast.Compare):
+            left = node.left
+            for op, right in zip(node.ops, node.comparators):
+                if isinstance(op, (ast.In, ast.NotIn)):
+                    self._dunder(right, "__contains__", [left], node)
+                elif type(op) in _COMPARE_DUNDERS:
+                    mine, theirs = _COMPARE_DUNDERS[type(op)]
+                    self._dunder(left, mine, [right], node)
+                    self._dunder(right, theirs, [left], node)
+                left = right
+        elif isinstance(node, ast.BoolOp):
+            for value in node.values:
+                self._truth(value)
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            self._truth(node.operand)
+        elif isinstance(node, ast.IfExp):
+            self._truth(node.test)
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            self._dunder(node.value, "__getitem__", [node.slice], node)
+        elif isinstance(node, ast.FormattedValue):
+            self._text_of(node.value)
+        elif isinstance(node, ast.Starred):
+            self._dunder(node.value, "__iter__", [], node)
 
     def _operator_dunders(self, node: ast.BinOp) -> None:
         """A binary operator on an instance of a project class runs the
@@ -3131,29 +3380,85 @@ class _Examiner:
         for operand, other, dunder in (
                 (node.left, node.right, f"__{name}__"),
                 (node.right, node.left, f"__r{name}__")):
-            made = self._origin_of(operand)[0] in ("instance", "value")
-            for cls in self._receiver_classes(operand) or \
-                    self._declared_return(operand) or ():
-                if not (isinstance(cls, type) and any(
-                        _project_class(k) for k in _mro(cls))):
-                    continue
-                shown = f"{cls.__name__}.{dunder}"
-                below = None if made else _subclasses(cls)
-                if not made and (below is None or any(
-                        dunder in vars(k) for k in below)):
-                    self.effects.add(Site(
-                        "unknown", f"{self.name} computes "
-                        f"{self._shown(node)}, where a subclass of "
-                        f"{cls.__name__} may run its own {dunder}"))
-                    continue
-                owner = next((k for k in _mro(cls) if dunder in vars(k)),
-                             None)
-                if owner is None or not _project_class(owner) and \
-                        dunder in _tables.TYPE_METHODS.get(
-                            _type_key(owner), ()):
-                    continue
-                self._member_code(vars(owner)[dunder], operand, dunder,
-                                  [other], shown)
+            self._dunder(operand, dunder, [other], node)
+
+    def _dunder(self, operand, dunder: str, args: list, node) -> None:
+        """The special method `dunder` a use of `operand` runs (`node`
+        shows the use): for each project class the operand is known to
+        be, the method its class has is read, `operand` as its self;
+        one a type `_effect_table` lists that method for changes
+        nothing; any other is unknown. When the class is only declared
+        (an annotation, a declared return), not made in the body, a
+        subclass may override the method: one that does, or subclasses
+        that cannot be listed, make the use unknown."""
+        for cls in self._project_classes(operand, dunder, node):
+            shown = f"{cls.__name__}.{dunder}"
+            owner = next((k for k in _mro(cls) if dunder in vars(k)), None)
+            if owner is None or not _project_class(owner) and \
+                    dunder in _tables.TYPE_METHODS.get(_type_key(owner), ()):
+                continue
+            if owner is object:
+                # object's own methods compare, format and look up by
+                # identity and run no code of the class's
+                continue
+            self._member_code(vars(owner)[dunder], operand, dunder, args,
+                              shown)
+
+    def _project_classes(self, operand, name: str, node) -> list:
+        """The project classes `operand` is known to be, whose `name` a
+        use of it (`node`) runs: each class made in the body, and each
+        declared one no subclass overrides `name` in; a declared class
+        whose subclasses override it, or cannot be listed, makes the use
+        unknown."""
+        made = self._origin_of(operand)[0] in ("instance", "value")
+        found = []
+        for cls in self._receiver_classes(operand) or \
+                self._declared_return(operand) or ():
+            if not (isinstance(cls, type) and any(
+                    _project_class(k) for k in _mro(cls))):
+                continue
+            below = None if made else _subclasses(cls)
+            if not made and (below is None or any(
+                    name in vars(k) for k in below)):
+                self.effects.add(Site(
+                    "unknown", f"{self.name} uses {self._shown(node)}, "
+                    f"where a subclass of {cls.__name__} may run its own "
+                    f"{name}"))
+                continue
+            found.append(cls)
+        return found
+
+    def _truth(self, node) -> None:
+        """A truth test of `node`: its class's `__bool__`, else `__len__`."""
+        self._dunder(node, "__bool__", [], node)
+        self._dunder(node, "__len__", [], node)
+
+    def _text_of(self, node, conversion: int = -1) -> None:
+        """Making text of `node` (`str`, `print`, a format, an f-string):
+        its class's `__format__`, `__str__` and `__repr__`."""
+        for dunder in ("__format__", "__str__", "__repr__"):
+            self._dunder(node, dunder, [], node)
+
+    def _attribute_code(self, node: ast.Attribute) -> None:
+        """An attribute read on an instance of a project class: a
+        property's getter or a descriptor's `__get__` the class holds is
+        read, and `__getattr__` where the class holds no such name."""
+        for cls in self._project_classes(node.value, node.attr, node):
+            held = next((vars(k)[node.attr] for k in _mro(cls)
+                         if node.attr in vars(k)), _ABSENT)
+            shown = f"{cls.__name__}.{node.attr}"
+            if isinstance(held, property):
+                if held.fget is not None:
+                    self._member_code(held.fget, node.value, node.attr, [],
+                                      shown)
+            elif held is _ABSENT:
+                self._dunder(node.value, "__getattr__",
+                             [ast.Constant(node.attr)], node)
+            elif not isinstance(held, (types.FunctionType, staticmethod,
+                                       classmethod, *_C_DESCRIPTORS)) and \
+                    hasattr(type(held), "__get__"):
+                getter = getattr(type(held), "__get__")
+                self._member_code(getter, node.value, "__get__", [], shown)
 
     def _declared_return(self, node) -> "tuple | None":
         """The types the return annotation of the project function `node`
@@ -3328,6 +3633,7 @@ class _Examiner:
             self.expr(keyword.value)
         func = node.func
         self._decimal_callable(node)
+        self._builtin_protocols(node)
         if isinstance(func, ast.Name) and func.id in (
                 *_ORDERED_CONSUMERS, "str", "repr", "format") \
                 and node.args and func.id not in self.origin:
@@ -3517,6 +3823,13 @@ class _Examiner:
     def _callee(self, obj, shown: str, node: ast.Call, owner=None,
                 written: "str | None" = None) -> None:
         exits = sys.modules.get("mathema._exits")
+        pure = _pure_class(obj) if type(obj) is not _Unreadable and \
+            _reads_run_code(obj) else None
+        if pure is not None:
+            # a library class the table lists as pure, read by its name
+            # alone: nothing its metaclass defines is looked up
+            self._sympy_text(pure, written, node)
+            return
         if type(obj) is _Unreadable or (
                 not (exits is not None and type(obj) is exits._ExitsAsRaise)
                 and _reads_run_code(obj)):
@@ -3565,6 +3878,49 @@ class _Examiner:
             return
         self._library(obj, _qualified(obj) or shown, node, shown=shown,
                       owner=owner, written=written)
+
+    def _sympy_text(self, qualified: str, written, node) -> None:
+        """A sympy callable given what may be text reads it as code."""
+        if node is None or not (qualified.startswith("sympy.") or (
+                written or "").startswith("sympy.")) or \
+                qualified in _SYMPY_NAMES:
+            return
+        text = next((a for a in self._arguments(node)
+                     if self._may_be_text(a)), None)
+        if text is not None:
+            self.effects.add(Site(
+                "unknown", f"{self.name} passes {self._shown(text)} to "
+                f"{qualified}, which reads text as code (sympify)",
+                "code.dynamic"))
+
+    def _builtin_protocols(self, node: ast.Call) -> None:
+        """The special methods a builtin runs on what it is given: `len`'s
+        `__len__`, an iterating builtin's `__iter__`, `bool`'s truth
+        test, and the text `str`, `repr`, `format`, `print` and a
+        string's `format` make."""
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "format" and \
+                isinstance(func.value, ast.Constant) and \
+                isinstance(func.value.value, str):
+            for arg in (*node.args, *(k.value for k in node.keywords)):
+                self._text_of(arg)
+            return
+        if not isinstance(func, ast.Name) or func.id in self.origin or \
+                func.id in self.scope or not node.args:
+            return
+        first = node.args[0]
+        if func.id == "len":
+            self._dunder(first, "__len__", [], node)
+        elif func.id in _ITERATING_BUILTINS:
+            for arg in node.args:
+                self._dunder(arg, "__iter__", [], node)
+        elif func.id == "bool":
+            self._truth(first)
+        elif func.id in ("str", "repr", "format"):
+            self._text_of(first)
+        elif func.id == "print":
+            for arg in node.args:
+                self._text_of(arg)
 
     def _construction_read(self, cls, unread: "str | None") -> bool:
         """Whether building `cls` is read by its `__init__`; when not,
@@ -3711,16 +4067,7 @@ class _Examiner:
                 dtype = ast.Name(id="_template_dtype_", ctx=ast.Load())
             if dtype is not None:
                 self._datetime_cast(dtype, list(node.args), qualified)
-            if (qualified.startswith("sympy.") or (
-                    written or "").startswith("sympy.")) and \
-                    qualified not in _SYMPY_NAMES:
-                text = next((a for a in self._arguments(node)
-                             if self._may_be_text(a)), None)
-                if text is not None:
-                    self.effects.add(Site(
-                        "unknown", f"{self.name} passes "
-                        f"{self._shown(text)} to {qualified}, which reads "
-                        f"text as code (sympify)", "code.dynamic"))
+            self._sympy_text(qualified, written, node)
         module = qualified.rsplit(".", 1)[0] if "." in qualified else ""
         if entry is None and isinstance(obj, type) and issubclass(
                 obj, BaseException):
@@ -3828,7 +4175,8 @@ class _Examiner:
             found = _tables.definition(qualified) or (
                 _tables.definition(written) if written else None)
             self._effect(entry, f"{self.name} calls {name}", path,
-                         found.effect_kinds() if found else None)
+                         found.effect_kinds() if found else None,
+                         per_call=qualified in _PER_CALL_STATE)
             return
         self.effects.add(Site("unknown", f"{self.name} calls {name}, which "
                               f"mathema has no purity entry for"))
@@ -3981,7 +4329,7 @@ class _Examiner:
         self.effects.assumes.add("decimal's default context")
         self.effects.add(Site("write", f"{self.name} computes "
                               f"{self._shown(node)}, which sets decimal's "
-                              f"context flags", "state.write"))
+                              f"context flags", "state.write", per_call=True))
 
     def _dtype_kind(self, dtype, depth: int = 0) -> str:
         """Whether a dtype the body gives is datetime64 ("datetime"),
@@ -4090,14 +4438,16 @@ class _Examiner:
                         found.effect_kinds()[0]))
 
     def _effect(self, entry: str, said: str, path: str = "",
-                kinds: "tuple | None" = None) -> None:
+                kinds: "tuple | None" = None, per_call: bool = False) -> None:
         """Add the site of an effect `entry` (`_SAID`), `said` opening
         its sentence; `kinds`, the definition's vocabulary ids, name the
-        site's effect where they are more precise than the entry's."""
+        site's effect where they are more precise than the entry's;
+        `per_call` as `Site` has it."""
         kind, effect, words = _SAID[entry]
         if kinds:
             effect = kinds[0]
-        self.effects.add(Site(kind, f"{said}, which {words}", effect, path))
+        self.effects.add(Site(kind, f"{said}, which {words}", effect, path,
+                              per_call=per_call))
         if entry == "network":
             self.effects.add(Site("hidden_read", f"{said}, which reads what "
                                   f"another computer sends", effect))
@@ -4318,6 +4668,16 @@ class _Examiner:
                 self._datetime_cast(dtype, [node.func.value], shown)
         changed = self._outside(owner)
         classes = self._receiver_classes(node.func.value)
+        own = self._own_class(node.func.value.id) if classes is None and \
+            isinstance(node.func.value, ast.Name) else None
+        methods = _project_methods(classes or own, method) \
+            if classes or own else None
+        if methods is not None:
+            # a project class's own method: its source is read, for every
+            # class the object may be
+            for found in methods:
+                self._reach(found, node, bound=node.func.value)
+            return
         if classes is not None:
             entry = _method_entry(classes, method)
             if entry is None:
@@ -4368,7 +4728,8 @@ class _Examiner:
                                   f"be the same on every run"))
             return
         self.effects.add(Site("unknown", f"{self.name} calls {shown} on "
-                              f"{changed}, an object of unknown type"))
+                              f"{changed}, an object of unknown type",
+                              param=owner[1] if owner[0] == "param" else ""))
 
     def _method_out(self, classes: tuple, method: str,
                     node: ast.Call) -> None:
@@ -4421,7 +4782,10 @@ class _Examiner:
         a module attribute), or "" for an argument."""
         if changed == "os.environ":
             return "state.set_env"
-        if owner[0] in ("value", "global"):
+        if owner[0] in ("value", "global") or (
+                owner[0] == "param" and self._shared_default(owner[1])):
+            # a default every call that leaves it out shares outlives
+            # the call
             return "state.write"
         return "state.args"
 
@@ -4614,3 +4978,209 @@ def writes_at_defaults(fn, effects: Effects) -> list:
     can make."""
     return [site for site in effects.writes
             if reachable_at_defaults(fn, effects, site)]
+
+
+#: the effects a check never calls a function for (:draft): the file
+#: system changed (a file or folder written, created, deleted, moved or
+#: its settings changed), another computer reached or looked up,
+#: another program started or signalled, the process ended at once or
+#: signalled, the environment or the working folder changed, state the
+#: process keeps between calls changed, and a wait, which no cap stops
+NOT_CALLED_EFFECTS = frozenset({
+    "files.write", "files.create", "files.delete", "files.move",
+    "files.settings", "net.connect", "net.lookup", "proc.start",
+    "proc.terminate", "state.set_env", "state.chdir", "state.write",
+    "env.wait"})
+#: the effects a check calls a function with (:draft): reads of the file
+#: system, the process, the environment, the clock, the system and the
+#: input; printing and logging; draws of entropy; changes to its own
+#: arguments; and an exit, which the call reads as a raise
+ADMITTED_EFFECTS = frozenset({
+    "files.read", "state.read", "env.read_env", "env.read_system",
+    "env.clock", "msg.read_input", "msg.print", "msg.log", "env.random",
+    "state.args", "proc.exit"})
+#: the effects examine cannot read, which a check does not call either
+UNREAD_EFFECTS = frozenset({"unknown", "code.dynamic", "code.native"})
+#: the callables that change only the decimal context, which each call
+#: of user code is given afresh (`_exits.user_call`)
+_PER_CALL_STATE = frozenset({"decimal.localcontext", "decimal.setcontext"})
+#: the effects a child witness process admits: state its process keeps,
+#: which ends with the child (`_contained`)
+CHILD_STATE_EFFECTS = frozenset({"state.write", "state.set_env"})
+
+
+def call_refusal(fn) -> "dict | None":
+    """Intent:
+        Why a check does not call `fn`: `{"effect": <effect id>,
+        "site": <what examine read>, "effects": <every such id>}` for
+        the effects of `NOT_CALLED_EFFECTS` or `UNREAD_EFFECTS` its
+        examination finds at any site, naming the first site whose
+        effect a child process refuses too (`CHILD_STATE_EFFECTS`), else
+        the first, sites that change something before those that cannot
+        be read; None when it finds none. A module-level value
+        the function only reads is no such effect. A library callable is
+        read from its entry in the effect table. A function another
+        frontend read is refused when its facts say it is not pure or
+        name such an effect, and its own Python body is read as well,
+        unless it is mathema's own. A callable instance is read through
+        its class's `__call__`, a `functools.partial` through the
+        function it calls; an argument either holds that the call
+        changes is state kept between calls.
+    """
+    from .analysis import Facts, written_elsewhere
+    refused = NOT_CALLED_EFFECTS | UNREAD_EFFECTS
+    name = getattr(fn, "__name__", "f")
+    stated = _static_value(fn, "__mathema_facts__")
+    if isinstance(stated, Facts) and written_elsewhere(stated):
+        ids = [e for e in (stated.effects or []) if e in refused]
+        if ids or stated.is_pure is False:
+            return {"effect": ids[0] if ids else "unknown",
+                    "site": f"{name}'s frontend states it is not pure",
+                    "effects": sorted(set(ids) or {"unknown"})}
+        code = _static_value(fn, "__code__")
+        if code is None or os.path.abspath(code.co_filename).startswith(
+                _MATHEMA_DIR + os.sep):
+            return None
+        return _site_refusal(_Examiner(fn, None, python_body=True).run(),
+                             refused)
+    if type(fn) is functools.partial:
+        return _bound_refusal(fn.func, [*fn.args, *fn.keywords.values()],
+                              _signature_params(fn.func)[:len(fn.args)]
+                              + list(fn.keywords))
+    # an instance that names the function it runs (`__wrapped__`) is read
+    # as that function, as `examine` reads it
+    own_call = _instance_call(fn) if _static_value(fn, "__wrapped__") is None \
+        else None
+    if own_call is not None:
+        params = _signature_params(own_call)
+        return _bound_refusal(types.MethodType(own_call, fn), [fn],
+                              params[:1], examined=own_call)
+    qualified = _qualified(_unwrapped(fn))
+    entry = _entry_of(fn, qualified or "")
+    if entry is not None:
+        found_def = _tables.definition(qualified or "")
+        kinds = (found_def.effect_kinds() if found_def is not None
+                 else _tables.KINDS.get(entry, ("unknown",)))
+        hit = next((k for k in kinds if k in refused), None)
+        if hit is None:
+            return None
+        return {"effect": hit, "site": f"{qualified} is listed as {hit}",
+                "effects": sorted({k for k in kinds if k in refused})}
+    try:
+        found = examine(fn)
+    except Exception:
+        return {"effect": "unknown",
+                "site": f"the effects of {name} could not be read",
+                "effects": ["unknown"]}
+    return _site_refusal(found, refused)
+
+
+def _site_refusal(found: Effects, refused: frozenset) -> "dict | None":
+    """The refusal `call_refusal` gives for the sites of an examination."""
+    # a module-level value read, which other code can change, is a read
+    reads = {text for _module, _name, text in found.module_reads}
+    hits = [site for site in (*found.writes, *found.unknown_writes,
+                              *found.unknowns)
+            if site.effect in refused and site.text not in reads
+            and not site.per_call]
+    if not hits:
+        return None
+    # the site named is one a child process refuses too, where there is one
+    named = next((site for site in hits
+                  if site.effect not in CHILD_STATE_EFFECTS), hits[0])
+    out = {"effect": named.effect, "site": named.text,
+           "effects": sorted({site.effect for site in hits})}
+    # what the types of the call's arguments may settle: a method on an
+    # argument, and what such methods return
+    if any(site.param for site in hits) and all(
+            site.effect == "unknown" and site.kind == "unknown"
+            for site in hits):
+        out["typed"] = True
+    return out
+
+
+#: `typed_refusal`'s readings, by function and argument types
+_TYPED: dict = {}
+
+
+def typed_refusal(fn, args: tuple, kwargs: dict) -> "dict | None":
+    """Intent:
+        `call_refusal` of a call of `fn` with `args` and `kwargs`, each
+        parameter read as having the type of the value the call gives
+        it; cached by function and types.
+    """
+    try:
+        bound = inspect.signature(fn).bind_partial(*args, **kwargs)
+    except (TypeError, ValueError):
+        return call_refusal(fn)
+    spread = _var_params(fn)
+    types_of = tuple(sorted(((name, type(value))
+                             for name, value in bound.arguments.items()
+                             if name not in spread), key=lambda pair: pair[0]))
+    key = (getattr(fn, "__code__", fn), types_of)
+    if key not in _TYPED:
+        examiner = _Examiner(fn, None)
+        examiner.param_types.update(
+            {name: (cls,) for name, cls in types_of})
+        try:
+            found = examiner.run()
+        except Exception:
+            _TYPED[key] = call_refusal(fn)
+        else:
+            _TYPED[key] = _site_refusal(found, NOT_CALLED_EFFECTS
+                                        | UNREAD_EFFECTS)
+    return _TYPED[key]
+
+
+def _var_params(fn) -> frozenset:
+    """The names of `fn`'s `*args` and `**kwargs` parameters."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return frozenset()
+    return frozenset(p.name for p in params
+                     if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD))
+
+
+def _instance_call(obj) -> "types.FunctionType | None":
+    """The plain `__call__` a project class outside mathema defines for
+    its instance `obj`, read without running code; None for anything
+    else."""
+    cls = type(obj)
+    if isinstance(obj, (types.FunctionType, types.MethodType,
+                        types.BuiltinFunctionType)) or issubclass(cls, type) \
+            or _reads_run_code(cls) or not _project_class(cls):
+        return None
+    found = next((_TYPE_DICT.__get__(k)["__call__"] for k in _mro(cls)
+                  if "__call__" in _TYPE_DICT.__get__(k)), None)
+    if not isinstance(found, types.FunctionType) or os.path.abspath(
+            found.__code__.co_filename).startswith(_MATHEMA_DIR + os.sep):
+        # mathema's own call adapters are read as the function they run
+        return None
+    return found
+
+
+def _bound_refusal(target, held: list, params: list,
+                   examined=None) -> "dict | None":
+    """Intent:
+        The refusal of a call of `target` with `held` already bound to
+        `params`: the call's own, else, where the call changes one of
+        `params` and what it holds is not immutable, a write to state the
+        binding keeps between calls.
+    """
+    found = call_refusal(target)
+    if found is not None:
+        return found
+    held_mutable = {p for p, v in zip(params, held) if not _immutable(v)}
+    if not held_mutable:
+        return None
+    try:
+        effects = examine(examined if examined is not None else target)
+    except Exception:
+        return None
+    for param, site in effects.arg_writes:
+        if param in held_mutable:
+            return {"effect": "state.write",
+                    "site": f"{site.text}, which the binding keeps between "
+                            f"calls", "effects": ["state.write"]}
+    return None

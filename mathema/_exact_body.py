@@ -421,6 +421,13 @@ def _computed(fn, args: tuple, kwargs: dict) -> _Computed:
         unknown (`log` None). A `SystemExit` it raises is kept as the
         raise it is (`_exits.as_raise`).
     """
+    from ._exits import user_call
+    with user_call(fn, args, kwargs):
+        return _shadow_computed(fn, args, kwargs)
+
+
+def _shadow_computed(fn, args: tuple, kwargs: dict) -> _Computed:
+    """`_computed`'s run, made inside the call it admits."""
     from ._exits import as_raise
     shadow = _shadow_of(fn)
     if shadow is None:
@@ -463,7 +470,9 @@ def _without_decimal_rounding(twin, args: tuple, kwargs: dict):
         two runs then differ and the point is not read exactly.
     """
     import decimal
-    with decimal.localcontext() as context:
+
+    from ._exits import user_call
+    with user_call(), decimal.localcontext() as context:
         context.traps[decimal.Inexact] = True
         context.traps[decimal.Rounded] = True
         return twin(*args, **kwargs)

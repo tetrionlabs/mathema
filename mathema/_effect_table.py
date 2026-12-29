@@ -42,7 +42,7 @@ A definition holds:
   ``writes_second`` (changes its first or second argument),
   ``unreadable`` (reaches objects by name or runs text), ``print`` and
   ``input`` (standard output and input), ``unread`` (examine reads it
-  as unknown);
+  as unknown), ``wait`` (waits for time to pass or for another thread);
 - `kinds`: what it does in the effect vocabulary, the default for its
   entry (`KINDS`) unless it names its own;
 - `readers`: the other readers that list it, by the list they read it
@@ -85,7 +85,7 @@ KINDS = {
     "subprocess": ("proc.start", "unknown"), "native": ("code.native",),
     "open": ("files.read", "files.write"), "unreadable": ("code.dynamic",),
     "print": ("msg.print",), "input": ("msg.read_input",),
-    "unread": ("unknown",), "": (),
+    "unread": ("unknown",), "wait": ("env.wait",), "": (),
 }
 
 
@@ -132,6 +132,7 @@ TABLE: "dict[str, _D]" = {
     'ast.parse': _D('pure'),
     'ast.unparse': _D('pure', returns='builtins.str'),
     'ast.walk': _D('pure'),
+    'asyncio.sleep': _D('wait'),
     'atexit.register': _D('write'),
     'atexit.unregister': _D('write'),
     'bisect.bisect': _D('pure'),
@@ -988,6 +989,8 @@ TABLE: "dict[str, _D]" = {
     'operator.truediv': _D('pure'),
     'operator.truth': _D('pure'),
     'operator.xor': _D('pure'),
+    'os._exit': _D('write', kinds=('proc.terminate',)),
+    'os.abort': _D('write', kinds=('proc.terminate',)),
     'os.access': _D('file_read'),
     'os.chdir': _D('env_write', kinds=('state.chdir',)),
     'os.chmod': _D('file_write', kinds=('files.settings',)),
@@ -1013,8 +1016,8 @@ TABLE: "dict[str, _D]" = {
     'os.getpid': _D('read', kinds=('env.read_system',)),
     'os.getppid': _D('read', kinds=('env.read_system',)),
     'os.getuid': _D('read', kinds=('env.read_system',)),
-    'os.kill': _D('subprocess', kinds=('proc.inspect',)),
-    'os.killpg': _D('subprocess', kinds=('proc.inspect',)),
+    'os.kill': _D('subprocess', kinds=('proc.start',)),
+    'os.killpg': _D('subprocess', kinds=('proc.start',)),
     'os.link': _D('file_write', kinds=('files.create',)),
     'os.listdir': _D('file_read', returns='builtins.list'),
     'os.lstat': _D('file_read'),
@@ -1157,6 +1160,7 @@ TABLE: "dict[str, _D]" = {
     'pathlib.WindowsPath': _D('pure'),
     'pickle.dump': _D('writes_second'),
     'polars.io': _D('', readers=('reach.runner',)),
+    'queue.Queue': _D('pure'),
     'random.Random': _D('seeded'),
     'random.SystemRandom': _D('read', kinds=('env.random',)),
     'random.betavariate': _D('draw'),
@@ -1306,6 +1310,7 @@ TABLE: "dict[str, _D]" = {
     'secrets.token_bytes': _D('read', kinds=('env.random',)),
     'secrets.token_hex': _D('read', kinds=('env.random',)),
     'secrets.token_urlsafe': _D('read', kinds=('env.random',)),
+    'select.select': _D('wait'),
     'shutil.chown': _D('file_write', kinds=('files.settings',)),
     'shutil.copy': _D('file_write'),
     'shutil.copy2': _D('file_write'),
@@ -1320,6 +1325,8 @@ TABLE: "dict[str, _D]" = {
     'shutil.rmtree': _D('file_write', kinds=('files.delete',)),
     'shutil.unpack_archive': _D('file_write', kinds=('files.create',)),
     'shutil.which': _D('read', kinds=('env.read_system',)),
+    'signal.pthread_kill': _D('write', kinds=('proc.terminate',)),
+    'signal.raise_signal': _D('write', kinds=('proc.terminate',)),
     'signal.signal': _D('write'),
     'socket.create_connection': _D('network'),
     'socket.create_server': _D('network'),
@@ -1352,6 +1359,9 @@ TABLE: "dict[str, _D]" = {
     'string.Formatter': _D('pure'),
     'string.Template': _D('pure'),
     'string.capwords': _D('pure'),
+    'struct.calcsize': _D('pure'),
+    'struct.pack': _D('pure'),
+    'struct.unpack': _D('pure'),
     'subprocess.Popen': _D('subprocess'),
     'subprocess.call': _D('subprocess'),
     'subprocess.check_call': _D('subprocess'),
@@ -1472,6 +1482,8 @@ TABLE: "dict[str, _D]" = {
     'textwrap.indent': _D('callback', returns='builtins.str'),
     'textwrap.shorten': _D('pure'),
     'textwrap.wrap': _D('pure', returns='builtins.list'),
+    'threading.Condition': _D('pure'),
+    'threading.Event': _D('pure'),
     'threading.get_ident': _D('read', kinds=('env.read_system',)),
     'time.ctime': _D('read', kinds=('env.clock',)),
     'time.gmtime': _D('read', kinds=('env.clock',)),
@@ -1481,7 +1493,7 @@ TABLE: "dict[str, _D]" = {
     'time.perf_counter': _D('read', kinds=('env.clock',)),
     'time.perf_counter_ns': _D('read', kinds=('env.clock',)),
     'time.process_time': _D('read', kinds=('env.clock',)),
-    'time.sleep': _D('pure', kinds=('env.wait',)),
+    'time.sleep': _D('wait'),
     'time.strftime': _D('read', kinds=('env.clock',)),
     'time.time': _D('read', kinds=('env.clock',)),
     'time.time_ns': _D('read', kinds=('env.clock',)),
@@ -4055,6 +4067,7 @@ TABLE: "dict[str, _D]" = {
     'pathlib.PurePath#with_stem': _D('pure'),
     'pathlib.PurePath#with_suffix': _D('pure'),
     'pathlib.WindowsPath#': _D('', flags=('alias',), returns='pathlib.Path'),
+    'queue.Queue#get': _D('wait', kinds=('env.wait', 'state.args')),
     'random.Random#beta': _D('draw'),
     'random.Random#betavariate': _D('draw'),
     'random.Random#binomial': _D('draw'),
@@ -4310,6 +4323,10 @@ TABLE: "dict[str, _D]" = {
     'sympy.MatrixBase#trigsimp': _D('pure'),
     'sympy.MatrixBase#union': _D('pure'),
     'sympy.MatrixBase#xreplace': _D('pure'),
+    'threading.Condition#__enter__': _D('pure'),
+    'threading.Condition#__exit__': _D('pure'),
+    'threading.Condition#wait': _D('wait'),
+    'threading.Event#wait': _D('wait'),
     'types.MappingProxyType#__contains__': _D('pure'),
     'types.MappingProxyType#__getitem__': _D('pure'),
     'types.MappingProxyType#__iter__': _D('pure'),
@@ -4426,10 +4443,10 @@ TYPE_ALIASES = {n[:-1]: d.returns for n, d in TABLE.items()
 IMPORT_PURE_MODULES = frozenset({
     "abc", "bisect", "cmath", "collections", "collections.abc", "copy",
     "dataclasses", "datetime", "decimal", "enum", "fractions",
-    "functools", "heapq", "itertools", "json", "math", "numbers",
+    "functools", "hashlib", "heapq", "itertools", "json", "math", "numbers",
     "operator", "os", "os.path", "posixpath", "ntpath", "random", "re",
-    "secrets", "statistics", "string", "sys", "textwrap", "time", "types",
-    "typing", "warnings",
+    "secrets", "statistics", "string", "struct", "sys", "textwrap", "time",
+    "types", "typing", "warnings",
     "numpy", "numpy.linalg", "numpy.random", "pandas", "sympy",
 })
 

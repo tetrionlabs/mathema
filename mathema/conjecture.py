@@ -6969,13 +6969,17 @@ def check_conjectures(fn, conjectures: list[Conjecture],
     # the claims checked here state the empty policy their value claims
     # read; a nested check (a chain's links) keeps the outer ones too
     stated_token = STATED.set((*STATED.get(), *built))
+    from ._examine import call_refusal
     try:
-        out = _check_built(fn, built, values, stated, gates, scalar_empty,
-                           fn_mats, runtime_mats, domain, trials,
-                           trials_scale, facts, extensive, known_premises,
-                           float_companions, pseudo_infinity)
-        return _stamp_language_definitions(
-            out + [_adjudicate_domain_relation(c, fn) for c in between], built, fn)
+        def run():
+            out = _check_built(fn, built, values, stated, gates, scalar_empty,
+                               fn_mats, runtime_mats, domain, trials,
+                               trials_scale, facts, extensive, known_premises,
+                               float_companions, pseudo_infinity)
+            return _stamp_language_definitions(
+                out + [_adjudicate_domain_relation(c, fn) for c in between],
+                built, fn)
+        return _exits.gated(fn, call_refusal(fn), run)
     finally:
         STATED.reset(stated_token)
 
@@ -7244,7 +7248,10 @@ def _check_built(fn, built, values, stated, gates, scalar_empty, fn_mats,
                                            "mathema.surface": cj.source}))
                 stated = []
             for cj in stated:
-                row = _policy.adjudicate(cj, fn, facts, domain or {}, derived)
+                try:
+                    row = _policy.adjudicate(cj, fn, facts, domain or {}, derived)
+                except _exits.CallRefused as refused:
+                    row = _not_called_row(cj, refused.refusal)
                 row.grammar = cj.grammar
                 row.meta = {**(row.meta or {}), **(cj.meta or {})}
                 row.meta.setdefault("mathema.surface", cj.source)
@@ -7261,8 +7268,11 @@ def _check_built(fn, built, values, stated, gates, scalar_empty, fn_mats,
             guards = _policy.guard_policies(facts, fn)
             stated_rows = [p for p in out if (p.meta or {}).get("mathema.policy")]
             for cj in gates:
-                row = _policy.safety_gate(cj, fn, facts, domain or {}, stated_rows,
-                                          guards)
+                try:
+                    row = _policy.safety_gate(cj, fn, facts, domain or {},
+                                              stated_rows, guards)
+                except _exits.CallRefused as refused:
+                    row = _not_called_row(cj, refused.refusal)
                 row.grammar = cj.grammar
                 row.meta = {**(row.meta or {}), **(cj.meta or {})}
                 row.meta.setdefault("mathema.surface", cj.source)
@@ -7518,6 +7528,82 @@ def _copied_meta(meta: dict) -> dict:
             raise
         raise families._BrokenValue(f"a family probe's meta cannot be "  # :draft
                                     f"copied: {type(error).__name__}: {error}") from error
+
+
+def _bound_refusal(cj, fn) -> "dict | None":
+    """Intent:
+        The refusal (`_examine.call_refusal`) of the first function the
+        claim binds beside `f` that a check does not call: a callable
+        bound in `funcs`, a name of `f`'s module the claim calls, or a
+        dotted reference; None when it binds none such. `f` itself and
+        mathema's own functions are not read here. One a child process
+    calls (`_child_run.runs_in_child`) is no refusal inside a child.
+
+    Raises:
+        NeedsChild: such a function is bound, outside a child, while
+            `f` itself is called here.
+    """
+    from . import _child_run
+    from ._examine import call_refusal
+    scope = getattr(fn, "__globals__", None) or {}
+    for value in (getattr(cj, "funcs", None) or {}).values():
+        if callable(value):
+            target = value
+        elif isinstance(value, str) and "." not in value:
+            target = scope.get(value)
+        else:
+            try:
+                target = _resolve_bound_ref(value)
+            except Exception:
+                target = None
+        if target is None or not callable(target) or _is_under_test(target, fn):
+            continue
+        module = getattr(target, "__module__", "") or ""
+        if not isinstance(module, str) or module.split(".")[0] == "mathema":
+            continue
+        refusal = call_refusal(target)
+        if refusal is None:
+            continue
+        if _child_run.runs_in_child(refusal):
+            if _child_run.in_child():
+                continue
+            held = _exits.refusal()
+            if _child_run.available() and (held is None or held.get("typed")):
+                # the check moves to a child process, where it is called
+                raise _exits.NeedsChild()
+        return refusal
+    return None
+
+
+def _not_called_companion(proven, ctx, facts, refusal: dict) -> "Probe":
+    """Intent:
+        The `unknown` computation line of a proof whose function check
+        does not call, named and tagged as the line the call would have
+        given, naming the effect and the site (`mathema.not_called`).
+    """
+    from .gates import FLOAT_FAMILY, companion_name, companion_representation
+    descriptor = companion_representation(ctx.cj_domain, facts)[0]
+    return Probe(companion_name(proven.name, descriptor), proven.statement,
+                 "unknown", route="probe",
+                 note=f"not called: {refusal['site']} ({refusal['effect']})",
+                 meta={"mathema.not_called": dict(refusal),
+                       "mathema.companion_of": proven.name,
+                       "mathema.family": FLOAT_FAMILY})
+
+
+def _not_called_row(cj, refusal: dict) -> "Probe":
+    """Intent:
+        The `unknown` row of a claim that needs a call of a function
+        check does not call, naming the effect and the site examine
+        read (`meta["mathema.not_called"]`).
+    """
+    statement = (_chain_statement(cj) if getattr(cj, "links", None) else
+                 statement_text(cj.relation, cj.lhs, cj.rhs))
+    return Probe(cj.name, statement, "unknown", route=None,
+                 note=(f"not called: {refusal['site']} "
+                       f"({refusal['effect']})"),
+                 meta={"mathema.not_called": dict(refusal),
+                       "mathema.surface": cj.source})
 
 
 def _package_raised_row(cj, raised) -> "Probe":
@@ -8021,6 +8107,12 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
             _outside_remit.set(outer_remit or cj.route == MATH_ONLY_ROUTE)
             if adjudicating is not None:
                 adjudicating["cj"] = cj
+            bound_refused = _bound_refusal(cj, fn)
+            if bound_refused is not None:
+                # a function the claim binds beside f is not called, so the
+                # claim, which calls it, is not adjudicated
+                out.append(_stamped(_not_called_row(cj, bound_refused), cj))
+                continue
             if overflow_links and not cj.overflow_safe \
                     and "is_defined" in (region_row_kind(cj.name),
                                          cj.relation):
@@ -8700,6 +8792,10 @@ def _check_conjectures(fn, conjectures: list[Conjecture],
                     meta={"mathema.probe_gap": "input-synthesis"})))
         except TimeoutError:
             raise
+        except _exits.CallRefused as refused:
+            rewind()
+            del out[kept:]
+            out.append(_stamped(_not_called_row(claimed, refused.refusal), claimed))
         except families._PackageRaised as raised:
             if not owns_boundary:
                 raise
@@ -16095,6 +16191,11 @@ def _spawn_float_companion(ctx: "_ClaimContext", proven: "Probe", fn,
         proven.meta = {**(proven.meta or {}),
                        "mathema.float_companion": f"none ({refused})"}
         return
+    except _exits.CallRefused as refused:
+        # the computation line needs a call check does not make; the
+        # proof, which needed none, stands
+        companion = _not_called_companion(proven, ctx, facts,
+                                          refused.refusal)
 
     def run_with(bound):
         line = run(_with_infinity(ctx.cj, bound))

@@ -892,8 +892,10 @@ class LastCall:
 
     def wrap(self, fn):
         def recorded(*a, **k):
+            from ._exits import user_call
             try:
-                out = fn(*a, **k)
+                with user_call(fn, a, k):
+                    out = fn(*a, **k)
             except Exception as exc:
                 self.calls.append(("raised", type(exc).__name__, a, k))
                 raise

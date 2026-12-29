@@ -131,7 +131,7 @@ def test_a_claim_passing_none_as_written_keeps_its_computation_line(text):
 def test_a_sweep_over_an_unexamined_function_keeps_its_computation_line(route):
     rows = _rows(unread_cancel, claim("for x in {1, 2}, f(x) == x", name="c",
                                       route=route))
-    assert rows["c"].verdict != "proven", (rows["c"].verdict, rows["c"].note)
+    assert rows["c"].verdict == "proven", (rows["c"].verdict, rows["c"].note)
     assert rows["c[float]"].verdict == "falsified", rows
 
 

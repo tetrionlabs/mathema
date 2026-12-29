@@ -12,14 +12,21 @@ like any other raise). Any other `BaseException` (`KeyboardInterrupt`,
 the wall-clock alarm) passes through unchanged. What the function
 writes to `sys.stdout` and `sys.stderr` during a `call` is kept off the
 terminal (`_callee_output`).
+
+While a check holds a refusal (`refusing`), `call` makes no call at
+all: it raises `CallRefused`, which names the effect the function's
+source shows (`_examine.call_refusal`).
 """
 from __future__ import annotations
 
 import ast
 import builtins
+import contextlib
+import contextvars
 import copy
 import functools
 import inspect
+import os
 import sys
 
 
@@ -46,6 +53,181 @@ def as_raise(exc: SystemExit) -> ExitRaised:
     return out.with_traceback(exc.__traceback__)
 
 
+class CallRefused(BaseException):
+    """A call a check does not make, because the function under test's
+    source shows an effect outside the call. `refusal` is
+    `{"effect": <effect id>, "site": <what examine read>}`. It derives
+    from `BaseException`, so no handler that records a raise from the
+    function reads it as one."""
+
+    def __init__(self, refusal: dict):
+        super().__init__(refusal.get("site", ""))
+        self.refusal = refusal
+
+
+#: the refusal the check in hand holds, or None when it calls freely
+_REFUSAL: contextvars.ContextVar = contextvars.ContextVar(
+    "mathema_call_refusal", default=None)
+
+
+@contextlib.contextmanager
+def refusing(refusal: "dict | None"):
+    """Intent:
+        Within the block, every `call` raises `CallRefused` carrying
+        `refusal`; a refusal already held stays held when `refusal` is
+        None.
+    """
+    token = _REFUSAL.set(refusal or _REFUSAL.get())
+    try:
+        yield
+    finally:
+        _REFUSAL.reset(token)
+
+
+def refusal() -> "dict | None":
+    """The refusal the check in hand holds, or None."""
+    return _REFUSAL.get()
+
+
+def admit(fn=None, args: tuple = (), kwargs: "dict | None" = None,
+          allowed: frozenset = frozenset()) -> None:
+    """Intent:
+        Returns when the check in hand calls freely, when every effect
+        its refusal lists (`refusal["effects"]`, else its one `effect`)
+        is among `allowed`, or when its refusal is one the types of
+        the call's arguments settle (`refusal["typed"]`) and
+        `_examine.typed_refusal`, reading the check's function with the
+        types of `args` and `kwargs`, finds no effect, `fn` being that
+        function or an adapter of mathema's that passes them on, or a
+        call that names no function is made inside one already admitted.
+
+    Raises:
+        CallRefused: the check holds a refusal naming an effect outside
+            `allowed`.
+        NeedsChild: the check holds a refusal the argument types do not
+            settle and a child process admits the call.
+    """
+    held = _REFUSAL.get()
+    if held is None or set(
+            held.get("effects") or (held["effect"],)) <= allowed:
+        return
+    if held.get("typed") and "fn" in held:
+        from . import _child_run
+        from ._examine import typed_refusal
+        if fn is None and _child_run.calls_running():
+            # a run inside a call already admitted, of the same function
+            return
+        if _as_held(fn, held["fn"]) and typed_refusal(
+                held["fn"], args, kwargs or {}) is None:
+            return
+        raise NeedsChild()
+    raise CallRefused(held)
+
+
+def _as_held(fn, held) -> bool:
+    """Whether a call of `fn` is read as a call of `held`: `fn` is
+    `held`, wraps it, or is one of mathema's own adapters, which pass
+    the call's arguments on to it."""
+    import inspect
+    if fn is held or fn is None:
+        return fn is held
+    try:
+        if inspect.unwrap(fn) is inspect.unwrap(held):
+            return True
+    except ValueError:
+        return False
+    code = getattr(fn, "__code__", None)
+    where = code.co_filename if code is not None else (
+        getattr(sys.modules.get(type(fn).__module__), "__file__", "") or "")
+    return os.path.abspath(where).startswith(_MATHEMA_DIR + os.sep)
+
+
+_MATHEMA_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+class NeedsChild(BaseException):
+    """A call the check in hand makes only in a child process: the
+    check is run again there (`gated`)."""
+
+
+@contextlib.contextmanager
+def user_call(fn=None, args: tuple = (), kwargs: "dict | None" = None):
+    """Intent:
+        The block makes one call of user code (`fn` with `args` and
+        `kwargs`, where the caller names them): it is admitted
+        (`admit`), runs in a copy of the decimal context with its flags
+        cleared, restored when the block ends, unless a rounding watch
+        already runs it in one of its own (`_decimal_rounding.watched`),
+        and a child process's audit hook watches it.
+
+    Raises:
+        CallRefused: as `admit`.
+        NeedsChild: the check in hand makes the call only in a child.
+    """
+    admit(fn, args, kwargs)
+    from . import _child_run, _decimal_rounding
+    fresh = contextlib.nullcontext() if _decimal_rounding._INSTALLED \
+        else _decimal_rounding._LOCALCONTEXT()
+    with fresh as context:
+        if context is not None:
+            context.clear_flags()
+        _child_run.enter_call()
+        try:
+            yield
+        finally:
+            _child_run.leave_call()
+
+
+def gated(fn, refusal: "dict | None", run):
+    """Intent:
+        `run()`, the check of `fn`, under the gate: called freely when
+        `refusal` is None or inside a child process; in a child process
+        (`_child_run.run`) when every effect it names is one a child
+        admits; else, and where no child can be started, under the
+        refusal (`refusing`). A refusal whose unknowns are all methods
+        on an argument (`refusal["typed"]`) first runs in this process,
+        each call read again with the types of its arguments, and moves
+        to a child at the first it cannot admit. A child that refuses
+        an effect or ends without an answer leaves `run()` to run here
+        under the refusal it names.
+    """
+    from . import _child_run
+    if _child_run.in_child():
+        return _freely(run)
+    if refusal is None:
+        try:
+            return _freely(run)
+        except NeedsChild:
+            # a function the claims bind beside `fn` is one a child calls
+            pass
+    elif not _child_run.runs_in_child(refusal) \
+            or not _child_run.available():
+        with refusing(refusal):
+            return run()
+    elif refusal.get("typed"):
+        try:
+            with refusing({**refusal, "fn": fn}):
+                return run()
+        except NeedsChild:
+            pass
+    kind, value = _child_run.run(run, getattr(fn, "__name__", "f"))
+    if kind == "ok":
+        return value
+    if kind == "raised":
+        raise value
+    with refusing(value):
+        return run()
+
+
+def _freely(run):
+    """`run()` with no refusal held."""
+    token = _REFUSAL.set(None)
+    try:
+        return run()
+    finally:
+        _REFUSAL.reset(token)
+
+
 def call(fn, *args, **kwargs):
     """Intent:
         `fn(*args, **kwargs)`, with a `SystemExit` it raises turned
@@ -55,10 +237,12 @@ def call(fn, *args, **kwargs):
 
     Raises:
         ExitRaised: `fn` raised `SystemExit`.
+        CallRefused: the check in hand holds a refusal; `fn` is not
+            called.
     """
     from ._callee_output import kept_off_terminal
     try:
-        with kept_off_terminal():
+        with user_call(fn, args, kwargs), kept_off_terminal():
             return fn(*args, **kwargs)
     except ExitRaised:
         raise

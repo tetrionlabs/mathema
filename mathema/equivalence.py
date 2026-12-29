@@ -174,9 +174,11 @@ def _run_side(fn, args, complex_raises: bool):
         result counts as a raise when `complex_raises`, named
         `complex <value>`.
     """
+    from ._exits import user_call
     from .probing import _fmt_value, is_complex_value
     try:
-        value = fn(*args)
+        with user_call(fn, tuple(args)):
+            value = fn(*args)
     except Exception as e:
         return _RAISED, type(e).__name__
     if complex_raises and is_complex_value(value):
