@@ -26,11 +26,13 @@ Notes:
       claims and retirement rows.
 
     When the base and the head were measured over different targets,
-    only the functions under targets both sides covered are classified
-    and graded (`shared`, `in_scope`): a target set of None covers every
-    key. Each function outside that shared scope is listed in the
-    verdict's `outside_scope` with the side that had it (`base`, `head`
-    or `both`), and is never removed, new or moved. With the same targets
+    moves are paired over both sides' whole populations, and then only
+    the functions under targets both sides covered are graded (`shared`,
+    `in_scope`), with a move graded when its base key or its head key
+    lies there (`_scoped`): a target set of None covers every key. Each
+    other function outside that shared scope is listed in the verdict's
+    `outside_scope` with the side that had it (`base`, `head` or
+    `both`), and is never removed, new or moved. With the same targets
     on both sides, or the whole root on both, every function is in scope.
     When the targets differ, no score is compared: each score reads not
     compared with both target lists as its reason (`_scope_unlike`), and
@@ -609,6 +611,18 @@ def _outside_own(m: Measurement) -> tuple[str, ...]:
     return tuple(sorted(k for k in m.functions if not in_scope(k, m.population.targets)))
 
 
+def _scoped(changes: Mapping[str, Change], base: Measurement, head: Measurement
+           ) -> dict[str, Change]:
+    """Intent:
+        The entries of `changes` (`classify` of the whole populations)
+        compare grades: a key in the shared scope (`shared`), and a move
+        whose head key or base key is.
+    """
+    return {k: ch for k, ch in changes.items()
+            if shared(k, base, head)
+            or (ch.kind == "moved" and shared(ch.base_key or k, base, head))}
+
+
 def _targets_words(targets: tuple[str, ...] | None) -> str:
     """Intent:
         A target set in plain words: its names, or the whole root.
@@ -628,15 +642,21 @@ def _scope_unlike(base: Measurement, head: Measurement) -> str | None:
             f"over {_targets_words(now)}")  # :draft
 
 
-def within_scope(base: Measurement, head: Measurement) -> tuple[Measurement, Measurement]:
+def within_scope(base: Measurement, head: Measurement,
+                 changes: Mapping[str, Change] | None = None
+                 ) -> tuple[Measurement, Measurement]:
     """Intent:
         `base` and `head` with only the functions in the shared scope
-        (`shared`); everything else about each is as it was.
+        (`shared`) and the two keys of each move in `changes`;
+        everything else about each is as it was.
     """
-    def kept(m: Measurement) -> Measurement:
+    moves = [(ch.base_key or k, k) for k, ch in (changes or {}).items()
+             if ch.kind == "moved"]
+
+    def kept(m: Measurement, ends: set[str]) -> Measurement:
         return replace(m, functions={k: r for k, r in m.functions.items()
-                                     if shared(k, base, head)})
-    return kept(base), kept(head)
+                                     if shared(k, base, head) or k in ends})
+    return kept(base, {b for b, _ in moves}), kept(head, {h for _, h in moves})
 
 
 # --- refusal -------------------------------------------------------------
@@ -1005,14 +1025,16 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
         return _refused([f"{_scope_unlike(base, head)}, which have no target in "
                          f"common: measure both over targets that overlap, then "
                          f"compare again"])  # :draft
-    outside = outside_scope(base, head)
+    changes = _scoped(classify(base, head), base, head)
+    paired = {end for k, ch in changes.items() if ch.kind == "moved"
+              for end in (k, ch.base_key or k)}
+    outside = tuple(o for o in outside_scope(base, head) if o.key not in paired)
     gaps = unenumerated(base, head)
     skipped = left_out(base, head)
     unlisted = {k for gap in gaps for k in gap.keys}
-    base, head = within_scope(base, head)
+    base, head = within_scope(base, head, changes)
     counted = ({"base": len(base.functions), "head": len(head.functions)}
                if _scope_unlike(base, head) is not None else None)
-    changes = classify(base, head)
     refusals = [_gap(gap) for gap in gaps] + [_not_current(key, head.functions[key])
                 for key, ch in sorted(changes.items())
                 if ch.kind in GRADED and (head.functions[key].state == "not current"
