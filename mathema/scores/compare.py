@@ -32,6 +32,10 @@ Notes:
     verdict's `outside_scope` with the side that had it (`base`, `head`
     or `both`), and is never removed, new or moved. With the same targets
     on both sides, or the whole root on both, every function is in scope.
+    When the targets differ, no score is compared: each score reads not
+    compared with both target lists as its reason (`_scope_unlike`), and
+    the verdict counts the keys in the shared scope on each side
+    (`compared`).
 
     compare refuses (`could not run`, exit 2) when the base measurement
     is not of the tree asked for; when one side lists a module in the
@@ -374,7 +378,10 @@ class Verdict:
         scores not compared, the scores whose base needs re-scoring under
         the head's definition (`rescore`), the goal when the policy set
         one, each function outside the compared scope (`outside_scope`),
-        and each module in it neither side could import (`left_out`).
+        each module in it neither side could import (`left_out`), and,
+        when the sides were measured over different targets, the number
+        of function keys in the shared scope on each side (`compared`,
+        `{"base": n, "head": m}`; None when the targets are the same).
     """
     result: str
     exit: int
@@ -387,6 +394,7 @@ class Verdict:
     rescore: tuple[str, ...] = ()
     outside_scope: tuple[OutsideScope, ...] = ()
     left_out: tuple[LeftOut, ...] = ()
+    compared: Mapping[str, int] | None = None
 
     def to_dict(self) -> dict:
         """The verdict as its JSON document."""
@@ -398,7 +406,9 @@ class Verdict:
                 "goal": self.goal.to_dict() if self.goal else None,
                 "debt": self.debt.to_dict(),
                 "outside_scope": [o.to_dict() for o in self.outside_scope],  # :draft
-                "left_out": [m.to_dict() for m in self.left_out]}  # :draft
+                "left_out": [m.to_dict() for m in self.left_out],  # :draft
+                "compared": dict(self.compared) if self.compared is not None
+                else None}  # :draft
 
 
 # --- classification ------------------------------------------------------
@@ -572,6 +582,25 @@ def module_shared(module: str, base: Measurement, head: Measurement) -> bool:
                for b in names(base) for h in names(head))
 
 
+def _targets_words(targets: tuple[str, ...] | None) -> str:
+    """Intent:
+        A target set in plain words: its names, or the whole root.
+    """
+    return ", ".join(targets) if targets else "the whole root"  # :draft
+
+
+def _scope_unlike(base: Measurement, head: Measurement) -> str | None:
+    """Intent:
+        How the targets the sides were measured over differ, in plain
+        words; None when they are the same.
+    """
+    was, now = base.population.targets, head.population.targets
+    if was == now:
+        return None
+    return (f"the base was measured over {_targets_words(was)} and the head "
+            f"over {_targets_words(now)}")  # :draft
+
+
 def within_scope(base: Measurement, head: Measurement) -> tuple[Measurement, Measurement]:
     """Intent:
         `base` and `head` with only the functions in the shared scope
@@ -687,14 +716,16 @@ def _not_current(key: str, row: FunctionRow) -> str:
 
 def _refused(reasons: list[str], functions: tuple[FunctionGrade, ...] = (),
              outside: tuple[OutsideScope, ...] = (),
-             skipped: tuple[LeftOut, ...] = ()) -> Verdict:
+             skipped: tuple[LeftOut, ...] = (),
+             counted: Mapping[str, int] | None = None) -> Verdict:
     """Intent:
         The verdict `could not run`, exit 2, with its `reasons`, the rows
-        `functions`, the functions outside the compared scope and the
-        modules neither side could import.
+        `functions`, the functions outside the compared scope, the
+        modules neither side could import and the count of keys in the
+        shared scope on each side.
     """
     return Verdict("could not run", 2, tuple(reasons), functions, {}, (), None, Debt(),
-                   outside_scope=outside, left_out=skipped)
+                   outside_scope=outside, left_out=skipped, compared=counted)
 
 
 # --- claims --------------------------------------------------------------
@@ -862,11 +893,15 @@ def _score_grade(name: str, base: Measurement, head: Measurement, policy: Policy
                  changed_inputs: tuple[str, ...]) -> ScoreGrade:
     """Intent:
         The grade of the score `name`: compared or not and why, and the
-        head against the policy's floor.
+        head against the policy's floor. Not compared when the sides
+        were measured over different targets (`_scope_unlike`).
     """
     was = base.scores.get(name) or _absent("base")
     now = head.scores.get(name) or _absent("head")
-    if name == "overall":
+    why: str | None
+    if (scope := _scope_unlike(base, head)) is not None:
+        why = scope
+    elif name == "overall":
         why = (f"an input's definition or settings changed: {', '.join(changed_inputs)}"
                if changed_inputs else None)
     else:
@@ -938,6 +973,8 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
     skipped = left_out(base, head)
     unlisted = {k for gap in gaps for k in gap.keys}
     base, head = within_scope(base, head)
+    counted = ({"base": len(base.functions), "head": len(head.functions)}
+               if _scope_unlike(base, head) is not None else None)
     changes = classify(base, head)
     refusals = [_gap(gap) for gap in gaps] + [_not_current(key, head.functions[key])
                 for key, ch in sorted(changes.items())
@@ -949,7 +986,7 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
                                    else None, ch.reasons)
                      for key, ch in sorted(changes.items())
                      if ch.kind != "untouched" and key not in unlisted)
-        return _refused(refusals, rows, outside, skipped)
+        return _refused(refusals, rows, outside, skipped, counted)
 
     clarity_unlike = _unlike("clarity", base, head)
     if clarity_unlike and clarity_unlike.startswith("definition"):
@@ -1021,4 +1058,4 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
                    tuple(rows_out), scores,
                    tuple(n for n in SCORES if not scores[n].compared), goal,
                    Debt(falsified, unknown, transitions, newly_blocking, carried),
-                   rescore, outside, skipped)
+                   rescore, outside, skipped, counted)
