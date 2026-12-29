@@ -26,10 +26,12 @@ Notes:
       claims and retirement rows.
 
     When the base and the head were measured over different targets,
-    moves are paired over both sides' whole populations, and then only
-    the functions under targets both sides covered are graded (`shared`,
-    `in_scope`), with a move graded when its base key or its head key
-    lies there (`_scoped`): a target set of None covers every key. Each
+    moves are paired over both sides' whole populations, a base key
+    being the source of a move only when it lies under the head's
+    targets (`_can_move_from`), and then only the functions under
+    targets both sides covered are graded (`shared`, `in_scope`), with
+    a move graded when its base key or its head key lies there
+    (`_scoped`): a target set of None covers every key. Each
     other function outside that shared scope is listed in the verdict's
     `outside_scope` with the side that had it (`base`, `head` or
     `both`), and is never removed, new or moved. With the same targets
@@ -496,6 +498,14 @@ def removals(base: FunctionRow, head: FunctionRow) -> tuple[tuple[str, ...], tup
     return tuple(sorted(gone)), tuple(sorted(dropped))
 
 
+def _can_move_from(key: str, head: Measurement) -> bool:
+    """Intent:
+        Whether the base key `key` can be the source of a move: it lies
+        under a target the head measured (`in_scope`).
+    """
+    return in_scope(key, head.population.targets)
+
+
 def _alone_by_form(keys: set[str], rows: Mapping[str, FunctionRow]) -> dict[str, str]:
     """Intent:
         Each form exactly one of `keys` has, mapped to that key.
@@ -522,7 +532,7 @@ def classify(base: Measurement, head: Measurement) -> dict[str, Change]:
             out[key] = Change("untouched")
     gone = set(base.functions) - set(head.functions)
     fresh = set(head.functions) - set(base.functions)
-    from_ = _alone_by_form(gone, base.functions)
+    from_ = _alone_by_form({k for k in gone if _can_move_from(k, head)}, base.functions)
     to = _alone_by_form(fresh, head.functions)
     for form in from_.keys() & to.keys():
         old, new = from_[form], to[form]
