@@ -22,6 +22,10 @@ Notes:
     words verify gives in `why`), `unrecorded`, `could not import` or
     `unresolvable` (with the error in `reason`).
 
+    A population's targets are null, every function under the root, or
+    a list of dotted module or package names, each of which may name
+    one function as `module:qualname`.
+
     A claim's `meaning` is the gate's reading of its verdict (a verdict
     family, or `accepted risk`, `suggestion`, `foreign grammar`), and
     its `refutation` says whether a refutation was found and corroborated
@@ -223,18 +227,56 @@ def in_scope(key: str, targets: Sequence[str] | None) -> bool:
     return False
 
 
+def _is_target(name: Any) -> bool:
+    """Intent:
+        Whether `name` is a target as `measure` takes one: a dotted
+        module or package name, or one followed by `:` and the dotted
+        qualified name of a function in that module (`module:qualname`).
+        A module name ending `.py` is a file's spelling, which `measure`
+        refuses (`audit.discover`), so it is not a target.
+    """
+    if not isinstance(name, str):
+        return False
+    parts = name.split(":")
+    return len(parts) <= 2 and not parts[0].endswith(".py") and all(
+        part and all(seg.isidentifier() for seg in part.split(".")) for part in parts)
+
+
+def _check_targets(listed: Any, kind: type | tuple[type, ...] = (list, tuple)) -> None:
+    """Intent:
+        Nothing when `listed` is a `kind` holding only targets
+        (`_is_target`), else a `MeasurementError` naming what breaks the
+        rule.
+    """
+    if not isinstance(listed, kind):
+        raise MeasurementError(
+            f"population targets must be a list of dotted names or null, "
+            f"not {listed!r}")  # :draft
+    for name in listed:
+        if not _is_target(name):
+            raise MeasurementError(
+                f"population targets name {name!r}, which is not a dotted "
+                f"module name or module:qualname")  # :draft
+
+
 def _targets_of(doc: Mapping[str, Any]) -> tuple[str, ...] | None:
     """Intent:
         The targets a population document states: its `targets`, sorted,
         when it has the field; else the names its rule lists after
-        `functions defined under `; else None, the whole root.
+        `functions defined under `; else None, the whole root. A target
+        that is not a dotted name or `module:qualname`, or a `targets`
+        that is neither a list nor null, raises `MeasurementError`.
     """
     if "targets" in doc:
         listed = doc["targets"]
-        return None if not listed else tuple(sorted(str(t) for t in listed))
+        if listed is None:
+            return None
+        _check_targets(listed, list)
+        return tuple(sorted(listed)) or None
     rule = str(doc.get("rule") or "")
     if rule.startswith(RULE_UNDER):
         names = [n.strip() for n in rule[len(RULE_UNDER):].split(",") if n.strip()]
+        _check_targets(names)
         return tuple(sorted(names)) or None
     return None
 
@@ -251,6 +293,10 @@ class Population:
     count: int
     excluded: Mapping[str, Any] = field(default_factory=dict)
     targets: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if self.targets is not None:
+            _check_targets(self.targets)
 
     def to_dict(self) -> dict:
         """The population as the document states it."""

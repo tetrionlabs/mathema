@@ -38,7 +38,10 @@ Notes:
     (`compared`).
 
     compare refuses (`could not run`, exit 2) when the base measurement
-    is not of the tree asked for; when one side lists a module in the
+    is not of the tree asked for; when a side holds a function row that
+    does not lie under its own targets, naming the side and the keys
+    (`_outside_own`), read on each side before the two are compared;
+    when one side lists a module in the
     compared scope under `could not import` (it, or a package holding
     it) and the other side does not (`unenumerated`), whether or not
     either side has functions under it, naming the module, the side that
@@ -582,6 +585,14 @@ def module_shared(module: str, base: Measurement, head: Measurement) -> bool:
                for b in names(base) for h in names(head))
 
 
+def _outside_own(m: Measurement) -> tuple[str, ...]:
+    """Intent:
+        The keys of `m`'s function rows that do not lie under its own
+        targets (`in_scope`), sorted.
+    """
+    return tuple(sorted(k for k in m.functions if not in_scope(k, m.population.targets)))
+
+
 def _targets_words(targets: tuple[str, ...] | None) -> str:
     """Intent:
         A target set in plain words: its names, or the whole root.
@@ -968,6 +979,12 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
     if base.identity.tree != base_tree:
         return _refused([f"the base measurement is of tree {base.identity.tree}, "
                          f"not of the base asked for, tree {base_tree}"])
+    stray = [f"the {side} measurement holds {', '.join(keys)}, not under its own "
+             f"targets ({_targets_words(m.population.targets)})"  # :draft
+             for side, m in (("base", base), ("head", head))
+             if (keys := _outside_own(m))]
+    if stray:
+        return _refused(stray)
     outside = outside_scope(base, head)
     gaps = unenumerated(base, head)
     skipped = left_out(base, head)
