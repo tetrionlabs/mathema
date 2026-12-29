@@ -46,14 +46,20 @@ Notes:
     the lines checked claims reached (`scores.coverage`), and clarity by
     posing the function's questions and reading the engine and its
     record (`scores.clarity.score.score_function`). A function that is
-    not current has coverage and clarity `not current`. The codebase
-    figures are: coverage, covered over statement lines; intent, the
-    mean of the function figures; clarity, settled over posed bits
-    pooled over the functions whose clarity reads measured, its reason
-    counting those left out because a step stopped at its cap or their
-    evidence on some group ruled out every answer (`_pooled`); overall, `scores.overall.overall` of the
-    three. A codebase figure is not current when a function it counts
-    is not current.
+    not current has coverage and clarity `not current`. A function
+    whose coverage step stopped at its cap has coverage `not measured`,
+    with a coverage report or without one. The codebase figures are:
+    coverage, covered over statement lines summed over the functions
+    whose coverage was read; intent, the mean of the function figures;
+    clarity, settled over posed bits pooled over the functions whose
+    clarity reads measured; overall, `scores.overall.overall` of the
+    three. The codebase coverage and clarity each pool only those
+    functions, and their reason counts every function left out, by
+    reason (`_counted`): for coverage, a coverage step stopped at its
+    cap or no statement line to read; for clarity, each reason its
+    clarity is not measured (`_left_out`); for both, a key with no live
+    function, by its state. A codebase figure is not current when a
+    function it counts is not current.
 
     A function's clarity is read from the per-function clarity cache
     (`clarity_cache`) when nothing it is computed from moved, and is the
@@ -908,14 +914,18 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
             lines, capped = _coverage.lines_of(
                 fn, root=root, coverage_data=coverage_data, freshness=freshness,
                 declared=declared, verified=verified)
-            counted_lines.append(lines)
-            if capped and not report:
+            if capped:
                 scores["coverage"] = Score(
                     None, "not measured",
                     "the coverage step stopped at the wall-clock cap")  # :draft
+                coverage_left_out.append("capped")
             else:
                 scores["coverage"] = _coverage.function_coverage(
                     lines, report=report, command=command, missing=missing).score()
+                if lines.statements:
+                    counted_lines.append(lines)
+                else:
+                    coverage_left_out.append("with no statement line")  # :draft
             scores["clarity"], profile = _cached_clarity(key, fn, record_rows,
                                                          clarity_cache)
             why_left_out = _left_out(scores["clarity"])
