@@ -84,18 +84,20 @@ def test_a_vector_and_a_matrix_over_the_whole_line_meet_the_overflow():
         assert len(cov) == len(weights) == len(cov[0]), p.counterexample
         assert max(abs(e) for e in _elements(weights)) >= 1e154, \
             p.counterexample
-        assert "returned inf" in p.note, p.note
+        assert "returned nan" in p.note, p.note
 
 
 def test_a_shaped_witness_is_a_vector_and_a_matrix_sharing_n():
     # betas @ weights needs k == n: it raises at consistent shapes
     (p,) = check_conjectures(factor_exposure, [claim("is_defined(f)")])
     assert p.verdict == "falsified", (p.verdict, p.note)
-    witness = _witness_values(p.counterexample)
-    weights, betas = witness["weights"], witness["betas"]
+    # betas is summarised as `rows by columns, first row [...]`
+    weights = ast.literal_eval(re.search(
+        r"weights = (\[[^\]]*\])", p.counterexample).group(1))
+    rows, _cols = (int(n) for n in re.search(
+        r"betas = (\d+) by (\d+), first row \[", p.counterexample).groups())
     assert all(isinstance(v, float) for v in weights), p.counterexample
-    assert all(isinstance(row, list) for row in betas), p.counterexample
-    assert len(betas) == len(weights), p.counterexample
+    assert rows == len(weights), p.counterexample
 
 
 # --- a marked array meets the magnitude corners a list meets ---------

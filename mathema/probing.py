@@ -1620,6 +1620,17 @@ def _synth_int_in(rng: random.Random, piece, base_type: str) -> int:
     return rng.randint(first, last)
 
 
+def members_in_order(members) -> list:
+    """Intent:
+        A finite set's members in one fixed order, the same in every
+        process: `domain._member_sort_key` order, ties broken by `repr`.
+        A set's own iteration order follows the hash of its members,
+        which for strings changes with PYTHONHASHSEED.
+    """
+    from .domain import _member_sort_key
+    return sorted(members, key=lambda v: (_member_sort_key(v), repr(v)))
+
+
 def _draw_member(rng: random.Random, values: list, lap=None):
     """Intent:
         One member of a finite set, a sentinel among them drawn as a
@@ -1681,7 +1692,7 @@ def _sample_domain(rng: random.Random, dom: Domain,
     for _ in range(20):
         piece = rng.choices(pieces, weights=weights, k=1)[0]
         if isinstance(piece, frozenset):
-            value = _draw_member(rng, list(piece))
+            value = _draw_member(rng, members_in_order(piece))
         elif _rectangle(piece):
             c1, c2 = complex(piece[0]), complex(piece[1])
             from ._sampling import _uniform
@@ -2150,7 +2161,7 @@ def _synth(kind: str, rng: random.Random, bounds=None,
     if bound_shape == "domain":
         return _sample_domain(rng, bounds, specials=specials)
     if bound_shape == "frozenset":
-        return _draw_member(rng, list(bounds), lap)
+        return _draw_member(rng, members_in_order(bounds), lap)
     if bound_shape in ("Z", "N", "C"):
         return _sample_bare_named_set(rng, bound_shape)
     if kind == "bool":
@@ -2623,6 +2634,127 @@ def _sampling_shorthand(kinds: dict, domain: dict, n: int,
     floor = (f", n raised to {lap_floor[0]} to visit every hazard (budget {lap_floor[1]})"
              if lap_floor else "")
     return ", ".join(parts) + f", seed={_RNG_SEED}, n={n}" + floor
+
+
+def sources_of(kinds: dict, domain: dict,
+               critical_hints: "dict[str, list] | None" = None,
+               held: "dict | None" = None,
+               premise_drawn: "set[str] | None" = None,
+               runtime_names: "dict[str, str] | None" = None,
+               holes: "dict[str, list] | None" = None,
+               firsts: "dict[str, list] | None" = None,
+               lengths: "dict[str, tuple] | None" = None) -> dict:
+    """Intent:
+        Each parameter's `Source` (`_sampling_plan.Source`) as the probe
+        draws it, read off the inputs `_sampling_shorthand` reads: the
+        kinds and the claim's domain, the critical-point hints, the
+        parameters `held` at a value, those an equality premise draws,
+        the runtime type a sequence is realised as, the holes it carries,
+        the values a parameter's laps dispense first (`firsts`), and
+        the `(lo, hi)` lengths a sequence is drawn at when a premise or
+        the shape plan bounds them (`lengths`; else 1 to 8).
+    """
+    from ._sampling_plan import Source
+    critical_hints = critical_hints or {}
+    held = held or {}
+
+    def forced_of(p: str) -> tuple:
+        parts = []
+        if (firsts or {}).get(p):
+            parts.append(("first", tuple(firsts[p])))  # type: ignore[index]
+        if critical_hints.get(p):
+            parts.append(("critical", tuple(critical_hints[p])))
+        return tuple(parts)
+
+    def scalar(k: str, bounds) -> Source:
+        if k == "bool" and _classify_bound(bounds) not in (
+                "domain", "frozenset", "Z", "N", "C", "language"):
+            return Source("bool")
+        if (isinstance(bounds, Domain) and len(bounds.pieces) == 1
+                and getattr(bounds.pieces[0], "bare", False)
+                and not numeric_excluded(bounds)):
+            bounds = bounds.pieces[0]
+        if getattr(bounds, "bare", False):
+            from ._sampling import _FAR_SHARE
+            return Source("uniform", {"lo": -10.0, "hi": 10.0},
+                          mix=(("specials", 0.3), ("far", _FAR_SHARE)),
+                          forced=(("specials", tuple(_SPECIALS)),))
+        shape = _classify_bound(bounds)
+        if shape == "frozenset":
+            return Source("set", {"members": tuple(members_in_order(bounds))})
+        if shape == "Z":
+            return Source("integers", {"lo": -1000, "hi": 1000},
+                          mix=(("small", 0.3),))
+        if shape == "N":
+            return Source("integers", {"lo": 0, "hi": 1000}, mix=(("small", 0.3),))
+        if shape == "C":
+            return Source("named-set", {"text": "C"})
+        if shape == "language":
+            return Source("language", {"name": getattr(bounds, "name", None)
+                                       or render_bound(bounds)})
+        if k == "int" and (bounds is None or isinstance(bounds, tuple)):
+            if bounds:
+                first, last = _integer_range(bounds, "Z")
+                return Source("integers", {"lo": first, "hi": last})
+            return Source("integers", {"lo": 0, "hi": 10}, mix=(("small", 0.3),))
+        if shape == "interval":
+            lo, hi = bounds
+            return Source("uniform", {"lo": float(lo), "hi": float(hi)},
+                          mix=(("edges", 0.3),))
+        if shape != "none":
+            return Source("named-set", {"text": render_bound(bounds)})
+        return Source("uniform", {"lo": -10.0, "hi": 10.0},
+                      mix=(("specials", 0.3),),
+                      forced=(("specials", tuple(_SPECIALS)),))
+
+    def render_bound(bounds) -> str:
+        from .grammar import render_domain_bound
+        try:
+            return render_domain_bound(bounds)
+        except Exception:
+            return repr(bounds)
+
+    def element_of(element: Domain) -> Source:
+        values = [pc for pc in element.pieces if not _sentinel_piece(pc)]
+        if not numeric_excluded(element) and element.base_type == "R":
+            if not values:
+                return Source("uniform", {"lo": -10.0, "hi": 10.0},
+                              mix=(("specials", 0.3),))
+            if len(values) == 1 and isinstance(values[0], (tuple, list)):
+                lo, hi = values[0]
+                return Source("uniform", {"lo": float(lo), "hi": float(hi)},
+                              mix=(("edges", 0.3),))
+        return scalar("float", element)
+
+    out: dict = {}
+    for p, k in kinds.items():
+        if p in held:
+            out[p] = Source("held", {"value": held[p]})
+            continue
+        bounds = domain.get(p)
+        if p in (premise_drawn or ()):
+            source = Source("premise")
+        elif k in SEQUENCE_KINDS and _classify_bound(bounds) != "language":
+            element = None
+            if isinstance(bounds, Domain) and bounds.dims:
+                element = element_of(dataclasses.replace(bounds, dims=()))
+            mix = (("holes", 0.15),) if (holes or {}).get(p) else ()
+            lo, hi = (lengths or {}).get(p) or (1, 8)
+            source = Source("sequence", element=element,
+                            length={"fixed": lo} if lo == hi else {"lo": lo, "hi": hi},
+                            mix=mix,
+                            realised_as=(runtime_names or {}).get(p))
+        elif k == "table":
+            source = Source("table", {"text": "equal-length columns"})
+        elif k == "dict" and bounds is None:
+            source = Source("mapping", {"text": "Dict(keys the body reads)"})
+        else:
+            source = scalar(k, bounds)
+        extra = forced_of(p)
+        if extra:
+            source = dataclasses.replace(source, forced=(*source.forced, *extra))
+        out[p] = source
+    return out
 
 
 def _out_of_domain_candidates(bounds) -> list:

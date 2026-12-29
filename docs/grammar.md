@@ -939,7 +939,7 @@ print(p.verdict, p.counterexample)
 
 <!-- example: half-power output -->
 ```text
-falsified x = -1: f returned the complex value 6.12323e-17+1j, which a real claim reads as a raise; narrow the claim's domain to where every call is real, or annotate the function complex
+falsified x = -1e-09: f returned the complex value 1.93634e-21+3.16228e-05j, which a real claim reads as a raise; narrow the claim's domain to where every call is real, or annotate the function complex
 ```
 
 The derive route falsifies it too, with an executed witness. A function

@@ -293,7 +293,7 @@ print(record.probes[0].counterexample)
 <!-- example: pandas output -->
 ```text
 falsified
-returns = pandas.Series([-0.03634407021233441, 0.03649461504266753, 0.02979742176821469, -0.09999979999999999], index=pandas.bdate_range('2020-01-01', periods=4)); c = 4.718034171081078: 1164.6923472459507 vs -4.339350392263283
+returns = pandas.Series([0.036780230134875316, -0.09154901268966618, 0.03564429814256721, 0.03505966023750802], index=pandas.bdate_range('2020-01-01', periods=4)); c = 10: 2493.35809580412 vs 0.9929069376351424
 ```
 
 Four days of returns, each shifted up by about 4.72: a Sharpe ratio of about

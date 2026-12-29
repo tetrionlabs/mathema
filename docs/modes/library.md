@@ -105,32 +105,32 @@ def ema(x: list[float], alpha: float) -> float:
 ```python
 >>> mathema.check(ema, domain={"x": (-1e6, 1e6), "alpha": (-10, 10)})
 mathema.Record(ema) · source, no side effects · form py:72e6a357d7bb
-  monotonic_increasing[alpha]  d(f(x, alpha), alpha) >= 0   falsified at alpha = 8.459992498903986 -> -4.930559650170467e+304, alpha = 8.70201321389522 -> -5.772547268351122e+304 at x = [1e+300, -1e+300, -2.7255878198803085, 1.4703849054783387, 4.922577492583454, -8.999703650149867] (not increasing)
-    falsified  computation  d(f(x, alpha), alpha) >= 0   counterexample alpha = 8.459992498903986 -> -4.930559650170467e+304, alpha = 8.70201321389522 -> -5.772547268351122e+304 at x = [1e+300, -1e+300, -2.7255878198803085, 1.4703849054783387, 4.922577492583454, -8.999703650149867] (not increasing)
+  monotonic_increasing[alpha]  d(f(x, alpha), alpha) >= 0   falsified at alpha = -10 -> 303116039.9860356, alpha = 0 -> 7.249652689362531 at x = [7.249652689362531, -9.21683000341098, 1.7396086570062774, -9.454465218990615, 1.4590314167647307, 3.1981431688531394, 2.1538435651009316, -0.7830756893876138] (not increasing)
+    falsified  computation  d(f(x, alpha), alpha) >= 0   counterexample alpha = -10 -> 303116039.9860356, alpha = 0 -> 7.249652689362531 at x = [7.249652689362531, -9.21683000341098, 1.7396086570062774, -9.454465218990615, 1.4590314167647307, 3.1981431688531394, 2.1538435651009316, -0.7830756893876138] (not increasing)
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
                               (ii) guard the empty input at entry
-  monotonic_decreasing[alpha]  d(f(x, alpha), alpha) <= 0   falsified at alpha = -9.83680626493992 -> -1796.0154991652923, alpha = 0 -> -9.630119309794798 at x = [-9.630119309794798, 6.4611233807873525, -2.4056272554860447] (not decreasing)
-    falsified  computation  d(f(x, alpha), alpha) <= 0   counterexample alpha = -9.83680626493992 -> -1796.0154991652923, alpha = 0 -> -9.630119309794798 at x = [-9.630119309794798, 6.4611233807873525, -2.4056272554860447] (not decreasing)
+  monotonic_decreasing[alpha]  d(f(x, alpha), alpha) <= 0   falsified at alpha = -2.386804160626122 -> 2.5727509150207318e+303, alpha = 9.99998 -> 1.1219161722216485e+306 at x = [1e+300, -1e+300, 8.454915568197393, 5.247213135720269, -9.829768537411798, -2.6452085202485076, 4.012734876468837] (not decreasing)
+    falsified  computation  d(f(x, alpha), alpha) <= 0   counterexample alpha = -2.386804160626122 -> 2.5727509150207318e+303, alpha = 9.99998 -> 1.1219161722216485e+306 at x = [1e+300, -1e+300, 8.454915568197393, 5.247213135720269, -9.829768537411798, -2.6452085202485076, 4.012734876468837] (not decreasing)
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
                               (ii) guard the empty input at entry
-  affine[alpha]  d(f(x, alpha), alpha, alpha) = 0   falsified at alpha = 0.5942120819077363, h = 0.000594
-    falsified  computation  d(f(x, alpha), alpha, alpha) = 0   counterexample alpha = 0.5942120819077363, h = 0.000594: curvature estimate -4.01335 does not settle affine
+  affine[alpha]  d(f(x, alpha), alpha, alpha) = 0   falsified at alpha = 7.963487827410969, h = 0.00796
+    falsified  computation  d(f(x, alpha), alpha, alpha) = 0   counterexample alpha = 7.963487827410969, h = 0.00796: curvature estimate -479173 does not settle affine
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
                               (ii) guard the empty input at entry
-  convex[alpha]  d(f(x, alpha), alpha, alpha) >= 0   falsified at alpha = 4.553442718560774, h = 0.00455
-    falsified  computation  d(f(x, alpha), alpha, alpha) >= 0   counterexample alpha = 4.553442718560774, h = 0.00455: curvature estimate -849.761 does not settle convex
+  convex[alpha]  d(f(x, alpha), alpha, alpha) >= 0   falsified at alpha = 8.249000704380336, h = 0.00825
+    falsified  computation  d(f(x, alpha), alpha, alpha) >= 0   counterexample alpha = 8.249000704380336, h = 0.00825: curvature estimate -36165.2 does not settle convex
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
                               (ii) guard the empty input at entry
-  concave[alpha]  d(f(x, alpha), alpha, alpha) <= 0   falsified at alpha = 4.709760826489109, h = 0.00471
-    falsified  computation  d(f(x, alpha), alpha, alpha) <= 0   counterexample alpha = 4.709760826489109, h = 0.00471: curvature estimate 10716.6 does not settle concave
+  concave[alpha]  d(f(x, alpha), alpha, alpha) <= 0   falsified at alpha = 8.91195371879471, h = 0.00891
+    falsified  computation  d(f(x, alpha), alpha, alpha) <= 0   counterexample alpha = 8.91195371879471, h = 0.00891: curvature estimate 14797.9 does not settle concave
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
@@ -141,20 +141,20 @@ mathema.Record(ema) · source, no side effects · form py:72e6a357d7bb
            derive could not decide it; the probe could not decide it either (accuracy against the exact value is read for scalar parameters only)
   holds     is_representation_safe[alpha]: is_representation_safe(alpha) (20 draws)
   holds     is_dimension_safe[f]: is_dimension_safe(f) (192 draws)
-  bounded_lower  min(x) <= f(x, alpha)   falsified at x = [222791.29884554766, -852156.6094995309, -647122.5636467072, -772598.9379420548, 854595.3224724911, 999998], alpha = 4.542301584683122
-    falsified  computation  min(x) <= f(x, alpha)   counterexample x = [222791.29884554766, -852156.6094995309, -647122.5636467072, -772598.9379420548, 854595.3224724911, 999998], alpha = 4.542301584683122: -852156.6094995309 vs -656298366.2095869
+  bounded_lower  min(x) <= f(x, alpha)   falsified at x = [-184273.75510008965, 1e+06, 758087.1673800712, 575204.5712839495, 0], alpha = -9.99998
+    falsified  computation  min(x) <= f(x, alpha)   counterexample x = [-184273.75510008965, 1e+06, 758087.1673800712, 575204.5712839495, 0], alpha = -9.99998: -184273.75510008965 vs -16988385770.922338
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
                               (ii) guard the empty input at entry
-  bounded_upper  f(x, alpha) <= max(x)   falsified at x = [216941.53207844822, -368274.1184160299, 682330.1826507892], alpha = 1.7838785067417557
-    falsified  computation  f(x, alpha) <= max(x)   counterexample x = [216941.53207844822, -368274.1184160299, 682330.1826507892], alpha = 1.7838785067417557: 1865471.1484383387 vs 682330.1826507892
+  bounded_upper  f(x, alpha) <= max(x)   falsified at x = [-198258.01551669068, -614662.3586201877, -978544.729603257, 339832.786618935, 314263.5038493851, 236588.5431064712, 1e+06], alpha = -9.99998
+    falsified  computation  f(x, alpha) <= max(x)   counterexample x = [-198258.01551669068, -614662.3586201877, -978544.729603257, 339832.786618935, 314263.5038493851, 236588.5431064712, 1e+06], alpha = -9.99998: 777014542820.4979 vs 1000000.0
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)
                               (ii) guard the empty input at entry
-  permutation_invariant  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   falsified at x = [850043.9278135903, 905210.656449008, 782687.5954072354], alpha = 6.752137638609439
-    falsified  computation  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   counterexample x = [850043.9278135903, 905210.656449008, 782687.5954072354], alpha = 6.752137638609439: -1747388.2882860936 vs -3521213.9192287754
+  permutation_invariant  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   falsified at x = [-999998, 643593.38975751, 387321.2680612832, -678609.2183438649, 929607.9252856679, -114426.58702004142], alpha = -0.3415224687365672
+    falsified  computation  let g = mathema.f.reverse_seq, f(x, alpha) = f(g(x), alpha)   counterexample x = [-999998, 643593.38975751, 387321.2680612832, -678609.2183438649, 929607.9252856679, -114426.58702004142], alpha = -0.3415224687365672: -5345994.992138436 vs -1157327.1419327026
     falsified  policy       f(x=[])   f(x, alpha) raises IndexError at x = [], alpha = 5.159088058806049 with no emptiness guard in the body: the empty input is stumbled into, not handled
                             possible fixes:
                               (i) if the IndexError is the intended refusal, state: raises(ema([], alpha), IndexError)

@@ -42,7 +42,7 @@ print(mathema.check(mean_return, claims=[value]))
 ```text
 mathema.Record(mean_return) · source, no side effects · form py:b38d4613a6c4
   bounded  for xs in ([-1.0, 1.0] | {missing})^n : float, -1 <= f(xs) <= 1   falsified at xs = []
-    holds      computation  for xs in ([-1.0, 1.0])^n : float, -1 <= f(xs) <= 1   445 entries across 99 draws, sizes (1, 1) to (8, 1)
+    holds      computation  for xs in ([-1.0, 1.0])^n : float, -1 <= f(xs) <= 1   415 entries across 94 draws, sizes (1, 1) to (8, 1)
     falsified  policy       f([])   f(xs) returns nan at xs = []: no value for no data, and no empty policy is stated
                             possible fixes:
                               (i) if nan for no data is intended, state: mean_return([]) in {missing}
@@ -92,7 +92,7 @@ print(mathema.check(mean_return, claims=[value, mathema.claim("is_missing_safe(f
 ```text
 mathema.Record(mean_return) · source, no side effects · form py:b38d4613a6c4
   bounded  for xs in ([-1.0, 1.0] | {missing})^n : float, -1 <= f(xs) <= 1   falsified at xs = []
-    holds      computation  for xs in ([-1.0, 1.0])^n : float, -1 <= f(xs) <= 1   445 entries across 99 draws, sizes (1, 1) to (8, 1)
+    holds      computation  for xs in ([-1.0, 1.0])^n : float, -1 <= f(xs) <= 1   415 entries across 94 draws, sizes (1, 1) to (8, 1)
     falsified  policy       f([])   f(xs) returns nan at xs = []: no value for no data, and no empty policy is stated
                             possible fixes:
                               (i) if nan for no data is intended, state: mean_return([]) in {missing}
@@ -130,7 +130,7 @@ print(mathema.check(mean_return, claims=[value, mathema.claim("is_empty_safe(xs)
 ```text
 mathema.Record(mean_return) · source, no side effects · form py:b38d4613a6c4
   bounded  for xs in ([-1.0, 1.0] | {missing})^n : float, -1 <= f(xs) <= 1   falsified at xs = []
-    holds      computation  for xs in ([-1.0, 1.0])^n : float, -1 <= f(xs) <= 1   445 entries across 99 draws, sizes (1, 1) to (8, 1)
+    holds      computation  for xs in ([-1.0, 1.0])^n : float, -1 <= f(xs) <= 1   415 entries across 94 draws, sizes (1, 1) to (8, 1)
     falsified  policy       f([])   f(xs) returns nan at xs = []: no value for no data, and no empty policy is stated
                             possible fixes:
                               (i) if nan for no data is intended, state: mean_return([]) in {missing}
@@ -185,11 +185,11 @@ print(mathema.check(returns_fixed.mean_return, claims=[
 ```text
 mathema.Record(mean_return) · source, no side effects · form py:8f26488fb001
   bounded  for xs in ([-1.0, 1.0] | {missing})^n : float, -1 <= f(xs) <= 1   holds
-    holds      computation  for xs in ([-1.0, 1.0])^n : float, -1 <= f(xs) <= 1   531 entries across 124 draws, sizes (1, 1) to (8, 1)
+    holds      computation  for xs in ([-1.0, 1.0])^n : float, -1 <= f(xs) <= 1   545 entries across 120 draws, sizes (1, 1) to (8, 1)
     holds      policy       f([])
     holds      policy       f([..., missing, ...]) assuming count(xs) >= 1   drops, from pandas.Series.mean's own policy row, which f calls
   proven    is_empty_safe[xs]: is_empty_safe(xs)
-  holds     no_values: assuming count(xs) == 0, missing(f, xs) raises(ValueError)   [stated; confirmed on the 124 draws of bounded]
+  holds     no_values: assuming count(xs) == 0, missing(f, xs) raises(ValueError)   [stated; confirmed on the 120 draws of bounded]
   holds     is_missing_safe[f]: is_missing_safe(f)
            xs (pandas.Series): nan, null and NA drop when values remain, from pandas.Series.mean's own policy row, confirmed at the points tried; raises ValueError when every slot is missing, stated
 ```

@@ -804,7 +804,7 @@ def softmax(scores: Annotated[list[float], Shape("n")]) -> Annotated[list, Shape
 mathema.Record(softmax) · source, no side effects · form py:a8496082a534
   holds     result_dimensions: softmax(scores) has length n for scores of length n (32 draws)
   sums_to_one  sum(f(scores)) = 1   holds
-    holds      computation  sum(f(scores)) = 1   857 entries across 190 draws, sizes (1, 1) to (8, 1); differs by 1.56e-16 at scores = [-6.302472719152528, 0], within the default tolerance (1.01e-07)
+    holds      computation  sum(f(scores)) = 1   783 entries across 180 draws, sizes (1, 1) to (8, 1); differs by 1.31e-16 at scores = [6.494105808190273, 3.150301512952531, -6.732756596246865, -3.863380771658016, -9.628128984997211], within the default tolerance (1.01e-07)
     holds      policy       f([])
     holds      policy       f([..., nan, ...])   no missing policy stated; assumed propagates
   8 built-in checks: 3 proven, 3 holds, 2 falsified (record.render(families=True) prints them)
@@ -820,7 +820,7 @@ mathema.Record(softmax) · source, no side effects · form py:a8496082a534
   proven    is_empty_safe[scores]: is_empty_safe(scores)
   holds     is_dimension_safe[f]: is_dimension_safe(f) (224 draws)
   preserves_length  len(f(scores)) = len(scores)   holds
-    holds      computation  len(f(scores)) = len(scores)   865 entries across 184 draws, sizes (1, 1) to (8, 1)
+    holds      computation  len(f(scores)) = len(scores)   773 entries across 187 draws, sizes (1, 1) to (8, 1)
     holds      policy       f([])
     holds      policy       f([..., nan, ...])   no missing policy stated; assumed propagates
   is_permutation_of_input  sorted(f(scores)) = sorted(scores)   falsified at scores = [0]
@@ -828,14 +828,14 @@ mathema.Record(softmax) · source, no side effects · form py:a8496082a534
     holds      policy       f([])
     holds      policy       f([..., nan, ...])   no missing policy stated; assumed propagates
   preserves_type  type(f(scores)) = type(scores)   holds
-    holds      computation  type(f(scores)) = type(scores)   801 entries across 186 draws, sizes (1, 1) to (8, 1)
+    holds      computation  type(f(scores)) = type(scores)   863 entries across 191 draws, sizes (1, 1) to (8, 1)
     holds      policy       f([])
     holds      policy       f([..., nan, ...])   no missing policy stated; assumed propagates
-  is_sorted_output  is_sorted_output(f(scores))   falsified at scores = [-1.5826006057216802, 1.6115862431940702, -3.3095649205736706, 0.4922462179121361, 8.505771029004748, 8.22252025430242, -4.849453040633261]
-    falsified  computation  is_sorted_output(f(scores))   counterexample scores = [-1.5826006057216802, 1.6115862431940702, -3.3095649205736706, 0.4922462179121361, 8.505771029004748, 8.22252025430242, -4.849453040633261]: output [2.368462735344695e-05, 0.0005776759386833547, 4.21168113708018e-06, 0.00018860842235591329, 0.5698895434078277, 0.42931537291677885, 9.03005863617381e-07] fails is_sorted_output
+  is_sorted_output  is_sorted_output(f(scores))   falsified at scores = [-0.8920119385316987, -7.966906056528962, 6.613646447152586, 0.026439525489593052, -4.257265723613495, 0.6576970647375511, 7.906696145901272, 5.774654310699418]
+    falsified  computation  is_sorted_output(f(scores))   counterexample scores = [-0.8920119385316987, -7.966906056528962, 6.613646447152586, 0.026439525489593052, -4.257265723613495, 0.6576970647375511, 7.906696145901272, 5.774654310699418]: output [0.0001082485006256106, 9.158712240858155e-08, 0.19682846678496838, 0.00027120662379052614, 3.7403370611632314e-06, 0.0005098611934778942, 0.7172197802707331, 0.08505860470222104] fails is_sorted_output
     holds      policy       f([..., nan, ...])   no missing policy stated; assumed propagates
   sums_to_one  sum(f(scores)) = 1   holds
-    holds      computation  sum(f(scores)) = 1   857 entries across 190 draws, sizes (1, 1) to (8, 1); differs by 1.56e-16 at scores = [-6.302472719152528, 0], within the default tolerance (1.01e-07)
+    holds      computation  sum(f(scores)) = 1   783 entries across 180 draws, sizes (1, 1) to (8, 1); differs by 1.31e-16 at scores = [6.494105808190273, 3.150301512952531, -6.732756596246865, -3.863380771658016, -9.628128984997211], within the default tolerance (1.01e-07)
     holds      policy       f([])
     holds      policy       f([..., nan, ...])   no missing policy stated; assumed propagates
 ```

@@ -66,6 +66,8 @@ from ._allowance import (ABSOLUTE, exact_side_at, float_miss, largest_miss,
                          reference_side, relation_within)
 from . import _corrections
 from ._exact_side import F_CALL, exact_sides, f_slot
+from ._stream import Counted as _Counted
+from contextvars import ContextVar as _ContextVar
 from .corroboration import unrun_witness_meta, witness_was_run
 from ._tolerance import ToleranceKind, written_tolerance
 from ._tolerance import number_text as _number_text
@@ -6617,7 +6619,8 @@ def _fold_stand_in_draws(main: "Probe", companion: "Probe") -> None:
     drawn = main_meta.get("mathema.drawn")
     if drawn and (meta.get("mathema.drawn") or not own):
         meta["mathema.drawn"] = _merged_drawn(meta.get("mathema.drawn"), drawn)
-    for key in ("mathema.sampling", "mathema.confidence"):
+    for key in ("mathema.sampling", "mathema.confidence",
+                "mathema.sampling_plan"):
         if key in main_meta and key not in meta:
             meta[key] = main_meta[key]
     if stood_in.n or own:
@@ -10496,6 +10499,8 @@ class _ClaimContext:
     # (an index past the end, a field holding None) the bound does not
     # admit: outside the binding, counted in the record
     path_no_value: int = 0
+    # the generic probe's sampling plan for this claim, once it has run
+    sampling_plan: "object | None" = None
     # matrix-structure premises: {param: (prop, ...)} the sampler
     # synthesises to, and the derive backend turns into sympy
     # assumptions (Q.symmetric, Q.positive_definite, ...)
@@ -18379,6 +18384,7 @@ def _probe_stage(ctx: "_ClaimContext", fn, facts, kinds: dict,
         `_null_is_a_hole`).
     """
     token = _NULL_IS_A_HOLE.set(_null_is_a_hole(facts))
+    ctx.sampling_plan = None
     ctx.drawn_shapes = {}
     ctx.assumed_float = []
     ctx.string_seen = []
@@ -18387,6 +18393,17 @@ def _probe_stage(ctx: "_ClaimContext", fn, facts, kinds: dict,
         row = _probe_stage_in_slots(ctx, fn, facts, kinds, sampling)
     finally:
         _NULL_IS_A_HOLE.reset(token)
+    if ctx.sampling_plan is not None:
+        from ._sampling_plan import plan_text, to_json
+        replay = _REPLAY.get()
+        if replay is not None and replay.found is None:
+            replay.found = ctx.sampling_plan
+        row.meta = {**(row.meta or {}),
+                    "mathema.sampling_plan": to_json(ctx.sampling_plan)}  # :draft
+        if row.sketch is None and row.verdict in ("holds", "falsified"):
+            # an undecided or skipped probe row's sketch is the reason it
+            # gave (`_probe_said`), so only a decided row states the plan
+            row.sketch = plan_text(ctx.sampling_plan)
     if ctx.assumed_float or ctx.string_seen:
         from ._shape_evidence import assumed_float_text, string_seen_text
         row.meta = {**(row.meta or {}), "mathema.assumed_shape": {  # :draft
@@ -18449,6 +18466,45 @@ def _null_is_a_hole(facts) -> bool:
         if "null" in (getattr(runtime, "MISSING_MEMBERS", ()) or ()):
             return True
     return False
+
+
+#: the replay `mathema.testing.regenerate` runs a claim's probe under:
+#: the probe draws the plan's trials, records each point and never
+#: calls the function
+_REPLAY: "_ContextVar" = _ContextVar("mathema_replay", default=None)
+
+
+def _premise_lengths(kinds: dict, resolver, shape_lo, shape_hi) -> dict:
+    """Intent:
+        The `(lo, hi)` lengths each sequence parameter is drawn at where
+        a premise bounds its length (`_shape_constraints`), an unbounded
+        top at four times the floor and at least 6, as the size draw
+        takes it.
+    """
+    out: dict = {}
+    for p in kinds:
+        key = resolver.key(p, 0) if p in resolver.shapes else None
+        if key is None or not (key in (shape_lo or {}) or key in (shape_hi or {})):
+            continue
+        lo = max(1, (shape_lo or {}).get(key, 1))
+        out[p] = (lo, max(lo, (shape_hi or {}).get(key, max(6, 4 * lo))))
+    return out
+
+
+def _claim_stream_seed(cj, statement: str) -> int:
+    """Intent:
+        The seed of a claim's own random stream on the probe route, read
+        off the base seed and the claim's canonical text (`_stream.claim_seed`);
+        the rendered statement stands in for a claim with no canonical text.
+    """
+    from ._sampling import _RNG_SEED
+    from ._stream import claim_seed
+    from .spec import canonical_claim_text
+    try:
+        text = canonical_claim_text(cj)
+    except Exception:
+        text = statement
+    return claim_seed(_RNG_SEED, text)
 
 
 def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
@@ -18554,8 +18610,8 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
             algo_result = families._guarded(
                 algo_route, "route", algo_route,
                 guard.wrap(family_fn) if guard is not None else family_fn,
-                facts, family_cj, {**cj_domain, **ctx.receiver}, setup.rng,
-                setup.budget)
+                facts, family_cj, {**cj_domain, **ctx.receiver},
+                _Counted(_claim_stream_seed(cj, statement)), setup.budget)
         premise_unmet = (guard is not None and guard.admitted == 0
                          and guard.rejected > 0)
         if algo_result is not None:
@@ -18793,7 +18849,12 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                         shape_hi.get(key, max(8, 4 * shape_lo.get(key, 2))),
                         ListAdapter.SIZE_CAP)
     setup = sampling()
-    rng, specials = setup.rng, setup.specials
+    # the claim's own stream, seeded from its text: its draws are the
+    # same whichever claims are checked before it
+    from .probing import _SpecialCycle as _Lap
+    stream_seed = _claim_stream_seed(cj, statement)
+    rng = _Counted(stream_seed)
+    specials = _Lap(rng)
     from .probing import claim_sampling_budget
     risk, budget = claim_sampling_budget(
         setup, facts, cj_domain,
@@ -18802,7 +18863,10 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         # the claim's own trials, which may exceed the usual limit
         budget = cj.trials
     critical_hints, truncated_hints = setup.critical_hints, setup.truncated_hints
-    extra_cycles, probe_route = setup.extra_cycles, setup.route
+    probe_route = setup.route
+    # each parameter's critical-point lap, on the claim's own stream
+    extra_cycles = {p: _Lap(rng, values=critical_hints[p])
+                    for p in setup.extra_cycles}
     if ctx.wrapped_witness:  # :draft
         # the point derive names on the function a catching wrapper
         # wraps is among the first draws of its parameter
@@ -18939,6 +19003,10 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
         # sampling line says so
         lap_floor = (longest_lap, budget)
         budget = longest_lap
+    # a replay of a recorded plan runs the plan's own trial count
+    replay = _REPLAY.get()
+    if replay is not None:
+        budget = replay.plan.budget
     checked, cx, cx_stratum = 0, None, None
     # the largest exact ordering violation the default allowance
     # absorbed, and the arguments it happened at
@@ -19340,16 +19408,16 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
     # the premise part that could not compare its values at the current
     # draw, None where none
     trial_cannot_apply = None
-    for trial in range(budget + len(pinned) + (smallest_trial is not None)):
-        trial_unvalued = None
-        trial_cannot_apply = None
-        if checked > tallied:
-            tally.add(dict(zip(kinds, args)))
-            tallied = checked
+
+    def draw_trial(trial: int, env: dict) -> list:
+        # one trial's point, every random draw of the trial made here:
+        # the sizes, then the parameters in `kinds` order (a recorded
+        # point replayed, or each drawn by its kind), the premise's own
+        # draws, then the claim's free names, which a point a path
+        # binding leaves outside never draws
+        nonlocal rng
         if trial == smallest_trial:
             rng = _random_mod.Random(_RNG_SEED + 2)
-        f_call.record(executed_record, dict(zip(kinds, args)))
-        call_raised[0] = call_nan[0] = call_inf[0] = call_hole[0] = None
         outside_draw[0] = False
         # the first sampled trials are a claim's guaranteed small draws:
         # length 1 and a 1-by-1 matrix, then 1-by-n, then n-by-1
@@ -19363,11 +19431,6 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
             trial_sizes = {k: (max(1, (shape_lo or {}).get(k, 1))
                                if k in smallest_keys else size)
                            for k, size in trial_sizes.items()}
-        # MATH_CONSTANTS before the per-trial parameter assignment
-        # below, so a parameter named `e`/`pi` overrides the constant
-        # (precedence identical to the derive route)
-        env = {"f": fn_tagged, F_CALL: fn_tagged, **_SAFE_FUNCS,
-               **_linalg_eval.FUNCTIONS, **MATH_CONSTANTS, **bound_tagged}
         args = []
         if trial < len(pinned):
             # a counterexample already on record replays before any
@@ -19517,9 +19580,7 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 env[p] = v
                 args[list(kinds).index(p)] = v
         if outside_draw[0]:
-            # a path binding no draw satisfied: the point is outside the
-            # claim's domain, so it neither confirms nor denies anything
-            continue
+            return args
         for a_name in aux:
             # eps/epsilon/ε resolve to the claim's own declared
             # tolerance, not a random aux value, same convention as
@@ -19550,18 +19611,72 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 env[a_name] = _synth("float", rng, cj_domain[a_name], specials=specials)
             else:
                 env[a_name] = rng.uniform(-5, 5)
+        return args
+
+    def draw_premise_aux(env: dict) -> None:
+        # the names only the assuming clause reads, each a free draw
+        for a_name in sorted(assum_eval.aux):
+            if a_name not in env:
+                env[a_name] = rng.uniform(-5, 5)
+
+    # the plan's counts: the trials run, those a recorded point or a
+    # first lap forced, the points that reached the call, and why each
+    # of the others did not
+    laps = [specials, *extra_cycles.values(), *language_laps.values(),
+            *missing_laps.values()]
+    drawn_count, forced_count, called_count = 0, 0, 0
+    outside_by: dict = {}
+
+    def disposed(reason: str) -> None:
+        # one drawn point that does not reach the call, and why
+        outside_by[reason] = outside_by.get(reason, 0) + 1
+        if replay is not None:
+            replay.record(dict(zip(kinds, args)), reason)
+
+    for trial in range(budget + len(pinned) + (smallest_trial is not None)):
+        if replay is not None and trial >= replay.plan.drawn:
+            break
+        trial_unvalued = None
+        trial_cannot_apply = None
+        if checked > tallied:
+            tally.add(dict(zip(kinds, args)))
+            tallied = checked
+        f_call.record(executed_record, dict(zip(kinds, args)))
+        call_raised[0] = call_nan[0] = call_inf[0] = call_hole[0] = None
+        # MATH_CONSTANTS before the per-trial parameter assignment
+        # below, so a parameter named `e`/`pi` overrides the constant
+        # (precedence identical to the derive route)
+        env = {"f": fn_tagged, F_CALL: fn_tagged, **_SAFE_FUNCS,
+               **_linalg_eval.FUNCTIONS, **MATH_CONSTANTS, **bound_tagged}
+        lap_state = ([lap._dispensed for lap in laps],
+                     [c.remaining() for c in containers.values()])
+        args = draw_trial(trial, env)
+        drawn_count += 1
+        if trial < len(pinned) or any(
+                lap._dispensed != was and was < lap.lap_size()
+                for lap, was in zip(laps, lap_state[0])) or any(
+                c.remaining() != was
+                for c, was in zip(containers.values(), lap_state[1])):
+            forced_count += 1
+        if outside_draw[0]:
+            # a path binding no draw satisfied: the point is outside the
+            # claim's domain, so it neither confirms nor denies anything
+            disposed("path")
+            continue
         if not all(_sample_in_domain(env[p], cj_domain.get(p))
                    for p in [*kinds, *aux] if p in env and p not in literal_args):
             # a point outside the declared domain says nothing about the
             # claim: a recorded counterexample from a wider domain, or a
             # draw that rounded past an open or fractional end, is
             # rejected before the function is called
+            disposed("domain")
             continue
         if assum_solved is not None and trial >= len(pinned):
             # place the sample exactly on the assumed equality surface:
             # the solved-out coordinate is computed from the others,
             # then held to its own declared bound like any draw
             if not _premises.place_solved(assum_solved, env, cj_domain):
+                disposed("placement")
                 continue
             p_name = assum_solved[0]
             if p_name in kinds and p_name in env:
@@ -19577,15 +19692,14 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
             # the claim only quantifies over the region the assuming
             # clause carves out: a sample violating ANY conjunct
             # neither confirms nor denies anything (rejection sampling)
-            for a_name in sorted(assum_eval.aux):
-                if a_name not in env:
-                    env[a_name] = rng.uniform(-5, 5)
+            draw_premise_aux(env)
             decided = _premises.decides(assum_eval, {**env, **premise_words})
             if decided is False or (isinstance(decided, str)
                                     and at_missing(args)):
                 # outside the premise; at a missing input a premise part
                 # with no value is outside it too, as the missing input
                 # is classified, never judged
+                disposed("premise")
                 continue
             if isinstance(decided, _premises.CannotApply):
                 # a comparison that cannot apply to its values is not
@@ -19596,6 +19710,11 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                 # nor excludes it: the draw passes where the claim holds,
                 # and is undecided where it fails
                 trial_unvalued = decided
+        called_count += 1
+        if replay is not None:
+            # a replay draws the point and never calls f
+            replay.record(dict(zip(kinds, args)), "called")
+            continue
         if not drew_critical and setup.is_critical_draw(
                 {p: env.get(p) for p in kinds}):
             drew_critical = True
@@ -20517,6 +20636,30 @@ def _probe_stage_in_slots(ctx: "_ClaimContext", fn, facts, kinds: dict,
                        "read exactly")
             break
     rng = main_rng
+    from ._sampling_plan import SamplingPlan, draws_identity
+    from .probing import sources_of
+    ctx.sampling_plan = SamplingPlan(
+        draws=draws_identity(), seed=_RNG_SEED, stream=stream_seed,
+        order=tuple(kinds),
+        sources=sources_of(
+            kinds, {p: sample_bound(p) for p in kinds}, critical_hints,
+            held=literal_args, premise_drawn=set(premise_draws),
+            runtime_names=runtime_names,
+            holes={p: c.holes for p, c in containers.items()},
+            firsts={p: lap.first_values()
+                    for p, lap in (*missing_laps.items(), *language_laps.items())
+                    if lap.first_values()},
+            lengths=_premise_lengths(kinds, resolver, shape_lo, shape_hi)),
+        pinned=(("recorded", len(pinned)),) if pinned else (),
+        budget=budget, lap_floor=lap_floor, drawn=drawn_count,
+        forced=forced_count, generated=drawn_count - forced_count,
+        called=called_count,
+        outcomes={"outside": dict(outside_by), "counted": checked,
+                  "falsified": int(cx is not None), "undecided": undecided,
+                  "inconclusive": inconclusive, "overflowed": overflowed,
+                  "rounded": rounded,
+                  "classified": executed_record.classified},
+        words=main_rng.words)
     if corner_finding is not None:
         finding = (f"{library_key_of(fn)} gives no value at {corner_finding}, "
                    f"a magnitude corner where the exact value is finite: a "
