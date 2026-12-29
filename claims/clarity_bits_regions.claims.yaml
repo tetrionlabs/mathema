@@ -1,0 +1,66 @@
+claims.clarity_bits_regions_support.doubles_half_open:
+  claims:
+    - name: a_missing_lo_is_refused
+      statement: 'missing(f, lo) raises(ValueError)'
+    - name: a_missing_hi_is_refused
+      statement: 'missing(f, hi) raises(ValueError)'
+    - name: one_to_two_holds_two_to_the_fifty_two_doubles
+      statement: 'f(1, 2) == 4503599627370496'
+    - name: a_half_to_one_holds_two_to_the_fifty_two_doubles
+      statement: 'f(0.5, 1) == 4503599627370496'
+claims.clarity_bits_regions_support.doubles_closed:
+  claims:
+    - name: a_missing_lo_is_refused
+      statement: 'missing(f, lo) raises(ValueError)'
+    - name: a_missing_hi_is_refused
+      statement: 'missing(f, hi) raises(ValueError)'
+    - name: a_count_of_doubles_is_never_negative
+      statement: 'for lo in [-1e300, 1e300], hi in [-1e300, 1e300], f(lo, hi) >= 0'
+    - name: the_count_is_mirrored_through_zero
+      statement: 'for lo in [-1e300, 1e300], hi in [-1e300, 1e300], f(lo, hi) == f(-hi, -lo)'
+    - name: counts_add_across_zero_counting_zero_once
+      statement: 'for lo in [-1e300, 0], hi in [0, 1e300], f(lo, hi) == f(lo, 0) + f(0, hi) - 1'
+claims.clarity_bits_regions_support.share_of_doubles:
+  claims:
+    - name: a_missing_lo_is_refused
+      statement: 'missing(f, lo) raises(ValueError)'
+    - name: a_missing_hi_is_refused
+      statement: 'missing(f, hi) raises(ValueError)'
+    - name: half_of_the_finite_doubles_lie_in_minus_one_to_one
+      statement: '0.4997 < f(-1, 1) < 0.5'
+claims.clarity_bits_regions_support.share_below_half_on:
+  claims:
+    - name: a_missing_lo_is_refused
+      statement: 'missing(f, lo) raises(ValueError)'
+    - name: a_missing_hi_is_refused
+      statement: 'missing(f, hi) raises(ValueError)'
+    - name: a_stated_domain_weighs_by_length
+      statement: 'for lo in [-10, 0], hi in [1, 10], f(lo, hi) ~= (0.5 - lo) / (hi - lo)'
+claims.clarity_bits_regions_support.split_share_below_half_on:
+  claims:
+    - name: a_missing_lo_is_refused
+      statement: 'missing(f, lo) raises(ValueError)'
+    - name: a_missing_hi_is_refused
+      statement: 'missing(f, hi) raises(ValueError)'
+    - name: splitting_a_region_leaves_its_weight_unchanged
+      statement: 'let whole = claims.clarity_bits_regions_support.share_below_half_on, for lo in [-10, 0], hi in [1, 10], f(lo, hi) ~= whole(lo, hi)'
+claims.clarity_bits_regions_support.split_weights_sum_on:
+  claims:
+    - name: a_missing_lo_is_refused
+      statement: 'missing(f, lo) raises(ValueError)'
+    - name: a_missing_hi_is_refused
+      statement: 'missing(f, hi) raises(ValueError)'
+    - name: region_weights_sum_to_one
+      statement: 'for lo in [-10, 0], hi in [1, 10], f(lo, hi) ~= 1'
+claims.clarity_bits_regions_support.located_value:
+  claims:
+    - name: a_missing_x_is_refused
+      statement: 'missing(f, x) raises(ValueError)'
+    - name: locate_agrees_with_running_the_function
+      statement: 'let g = claims.clarity_bits_regions_support.step_split, for x in [-1e6, 1e6], f(x) == g(x)'
+claims.clarity_bits_regions_support.single_value_weight:
+  claims:
+    - name: a_branch_on_one_value_weighs_one_double
+      statement: 'f() ~= 1 / 18437736874454810623'
+    - name: a_branch_on_one_value_weighs_under_one_in_ten_to_the_eighteen
+      statement: '0 < f() < 1e-18'
