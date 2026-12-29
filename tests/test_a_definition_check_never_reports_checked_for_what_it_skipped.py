@@ -13,6 +13,8 @@ from mathema.conjecture import check_conjectures, claim
 from mathema.languages import StringLanguage, register_language, unregister_language
 from mathema.domain_relations import agreed_on_every_value as _agreed_on_every_value
 
+from _text_validators import Built
+
 pytest.importorskip("z3")
 
 ALL = [[0, 0x10FFFF]]
@@ -62,13 +64,8 @@ TAIL = StringLanguage("tail", level="predicate", accepts=_long_tail, pool="abcxy
                       generate=lambda rng: "".join(rng.choice("abcxyz")
                                                    for _ in range(rng.randint(0, 6))),
                       schema={"term": LOWER_UP_TO_SIX})
-#: up to six lower-case letters, stating exactly that
-SHORT = StringLanguage("short", level="predicate",
-                       accepts=lambda s: len(s) <= 6 and set(s) <= set("abcdefghijklmnopqrstuvwxyz"),
-                       pool="abcxyz",
-                       generate=lambda rng: "".join(rng.choice("abcxyz")
-                                                    for _ in range(rng.randint(0, 6))),
-                       schema={"term": LOWER_UP_TO_SIX})
+#: up to six lower-case letters, its membership the interpreter of that definition
+SHORT = Built("short", LOWER_UP_TO_SIX)
 
 
 @pytest.fixture
@@ -111,7 +108,7 @@ def test_a_definition_whose_membership_raised_on_a_string_is_not_checked(served)
 
 def test_a_proof_resting_on_a_skipping_check_does_not_say_checked(served):
     row = _row("L[overab] subset L[partial]")
-    assert row.verdict == "proven", (row.verdict, row.note, row.sketch)
+    assert row.verdict == "holds", (row.verdict, row.note, row.sketch)
     stated = _definitions(row)
     assert stated["L[partial]"]["status"] == "assumed", stated
     assert stated["L[partial]"]["corroboration"]["values skipped"] > 0, stated
@@ -132,10 +129,17 @@ def test_a_definition_with_nothing_skipped_reports_no_skips(served):
     assert result["artefact"]["skipped"] == []
 
 
-@pytest.mark.parametrize("text", ['L[tail] disjoint {"a-xyz"}', '"a-xyz" not in L[tail]'])
+@pytest.mark.parametrize("text", ['"a-xyz" not in L[tail]'])
 def test_a_definition_wrong_on_the_claims_own_literal_proves_nothing(served, text):
     row = _row(text)
     assert row.verdict != "proven", (row.verdict, row.sketch)
+
+
+def test_a_relation_on_a_definition_wrong_on_the_claims_own_literal_is_unknown(served):
+    row = _row('L[tail] disjoint {"a-xyz"}')
+    assert row.verdict == "unknown", (row.verdict, row.sketch)
+    assert "'a-xyz' is a member of L[tail] and is outside its stated definition" in (
+        (row.note or "") + (row.sketch or ""))
 
 
 def test_the_claims_literal_is_compared_and_named_in_the_disagreement(served):
@@ -147,8 +151,7 @@ def test_the_claims_literal_is_compared_and_named_in_the_disagreement(served):
 def test_a_right_definition_with_a_literal_still_proves(served):
     row = _row('L[short] disjoint {"a-xyz"}')
     assert row.verdict == "proven", (row.verdict, row.note, row.sketch)
-    assert _definitions(row)["L[short]"]["status"] == "assumed"
-    assert _agreed_on_every_value(_definitions(row)["L[short]"])
+    assert _definitions(row)["L[short]"]["status"] == "by construction"
 
 
 def test_the_literal_is_compared_by_the_check_itself(served):

@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, "maint/**"]
     # Keep this list to files that CANNOT affect a test outcome: a
     # skipped run is a commit with no verdict. Documentation is not on
     # it: the suite runs every documented example and compares its
@@ -150,7 +150,7 @@ jobs:
     # the nightly dispatch rather than every push.
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
@@ -170,7 +170,7 @@ jobs:
   dependency-canary:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7

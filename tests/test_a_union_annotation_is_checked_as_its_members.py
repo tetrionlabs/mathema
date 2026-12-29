@@ -216,3 +216,85 @@ def test_the_likeness_row_names_the_class():
     row = rows["excluded_outside_likeness[x]"]
     assert row.verdict == "proven", row
     assert row.meta["mathema.likeness"]["admits"] == ["instance of Unset", "number"]
+
+
+_UNSET = Unset()
+
+
+@pytest.mark.parametrize("bound", [(0, 1), frozenset({0.25, 0.5})],
+                         ids=["interval", "finite set"])
+def test_a_class_member_survives_a_domain(bound):
+    @enforce_domain({"x": bound})
+    def f(x: float | Unset = _UNSET):
+        return x
+    assert f() is _UNSET
+    assert isinstance(f(_LaterUnset()), _LaterUnset)
+    assert f(0.5) == 0.5
+    with pytest.raises(DomainError, match="outside its declared domain"):
+        f(5.0)
+    with pytest.raises(DomainError, match="x takes a number or an instance of Unset"):
+        f("a")
+
+
+def test_a_class_member_survives_a_claim_domain():
+    @enforce_domain()
+    @claims_decorator("for x in [0, 1], f(x) != 2")
+    def f(x: float | Unset = _UNSET):
+        return x
+    assert f() is _UNSET
+    with pytest.raises(DomainError, match="outside its declared domain"):
+        f(5.0)
+
+
+def test_the_rows_name_the_class_member_under_a_domain():
+    @enforce_domain({"x": (0, 1)})
+    def f(x: float | Unset = _UNSET):
+        return x
+    rows = {p.name: p for p in mathema.check(f, claims=[]).probes}
+    likeness = rows["excluded_outside_likeness[x]"]
+    assert likeness.verdict == "proven", likeness
+    assert "instance of Unset" in likeness.meta["mathema.likeness"]["admits"]
+    assert rows["excluded_outside_domain[x]"].verdict == "proven"
+
+
+@pytest.mark.parametrize("for_each", [False, True], ids=["one value", "for_each"])
+def test_the_rows_say_the_class_member_is_let_through(for_each):
+    @enforce_domain({"x": (0, 1)}, for_each=for_each)
+    def f(x: float | Unset = _UNSET):
+        return x
+    rows = {p.name: p for p in mathema.check(f, claims=[]).probes}
+    assert "an instance of Unset" in rows["excluded_outside_likeness[x]"].sketch
+    domain = rows["excluded_outside_domain[x]"]
+    assert domain.verdict == "proven", domain
+    assert "an instance of Unset" in domain.sketch
+
+
+def test_a_for_each_refusal_names_the_class_member():
+    @enforce_domain({"x": (0, 1)}, for_each=True)
+    def f(x: float | Unset = _UNSET):
+        return x
+    with pytest.raises(DomainError, match=r"x takes a number, or numbers for "
+                                          r"each, or an instance of Unset$"):
+        f("a")
+
+
+@pytest.mark.parametrize("for_each", [False, True], ids=["one value", "for_each"])
+def test_the_domain_row_states_what_it_excludes(for_each):
+    @enforce_domain({"x": (0, 1)}, for_each=for_each)
+    def f(x: float | Unset = _UNSET):
+        return x
+    row = {p.name: p for p in mathema.check(f, claims=[]).probes}[
+        "excluded_outside_domain[x]"]
+    assert row.verdict == "proven", row
+    assert row.meta["mathema.excluded"] == {
+        "domain": "[0, 1] ⊂ ℝ ∪ {absent, ∅}", "each_element": for_each,
+        "let_through": ["instance of Unset"]}
+
+
+def test_a_domain_row_with_no_class_member_lets_nothing_through():
+    @enforce_domain({"x": (0, 1)})
+    def f(x: float):
+        return x
+    row = {p.name: p for p in mathema.check(f, claims=[]).probes}[
+        "excluded_outside_domain[x]"]
+    assert row.meta["mathema.excluded"]["let_through"] == []

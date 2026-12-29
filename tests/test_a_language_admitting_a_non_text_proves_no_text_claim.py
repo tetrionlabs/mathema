@@ -49,7 +49,7 @@ def _texts_of_a(s):
 
 
 ALSO_SEVEN = _AlsoSeven("asornone", None, A_PLUS)
-HONEST = T.Defined("as", _texts_of_a, A_PLUS)
+HONEST = T.Built("as", A_PLUS)
 
 
 @pytest.fixture(autouse=True)
@@ -76,7 +76,9 @@ SHAPES = [(plain, "for s in L[{}], f(s) == s"), (or_empty, "for s in L[{}], f(s)
 @pytest.mark.parametrize("fn,text", SHAPES, ids=["plain", "or_empty", "predicate", "subset"])
 def test_a_language_admitting_a_non_text_proves_nothing(fn, text):
     row = T.row(fn or plain, text.format("asornone"))
-    assert row.verdict != "proven", (row.verdict, row.sketch)
+    assert row.verdict == "unknown", (row.verdict, row.sketch)
+    said = (row.sketch or "") + (row.note or "")
+    assert "is a member of L[asornone]" in said and "holds only texts" in said, said
 
 
 @pytest.mark.parametrize("fn,text", SHAPES, ids=["plain", "or_empty", "predicate", "subset"])

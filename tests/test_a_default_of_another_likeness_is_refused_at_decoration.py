@@ -248,3 +248,24 @@ def test_a_default_added_to_the_domain_is_taken():
     def f(x: float = "auto"):  # type: ignore[assignment]
         return x
     assert f() == "auto"
+
+
+def test_a_text_default_of_a_bounded_sequence_parameter_is_refused():
+    def make():
+        @enforce_domain({"x": (0, 1)})
+        def f(x: list[float] = "abc"):  # type: ignore[assignment]
+            return x
+    assert _refusal(make) == (
+        "enforce_domain(): f(): x's default 'abc' is text; x takes a "
+        "sequence. Widen the annotation: x: list[float] | str")
+
+
+@pytest.mark.parametrize("annotation", [float | str, "float | str"],
+                         ids=["object", "string"])
+def test_the_widened_union_reads_as_one_union(annotation):
+    def make():
+        def f(x=b"a"):
+            return x
+        f.__annotations__ = {"x": annotation}
+        enforce_domain()(f)
+    assert _refusal(make).endswith("Widen the annotation: x: float | str | bytes")

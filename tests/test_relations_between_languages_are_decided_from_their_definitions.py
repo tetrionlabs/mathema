@@ -104,10 +104,10 @@ def _row(text):
     '{"a-b", "7"} subset L[slug]',
     'L[letters] disjoint {"7", "a-b"}',
 ])
-def test_a_relation_with_no_separating_string_is_proven_on_the_smt_route(text):
+def test_a_relation_with_no_separating_string_holds_on_stated_definitions(text):
     row = _row(text)
-    assert row.verdict == "proven", (row.verdict, row.note)
-    assert row.route == "derive"
+    assert row.verdict == "holds", (row.verdict, row.note)
+    assert row.route == "probe"
     assert row.meta["mathema.derive_route"] == "smt"
     assert row.sketch.startswith("smt: membership, regular language: ")
 
@@ -137,12 +137,18 @@ def test_a_negative_relation_is_proven_by_an_executed_member(text):
 @pytest.mark.parametrize("text", [
     "L[slug] disjoint L[slug_dollar]",
     "L[slug] = L[digits]",
-    "L[slug] not subset L[slug_dollar]",
-    "L[slug] != L[slug_again]",
     '{"A"} subset L[slug]',
 ])
 def test_a_false_relation_is_falsified(text):
     assert _row(text).verdict == "falsified"
+
+
+@pytest.mark.parametrize("text", [
+    "L[slug] not subset L[slug_dollar]",
+    "L[slug] != L[slug_again]",
+])
+def test_the_negation_of_a_relation_that_holds_on_stated_definitions_is_not_decided(text):
+    assert _row(text).verdict == "unknown"
 
 
 def test_a_member_the_languages_do_not_confirm_falsifies_nothing():
@@ -193,12 +199,12 @@ def test_a_listed_string_outside_a_definitions_alphabet_is_still_a_member(narrow
     row = _row('L[fab] | {"c"} subset L[fab]')
     assert row.verdict == "falsified", (row.verdict, row.sketch)
     assert row.meta["mathema.domain_relation"]["witness"]["member"] == "c"
-    assert _row('L[fab] \\ {"a"} subset L[fab]').verdict == "proven"
-    assert _row('{"c"} disjoint L[fab]').verdict == "proven"
+    assert _row('L[fab] \\ {"a"} subset L[fab]').verdict == "holds"
+    assert _row('{"c"} disjoint L[fab]').verdict == "holds"
     assert _row('{"c", "ab"} subset L[fab]').verdict == "falsified"
 
 
 def test_a_definition_over_no_character_gives_a_verdict(narrow):
-    assert _row("L[onlyempty] subset L[fab]").verdict == "proven"
-    assert _row('L[onlyempty] = {""}').verdict == "proven"
+    assert _row("L[onlyempty] subset L[fab]").verdict == "holds"
+    assert _row('L[onlyempty] = {""}').verdict == "holds"
     assert _row("L[fab] subset L[onlyempty]").verdict == "falsified"

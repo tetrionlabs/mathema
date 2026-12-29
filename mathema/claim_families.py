@@ -2087,7 +2087,13 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
         this parameter, rejection by construction, the wrapper checks
         every call before the body runs, the wrapper being one those
         decorators built (`authoring._built_by_enforcement`), not any
-        function carrying their attributes. Undecided (None) otherwise:
+        function carrying their attributes. An instance of a class of
+        the parameter's union annotation (`float | Unset`) is let
+        through whole; the row says so in its sketch and in its
+        `mathema.excluded` meta (the domain as written, whether each
+        element is checked, and `let_through`, the classes admitted
+        whole), so the row states exactly what it excludes. isinstance
+        decides what is an instance, and the sketch says so. Undecided (None) otherwise:
         the trials at concrete out-of-domain values decide empirically.
 
     Notes:
@@ -2118,10 +2124,27 @@ def _excluded_outside_domain_derive(fn, facts, lhs_src: str, rhs_src: str,
                        f"declared domain")
         else:
             checked = f"checks {param} against its declared domain"
+        aside = ""
+        let_through = sorted(f"instance of {c.__name__}"
+                             for c in (held[2] if held is not None else ()))
+        if let_through:
+            # an instance of a class of the union is let through whole;
+            # the domain bounds the union's other members
+            named = " or ".join(c.__name__ for c in held[2])
+            aside = (f"; an instance of {named}, which the annotation's "
+                     f"union admits, is let through; isinstance decides what "
+                     f"is an instance of {named}, so a class whose "
+                     f"__instancecheck__ or __subclasshook__ accepts any "
+                     f"value lets any value through")
+        from .domain import render_domain
         return ProofResult(
             "proven",
             sketch=f"rejection by construction: the enforce_domain "
-                   f"wrapper {checked} before the body ever runs")
+                   f"wrapper {checked} before the body ever runs{aside}",
+            meta={"mathema.excluded": {
+                "domain": render_domain(enforced[param], ascii_mode=False),
+                "each_element": bool(held is not None and held[1]),
+                "let_through": let_through}})
     shaped = getattr(fn, "__mathema_enforced_dimensions__", None)
     if shaped is not None and param in shaped:
         from ._shapes import expected
