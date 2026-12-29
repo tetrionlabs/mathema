@@ -141,6 +141,7 @@ import signal
 import sys
 import threading
 import time
+import types
 from dataclasses import dataclass
 from typing import Callable
 
@@ -150,6 +151,12 @@ from .languages import StringLanguage as _StringLanguage
 
 #: the membership test of a core `StringLanguage` as this module found it
 _STRING_CONTAINS = _StringLanguage.__dict__["contains"]
+#: the names `StringLanguage.contains` and the basis checks read from a
+#: language, and the lookups that could answer for them
+_STRING_READS = ("contains", "accepts", "char_ok", "__getattribute__", "__getattr__")
+#: the code of the field assignment and deletion of a core `StringLanguage`
+_FROZEN_CODE = {name: _StringLanguage.__dict__[name].__code__.co_code
+                for name in ("__setattr__", "__delattr__")}
 
 WORDS = ("subset", "not subset", "disjoint", "=", "!=")  # :draft
 _UNIVERSAL = {"subset": "subset", "not subset": "subset", "disjoint": "disjoint",
@@ -391,14 +398,39 @@ def _every_code_point_agrees(char_ok, ranges: list) -> bool:
     return True
 
 
+def _frozen_as_core(cls) -> bool:
+    """Whether `cls` leaves assigning and deleting attributes to the
+    classes after it, or does both with functions of the code the frozen
+    dataclass `StringLanguage` was given for them, which refuse to
+    assign or delete a field."""
+    own = {name: cls.__dict__.get(name) for name in _FROZEN_CODE}
+    return all(function is None for function in own.values()) or all(
+        type(function) is types.FunctionType and function.__code__.co_code == _FROZEN_CODE[name]
+        for name, function in own.items())
+
+
 def _string_language_of(contains):
-    """The core `StringLanguage` of which `contains` is the membership
-    test `StringLanguage` defines, as this module found it when it was
-    imported, or None."""
+    """The `StringLanguage` of which `contains` is the membership test
+    core's `StringLanguage` defines, as this module found it when it was
+    imported, or None. A subclass is one only where every class its
+    instances look a name up in before `StringLanguage` is made by
+    `type`, defines none of `_STRING_READS` and is `_frozen_as_core`,
+    and `StringLanguage` and `object` are the last two, so that
+    `contains` reads `accepts` and `char_ok` from the fields the
+    language holds."""
     if not inspect.ismethod(contains) or contains.__func__ is not _STRING_CONTAINS:
         return None
     language = contains.__self__
-    return language if type(language) is _StringLanguage else None
+    if type(type(language)) is not type:
+        return None
+    order = type(language).__mro__
+    if len(order) < 2 or order[-2] is not _StringLanguage or order[-1] is not object:
+        return None
+    for cls in order[:-2]:
+        if type(cls) is not type or any(name in cls.__dict__ for name in _STRING_READS) \
+                or not _frozen_as_core(cls):
+            return None
+    return language
 
 
 def _basis_of(contains, definition) -> "str | None":
