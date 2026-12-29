@@ -340,7 +340,7 @@ ema:
       claim: "instantiates: summation, folded-sum"
       basis: "deterministic concept tagging"
   lineage:
-    generated_by: "mathema 0.6.6.7"
+    generated_by: "mathema 0.7.0a1.dev0"
     CDD_spec_version: "0.3.0"
 ```
 
