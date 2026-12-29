@@ -599,6 +599,20 @@ CONTRADICTED_REASON = "contradictory evidence on"  # :draft
 """The words opening the reason of a function's clarity whose evidence
 on some group ruled out every answer; the groups follow."""
 
+RAISED_REASON = "clarity raised"  # :draft
+"""The words opening the reason of a function's clarity whose reading
+raised; the exception's type follows."""
+
+NO_QUESTION_REASON = "the function poses no question"  # :draft
+"""The reason of a function's clarity when it poses no question."""
+
+#: the opening of each reason a function's clarity is not measured for,
+#: with the words a codebase figure counts it under
+_LEFT_OUT = ((CAPPED_REASON, "capped"),
+             (CONTRADICTED_REASON, "with contradictory evidence"),
+             (RAISED_REASON, "where the reading raised"),
+             (NO_QUESTION_REASON, "posing no question"))  # :draft
+
 
 def _clarity(fn, rows) -> tuple[Score, Clarity | None, bool]:
     """Intent:
@@ -616,13 +630,13 @@ def _clarity(fn, rows) -> tuple[Score, Clarity | None, bool]:
     try:
         fs = clarity.score_function(fn, claims=_probes(rows))
     except Exception as exc:
-        return (Score(None, "not measured", f"clarity raised {type(exc).__name__}"),
+        return (Score(None, "not measured", f"{RAISED_REASON} {type(exc).__name__}"),
                 None, False)
     aspects = {a: {"posed": f.posed, "settled": f.settled}
                for a, f in fs.aspects if a in ASPECTS}
     profile = Clarity(posed=fs.posed, settled=fs.settled, aspects=aspects)
     if fs.posed <= 0.0:
-        return Score(None, "not measured", "the function poses no question"), profile, True
+        return Score(None, "not measured", NO_QUESTION_REASON), profile, True
     steps = list(fs.capped)
     if fs.caps_fired and not steps:
         steps = [f"{fs.caps_fired} cap{'s' if fs.caps_fired != 1 else ''} "
@@ -651,17 +665,20 @@ def clarity_budget() -> dict[str, Any]:
 
 def _left_out(score: Score) -> str | None:
     """Intent:
-        Why the codebase's clarity leaves a function out that it would
-        otherwise count: `"capped"` when its reading stopped at a
-        wall-clock cap, `"with contradictory evidence"` when its evidence
-        on some group ruled out every answer; None otherwise.
+        Why the codebase's clarity leaves out a function whose clarity
+        is not measured: `"capped"` when its reading stopped at a
+        wall-clock cap, `"with contradictory evidence"` when its
+        evidence on some group ruled out every answer, `"where the
+        reading raised"`, `"posing no question"`, and `"not measured
+        otherwise"` for any other reason; None when its clarity is not
+        `not measured`.
     """
-    if _is_capped(score):
-        return "capped"
-    if score.state == "not measured" and (score.reason or "").startswith(
-            CONTRADICTED_REASON):
-        return "with contradictory evidence"
-    return None
+    if score.state != "not measured":
+        return None
+    for opening, said in _LEFT_OUT:
+        if (score.reason or "").startswith(opening):
+            return said
+    return "not measured otherwise"  # :draft
 
 
 def _is_capped(score: Score) -> bool:
@@ -846,6 +863,7 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
     clarity_states: list[str] = []
     profiles: list[Clarity] = []
     left_out: list[str] = []
+    coverage_left_out: list[str] = []
     intent_values: list[float] = []
     ran_out = False
     for key in keys:
@@ -859,6 +877,8 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
             if state in ("current", "unrecorded"):
                 state, reason = "unresolvable", reason or "no live function"
             said = Score(None, "not measured", f"the function {state}")
+            left_out.append(state)
+            coverage_left_out.append(state)
             rows[key] = FunctionRow(
                 form=_static_form(root, key) or (entry.get("identity") or {}).get("form")
                 or "",
@@ -912,9 +932,10 @@ def _measure(root, evidence, targets, budget, clean_commit, population, found,
 
     budget_reason = out_of_time if ran_out else None
     totals = {
-        "coverage": _codebase(coverage_states, lambda: _coverage.codebase_coverage(
-            counted_lines, report=report, command=command, missing=missing).score(),
-            budget_reason),
+        "coverage": _codebase(coverage_states, lambda: _with_left_out(
+            _coverage.codebase_coverage(counted_lines, report=report, command=command,
+                                        missing=missing).score(),
+            len(counted_lines), coverage_left_out), budget_reason),
         "intent": (Score(sum(intent_values) / len(intent_values), "measured")
                    if intent_values else
                    Score(None, "not measured", "no function has an item of intent")),
@@ -952,13 +973,37 @@ def _pooled(profiles: Sequence[Clarity], left_out: Sequence[str] = ()
         capped".
     """
     posed = sum(p.posed for p in profiles)
-    said = None
-    if left_out:
-        total = len(profiles) + len(left_out)
-        counts = {why: left_out.count(why) for why in dict.fromkeys(left_out)}
-        said = (f"measured over {len(profiles)} of {total} "
-                f"function{'s' if total != 1 else ''}; "
-                + ", ".join(f"{n} {why}" for why, n in counts.items()))  # :draft
+    said = _counted(len(profiles), left_out)
     if posed <= 0.0:
         return Score(None, "not measured", said or "no function poses a question")
     return Score(sum(p.settled for p in profiles) / posed, "measured", said)
+
+
+def _counted(pooled: int, left_out: Sequence[str]) -> str | None:
+    """Intent:
+        How many functions a codebase figure pooled of those it counts,
+        and how many it left out for each reason (`left_out`, one reason
+        per function), for example "measured over 41 of 43 functions; 2
+        capped"; None when it left none out.
+    """
+    if not left_out:
+        return None
+    total = pooled + len(left_out)
+    counts = {why: left_out.count(why) for why in dict.fromkeys(left_out)}
+    return (f"measured over {pooled} of {total} "
+            f"function{'s' if total != 1 else ''}; "
+            + ", ".join(f"{n} {why}" for why, n in counts.items()))  # :draft
+
+
+def _with_left_out(score: Score, pooled: int, left_out: Sequence[str]) -> Score:
+    """Intent:
+        A codebase `score` pooled over `pooled` functions, its reason
+        followed by how many it left out (`_counted`) when it left any;
+        with none pooled, the reason is how many it left out alone.
+    """
+    said = _counted(pooled, left_out)
+    if said is None:
+        return score
+    return Score(score.value, score.state,
+                 said if score.reason is None or not pooled
+                 else f"{score.reason}; {said}")
