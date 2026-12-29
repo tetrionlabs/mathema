@@ -41,6 +41,8 @@ Notes:
     is not of the tree asked for; when a side holds a function row that
     does not lie under its own targets, naming the side and the keys
     (`_outside_own`), read on each side before the two are compared;
+    when the two sides' targets have nothing in common, naming both
+    target lists (`_overlap`), whether or not either side has functions;
     when one side lists a module in the
     compared scope under `could not import` (it, or a package holding
     it) and the other side does not (`unenumerated`), whether or not
@@ -571,18 +573,32 @@ def _nested(a: str, b: str) -> bool:
             or b.startswith(a + "."))
 
 
+def _names(m: Measurement) -> tuple[str, ...]:
+    """Intent:
+        The targets of `m` as dotted names, `module:qualname` read as the
+        dotted name; the whole root, the empty name, when it has none.
+    """
+    targets = m.population.targets
+    return tuple(t.replace(":", ".") for t in targets) if targets else ("",)
+
+
 def module_shared(module: str, base: Measurement, head: Measurement) -> bool:
     """Intent:
         Whether some key under `module` can lie in the shared scope: for
-        some base target and some head target (`module:qualname` read as
-        the dotted name, None as the whole root), the module and the two
-        targets lie each under or over the others.
+        some base target and some head target (`_names`), the module and
+        the two targets lie each under or over the others.
     """
-    def names(m: Measurement) -> tuple[str, ...]:
-        targets = m.population.targets
-        return tuple(t.replace(":", ".") for t in targets) if targets else ("",)
     return any(_nested(module, b) and _nested(module, h) and _nested(b, h)
-               for b in names(base) for h in names(head))
+               for b in _names(base) for h in _names(head))
+
+
+def _overlap(base: Measurement, head: Measurement) -> bool:
+    """Intent:
+        Whether some base target and some head target (`_names`) lie one
+        under the other or are the same, so the two scopes share some
+        key.
+    """
+    return any(_nested(b, h) for b in _names(base) for h in _names(head))
 
 
 def _outside_own(m: Measurement) -> tuple[str, ...]:
@@ -985,6 +1001,10 @@ def compare(base: Measurement, head: Measurement, policy: Policy, *,
              if (keys := _outside_own(m))]
     if stray:
         return _refused(stray)
+    if not _overlap(base, head):
+        return _refused([f"{_scope_unlike(base, head)}, which have no target in "
+                         f"common: measure both over targets that overlap, then "
+                         f"compare again"])  # :draft
     outside = outside_scope(base, head)
     gaps = unenumerated(base, head)
     skipped = left_out(base, head)
