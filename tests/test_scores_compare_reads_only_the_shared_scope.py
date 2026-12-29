@@ -71,12 +71,13 @@ def test_a_root_measurement_against_a_targeted_one_shares_the_targets():
     assert _outside(v) == {("other.f", "base")}
 
 
-def test_the_move_pairing_sees_only_keys_in_the_shared_scope():
+def test_the_move_pairing_sees_both_whole_populations():
     base = _over(measurement({"pkg.a.f": row(A)}), ["pkg"])
     head = _over(measurement({"pkg.b.g": row(A)}), ["pkg.b"])
     v = _compare(base, head)
-    assert {r.key: (r.kind, r.base_key) for r in v.functions} == {"pkg.b.g": ("new", None)}
-    assert _outside(v) == {("pkg.a.f", "base")}
+    assert {r.key: (r.kind, r.base_key) for r in v.functions} == {
+        "pkg.b.g": ("moved", "pkg.a.f")}
+    assert _outside(v) == set()
 
 
 def test_a_key_both_sides_have_outside_the_shared_scope_is_not_graded():
