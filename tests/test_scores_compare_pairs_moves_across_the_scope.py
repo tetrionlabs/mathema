@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright 2026 Tetrion Ltd
 """compare pairs moves over both sides' whole populations before it
-takes the scope both share: a function moved between a target both
-sides covered and one only one side covered is graded as moved, its
-claims read against its base key, and is never read as removed, new or
-outside the compared scope. A move with neither end in the shared scope
-stays outside it.
+takes the scope both share: a function moved from a target both sides
+covered into one only the head covered is graded as moved, its claims
+read against its base key, and is never read as removed, new or outside
+the compared scope. A base function under a target only the base
+covered is never the source of a move. A move with neither end in the
+shared scope stays outside it.
 """
 from __future__ import annotations
 
@@ -48,16 +49,16 @@ def test_a_function_moved_into_a_head_only_target_is_graded_as_moved():
     assert v.compared == {"base": 1, "head": 1}
 
 
-def test_a_function_moved_out_of_a_base_only_target_is_graded_as_moved():
+def test_a_function_of_a_base_only_target_s_form_on_the_head_is_new():
     base = _over(measurement({"cpkg.b.f": row(A, claims=[claim("adds", "proven")])}),
                  ["cpkg.a", "cpkg.b"])
     head = _over(measurement({"cpkg.a.f": row(A, claims=[claim("adds", "falsified")])}),
                  ["cpkg.a"])
     v = _compare(base, head)
     assert {r.key: (r.kind, r.base_key) for r in v.functions} == {
-        "cpkg.a.f": ("moved", "cpkg.b.f")}
+        "cpkg.a.f": ("new", None)}
     assert (v.result, v.exit) == ("fails", 1)
-    assert _outside(v) == set()
+    assert _outside(v) == {("cpkg.b.f", "base")}
 
 
 def test_a_moved_function_s_claims_are_read_against_its_base_key():
@@ -82,11 +83,11 @@ def test_a_move_with_neither_end_in_the_shared_scope_stays_outside_it():
     assert _outside(v) == {("cpkg.b.f", "base"), ("cpkg.c.f", "head")}
 
 
-def test_a_form_two_functions_share_across_the_populations_is_not_paired():
+def test_a_base_only_function_is_not_counted_among_the_move_sources():
     base = _over(measurement({"cpkg.a.f": row(A), "cpkg.b.f": row(A)}),
                  ["cpkg.a", "cpkg.b"])
     head = _over(measurement({"cpkg.a.g": row(A)}), ["cpkg.a"])
     v = _compare(base, head)
-    assert {r.key: r.kind for r in v.functions} == {"cpkg.a.f": "removed",
-                                                    "cpkg.a.g": "new"}
+    assert {r.key: (r.kind, r.base_key) for r in v.functions} == {
+        "cpkg.a.g": ("moved", "cpkg.a.f")}
     assert _outside(v) == {("cpkg.b.f", "base")}
