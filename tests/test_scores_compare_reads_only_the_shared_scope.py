@@ -80,12 +80,14 @@ def test_the_move_pairing_sees_both_whole_populations():
     assert _outside(v) == set()
 
 
-def test_a_key_both_sides_have_outside_the_shared_scope_is_not_graded():
+def test_a_key_both_sides_have_outside_their_own_targets_refuses():
     base = _over(measurement({"pkg.a.f": row(A), "pkg.c.h": row(B)}), ["pkg.a"])
     head = _over(measurement({"pkg.a.f": row(A), "pkg.c.h": row(C)}), ["pkg.a", "pkg.b"])
     v = _compare(base, head)
-    assert (v.result, v.exit, v.functions) == ("passes", 0, ())
-    assert _outside(v) == {("pkg.c.h", "both")}
+    assert (v.result, v.exit, v.functions) == ("could not run", 2, ())
+    assert v.reasons == (
+        "the base measurement holds pkg.c.h, not under its own targets (pkg.a)",
+        "the head measurement holds pkg.c.h, not under its own targets (pkg.a, pkg.b)")
 
 
 def test_the_same_targets_or_the_whole_root_on_both_sides_list_nothing_outside():
