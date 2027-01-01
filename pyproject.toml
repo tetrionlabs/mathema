@@ -19,7 +19,7 @@ authors = [{ name = "Tetrion Ltd", email = "contact@tetrion.co" }]
 # release can change what proves without any change here. A new release
 # is admitted by changing the pin once the dependency canary and the
 # verdict families pass on it.
-dependencies = ["sympy==1.13.3", "pyyaml>=6"]
+dependencies = ["sympy==1.14.0", "pyyaml>=6"]
 keywords = ["claim-driven-development", "spec-driven-development",
             "test-driven-development", "software-verification",
             "property-based-testing", "design-by-contract",
